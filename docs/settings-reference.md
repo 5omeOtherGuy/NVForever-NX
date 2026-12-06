@@ -115,14 +115,15 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 
 ### `npc-weapon-mods`: NPC weapon mods
 
-- On the page: On: NPCs have a level-scaled chance (10%-60%, +2%/level) for their main weapon to spawn with random weapon mods. Off: NPC weapons have no extra mods, as in the original.
+- On the page: On: NPCs' main weapons can spawn with random mods, a level-scaled chance (10%-60%, +2%/level).
+  Off: none, as in the original.
 - In full: Off by default. When on, each non-player NPC (`NPC_`, including leveled `LVLN` picks) rolls once when its main weapon is outfitted for a `Min(60, Max(10, Level * 2))`% chance to attach 1-3 random weapon mods from the weapon's valid `WMI1`-`WMI3` slots, without overwriting already-modded weapons or re-rolling across ticks. Never reads `jip_nvse.ini` (`docs/design/extender-compat.md` §8.4). Follows JIP LN NVSE Plugin `57.30` (`https://www.nexusmods.com/newvegas/mods/58277`) `jip_nvse.ini` `[GamePatches]` `bNPCWeaponMods` (`uWMChancePerLevel=2`, `uWMChanceMin=10`, `uWMChanceMax=60`; no DLL or source consulted): "When enabled, all NPCs will have a chance for their main weapon to include weapon mods. The chance is based on each NPC's level - the higher the level, the greater the chance. The type of mod(s) is selected randomly from the ones available for the particular weapon. Weapons have a chance to include multiple mods, though 2 mods is rare, and a fully-modded weapon is uncommon." NVForever's deterministic per-NPC seed, multi-mod probability curve, and single-roll tracking are NVForever's own (`[design]`, `docs/spec-notes/npc-weapon-mods.md`, #3876).
 - Registered in `engine/nvf-play/src/tweaks.rs`
 
 ### `sneak-bounding-box`: Crouch height collision
 
-- On the page: On: crouching shrinks collision height for you and crouching human companions
-  to fit under low spaces, holding sneak if headroom is blocked. Off: fixed standing height.
+- On the page: On: crouching lowers your and human companions' collision to fit under low spaces, holding sneak if
+  the head is blocked. Off: standing height.
 - In full: Default Off (vanilla keeps the standing character collider height while sneaking).
   When On, crouching scales the collision capsule height for the player and crouching human
   companions so they can move under low clearances, and keeps sneak active if overhead
@@ -329,9 +330,8 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 
 ### `localized-dt-dr`: Localized armor DT/DR
 
-- On the page: On: head hits use only worn head armor DT/DR and body hits only worn body
-  armor; explosions use all worn armor and innate DT/DR still applies. Off: full worn armor
-  everywhere.
+- On the page: On: head hits use only head armor DT/DR, body hits only body armor; explosions use all armor,
+  innate DT/DR still applies. Off: full worn armor.
 - In full: Default Off (vanilla sums all worn armor DT/DR across head and body slots on
   every hit). When On, head hits benefit only from worn head-slot armor DT/DR and body hits
   benefit only from worn body-slot armor DT/DR, while explosions still apply full worn armor
@@ -344,8 +344,8 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 
 ### `quantity-select-short-keys`: Quantity select shortcuts
 
-- On the page: In inventory, container and barter menus, Shift transfers or drops the whole
-  stack, Ctrl acts on one item, and weightless container stacks open the quantity prompt.
+- On the page: In inventory, container and barter menus, Shift transfers or drops the whole stack, Ctrl one item, and
+  weightless container stacks ask a quantity.
 - In full: Off by default (unmodded menu behaviour unchanged). On: in Inventory, Container
   and Barter menus, holding Shift transfers or drops the entire stack and holding Ctrl
   transfers or drops a single item without opening the quantity prompt (Shift takes
@@ -413,9 +413,8 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 ### `kill-in-conversation`: Players can kill NPCs in conversation
 
-- On the page: On: a player can hurt and kill an NPC another player is talking to (nothing
-  else can meanwhile). Off: nobody can until the talk ends. The host's choice counts for
-  everyone.
+- On the page: On: only players can hurt and kill an NPC another player is talking to. Off: nobody can until the talk ends.
+  The host's choice counts for all.
 - Registered in `engine/nvf-play/src/coop_talk.rs`
 
 ### `coop-connection`: Co-op connection
@@ -614,7 +613,7 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 - On the page: On: the final picture is sharpened where it has little contrast
   (contrast-adaptive sharpening).
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -702,9 +701,8 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 ### `caravan-tips`: Caravan tips
 
-- On the page: On: the Caravan table says what the chosen card does and why a card can't be
-  played, and the menu has a Tips button. Off: only the game's short messages. Not in
-  the original.
+- On the page: On: the Caravan table explains the chosen card and why one can't be played; the menu has Tips.
+  Off: the game's messages. Not in the original.
 - Registered in `engine/nvf-play/src/caravan.rs`
 
 ### `dynamic-crosshair`: Dynamic crosshair
@@ -727,8 +725,8 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 ### `location-load-screens`: Location-specific loading screens
 
-- On the page: On: prefer loading screens matching the destination cell or worldspace over
-  generic screens. Off: mix matching and generic loading screens as in the original.
+- On the page: On: prefer loading screens that match the destination cell or worldspace. Off: mix them with
+  generic screens, as in the original.
 - In full: Default Off (vanilla mixes generic loading screens into the same pool as
   location-specific `LSCR` records). When On, destination-matching location-specific `LSCR`
   records are always preferred over generic loading screens, falling back to generic screens
@@ -1151,17 +1149,25 @@ below cover them all.
 ### `quality`: Quality preset
 
 - On the page: Sets the rows the quality presets cover to the game folder's low.ini to
-  VeryHigh.ini, and Smooth terrain (Off at Low and Medium). Custom: none match.
+  VeryHigh.ini, and Smooth terrain (Off at Low and Medium). Steam Deck: High, no sun shadows
+  or smoothing. Custom: none match.
 - In full: Sets the rows the original's quality presets cover to the values of the game
   folder's low.ini, medium.ini, high.ini or VeryHigh.ini: Sun shadows, Shadow filtering,
   Light glow, Mirrored reflections and the object, actor, item, shadow and grass
   distances. It also sets Smooth terrain, a row of NVForever's own that no preset file
   names [design, #2864]: Off at Low and Medium (on an integrated GPU 4 x 4 costs about 9 ms
   of a 73 ms frame), 4 x 4, the default, at High and Very High; like the row itself the
-  change applies at the next start. Custom: those rows match none of them, Smooth terrain
-  included. A preset whose file is missing is not offered. A fresh install's default stays
-  4 x 4 whatever the Quality row reads. The effects, anti-aliasing and the upscaler keep
-  their own rows (the Enhanced effects row is gone since the menu overhaul).
+  change applies at the next start. Steam Deck [design, #3909], offered whenever high.ini
+  is read: High's values with Sun shadows Off (the original casts none from the world) and
+  Smooth terrain Off, the two that cost a Steam Deck's GPU most. A Steam Deck's first start
+  (no NVForever.ini yet, or one marked FirstStart=1 by whatever made it) takes it, and
+  Anti-aliasing SMAA (a Display row, which no preset sets); rows the command line names
+  keep its values, and so do rows NVForever.ini already holds (set in the launcher before
+  the first start): the preset is not taken when it holds Quality or a row the preset
+  sets. Custom: those rows match none of
+  them. A preset whose file is missing is not offered. Elsewhere a fresh install's default
+  stays 4 x 4 whatever the Quality row reads. The effects, anti-aliasing and the upscaler
+  keep their own rows (the Enhanced effects row is gone since the menu overhaul).
 - More: docs/spec-notes/quality-presets.md
 - Registered in `engine/nvforever/src/quality.rs`
 
@@ -1191,6 +1197,7 @@ below cover them all.
   TAA).
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice.
+- Command-line switches: `--graphics-only` (`shadow-filter-hardware`, `shadow-filter-temporal`)
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `shadow-resolution`: Shadow resolution
@@ -1223,7 +1230,7 @@ below cover them all.
 
 - On the page: On: the sun's shadows reach half as far again as the shadow distance. Costs a
   little frame rate.
-- Command-line switches: `--shadow-distance`, `--graphics`
+- Command-line switches: `--shadow-distance`, `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1317,7 +1324,7 @@ below cover them all.
   enhanced look.
 - Shown as a list since 2026-11-19; an INI written while it was an on/off switch (`1`/`0`,
   true/false, on/off, yes/no) still loads as Quality or Off.
-- Command-line switches: `--graphics`, `--ambient-occlusion`
+- Command-line switches: `--graphics`, `--ambient-occlusion`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1348,7 +1355,7 @@ below cover them all.
 
 - On the page: On: sunlight streams past what stands in front of the sun, stronger the
   hazier the weather's fog. Not in the original.
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1437,16 +1444,16 @@ below cover them all.
   start: the row changes the next start's lighting. Off by default and in every preset;
   the original's display-value lighting stays the default look. The volumetric clouds and
   Volumetric light run with it, lit by the same sun and sky. With a material pack and
-  Reflections on authored materials, the pack's materials keep their reflections and other
-  surfaces take flat ambient light in place of the sky's.
+  Reflections on authored materials, the pack's materials keep their reflections and every
+  surface takes flat ambient light in place of the sky's; without a pack the sky's light
+  reaches every surface.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.25
 
 ### `subsurface-scattering`: Subsurface scattering (experimental)
 
-- On the page: On: light passes softly through skin; eyes get a wet cornea, hair a strand
-  sheen, outfits a leather, cloth or metal look. Needs Physical lighting. Takes effect at
-  the next start. Not in the original.
+- On the page: On: skin lets light through; eyes look wet, hair and outfits sheen. Needs Physical lighting and
+  a restart. Not in the original.
 - In full: Skin takes pre-integrated scattering with per-vertex curvature and a warm shadow
   edge, and its diffuse light is blurred on the screen; eyes take a cornea clear coat, iris
   depth and lid occlusion; hair takes a strand BSDF along the texture's painted strands;
@@ -1455,6 +1462,16 @@ below cover them all.
   Read at the start. Off by default and in every preset.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.26
+
+### `ssgi`: Screen-space bounce light (experimental)
+
+- On the page: On: sunlit surfaces, signs and lamps bounce one hop of coloured light onto
+  nearby walls, ceilings and ground seen on screen. Costs frame rate. Not in the original.
+- In full: One bounce of indirect light is gathered on the screen from the lit picture and
+  the depth, denoised, and added before bloom; weaker indoors. Only what is on the screen
+  bounces. Switches at once. Off by default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/graphics-enhanced.md §3.27
 
 ### `tonemap-preset`: Tonemapping preset
 
@@ -1472,7 +1489,7 @@ below cover them all.
 
 - On the page: On: light brighter than a sunlit white wall (the sun, lamps, windows) glows
   into its surroundings, on top of the game's own image space.
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1497,7 +1514,12 @@ below cover them all.
 ### `eye-adaptation`: Eye adaptation
 
 - On the page: On: dark views brighten after a moment, as the eye gets used to the dark, by
-  the place's image space. Needs the light glow.
+  the place's image space. Needs the light glow or Physical lighting.
+- In full: [design, #5135] As on the page. It runs with Light glow on, or with Physical
+  lighting as the game was started with (the view is HDR then); in the game the row is
+  greyed only while neither holds. Known limit of the launcher: it greys the row whenever
+  Light glow is off, Physical lighting or not (its shared rules cannot say "or"); the
+  game's page is right.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
@@ -1518,7 +1540,7 @@ below cover them all.
 
 - On the page: On: water the mirrored reflection does not reach (another height, interiors)
   reflects what is on the screen instead of only the sky.
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1600,7 +1622,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 - On the page: On: textures seen at a slant stay sharp further (16x instead of 8x). For
   textures loaded from now on (the cells loaded next).
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1672,21 +1694,22 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 ### `terrain-parallax`: Terrain parallax
 
-- On the page: On: ground textures a texture pack gives height maps for (textures\pbr\)
-  show depth near you, for some GPU time. Without such a pack nothing changes.
+- On the page: On: ground with height maps (textures\pbr\ sets or a ground pack's diffuse
+  alpha) shows depth near you, for some GPU time. Not with anti-tiling.
 - In full: [design, #3322] On: where a texture pack gives a landscape layer's texture a
   height map (`_p` in its set under `textures\pbr\`, the format of
   docs/spec-notes/pbr-materials.md), the ground near the camera shows that relief: one
   march over the layers' heights, blended as the layers are, moves the texture coordinate
   every ground texture is read at, fading out by 2048 units; each layer moves as far as its
   own set's depth asks, and so does the base texture of a quadrant (#3846). A base or layer
-  without a height map counts as flat. Not drawn while Terrain anti-tiling is on. The shadows, the depth prepass, the
+  without a height map counts as flat. Not drawn while Terrain anti-tiling is on, so the
+  row is greyed then, in the game and in the launcher (#5135). The shadows, the depth prepass, the
   collision, the mesh terrain blend and the distant landscape keep the plain surface, and
   so do layers drawn on their own (GPUs without bindless textures; a texture repeat that
   does not divide the cell). A layer or base whose texture has no set takes the height from its
   diffuse's alpha where that is a varying DXT5 alpha, as the ground packs for the original's
-  terrain parallax shaders have it (depth 0.03; read only while the switch is on, over some
-  frames when it is switched on in a game). Needs
+  terrain parallax shaders have it (depth 0.03; read only while the switch is on and
+  anti-tiling is off, over some frames when either is switched in a game). Needs
   Authored materials: in the game, as this run has it
   (greyed until a restart when it was off at the start; still available after turning it
   off for the next start); in the launcher, as saved. The original draws no relief on its
@@ -1757,8 +1780,8 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 ### `decal-limit`: World decal limit
 
-- On the page: Maximum bullet holes, scorch marks and blood splatters kept on the world
-  before the oldest fade out over 10 seconds. Higher limits keep more marks at some GPU cost.
+- On the page: Bullet holes, scorch marks and blood splatters kept on the world before the oldest fade out over
+  10 seconds. Higher limits cost GPU time.
 - In full: [design, #3776] A list: `100` (default, matching `uMaxDecals` = 100 observed in
   the original's `FalloutPrefs.ini`), `200`, `300`, `500`. World decals stay until more than
   this limit are alive (or their cell unloads), at which point the oldest count down
@@ -1917,15 +1940,28 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 ### `PipBoyGlance`: Pip-Boy glance
 
-- On the page: On: the Pip-Boy Glance key (bind it on the Controls tab) raises the arm as
-  you keep moving: a live map and a wrist inventory, no pause. Left/Right tabs, Up/Down
-  rows, Enter uses.
-- In full: On: the Pip-Boy Glance key raises the arm while you keep moving: a live map and
-  a wrist inventory, no menu and no pause. The key is unbound until you bind it (Controls ›
-  Additional Features). Left and Right change the tab, Up and Down the row (on the map,
-  the zoom), Enter uses the item and Backspace drops it (the D-pad, X and Y on a
-  controller). Off by default, as every NVF Features part; once on, its key is still unbound until you bind it.
-  Not in the original.
+- On the page: On: the Pip-Boy Glance key (bind in Controls) raises the whole Pip-Boy as you keep moving, no pause. Q/E pages, Left/Right tabs, Tab the full Pip-Boy.
+- In full: On: the Pip-Boy Glance key raises the whole Pip-Boy while you keep moving, with no
+  pause: the world, the AI and the clock run, and scripts see no menu open. Every page, tab
+  and action of the full Pip-Boy works as it does paused: STATS (Status, S.P.E.C.I.A.L.,
+  Skills, Perks, General, the hints' items), ITEMS (equip, use, drop, repair, mod, the hotkey
+  panel) and DATA (the maps with their drag, wheel zoom, markers and fast travel, Quests,
+  Notes, Radio). The key is unbound until you bind it (Controls › Additional Features).
+  While it is up the pointer is free and the view does not turn with the mouse; walking
+  goes on (W, A, S, D, Space, Shift, Ctrl as bound are the walk's, not the pages'), and the
+  game's other controls (attack, Activate, aim, Auto Move and the rest) are held until it
+  is down again. The pointer, clicks, drags and the wheel are the pages'; the arrows, Enter,
+  Backspace, F1 to F3, R and X are theirs too (Left and Right step the page's own tabs); Q and
+  E change the page, STATS, ITEMS, DATA, round: the Controls tab's Glance Previous Page and Next Page, which act only while it is up, so they may share a key with
+  a game control (Q is Auto Move and E Activate by default, idle meanwhile); two glance
+  controls cannot share one. It opens on the page last shown. Esc or the glance key puts
+  it down; Tab makes it the full Pip-Boy (the game pauses). Fast travelling puts
+  it down so the travel plays as it does outside the Pip-Boy; using an aid item, equipping,
+  taking off, notes and books keep it up. An animation a mod gives an aid item's use (Hit - B42
+  Inject) waits for the glance to be put down, then plays as from the full Pip-Boy (one for any
+  number of aid items used meanwhile); without such a mod nothing waits or plays. A conversation, a loading screen, the pause menu, a script's Pip-Boy lock
+  and the No Pip-Boy In Combat tweak put it down too. Off by default, as every NVF Features
+  part; once on, its key is still unbound until you bind it. Not in the original.
 - Registered in `engine/nvf-play/src/pipboy/glance.rs`
 
 ## NVF Features › Visual Only
@@ -1934,7 +1970,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 - On the page: On: in first person the arms and weapon lag behind turns and steps, bob, dip, breathe and recoil, heavier weapons more. Off: they stay still.
 - Command-line switches: `--weapon-sway`, `--no-weapon-sway` (a saved `weapon-sway` is read as this row)
-- Off by default (the owner, 2026-11-16: every Advanced Movement part off by default but Advanced Recoil).
+- On by default (the owner, 2026-11-30, #4682 and #4940: the first-person clips stay as they are and this row bobs the arms where they leave them still; off by default from 2026-11-16).
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `animation-smoothing`: Animation Smoothing

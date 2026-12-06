@@ -90,6 +90,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::image::CompressedImageFormatSupport;
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
+use bevy::tasks::{ComputeTaskPool, ParallelSlice};
 use fnv_game::quest_targets::{DoorGraph, Place as QuestPlace};
 use fnv_sim::FormId;
 use marker::{CustomMarker, LineTo, Piece};
@@ -502,6 +503,8 @@ pub struct DataState {
     drag: Vec2,
     /// Where the pointer was while the left button is held on a map (dragging it).
     drag_from: Option<Vec2>,
+    /// The coordinate space of the Local Map's saved pan.
+    local_space: Option<(Option<u32>, u32)>,
     /// The Local Map's outline of the place, as far as it is made.
     outline: Option<Outline>,
     /// The last outline finished of the same place and floor, shown while [`DataState::outline`]
@@ -510,13 +513,8 @@ pub struct DataState {
     outline_last: Option<Outline>,
     /// The landscape surfaces of the cells the outline read (by grid square; `None` for a
     /// square without land), smoothed or stored as the run draws and collides them
-    /// (`crate::smooth_terrain`, #2149), kept while one outline is made.
+    /// (`crate::smooth_terrain`, #2149), kept while in the current outline's bounds.
     outline_land: HashMap<(i32, i32), Option<fnv_world::land_surface::Surface>>,
-    /// The glance's own outline round the player (`live_map`), the landscape surfaces it
-    /// read, and its alpha once made.
-    live_outline: Option<Outline>,
-    live_land: HashMap<(i32, i32), Option<fnv_world::land_surface::Surface>>,
-    live_alpha: Option<std::sync::Arc<Vec<u8>>>,
     /// How many markers the world map showed when last logged.
     world_logged: Option<(u32, usize, usize, usize, usize)>,
     /// The World Map's companion count at the last log.
@@ -837,7 +835,7 @@ pub struct Game<'w> {
 /// What the player presses.
 #[derive(SystemParam)]
 pub struct Input<'w, 's> {
-    keys: crate::pad::ActionButtons<'w, KeyCode>,
+    keys: crate::pad::PageKeys<'w>,
     wheel: MessageReader<'w, 's, MouseWheel>,
     touch_wheel: Option<Res<'w,super::touch_scroll::WheelFrame>>,
     physical:Option<Res<'w,super::touch_scroll::PhysicalPriority>>,
@@ -1065,6 +1063,9 @@ fn step(st: &mut DataState, open: Option<usize>, screen: Option<&PipBoyScreen>, 
     if !st.was_open {
         st.was_open = true;
         opened(st, game);
+    }
+    if let (LOCAL, Some(loc)) = (tab, game.location.as_deref()) {
+        st.follow_local_space(loc);
     }
     let lists = lists(st, game);
     // The custom marker is the game's (scripts set it too, and the save keeps it); the
@@ -3257,6 +3258,26 @@ fn local_scale(interior: bool) -> f32 {
 const OUTLINE_BUDGET: std::time::Duration = std::time::Duration::from_millis(6);
 const OUTLINE_BATCH: usize = 256;
 
+fn outline_window(viewport: Rect, interior: Option<u32>) -> Vec2 {
+    // [design] Cover the snapped centre's maximum offset with room for a pan while
+    // the next grid is building. The image is still mapped in game coordinates.
+    viewport.size() * if interior.is_some() { 1.0 } else { 1.25 }
+}
+
+impl DataState {
+    fn follow_local_space(&mut self, loc: &Location) {
+        let space = (loc.interior, loc.world);
+        if self.local_space.replace(space).is_some_and(|previous| previous != space) {
+            // [design] A remembered pan belongs to its previous coordinate space.
+            self.centre[LOCAL] = None;
+            self.cursor[LOCAL] = None;
+            self.outline = None;
+            self.outline_last = None;
+            self.outline_land.clear();
+        }
+    }
+}
+
 /// Make the Local Map's outline of the place (a grid of rays down through the physics
 /// world, [`outline`]; outdoors a ray landing nowhere takes the cell's landscape height)
 /// a few hundred rays a frame, and its picture when it is done; a new one when the map is
@@ -3266,15 +3287,25 @@ fn advance_outline(st: &mut DataState, game: &mut Game, images: &mut Assets<Imag
     let (interior, world, feet) = (loc.interior, loc.world, player.feet);
     let scale = local_scale(interior.is_some());
     let centre = st.centre[LOCAL].unwrap_or([feet[0], feet[1]]);
-    let key = Outline::key_for(interior, world, centre, feet[2], MAP.size(), scale);
-    if st.outline.as_ref().is_none_or(|o| o.key != key) {
-        let old = st.outline.replace(Outline::new(interior, world, centre, feet[2], MAP.size(), scale));
+    let window = outline_window(map_window(st, LOCAL), interior);
+    let frame = Outline::sized(interior, world, centre, feet[2], window, scale);
+    // A layout resize can move or enlarge the grid without changing its anchor index.
+    if st.outline.as_ref().is_none_or(|o| o.key != frame.key || o.origin != frame.origin || o.size != frame.size) {
+        let next = Outline::new(interior, world, centre, feet[2], window, scale);
+        let east = next.origin[0] + next.size[0] as f32 * next.step;
+        let south = next.origin[1] - next.size[1] as f32 * next.step;
+        let west = next.origin[0];
+        let north = next.origin[1];
+        st.outline_land.retain(|&(x, y), _| {
+            let at = |g: i32| g as f32 * model::CELL;
+            at(x) <= east && at(x) + model::CELL > west && at(y) <= north && at(y) + model::CELL > south
+        });
+        let old = st.outline.replace(next);
         // The picture on screen stays until the new one is made, if it shows the same place.
         if let Some(old) = old.filter(|o| o.image.is_some()) {
             st.outline_last = Some(old);
         }
-        st.outline_last = st.outline_last.take().filter(|o| same_place(&o.key, &key));
-        st.outline_land.clear();
+        st.outline_last = st.outline_last.take().filter(|o| same_place(&o.key, &frame.key));
     }
     let Some(o) = st.outline.as_mut().filter(|o| !o.done()) else { return };
     cast_outline(o, &mut st.outline_land, game, OUTLINE_BUDGET);
@@ -3289,6 +3320,53 @@ fn advance_outline(st: &mut DataState, game: &mut Game, images: &mut Assets<Imag
             o.hits(),
             if o.interior { "interior" } else { "exterior" }
         );
+    }
+}
+
+pub(crate) fn outline_filter(player_key: Option<fnv_phys::Key>) -> fnv_phys::Filter {
+    let mut filter = fnv_phys::Filter {
+        exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()),
+        no_dynamic: true,
+        ..Default::default()
+    };
+    filter.exclude.extend(player_key);
+    filter
+}
+
+/// Cast independent rays in parallel when there is enough work, then resolve terrain
+/// misses on the calling thread in the outline's row order [design].
+pub(crate) fn advance_outline_batch(
+    outline: &mut Outline,
+    count: usize,
+    queries: &fnv_phys::world::Queries<'_>,
+    filter: &fnv_phys::Filter,
+    mut ground: impl FnMut(f32, f32) -> Option<f32>,
+) {
+    const PARALLEL_MIN: usize = 128;
+    const RAY_CHUNK: usize = 64;
+
+    let start = outline.heights.len();
+    let count = count.min((outline.size[0] * outline.size[1]).saturating_sub(start));
+    let cast = |p, reach| queries.ray(p, [0.0, 0.0, -1.0], reach, filter).map(|hit| hit.point[2]);
+    if let Some(pool) = ComputeTaskPool::try_get().filter(|_| count >= PARALLEL_MIN) {
+        let mut rays = Vec::with_capacity(count);
+        outline.advance(count, |p, reach| {
+            rays.push((p, reach));
+            None
+        });
+        let hits = rays.par_chunk_map(pool, RAY_CHUNK, |_, chunk| {
+            let mut hits = [None; RAY_CHUNK];
+            for (height, &(p, reach)) in hits.iter_mut().zip(chunk) {
+                *height = cast(p, reach);
+            }
+            hits
+        });
+        // Only the last chunk can be short. Zipping with the rays discards padding.
+        for ((height, (p, _)), hit) in outline.heights[start..].iter_mut().zip(rays).zip(hits.into_iter().flatten()) {
+            *height = hit.or_else(|| ground(p[0], p[1]));
+        }
+    } else {
+        outline.advance(count, |p, reach| cast(p, reach).or_else(|| ground(p[0], p[1])));
     }
 }
 
@@ -3311,87 +3389,12 @@ fn cast_outline(o: &mut Outline, lands: &mut HashMap<(i32, i32), Option<fnv_worl
     };
     let Some(phys) = game.phys.as_mut() else { return };
     let player_key = phys.player.as_ref().map(|c| c.key());
-    phys.world.update_queries();
-    let q = phys.world.queries();
-    let mut filter = fnv_phys::Filter { exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()), no_dynamic: true, ..Default::default() };
-    filter.exclude.extend(player_key);
+    let q = phys.world.queries_no_hitvol();
+    let filter = outline_filter(player_key);
     let started = std::time::Instant::now();
     while !o.done() && started.elapsed() < budget {
-        o.advance(OUTLINE_BATCH, |p, reach| q.ray(p, [0.0, 0.0, -1.0], reach, &filter).map(|h| h.point[2]).or_else(|| ground(p[0], p[1])));
+        advance_outline_batch(o, OUTLINE_BATCH, &q, &filter, &mut ground);
     }
-}
-
-/// How long the glance's outline may cast rays each frame: the world goes on meanwhile.
-const LIVE_OUTLINE_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
-
-/// What the glance's live map shows (`super::glance`): its own outline round the player
-/// (made as the Local Map's is, a little each frame, and again when the player has moved
-/// a quarter of it away), the doors leading elsewhere, the known map markers and the
-/// marked quest's targets; `None` before the player is placed.
-pub(crate) fn live_map(st: &mut DataState, game: &mut Game) -> Option<super::glance::LiveMap> {
-    use super::glance::{LiveMap, LiveMark, LiveOutline, MarkKind};
-    let (loc, player) = (game.location.as_ref()?, game.player.as_ref()?);
-    let (interior, world, feet, heading) = (loc.interior, loc.world, player.feet, player.heading);
-    let scale = local_scale(interior.is_some());
-    let key = Outline::key_for(interior, world, [feet[0], feet[1]], feet[2], MAP.size(), scale);
-    if st.live_outline.as_ref().is_none_or(|o| o.key != key) {
-        st.live_outline = Some(Outline::new(interior, world, [feet[0], feet[1]], feet[2], MAP.size(), scale));
-        st.live_land.clear();
-        st.live_alpha = None;
-    }
-    if let Some(mut o) = st.live_outline.take() {
-        if !o.done() {
-            cast_outline(&mut o, &mut st.live_land, game, LIVE_OUTLINE_BUDGET);
-            if o.done() {
-                st.live_alpha = Some(std::sync::Arc::new(o.alpha()));
-                info!("pipboy glance: map outline {}x{} samples {} apart, {} landed", o.size[0], o.size[1], o.step, o.hits());
-            }
-        }
-        st.live_outline = Some(o);
-    }
-    let outline = match (st.live_outline.as_ref(), st.live_alpha.clone()) {
-        (Some(o), Some(alpha)) => Some(LiveOutline { origin: o.origin, step: o.step, size: o.size, alpha }),
-        _ => None,
-    };
-    let mut marks = Vec::new();
-    let grid = ((feet[0] / model::CELL).floor() as i32, (feet[1] / model::CELL).floor() as i32);
-    let door_key = (interior, if interior.is_some() { (0, 0) } else { grid });
-    if let Entry::Vacant(e) = st.doors.entry(door_key) {
-        let doors = match (game.world.as_ref(), game.sim.as_ref()) {
-            (Some(w), Some(sim)) => {
-                let cells: Vec<u32> = match interior {
-                    Some(c) => vec![c],
-                    None => {
-                        let g = w.index.worldspaces.get(&world).map(|ws| &ws.grid);
-                        (-LOCAL_CELLS.0..=LOCAL_CELLS.0).flat_map(|dx| (-LOCAL_CELLS.1..=LOCAL_CELLS.1).map(move |dy| (grid.0 + dx, grid.1 + dy))).filter_map(|k| g.and_then(|g| g.get(&k)).copied()).collect()
-                    }
-                };
-                read::doors(w.lo, w.schema, w.index, sim.refs, &cells)
-            }
-            _ => Vec::new(),
-        };
-        e.insert(doors);
-    }
-    let enabled = |form: u32| game.sim.as_ref().is_none_or(|s| s.present(form));
-    for d in st.doors.get(&door_key).into_iter().flatten().filter(|d| enabled(d.form)) {
-        marks.push(LiveMark { kind: MarkKind::Door, pos: [d.pos[0], d.pos[1]] });
-    }
-    if interior.is_none() {
-        let all = markers(st, game).cloned().unwrap_or_default();
-        for mk in all.iter().filter(|mk| mk.world == world) {
-            if let Some(found) = known(st, game, mk) {
-                marks.push(LiveMark { kind: MarkKind::Place { found }, pos: [mk.pos[0], mk.pos[1]] });
-            }
-        }
-    }
-    // The quest whose targets were last evaluated (`refresh_quest_targets`: the DATA
-    // page's active quest).
-    if let Some(q) = st.target_quest {
-        for t in targets_of(st, game, q.0).into_iter().filter(|t| t.interior == interior && (t.interior.is_some() || t.world == world)) {
-            marks.push(LiveMark { kind: MarkKind::Quest, pos: [t.pos[0], t.pos[1]] });
-        }
-    }
-    Some(LiveMap { interior: interior.is_some(), feet, heading, outline, marks })
 }
 
 /// Whether two outlines' keys are of the same place and floor (the interior, the worldspace
@@ -3417,12 +3420,13 @@ fn local_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>) -> MapShown
     let scale = local_scale(loc.interior.is_some());
     // The frame the picture covers: the shown outline's grid (made before this, `advance_outline`;
     // while a new one is made, the last one's), the one being made, or the one it would make.
+    let viewport = map_window(st, LOCAL);
     let frame = match shown_outline(st).or(st.outline.as_ref()) {
         Some(o) => (o.origin, Vec2::new(o.size[0] as f32, o.size[1] as f32) * o.step),
-        None => Outline::frame_for(loc.interior, loc.world, centre, feet[2], MAP.size(), scale),
+        None => Outline::frame_for(loc.interior, loc.world, centre, feet[2], outline_window(viewport, loc.interior), scale),
     };
     // The one viewport both drawings paint from and the pointer is read in.
-    let view = MapView::local(map_window(st, LOCAL), view::LocalProjection { centre, mag, scale, origin: frame.0, extent: frame.1 });
+    let view = MapView::local(viewport, view::LocalProjection { centre, mag, scale, origin: frame.0, extent: frame.1 });
     let on_map = |x: f32, y: f32| view.place(x, y);
     let outline = shown_outline(st).and_then(|o| {
         let image = o.image.clone()?;
@@ -4395,10 +4399,15 @@ pub fn wave_moves(time: Res<Time<Real>>, radio: Option<Res<Radio>>, mut scope: R
         let d = b - a;
         let middle = (a + b) / 2.0;
         let length = d.length() + THICK / 2.0;
-        node.left = u(g.left + middle.x - length / 2.0);
-        node.top = u(middle.y - THICK / 2.0);
-        node.width = u(length);
-        *turn = UiTransform::from_rotation(Rot2::radians(d.y.atan2(d.x)));
+        let left = u(g.left + middle.x - length / 2.0);
+        let top = u(middle.y - THICK / 2.0);
+        let width = u(length);
+        if node.left != left || node.top != top || node.width != width {
+            node.left = left;
+            node.top = top;
+            node.width = width;
+        }
+        turn.set_if_neq(UiTransform::from_rotation(Rot2::radians(d.y.atan2(d.x))));
     }
 }
 
@@ -4571,6 +4580,158 @@ pub fn report_local_map_progress_fixture(step: usize) -> DataState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outline_batches_match_sequential_rays_and_ordered_ground_fallback() {
+        use bevy::tasks::TaskPoolBuilder;
+        use fnv_collide::{CollisionObject, Iso, Motion, Shape};
+        use fnv_phys::{PhysWorld, RefPose};
+
+        ComputeTaskPool::get_or_init(|| TaskPoolBuilder::new().num_threads(4).build());
+        let mut world = PhysWorld::new(Default::default());
+        let side = fnv_world::land::SIDE;
+        let terrain: Vec<_> = (0..side * side).map(|i| i as f32 / 32.0).collect();
+        world.add_terrain((0, 0), &terrain);
+        world.add_ref(
+            &RefPose {
+                form_id: 1,
+                position: [256.0, 512.0, 60.0],
+                rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                scale: 1.0,
+            },
+            &[CollisionObject {
+                node: None,
+                node_block: 0,
+                node_transform: Iso::IDENTITY,
+                body_transform: Iso::IDENTITY,
+                motion: Motion::Static,
+                layer: 1,
+                mass: 0.0,
+                friction: 0.5,
+                restitution: 0.0,
+                shape: Shape::Box { half_extents: [180.0, 180.0, 20.0] }.into(),
+                shell: 0.0,
+                material: None,
+                wind: false,
+            }],
+        );
+        let filter = outline_filter(None);
+        for interior in [None, Some(1)] {
+            let new_outline = || Outline {
+                key: (interior, 0, [0; 3]),
+                origin: [-512.0, 896.0],
+                step: 64.0,
+                size: [23, 17],
+                interior: interior.is_some(),
+                feet: 0.0,
+                heights: Vec::new(),
+                image: None,
+            };
+            let mut expected = new_outline();
+            let mut actual = new_outline();
+            let mut expected_misses = Vec::new();
+            let mut actual_misses = Vec::new();
+            let ground = |misses: &mut Vec<_>, x: f32, y: f32| {
+                misses.push([x.to_bits(), y.to_bits()]);
+                (interior.is_none() && y >= 0.0).then(|| -(misses.len() as f32))
+            };
+            let bits = |o: &Outline| o.heights.iter().map(|height| height.map(f32::to_bits)).collect::<Vec<_>>();
+            for count in [0, 31, 129, usize::MAX, 7] {
+                let queries = world.queries();
+                expected.advance(count, |p, reach| {
+                    queries.ray(p, [0.0, 0.0, -1.0], reach, &filter).map(|hit| hit.point[2]).or_else(|| ground(&mut expected_misses, p[0], p[1]))
+                });
+                advance_outline_batch(&mut actual, count, &world.queries_no_hitvol(), &filter, |x, y| ground(&mut actual_misses, x, y));
+                assert_eq!(bits(&actual), bits(&expected));
+                assert_eq!(actual_misses, expected_misses);
+            }
+            assert!(actual.done());
+            assert!(actual.heights.iter().any(|h| h.is_some_and(|z| z > 60.0)));
+            assert!(actual.heights.iter().any(|h| h.is_some_and(|z| (0.0..40.0).contains(&z))));
+            assert!(actual.heights.iter().any(Option::is_none));
+            assert_eq!(actual.heights.iter().any(|h| h.is_some_and(|z| z < 0.0)), interior.is_none());
+            assert_eq!(actual.alpha(), expected.alpha());
+        }
+    }
+
+    #[test]
+    fn local_map_drops_a_remembered_pan_when_entering_another_space() {
+        use bevy::ecs::system::SystemState;
+
+        let mut st = DataState::default();
+        let exterior = Location { world: 1, interior: None };
+        let interior = Location { world: 1, interior: Some(2) };
+        st.follow_local_space(&exterior);
+        st.centre = [Some([100_000.0, 100_000.0]), Some([0.5, 0.25])];
+        st.follow_local_space(&exterior);
+        assert_eq!(st.centre[LOCAL], Some([100_000.0; 2]));
+
+        st.follow_local_space(&interior);
+        assert_eq!(st.centre[WORLD], Some([0.5, 0.25]));
+        let mut world = World::new();
+        world.insert_resource(interior);
+        world.insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 0.0, feet: [2048.0, 2048.0, 0.0], body_eye: None, body_view: None, placed: None });
+        let mut physics = crate::phys::PhysState::default();
+        physics.world.add_terrain((0, 0), &[0.0; 33 * 33]);
+        world.insert_resource(physics);
+        let mut state = SystemState::<Game>::new(&mut world);
+        let mut game = state.get_mut(&mut world).unwrap();
+        let mut images = Assets::<Image>::default();
+        for _ in 0..200 {
+            advance_outline(&mut st, &mut game, &mut images);
+            if st.outline.as_ref().is_some_and(Outline::done) {
+                break;
+            }
+        }
+        assert!(st.outline.as_ref().unwrap().hits() > 0);
+        let map = local_map(&mut st, &game, None);
+        assert!(map.outline.is_some());
+        assert_eq!(map.player, Some((MAP_MID, 0.0)));
+    }
+
+    #[test]
+    fn an_exterior_outline_covers_fixed_and_wider_viewports_near_an_anchor_change() {
+        use bevy::ecs::system::SystemState;
+
+        let mut world = World::new();
+        world.insert_resource(Location { world: 1, interior: None });
+        world.insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 0.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None });
+        world.insert_resource(crate::phys::PhysState::default());
+        let mut state = SystemState::<Game>::new(&mut world);
+        let mut game = state.get_mut(&mut world).unwrap();
+        let mut images = Assets::<Image>::default();
+        let mut st = DataState::default();
+        let fixed = hand_built_window();
+        let wide = Rect::from_corners(fixed.min, fixed.max + Vec2::new(500.0, 0.0));
+
+        for viewport in [fixed, wide] {
+            if viewport == wide {
+                st.publish_map(LOCAL, wide, Vec::new());
+            }
+            let window = outline_window(viewport, None);
+            let expected = Outline::frame_for(None, 1, [0.0; 2], 0.0, window, LOCAL_SCALE);
+            let mut fresh = DataState::default();
+            if viewport == wide {
+                fresh.publish_map(LOCAL, wide, Vec::new());
+            }
+            let parts = local_map(&mut fresh, &game, None).world.unwrap();
+            let projection = parts.view.local.unwrap();
+            assert_eq!(parts.view.window, viewport);
+            assert_eq!((projection.origin, projection.extent), expected);
+
+            // Resize at the same centre: the old grid has the same anchor index.
+            advance_outline(&mut st, &mut game, &mut images);
+            let outline = st.outline.as_ref().unwrap();
+            let span = Vec2::new(outline.size[0] as f32, outline.size[1] as f32) * outline.step;
+            assert_eq!((outline.origin, span), expected);
+            let visible = viewport.size() * LOCAL_SCALE;
+            let (next, _) = Outline::frame_for(None, 1, [visible.x * 0.3, -visible.y * 0.3], 0.0, window, LOCAL_SCALE);
+            let anchor_delta = (Vec2::from_array(next) - Vec2::from_array(outline.origin)).abs();
+            assert!(anchor_delta.cmpgt(Vec2::ZERO).all());
+            let pan = anchor_delta * 0.5;
+            assert!(((span - visible) * 0.5).cmpgt(pan).all(), "the previous image covers the viewport as the next grid is requested");
+        }
+    }
 
     /// Exterior and Interior Door Icons: each kind its picture; off, the plain door.
     #[test]
@@ -5080,7 +5241,7 @@ mod tests {
             let p = parts.view.local.expect("the Local Map's projection");
             assert_eq!(p.scale, if interior.is_some() { outline::INTERIOR_SCALE } else { LOCAL_SCALE });
             assert_eq!(p.centre, [10.0, 20.0]);
-            let (origin, extent) = outline::Outline::frame_for(interior, 1, [10.0, 20.0], 0.0, MAP.size(), p.scale);
+            let (origin, extent) = outline::Outline::frame_for(interior, 1, [10.0, 20.0], 0.0, outline_window(hand_built_window(), interior), p.scale);
             assert_eq!((p.origin, p.extent), (origin, extent), "the frame the outline's grid would cover");
             assert_eq!(parts.view.window, hand_built_window());
             // The player at the window's middle, as the hand-built drawing has it.
@@ -5103,7 +5264,7 @@ mod tests {
             assert_eq!((off.world.as_ref().and_then(|w| w.rows.clone()), off.marks.iter().map(|m| m.form).collect::<Vec<_>>()), (None, vec![7, 8]));
             assert_eq!((parts.outline.clone(), parts.texture.as_str(), parts.ends.len()), (None, "", 0), "no outline yet, no line");
             // The outline made: its picture and texels; a new outline (another place) another frame.
-            let mut o = outline::Outline::new(interior, 1, [10.0, 20.0], 0.0, MAP.size(), p.scale);
+            let mut o = outline::Outline::new(interior, 1, [10.0, 20.0], 0.0, outline_window(hand_built_window(), interior), p.scale);
             let handle = Handle::<Image>::default();
             o.image = Some(handle.clone());
             let texels = Vec2::new(o.size[0] as f32, o.size[1] as f32);
@@ -5113,7 +5274,7 @@ mod tests {
             // A pan far off it (#3326): the new grid's picture is not made yet, so the last one
             // stays, in its own frame; once the new one is made, it is shown in its frame.
             let old_origin = st.outline.as_ref().unwrap().origin;
-            let moved = outline::Outline::new(interior, 1, [50000.0, -40000.0], 0.0, MAP.size(), p.scale);
+            let moved = outline::Outline::new(interior, 1, [50000.0, -40000.0], 0.0, outline_window(hand_built_window(), interior), p.scale);
             let new_origin = moved.origin;
             st.outline_last = st.outline.replace(moved);
             let parts = local_map(&mut st, &game, None).world.unwrap();
@@ -5123,7 +5284,7 @@ mod tests {
             let parts = local_map(&mut st, &game, None).world.unwrap();
             assert_eq!((parts.outline.map(|o| o.0), parts.view.local.unwrap().origin), (Some(made), new_origin), "the new picture, in the new grid's frame");
             // Another floor (or place): nothing of the last one.
-            st.outline = Some(outline::Outline::new(interior, 1, [50000.0, -40000.0], 900.0, MAP.size(), p.scale));
+            st.outline = Some(outline::Outline::new(interior, 1, [50000.0, -40000.0], 900.0, outline_window(hand_built_window(), interior), p.scale));
             let parts = local_map(&mut st, &game, None).world.unwrap();
             assert_eq!(parts.outline, None, "another floor's grid, its picture not made yet");
         }

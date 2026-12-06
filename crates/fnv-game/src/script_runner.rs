@@ -21,6 +21,9 @@ use crate::data::Compiled;
 use fnv_script::vm::XVal;
 use std::collections::HashMap;
 
+/// Where CompileScript reads user-defined functions from.
+pub const UDF_FOLDER: &str = "nvse\\user_defined_functions";
+
 /// The folder under Data the files are read from [documented: RegisterSRScript, "relative
 /// to ..\Data\NVSE\plugins\scripts\"].
 pub const FOLDER: &str = "nvse\\plugins\\scripts";
@@ -105,6 +108,14 @@ impl Prefix {
 struct SrFile {
     path: String,
     prefix: Prefix,
+}
+
+/// One user-defined-function file compiled without running (`Game::compile_udf_files`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UdfRow {
+    pub path: String,
+    /// The functions it calls that nothing knows, or what the compiler said.
+    pub result: Result<Vec<String>, String>,
 }
 
 /// What one file did at a moment, for the engine's log and the tests.
@@ -233,6 +244,33 @@ impl<'a> Game<'a> {
         self.sr_list();
         let files: Vec<String> = self.sr.files.iter().flatten().map(|f| f.path.clone()).collect();
         files.into_iter().map(|path| SrRun { result: self.sr_unit(&path).map(|_| ()), path }).collect()
+    }
+
+    /// Compile every loose file under `nvse\user_defined_functions` as CompileScript does,
+    /// without running any (`fnvtool ext script-runner --udf`): each file with the
+    /// functions it calls that nothing knows, or what the compiler said.
+    pub fn compile_udf_files(&mut self) -> Vec<UdfRow> {
+        let mut rows = Vec::new();
+        for rel in crate::mod_files::files_under(UDF_FOLDER) {
+            let Some(bytes) = crate::mod_files::read_data_file(&format!("{UDF_FOLDER}\\{rel}")) else {
+                rows.push(UdfRow { path: rel, result: Err("the file could not be read".into()) });
+                continue;
+            };
+            let src = std::str::from_utf8(&bytes).map_or_else(|_| fnv_util::text::decode(&bytes), str::to_owned);
+            let result = self.compile_statements(&src, &format!("UDF\\{rel}"), "UDF").map(|(_, warnings)| {
+                let mut unknown: Vec<String> = Vec::new();
+                for w in warnings {
+                    if let Some(n) = w.strip_prefix("unknown function: ") {
+                        if !unknown.iter().any(|u| u.eq_ignore_ascii_case(n)) {
+                            unknown.push(n.to_string());
+                        }
+                    }
+                }
+                unknown
+            });
+            rows.push(UdfRow { path: rel, result });
+        }
+        rows
     }
 
     /// The folder's files with a known prefix, by name, read once a game.

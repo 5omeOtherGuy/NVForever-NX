@@ -154,6 +154,7 @@ const TRIGGER: u32 = 0x905;
 const MARKER: u32 = 0x906;
 const WEAPON: u32 = 0x907;
 const WEAPON_SCRIPT: u32 = 0x908;
+const QUEST_MANUAL: u32 = 0x909;
 const PACK_GATED: u32 = 0x910;
 const PACK_IDLE: u32 = 0x911;
 const PACK_SCRIPTED: u32 = 0x912;
@@ -335,6 +336,13 @@ fn plugin_bytes() -> Vec<u8> {
     q.push(qsta(ACT_REF, 0));
     q.push(ctda(0, 0.0, GET_DISABLED_INDEX, 0, 0));
     let qust = record(b"QUST", 0, QUEST, &q);
+    // A second quest without Start Game Enabled (flags = 0), like VMQ03aTimer (o41).
+    let qust_manual = record(
+        b"QUST",
+        0,
+        QUEST_MANUAL,
+        &[sub(b"EDID", z("QManual")), sub(b"DATA", [vec![0u8, 0, 0, 0], 0.5f32.to_le_bytes().to_vec()].concat())],
+    );
     let acti = record(b"ACTI", 0, ACTIVATOR, &[sub(b"EDID", z("TestActivator")), sub(b"SCRI", ACT_SCRIPT.to_le_bytes().to_vec())]);
     let trig = record(b"ACTI", 0, TRIGGER, &[sub(b"EDID", z("TestTrigger")), sub(b"SCRI", TRIG_SCRIPT.to_le_bytes().to_vec())]);
     let trig_ref = record(
@@ -458,7 +466,7 @@ fn plugin_bytes() -> Vec<u8> {
         top(b"NPC_", &[npc, npc_auto].concat()),
         top(b"WEAP", &record(b"WEAP", 0, WEAPON, &[sub(b"EDID", z("TestWeapon")), sub(b"SCRI", WEAPON_SCRIPT.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 15])])),
         top(b"PACK", &pack),
-        top(b"QUST", &qust),
+        top(b"QUST", &[qust, qust_manual].concat()),
         top(b"DIAL", &dial),
         top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children, other_cell, other_children].concat()))),
     ]
@@ -837,23 +845,39 @@ fn reset_quest_keeps_the_set_quest_delay() {
     assert!(s.stages_done.is_empty());
 }
 
-/// ResetQuest from another script stops the quest (o41, issue #1232); from the quest's
-/// own script it keeps running (the Emergency Radio's self-reset, not observed).
+/// External ResetQuest keeps running Start Game Enabled quests running and stops the
+/// manual-start control (observed, scripts.md §5). The stopped case follows NVForever's
+/// reset rule. Self-reset keeping an already running quest alive remains a hypothesis.
 #[test]
-fn reset_quest_stops_the_quest_unless_its_own_script() {
+fn reset_quest_preserves_existing_running_state_for_start_enabled_or_self_reset() {
     const RESET_QUEST: u16 = 0x11DB;
     let f = fixture();
     let mut g = game(&f);
     g.new_game();
-    let reset = |g: &mut Game, from: Option<FormId>| {
+    let reset = |g: &mut Game, target: u32, from: Option<FormId>| {
         let ctx = Ctx { unit: "test".into(), opcode: RESET_QUEST, on: None, self_ref: None, action_ref: None, quest: from, inst: None, in_condition: false };
-        g.call_function(&ctx, &[ArgValue::Value(Value::Ref(QUEST))]);
+        g.call_function(&ctx, &[ArgValue::Value(Value::Ref(target))]);
     };
+    let manual = FormId(QUEST_MANUAL);
+    assert!(!f.data.quests[&manual].start_enabled());
+    g.quest(manual).running = true;
+    reset(&mut g, QUEST_MANUAL, Some(manual));
+    assert!(g.quest(manual).running, "a self-reset keeps a non-start-enabled quest running");
+    reset(&mut g, QUEST_MANUAL, None);
+    assert!(!g.quest(manual).running, "a reset from another script stops a non-start-enabled quest");
+
+    assert!(f.data.quests[&q()].start_enabled());
     g.quest(q()).running = true;
-    reset(&mut g, Some(q()));
-    assert!(g.quest(q()).running, "a self-reset keeps the quest running");
-    reset(&mut g, None);
-    assert!(!g.quest(q()).running, "a reset from another script stops it");
+    reset(&mut g, QUEST, Some(q()));
+    assert!(g.quest(q()).running, "a self-reset keeps a start-enabled quest running");
+    reset(&mut g, QUEST, None);
+    assert!(g.quest(q()).running, "a reset from another script keeps a start-enabled quest running");
+
+    g.quest(q()).running = false;
+    reset(&mut g, QUEST, None);
+    assert!(!g.quest(q()).running, "a reset from another script leaves a stopped start-enabled quest stopped");
+    reset(&mut g, QUEST, Some(q()));
+    assert!(!g.quest(q()).running, "a self-reset leaves a stopped start-enabled quest stopped");
 }
 
 #[test]
@@ -2693,6 +2717,7 @@ fn dismembered_parts_are_kept_and_read_by_scripts() {
     assert_eq!(call(&mut g, IS_LIMB_GONE, &nums(&[1.0])), 1.0);
     assert_eq!(call(&mut g, IS_LIMB_GONE, &nums(&[3.0])), 0.0);
     assert_eq!(call(&mut g, IS_LIMB_GONE, &nums(&[0.0, 10.0])), 1.0);
+    assert_eq!(call(&mut g, IS_LIMB_GONE, &nums(&[10.0, 0.0])), 0.0, "reversed range returns 0 [observed: w6d6_41]");
     assert_eq!(g.limbs_gone(npc), vec![(1, true), (13, false)]);
     // KillActor's limb on a dead actor asks the engine, which knows its body parts.
     g.combat_requests.clear();
@@ -4323,7 +4348,7 @@ fn message_ex_box_ex_and_debug_print() {
         _ => None,
     }).collect();
     assert_eq!(shown, vec![(Some("n 3".into()), vec![]), (Some("Pick".into()), vec!["Ok".into(), "Cancel".into()])]);
-    assert_eq!(g.message_box.as_ref().map(|m| m.buttons), Some(2));
+    assert_eq!(g.front_box_state().map(|m| m.buttons), Some(2));
     let printed: Vec<&str> = g.events.iter().filter_map(|e| match &e.kind {
         EventKind::ScriptPrint { text, .. } => Some(text.as_str()),
         _ => None,
@@ -4854,6 +4879,41 @@ fn main_loop_callbacks_of_function_scripts_outlive_a_load_unless_flag_8() {
         let v = g2.world.global(FormId(0x0000_0800)).unwrap();
         assert_eq!(v == 0.0, ran, "flags {flags}: the callback {} after the load", if ran { "runs" } else { "is gone" });
     }
+}
+
+/// #5900: the pause menu's Mods page stands in for the original's start menu, a menu, so
+/// its frames (`Game::page_tick`) run JIP's main-loop callbacks of menu mode (flag 2) and
+/// the extender's delayed calls that run in menus, and not those of game mode only
+/// [documented: SetGameMainLoopCallback, 1 game mode, 2 menu mode; CallAfterFrames
+/// runWhen 1 "always"]. MCM Extender drives its JSON menus from such a callback
+/// (`SGMLC … 1 1 10`, its OnPauseMenuOpen.gek); none ran and its pages stayed empty.
+#[test]
+fn a_page_tick_runs_menu_mode_main_loop_callbacks_and_delayed_calls() {
+    use fnv_game::game::menus;
+    let f = udf_fixture();
+    let glob = |g: &Game| g.world.global(FormId(0x0000_0800)).unwrap();
+    let start = |source: &str| {
+        let mut g = game(&f);
+        g.run_source("set TestGlobal to 5", Default::default()).unwrap();
+        g.run_source(source, Default::default()).unwrap();
+        g
+    };
+    // TestSet sets TestGlobal to its parameter, 0 when called with none.
+    let mut g = start("SetGameMainLoopCallback TestSet 1 1 2");
+    g.tick();
+    assert_eq!(glob(&g), 5.0, "a menu-mode callback does not run in play");
+    g.page_tick(menus::START);
+    assert_eq!(glob(&g), 0.0, "it runs on the page");
+
+    let mut g = start("SetGameMainLoopCallback TestSet 1 1 1");
+    g.page_tick(menus::START);
+    assert_eq!(glob(&g), 5.0, "a game-mode callback does not run on the page");
+    g.tick();
+    assert_eq!(glob(&g), 0.0, "it runs in play");
+
+    let mut g = start("CallAfterFrames 1 TestSet 1");
+    g.page_tick(menus::START);
+    assert_eq!(glob(&g), 0.0, "a delayed call that runs always has its frame on the page");
 }
 
 #[test]

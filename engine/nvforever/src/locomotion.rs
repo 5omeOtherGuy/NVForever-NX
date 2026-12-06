@@ -447,7 +447,6 @@ struct Armed {
     moves: Arc<WeaponMoves>,
     stand: Arc<ClipSet>,
     sneak: Option<Arc<ClipSet>>,
-    hurt: Option<Arc<ClipSet>>,
 }
 
 /// An actor's locomotion state.
@@ -545,16 +544,22 @@ struct Under {
 
 /// [design, #2352] Root-free idle at UNDER_PRIORITY. The timing-only source and
 /// bound tracks stay allocated while this Idle plays; masks live beside playback.
-/// The pose-only slot isolates it from every non-pose consumer.
+/// The pose-only slot isolates it from every non-pose consumer but one: its material
+/// tracks, which fill the members of shapes no playing clip drives
+/// (`material_anim::actor_material_values`), so a Securitron's scrolling screen static
+/// and face glow (only `mtidle.kf` keys them) keep running while it moves, turns or
+/// plays a special idle [hypothesis, observer check 169: in the original the idle's
+/// controllers on shapes no other sequence drives go on playing].
 fn under_clip(idle: &BoundClip) -> BoundClip {
     let c = &idle.clip;
     BoundClip {
-        // [design, #2352] Copy timing only; all controller/event payloads start empty.
+        // [design, #2352] Copy timing and material tracks only; controller/event
+        // payloads start empty.
         clip: Arc::new(nvf_assets::anim_play::Clip {
             name: String::new(), start: c.start, stop: c.stop, frequency: c.frequency,
             cycle_type: c.cycle_type, tracks: Vec::new(), priorities: Vec::new(),
             skipped: 0, accum_root: None, text_keys: Vec::new(), visibility: Vec::new(),
-            emitters: Vec::new(), materials: Vec::new(), free: Vec::new(),
+            emitters: Vec::new(), materials: c.materials.clone(), free: Vec::new(),
             free_visibility: Vec::new(), lights: Vec::new(),
         }),
         tracks: idle.tracks.iter().filter(|(i, _, _)| Some(*i) != idle.root).map(|(i, t, _)| (*i, t.clone(), UNDER_PRIORITY)).collect(),
@@ -615,7 +620,12 @@ impl Locomotion {
     /// set where there is one, else the calm limping set wins over the alert stance
     /// [design]; either falls back to the upright set.
     /// With a weapon drawn each takes the armed form of the set where there is one
-    /// ([`Locomotion::set_armed`]).
+    /// ([`Locomotion::set_armed`]), and a crippled leg does not limp: the weapon's own
+    /// standing moves play [design: owner 2026-11-30, "it should not use the crippled
+    /// animation variant with weapon drawn"]. Most of the weapon limps
+    /// (`1hpforward_hurt.kf`, `1hmbackward_hurt.kf` …, 12 of 16) hold only `Bip01` and
+    /// `Bip01 NonAccum` tracks [observed: `fnvtool nif anim`, 2026-11-30], so the aim
+    /// clip's legs (priority 25) held the legs still while the actor slid along.
     fn posture_set(&self) -> Arc<ClipSet> {
         if let (true, Some(s)) = (self.swimming, &self.swim) {
             return s.clone();
@@ -624,8 +634,8 @@ impl Locomotion {
         let limp = if self.alerted { self.hurt_alert.as_ref().or(self.hurt.as_ref()) } else { self.hurt.as_ref() };
         let pick = if self.sneaking {
             armed.and_then(|a| a.sneak.as_ref()).or(self.sneak.as_ref())
-        } else if self.limping {
-            armed.and_then(|a| a.hurt.as_ref()).or(limp)
+        } else if self.limping && armed.is_none() {
+            limp
         } else {
             None
         };
@@ -635,12 +645,10 @@ impl Locomotion {
     /// Move with the drawn weapon's own clips (`moves`, `Some` while it is drawn) or
     /// unarmed again (`None`), blending from the old pose as between postures
     /// ([`Locomotion::switch_set`]). The armed sets are the actor's own with the weapon's
-    /// moves in place of the unarmed ones it has clips for ([`WeaponMoves`]): standing,
-    /// crouched (the stance's `sneak…` clips over the crouched set), and limping, where
-    /// the limping clips of the weapon go over the unarmed limping set, and the weapon's
-    /// turns too, as the player's body chooses (`player_clips::limping_move_clips` and
-    /// `limping_turn_clips`: the weapon's limp, the unarmed limp, then the weapon's
-    /// walk). Built from the standing set, not a creature's alert set (no creature draws
+    /// moves in place of the unarmed ones it has clips for ([`WeaponMoves`]): standing
+    /// and crouched (the stance's `sneak…` clips over the crouched set); a crippled leg
+    /// walks on the standing one, as the player's body does (no limp with a weapon
+    /// drawn, [`Locomotion::posture_set`]). Built from the standing set, not a creature's alert set (no creature draws
     /// a weapon stance). Returns whether anything changed; a stance without movement
     /// clips changes nothing.
     pub fn set_armed(&mut self, moves: Option<&Arc<WeaponMoves>>) -> bool {
@@ -657,7 +665,6 @@ impl Locomotion {
                         moves: m.clone(),
                         stand: ClipSet::overlay(&self.stand, &m.stand, |_| true),
                         sneak: self.sneak.as_ref().map(|s| ClipSet::overlay(s, &m.sneak, |_| true)),
-                        hurt: self.hurt.as_ref().map(|h| ClipSet::overlay(&ClipSet::overlay(h, &m.stand, Move::is_turn), &m.hurt, |_| true)),
                     });
                 }
                 self.armed_on = true;
@@ -898,7 +905,7 @@ impl Locomotion {
         if self.sneaking && armed.and_then(|a| a.sneak.as_ref()).or(self.sneak.as_ref()).is_some() {
             return "crouched";
         }
-        if !self.sneaking && self.limping && armed.and_then(|a| a.hurt.as_ref()).or(limp).is_some() {
+        if !self.sneaking && self.limping && armed.is_none() && limp.is_some() {
             return "limping";
         }
         match (armed.is_some(), self.alerted && self.alert.is_some()) {
@@ -1989,19 +1996,22 @@ mod tests {
 
         // [design, #2352] Synthetic equal-priority materials compete while the special
         // idle omits the wing. No game tracks or material names are used.
-        let material = |alpha| MaterialTrack {
-            shape: "SyntheticPanel".into(),
+        let on = |shape: &str, alpha| MaterialTrack {
+            shape: shape.into(),
             target: MaterialTarget::Alpha,
             values: Arc::new(ValueTrack::Float(Channel::Static(Some([alpha])))),
             cycle: None,
             priority: 20,
         };
+        let material = |alpha| on("SyntheticPanel", alpha);
         let mut set = (*wing_idle_set()).clone();
         let idle = &mut set.clips.get_mut(&Move::Idle).unwrap().bound;
         let bound_idle = Arc::get_mut(idle).unwrap();
         let track = bound_idle.tracks[0].1.clone();
         let source = Arc::make_mut(&mut bound_idle.clip);
         source.materials.push(material(0.0));
+        // A shape only the idle drives, as a Securitron's screen static in `mtidle.kf`.
+        source.materials.push(on("SyntheticScreen", 0.5));
         // [design, #2352] Populate every non-pose payload with synthetic controllers
         // so a future clone-and-strip fallback cannot silently retain one.
         let shows = BoolTrack { value: Some(false), keys: Vec::new() };
@@ -2029,15 +2039,21 @@ mod tests {
                 let mut special = Arc::try_unwrap(death_clip(9.0)).unwrap();
                 Arc::make_mut(&mut special.clip).materials.push(material(1.0));
                 player.layers[slot] = Some(Layer { clip: Arc::new(special), phase: 0.0, weight: 1.0 });
+                let value = |materials: &[(&str, MaterialTarget, [f32; 3], f32)], shape: &str| materials.iter().find(|(s, ..)| *s == shape).map(|m| m.2[0]);
                 {
                     let mut materials = Vec::new();
                     actor_material_values(&player, &mut materials);
-                    assert_eq!(materials, [("SyntheticPanel", MaterialTarget::Alpha, [1.0; 3], 1.0)]);
+                    assert_eq!(value(&materials, "SyntheticPanel"), Some(1.0));
+                    // Moving, the idle is not among the layers: without the idle under
+                    // them nothing drives the screen (it froze).
+                    assert_eq!(value(&materials, "SyntheticScreen"), (!moving).then_some(0.5), "moving {moving}");
                 }
 
                 let under = lo.under_layer(&mut player).expect("idle fills the omitted wing");
                 let view = &under.clip.clip;
-                assert!(view.materials.is_empty());
+                // The idle's material tracks come along (the one payload kept); they fill
+                // only what no layer drives.
+                assert_eq!(view.materials.len(), 2);
                 assert!(view.text_keys.is_empty());
                 assert!(view.visibility.is_empty());
                 assert!(view.free_visibility.is_empty());
@@ -2049,8 +2065,11 @@ mod tests {
                 player.pose_only = Some(under);
                 let mut materials = Vec::new();
                 actor_material_values(&player, &mut materials);
-                assert_eq!(materials, [("SyntheticPanel", MaterialTarget::Alpha, [1.0; 3], 1.0)]);
-                assert_eq!(lo.set.clips[&Move::Idle].bound.clip.materials.len(), 1);
+                // The special idle still wins the panel; the screen runs on, moving or not.
+                assert_eq!(value(&materials, "SyntheticPanel"), Some(1.0));
+                assert_eq!(value(&materials, "SyntheticScreen"), Some(0.5), "moving {moving}");
+                assert_eq!(materials.len(), 2);
+                assert_eq!(lo.set.clips[&Move::Idle].bound.clip.materials.len(), 2);
                 assert_eq!(player.layers[slot].as_ref().unwrap().clip.clip.materials.len(), 1);
                 let mut bones = Vec::new();
                 player.sample(&mut bones);
@@ -2240,13 +2259,12 @@ mod tests {
         assert!(lo.set_sneaking(true));
         assert!(Arc::ptr_eq(&lo.set, &sneak));
         assert!(lo.set_sneaking(false));
-        // Limping: the unarmed limp wins over the pistol's walk, the pistol's own limp and
-        // turn over the unarmed ones.
+        // A crippled leg with the weapon drawn: no limp, the pistol's own walk.
         assert!(lo.set_limping(true));
-        assert_eq!(path(&lo, Move::Forward), r"hurt\mtforward_hurt.kf");
-        assert_eq!(path(&lo, Move::Backward), r"hurt\1hpbackward_hurt.kf");
+        assert!(Arc::ptr_eq(&lo.set, &lo.armed.as_ref().unwrap().stand));
+        assert_eq!(path(&lo, Move::Forward), r"locomotion\1hpforward.kf");
         assert_eq!(path(&lo, Move::TurnLeft), "1hpturnleft.kf");
-        // Put away: the unarmed limp, faded from the armed one.
+        // Put away: the unarmed limp, faded from the armed walk.
         assert!(lo.set_armed(None));
         assert!(!lo.set_armed(None));
         assert!(Arc::ptr_eq(&lo.set, &hurt));

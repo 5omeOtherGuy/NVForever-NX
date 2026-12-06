@@ -280,10 +280,20 @@ pub fn damage_object(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String>
     none()
 }
 
-/// Disable a reference as `Disable` does (a destruction stage's Disable flag).
+/// Disable a reference for a destruction stage's Disable flag. Unlike the script function
+/// (which does nothing on a reference with an enable parent [documented: GECK wiki
+/// Disable]), the stage disables such a reference too, and its own flag counts from then
+/// on (`World::keep_own_enable`) [hypothesis from the data, #5329: Point Lookout's
+/// DLC04ManMasterTrigSCRIPT goes on with The Local Flavor (stages 165 and 170) once
+/// `DLC04ManGasHack01REF.GetDisabled` and `DLC04ManGasHack02REF.GetDisabled` answer 1;
+/// both are TrapGasFire01 (last stage: Disable) with an enable parent the script has
+/// enabled by then, and nothing else disables them. With the script function's rule the
+/// wait never ended: the gas blew up and the mansion's wing never came down].
 pub(crate) fn disable_ref(g: &mut Game, r: FormId) {
-    let ctx = Ctx { unit: "destruction".into(), opcode: 0, on: Some(r), self_ref: None, action_ref: None, quest: None, inst: None, in_condition: false };
-    let _ = super::refs::disable(g, &ctx, &Args(&[]));
+    if g.world.enable_parent(r).is_some() {
+        g.world.keep_own_enable(r);
+    }
+    let _ = super::refs::disable_ref(g, r, false);
 }
 
 pub fn get_destruction_stage(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
@@ -561,7 +571,12 @@ pub fn set_broadcast_state(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, S
 pub fn set_talking_activator_actor(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let e = g.extra.entry(r).or_default();
-    e.talking_actor = a.opt_form(0);
+    let actor = a.opt_form(0);
+    if e.talking_actor != actor {
+        // A new actor has not yet been made to speak for the activator by a force greet.
+        e.dead_voice = false;
+    }
+    e.talking_actor = actor;
     e.talking_actor_set = true;
     none()
 }

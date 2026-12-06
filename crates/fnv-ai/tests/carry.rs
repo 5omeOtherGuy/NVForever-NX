@@ -22,6 +22,9 @@ use std::sync::Arc;
 #[path = "carry/nav_presence.rs"]
 mod nav_presence;
 
+#[path = "carry/use_weapon_heading.rs"]
+mod use_weapon_heading;
+
 // ---- plugin builders ---------------------------------------------------------------
 
 fn sub(sig: &[u8; 4], data: Vec<u8>) -> Subrecord {
@@ -188,6 +191,11 @@ const R_SB_ALL: u32 = 0x894;
 const R_SB_WANDER: u32 = 0x895;
 const R_SB_OBJECTS: u32 = 0x896;
 const R_SB_OBJECTS_2: u32 = 0x897;
+// Two sandboxers near C whose only choice is an idle marker (IdleC; #5499).
+const P_SB_MARKERS: u32 = 0xF30;
+const N_SB_MARKERS: u32 = 0xF31;
+const R_SB_MARKERS_1: u32 = 0xF32;
+const R_SB_MARKERS_2: u32 = 0xF33;
 const R_SB_NOTHING: u32 = 0x898;
 const R_TO_CHAIR: u32 = 0x899;
 const R_SLEEP_C: u32 = 0x89A;
@@ -309,6 +317,7 @@ fn plugin_bytes() -> Vec<u8> {
         pack_with(P_SB_OBJECTS, "SandboxObjects", 0, SANDBOX, type_flags::NO_WANDERING | type_flags::NO_EATING | type_flags::NO_SLEEPING, (0, MARK_C, 450), None),
         pack_with(P_SB_NOTHING, "SandboxNothing", 0, SANDBOX, NO_OBJECTS | type_flags::NO_WANDERING, (0, MARK_C, 450), None),
         pack(P_TO_CHAIR, "TravelToChair", 0, TRAVEL, (0, CHAIR_C, 0), None),
+        pack_with(P_SB_MARKERS, "SandboxMarkersOnly", 0, SANDBOX, type_flags::NO_WANDERING | type_flags::NO_EATING | type_flags::NO_SLEEPING | type_flags::NO_FURNITURE | type_flags::NO_CONVERSATION, (0, MARK_C, 450), None),
         pack(P_SLEEP_C, "SleepInC", 0, SLEEP, (1, CELL_C, 0), None),
         pack(P_STEADY, "TravelToBInCombat", flags::MUST_REACH_LOCATION | flags::CONTINUE_DURING_COMBAT, TRAVEL, (0, MARK_B, 0), None),
         pack(P_SB_D, "SandboxInD", 0, SANDBOX, (0, MARK_D, 450), None),
@@ -348,6 +357,7 @@ fn plugin_bytes() -> Vec<u8> {
         npc(N_SB_ALL, "Idler", &[P_SB_ALL]),
         npc(N_SB_WANDER, "Wanderer", &[P_SB_WANDER]),
         npc(N_SB_OBJECTS, "Sitter", &[P_SB_OBJECTS]),
+        npc(N_SB_MARKERS, "Idler", &[P_SB_MARKERS]),
         npc(N_SB_NOTHING, "Statue", &[P_SB_NOTHING]),
         npc(N_TO_CHAIR, "ChairUser", &[P_TO_CHAIR]),
         npc(N_SLEEP_C, "Sleeper", &[P_SLEEP_C]),
@@ -452,6 +462,8 @@ fn plugin_bytes() -> Vec<u8> {
         placed(b"ACHR", R_SB_WANDER, "WandererRef", N_SB_WANDER, [10480.0, 10520.0, 0.0], None),
         placed(b"ACHR", R_SB_OBJECTS, "SitterRef", N_SB_OBJECTS, [10520.0, 10480.0, 0.0], None),
         placed(b"ACHR", R_SB_OBJECTS_2, "Sitter2Ref", N_SB_OBJECTS, [10520.0, 10520.0, 0.0], None),
+        placed(b"ACHR", R_SB_MARKERS_1, "Idler1Ref", N_SB_MARKERS, [10480.0, 10480.0, 0.0], None),
+        placed(b"ACHR", R_SB_MARKERS_2, "Idler2Ref", N_SB_MARKERS, [10560.0, 10480.0, 0.0], None),
         placed(b"ACHR", R_SB_NOTHING, "StatueRef", N_SB_NOTHING, [10450.0, 10450.0, 0.0], None),
         placed(b"ACHR", R_TO_CHAIR, "ChairUserRef", N_TO_CHAIR, [10050.0, 10050.0, 0.0], None),
         placed(b"ACHR", R_SLEEP_C, "SleeperRef", N_SLEEP_C, [10050.0, 10950.0, 0.0], None),
@@ -2316,6 +2328,64 @@ fn a_patrol_waits_out_a_points_idle_time() {
     assert!(s.game.events.iter().any(|e| said(&e.kind)), "says M2's topic");
 }
 
+/// A patroller restrained on arriving at a point (its result script's `setrestrained 1`
+/// before a line, as Pete's mural markers in the Nellis museum do) and released once the
+/// line is said goes on to the next point: the arrival, its script and its topic happen
+/// once. Before, the release began the package again, a patrol that does not repeat
+/// started over at its first point, and the patroller walked 0 units back to it and
+/// said its line again, forever (#3458).
+#[test]
+fn a_patroller_released_at_a_point_goes_on_and_arrives_there_once() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_PATROL]);
+    let actor = FormId(R_PATROL);
+    let arrivals = |s: &Sim, m: u32| s.events(R_PATROL).iter().filter(|e| matches!(e, AiEvent::Arrived { patrol_point: Some(p), .. } if p.0 == m)).count();
+    let said = |s: &Sim| s.game.events.iter().filter(|e| matches!(&e.kind, fnv_game::trace::EventKind::NoLine { speaker, topic } if speaker.0 == R_PATROL && topic.0 == PATROL_TOPIC)).count();
+    // Walk until it arrives at M2 (the point with a topic and an idle time).
+    for _ in 0..240 {
+        s.run(0.5);
+        if arrivals(&s, M2) > 0 {
+            break;
+        }
+    }
+    assert_eq!(arrivals(&s, M2), 1, "arrived at M2");
+    // The point's script restrains it for a line longer than the idle time.
+    s.game.extra.entry(actor).or_default().restrained = true;
+    s.run(20.0);
+    assert_eq!(arrivals(&s, M3), 0, "a restrained patroller walked on");
+    // Released (SayToDone's `setrestrained 0`): on to M3, never back to M1 or M2.
+    s.game.extra.get_mut(&actor).unwrap().restrained = false;
+    s.run(30.0);
+    assert_eq!(arrivals(&s, M1), 1, "went back to the first point");
+    assert_eq!(arrivals(&s, M2), 1, "arrived at M2 again");
+    assert_eq!(arrivals(&s, M3), 1, "did not go on to M3");
+    assert_eq!(said(&s), 1, "M2's topic said more than once");
+    assert!(dist(s.feet(R_PATROL), [50.0, 350.0, 0.0]) < 20.0, "not at M3: {:?}", s.feet(R_PATROL));
+}
+
+/// Restrained on its way to a point and released, a patroller goes on to that point, not
+/// back to the first one (#3458).
+#[test]
+fn a_patroller_restrained_on_its_way_goes_on_to_the_same_point() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_PATROL]);
+    let actor = FormId(R_PATROL);
+    let arrivals = |s: &Sim, m: u32| s.events(R_PATROL).iter().filter(|e| matches!(e, AiEvent::Arrived { patrol_point: Some(p), .. } if p.0 == m)).count();
+    // Until it has set off from M2 towards M3.
+    for _ in 0..240 {
+        s.run(0.5);
+        if s.events(R_PATROL).iter().any(|e| matches!(e, AiEvent::Trip { patrol_point: Some(p), .. } if p.0 == M3)) {
+            break;
+        }
+    }
+    s.run(1.0);
+    s.game.extra.entry(actor).or_default().restrained = true;
+    s.run(5.0);
+    s.game.extra.get_mut(&actor).unwrap().restrained = false;
+    s.run(30.0);
+    assert_eq!((arrivals(&s, M1), arrivals(&s, M2), arrivals(&s, M3)), (1, 1, 1));
+}
+
 #[test]
 fn a_package_whose_place_is_furniture_gives_it_to_the_actor() {
     let f = fixture();
@@ -2702,6 +2772,34 @@ fn a_sandboxer_sleeps_at_night_and_eats_at_mealtimes() {
     assert_eq!(s.ai.agents[&actor].using, Some(FormId(CHAIR_C)));
     // With the chair free, no choice was a meal window's without a seat.
     assert_eq!(s.ai.agents[&actor].sandbox.as_ref().unwrap().seatless_meal_choices(), 0);
+}
+
+#[test]
+fn scheduled_meals_keep_their_configured_duration_bounds() {
+    use fnv_ai::furniture::Eligibility;
+    use fnv_sim::settings::Setting;
+
+    let actor = FormId(R_SB_ALL);
+    for (hours, casual_scale) in [(0.51, 0.01), (1.99, 50.0)] {
+        let mut f = fixture();
+        for name in ["fsandboxmealdurationmin", "fsandboxmealdurationmax"] {
+            f.forms.settings.insert(name.into(), Setting::Float(hours));
+        }
+        let mut s = sim(&f, &[R_SB_ALL]);
+        s.game.world.change_setting("fSandboxDurationMultEating", Setting::Float(casual_scale)).unwrap();
+        set_clock(&mut s, 16.5, 5.7);
+        s.run(0.5);
+        let at = Place { space: C, pos: s.feet(R_SB_ALL) };
+        let mut sandbox = s.ai.agents.get_mut(&actor).unwrap().sandbox.take().unwrap();
+        let (start, rolled) = sandbox.times().1[1];
+        assert_eq!(rolled, hours);
+        let mut choose = |hour| {
+            set_clock(&mut s, hour, 5.7);
+            sandbox.next(&s.game, &s.nav, &BTreeMap::new(), actor, at, &mut Eligibility::default()).doing
+        };
+        assert_eq!(choose(start + hours - 0.01), Doing::Eating(Some(FormId(CHAIR_C))));
+        assert!(!matches!(choose(start + hours + 0.01), Doing::Eating(_)));
+    }
 }
 
 /// Run `seconds` of a meal window in which `actor` has no seat to eat on, checking each
@@ -5241,6 +5339,27 @@ fn an_arriving_sandboxer_is_already_at_what_it_chose() {
     assert_eq!(a.using.is_some(), matches!(did[0], Doing::Sitting(_)));
 }
 
+/// One idle marker is one actor's: of two sandboxers put at their choice on the player's
+/// arrival, only one is on it (#5499: four of Vikki and Vance's residents put on one
+/// DefaultHumanIdleMarker), and it is kept for that one while it stands there.
+#[test]
+fn arriving_sandboxers_do_not_share_an_idle_marker() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_SB_MARKERS_1, R_SB_MARKERS_2]);
+    let marker = [10500.0, 10250.0, 0.0];
+    let first = s.ai.arrive(&mut s.game, &s.nav, FormId(R_SB_MARKERS_1), &|_| true);
+    let second = s.ai.arrive(&mut s.game, &s.nav, FormId(R_SB_MARKERS_2), &|_| true);
+    let on = |s: &Sim, r: u32| dist(s.feet(r), marker) < 5.0;
+    assert!(on(&s, R_SB_MARKERS_1), "{first:?} {:?}", s.feet(R_SB_MARKERS_1));
+    assert!(!on(&s, R_SB_MARKERS_2), "both on the marker: {second:?}");
+    assert!(!doings(&s, R_SB_MARKERS_2).iter().any(|d| matches!(d, Doing::AtIdleMarker(_))), "{:?}", doings(&s, R_SB_MARKERS_2));
+    // Over the next minutes they never stand on it together.
+    for _ in 0..240 {
+        s.run(1.0);
+        assert!(!(on(&s, R_SB_MARKERS_1) && on(&s, R_SB_MARKERS_2)), "both on the marker");
+    }
+}
+
 #[test]
 fn an_arriving_patrol_that_goes_once_is_at_its_last_point() {
     let f = fixture();
@@ -6340,7 +6459,7 @@ fn lone_sandboxer(second_chair: bool) -> Fixture {
     }
     let cell = [record(b"CELL", CELL_C, &[sub(b"EDID", z("CellC"))]), group(CELL_C.to_le_bytes(), 6, &group(CELL_C.to_le_bytes(), 9, &refs))].concat();
     let top = |sig: &[u8; 4], body: &[u8]| group(*sig, 0, body);
-    fixture_of(
+    let mut fixture = fixture_of(
         [
             tes4(),
             top(b"GLOB", &globs),
@@ -6351,7 +6470,13 @@ fn lone_sandboxer(second_chair: bool) -> Fixture {
             top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cell))),
         ]
         .concat(),
-    )
+    );
+    // Keep rescan intervals fixed in the backoff tests so only object retries
+    // and their stages determine when another choice consumes randomness.
+    for name in ["iminsandboxrescanseconds", "imaxsandboxrescanseconds"] {
+        fixture.forms.settings.insert(name.into(), fnv_sim::settings::Setting::Int(10));
+    }
+    fixture
 }
 
 /// Cell C as squares of 100 with nothing between them.
@@ -6377,7 +6502,7 @@ fn way_to(s: &Sim, to: [f32; 3]) -> bool {
 }
 
 /// Run `seconds` and say when the sandbox's random numbers moved. In these fixtures the
-/// day never changes and a choice with nothing open draws none, so each time is one object
+/// day never changes and rescans use a fixed delay without a draw, so each time is one object
 /// chosen: a failed search for a way to it unless a walk or a use follows. This needs no
 /// count from the process-wide path probe.
 fn run_noting_choices(s: &mut Sim, seconds: f64) -> Vec<f64> {

@@ -416,7 +416,13 @@ impl TargetPicker<'_,'_,'_>{
         }
         // GetCrosshairRef: what is in activation reach; GetCrosshairRefEx: at any range.
         let now = hit.as_ref().and_then(|h| h.form_id).map(FormId);
-        rt.game.set_crosshair_ref(now);
+        // Use the event's collision reference, even when the prompt picker below
+        // promotes a different reference. Avoid formatting on steady frames.
+        let figures = now.filter(|_| now != rt.game.senses.crosshair_ref).and_then(|id| {
+            let (_, action) = describe(sim, play.index, id.0)?;
+            crate::reticle::item_figures(sim, id.0, &action)
+        });
+        rt.game.set_crosshair_ref_with_item_figures(now, figures.as_ref());
         rt.game.senses.crosshair_far = far_ref.map(FormId);
     }
     // Beds an actor lies on among the candidates, and who (`pick::to_occupant`, #3231):
@@ -782,6 +788,42 @@ pub fn water_label(name: &str, h2o: Option<f64>) -> String {
 /// How long E is held to act under the player's Hold to Activate tweak, seconds [design].
 pub const HOLD_ACTIVATE: f32 = 0.5;
 
+/// Seconds between two sips from a water source (#5896) [hypothesis: the original paces
+/// drinking, about one sip a second; observer check 5896-drinking-pace].
+pub const SIP_SECONDS: f32 = 1.0;
+
+/// The pace of drinking from water sources (#5896): a press drinks once, and no sooner
+/// than [`SIP_SECONDS`] after the last sip, so tapping faster drinks no faster; Activate
+/// held on the same water source drinks again every [`SIP_SECONDS`]. Before, every press
+/// was a whole drink (presses 0.09 s apart in a report) and holding did nothing.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct SipPace {
+    /// The water source of the last sip and when it was taken (seconds of `Time`).
+    last: Option<(u32, f32)>,
+}
+
+impl SipPace {
+    /// Whether the player drinks from `source` now: `pressed` Activate was pressed this
+    /// frame, `down` it is held; `now` in seconds. A sip taken is remembered.
+    pub fn sip(&mut self, source: u32, pressed: bool, down: bool, now: f32) -> bool {
+        let ready = self.last.is_none_or(|(_, at)| now - at >= SIP_SECONDS);
+        let held_on = down && self.last.is_some_and(|(id, _)| id == source);
+        let drink = ready && (pressed || held_on);
+        if drink {
+            self.last = Some((source, now));
+        }
+        drink
+    }
+
+    /// Activate let go or the crosshair off the water: a hold no longer goes on drinking.
+    pub fn release(&mut self) {
+        if let Some((_, at)) = self.last {
+            // Keeps the time, so a fresh press waits out the sip in progress.
+            self.last = Some((u32::MAX, at));
+        }
+    }
+}
+
 /// The kinds of target the player's Hold to Activate tweak asks E to be held on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HoldKinds {
@@ -839,7 +881,7 @@ pub(crate) fn activate(
     script: Option<ResMut<crate::script::ScriptState>>,
     locks: Option<Res<crate::control::ControlLocks>>,
     stats: Option<ResMut<crate::control::LockStats>>,
-    (mut mines, mut disarm_rolls, mut hold, mut used): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>),
+    (mut mines, mut disarm_rolls, mut hold, mut used, mut sips): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, Local<SipPace>),
 ) {
     // A reference queued by a lock just opened, or by the perks' choice list answered
     // with the default action: activated as if E were pressed on it.
@@ -857,6 +899,7 @@ pub(crate) fn activate(
     let tapped = grab.as_mut().and_then(|g| g.released_tap(input.pressed(crate::bindings::Control::Activate)));
     let queued = queued.or(tapped);
     let hold_dt = time.as_ref().map_or(0.0, |t| t.delta_secs());
+    let elapsed = time.as_ref().map_or(0.0, |t| t.elapsed_secs());
     let fired = match (auto, time) {
         // The aids' clock goes on while a menu holds the picture (`crate::pause`); a world
         // aid, it waits for the scripts with NVF_PLAY_AIDS_FROM_SCRIPTS (`WorldAidClock`).
@@ -889,6 +932,25 @@ pub(crate) fn activate(
         }
     } else {
         *hold = None;
+    }
+    // Drinking is paced, and goes on while Activate is held on the water ([`SipPace`],
+    // #5896). After the Hold to Activate tweak: its completed hold is the press.
+    match target.0.as_ref().filter(|t| t.action == Action::Drink && queued.is_none() && touched.is_none() && !fired) {
+        Some(t) => {
+            let down = input.pressed(crate::bindings::Control::Activate);
+            let now = elapsed;
+            let pressed = pressed_now;
+            pressed_now = sips.sip(t.form_id, pressed, down && needs_hold.is_none(), now);
+            if pressed && !pressed_now {
+                debug!("activate 0x{:08X} {}: still drinking ({SIP_SECONDS} s a sip)", t.form_id, t.name);
+            } else if pressed_now && !pressed {
+                info!("activate 0x{:08X} {}: Activate held, the player drinks again", t.form_id, t.name);
+            }
+            if !down {
+                sips.release();
+            }
+        }
+        None => sips.release(),
     }
     // Quick Loot has Activate while its list shows (it takes); its Wait asks for the
     // full menu, activated here as Activate would (`crate::quick_loot`) [design,
@@ -1169,7 +1231,10 @@ pub(crate) fn activate(
         return;
     }
     let name_of = |id: FormId| sim.name(id).map_or_else(|| id.to_string(), str::to_string);
-    let effects = outcome::effects(&a, t.form_id, &t.name, play.index, name_of);
+    let mut effects = outcome::effects(&a, t.form_id, &t.name, play.index, name_of);
+    if t.action == Action::Drink {
+        outcome::drank(&mut effects);
+    }
     let travels = effects.iter().any(|e| matches!(e, Effect::Travel { .. }));
     if matches!(a.outcome, Outcome::Teleported { .. }) && !travels {
         if let (Some((cell, pos, rot)), Ok(p)) = (before, sim.world.get(FormId::PLAYER_REF)) {

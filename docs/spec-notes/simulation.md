@@ -35,7 +35,14 @@ not visible in the data and stays **[hypothesis]** until the in-game captures of
   DNAM `projectile` [documented: xEdit]); for 290 placed explosives exactly one weapon
   fires the base projectile — Frag Mine 219, Powder Charge 33, Satchel Charge 25, Plasma
   Mine 10, Bottlecap Mine 3, all with the Land Mine or Mine Drop animation type — and 7
-  use projectiles that several weapons fire [observed]. They are armed mines and charges;
+  use projectiles that several weapons fire [observed]: the Hoover Dam C-4 charges
+  (`VHDLegionOliverRangerC4Projectile`). The weapon a placed one becomes is its PROJ DATA's
+  Default Weapon Source when that is a weapon [documented: GECK wiki Projectile,
+  combat-rules.md §11; the C-4 charges name `WeapNVC4PlasticExplosive` 0x001221C1,
+  `MineFragProjectile` the frag mine 0x0000433C, observed], else the weapon that fires it,
+  of several the one from the projectile's own plugin, else the lowest FormID [our
+  choice, #5625: under Tale of Two Wastelands three "Frag Mine" weapons fire
+  `MineFragProjectile`]. They are armed mines and charges;
   the player's activation disarms one into that weapon, left lying where it was [owner
   2026-10-19; how they trigger, burn and go off: combat-rules.md §11a]. In game [observed 2026-10-08, `bl_placed_mines`, Nipton house 8,
   god mode on]: the four frag mines stayed enabled and did not move for 600 game loops
@@ -851,6 +858,10 @@ average either way, but 60–140 in the original. A container's CNTO count is ta
       game time) when the exit is slower, then with it still on the bed. One still
       getting on or already getting off is talked to at once, as any actor, by the
       ordinary dialogue [design].
+    - [design, #5232] A successful conversation start, greeting or companion wheel
+      for the woken actor fulfils the queued talk. This includes dialogue started by
+      scripts and dialogue packages. The queue is consumed before any opening line
+      scripts run, so closing the conversation cannot open it again.
     - Squire Maxson (a child, TTW's CitadelBRing) was seen lying across the middle of a
       wide bed rather than on one side (#3231's second report) [observed: the report's
       screenshot]. Unresolved: whether the bed's entry marker and the clips' offsets put
@@ -1179,6 +1190,9 @@ position); a cell's worldspace is `RefTable::world_of`. Not a scenario.
   `from_world`, `from_cell`, `from_cell_name` (EDID, else `"x,y"`), `pos`, `to_door`,
   `to_world`, `to_cell`, `to_cell_name`, `to_pos`, `to_rot` (XTEL), `back` (the
   destination door's XTEL points back), `lock` (`{level, key}` or null).
+
+### NPC equipment review skips broken armor (`w6d7_33`)
+- **Broken `0%`-condition armor ignored** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, committed probe `w6d7_33_npc_auto_outfit_and_additem_review_equipment` in `tools/capture/nvse/catalogs/wave6d7_npc_broken_armor.json`]: an NPC upgrades from Leather Armor to Metal Armor when Metal Armor is added, but keeps intact Metal Armor rather than equipping higher-DT `0%`-condition Combat Armor (`PROBE|w6d7_33_npc_auto_outfit_and_additem_review_equipment|lth=1|met=1|afterBrkCmb(m=1,c=0,s2=1)|wep10(eq=0,s5=0)`).
 
 ### Wave 6D-7 Live Observation (2026-11-25)
 - **`RemoveAllTypedItems` code `0`, quest items, and non-playable items** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, catalog `tools/capture/nvse/catalogs/wave6d7_actors_avs_aid_slots_observed.json`, probe `w6d7_34_remove_all_typed_items_and_quest_nonplayable`]: type code `0` is a no-op (`code0=1`), NPC removal strips quest items while keeping non-playable items (`npc(l=0,q=0,np=1,w=1,dstL=1,dstQ=1)`), and player removal preserves both quest and non-playable items (`pl(q=1,np=1)`).

@@ -16,6 +16,7 @@ use std::collections::HashMap;
 pub struct ProjectileLaunchTraits {
     pub original: FormId,
     pub speed: Option<f32>,
+    pub range: Option<f32>,
     pub impact_force: Option<f32>,
     pub flags: Option<u16>,
 }
@@ -906,7 +907,7 @@ impl Game<'_> {
         )
     }
 
-    /// Speed, impact-force, and `DATA/flags` overrides directly on `projectile` (including
+    /// Speed, range, impact-force, and `DATA/flags` overrides directly on `projectile` (including
     /// overrides snapshotted at `TempCloneForm` creation time). Absent edits leave the
     /// typed consumer's values alone. The finite conversion guard is an engineering boundary
     /// for physical values.
@@ -919,6 +920,7 @@ impl Game<'_> {
         Some(ProjectileLaunchTraits {
             original,
             speed: number("speed"),
+            range: number("range"),
             impact_force: number("impact_force"),
             flags: self.projectile_flags_override(projectile),
         })

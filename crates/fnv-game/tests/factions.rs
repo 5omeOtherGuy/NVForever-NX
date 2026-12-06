@@ -3,6 +3,9 @@
 
 use crate::common;
 
+#[path = "factions/local_allies.rs"]
+mod local_allies;
+
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::actor_values as av;
@@ -73,6 +76,7 @@ const HOUND_REF: u32 = 0x331;
 const PELT: u32 = 0x880;
 
 const CELL: u32 = 0x200;
+const OTHER_CELL: u32 = 0x201;
 const LEADER_REF: u32 = 0x320;
 const MEMBER_REF: u32 = 0x321;
 const SECOND_REF: u32 = 0x322;
@@ -221,6 +225,7 @@ fn plugin_bytes() -> Vec<u8> {
     ]
     .concat();
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("TestCell"))]);
+    let other = record(b"CELL", 0, OTHER_CELL, &[sub(b"EDID", z("OtherCell"))]);
     let mut refs = [
         placed(b"ACHR", LEADER_REF, LEADER),
         placed(b"ACHR", MEMBER_REF, MEMBER),
@@ -266,7 +271,7 @@ fn plugin_bytes() -> Vec<u8> {
         ),
         top(b"CREA", &creatures),
         top(b"LVLC", &lists),
-        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
+        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children, other].concat()))),
     ]
     .concat()
 }
@@ -1347,6 +1352,29 @@ fn allies_stay_out_of_a_scripted_fight_the_player_did_not_provoke() {
 }
 
 #[test]
+fn allies_do_not_take_up_a_disabled_actors_scripted_fight() {
+    // #2520's smoke: the Silver Rush customer flees his scripted fight to a trigger that
+    // disables him. Disabling ends his StartCombat order (settle_awareness), so the
+    // "unprovoked" rule no longer holds; his allies must still leave the fight alone.
+    let f = fixture();
+    let mut g = game(&f);
+    let (own, helper, player) = (FormId(OWN_REF), FormId(HELPER_REF), FormId::PLAYER_REF);
+    only_near(&mut g, &[OWN_REF, HELPER_REF]);
+    g.start_combat(own, player);
+    g.detection.pairs.insert((helper, own), (Detection { value: 5.0, band: Band::Detected, ..Default::default() }, g.time));
+    assert_eq!(g.call_allies(), 0);
+    // He has the player as his target, as in the game.
+    g.observe_threat(own, player, &Detection { value: 50.0, band: Band::Detected, ..Default::default() }, [500.0, 0.0, 0.0]);
+    // Disabled: settle_awareness drops his order first; the round's call_allies can
+    // come while his state is still Combat (the game's order of systems).
+    g.world.set_enabled(own, false).unwrap();
+    g.awareness.forced.remove(&(own, player));
+    assert!(g.awareness.state(own).in_combat());
+    assert_eq!(g.call_allies(), 0);
+    assert!(!g.would_attack(helper, player));
+}
+
+#[test]
 fn an_actor_hostile_by_its_records_is_helped_after_a_start_combat_too() {
     // #2520: the rule leaves alone a fight the actor would have started anyway.
     let f = fixture();
@@ -1786,7 +1814,7 @@ fn a_planted_kill_counts_for_the_weapon_the_player_holds() {
         f.data.challenge_defs.insert(c, def);
     }
     let mut g = game(&f);
-    g.extra.entry(victim).or_default().last_hit = Some(fnv_game::game::LastHit { attacker: Some(FormId::PLAYER_REF), weapon: Some(gun), location: 0, critical: false });
+    g.extra.entry(victim).or_default().last_hit = Some(fnv_game::game::LastHit { attacker: Some(FormId::PLAYER_REF), weapon: Some(gun), location: 0, critical: false, explosion: false });
     assert!(plant_and_wait(&mut g, victim, FRAG)[0].killed);
     let progress = |c: FormId| g.player.challenges.get(&c).map_or(0, |c| c.progress);
     assert_eq!((progress(by_fists), progress(by_gun)), (1, 0));
@@ -2244,6 +2272,64 @@ fn an_alarm_about_a_disguised_player_turns_nobody_the_disguise_fools() {
     g.awareness.changes.push(Change { actor: own, from: State::Normal, to: State::Combat, time: now, about: Some(player), cause: None, at: Some([500.0, 0.0, 0.0]), value: Some(5.0) });
     assert_eq!(g.raise_alarms(&near), 0, "a fight");
     assert!(!g.would_attack(helper, player), "no grudge");
+}
+
+/// `w` sees the player now (a crime witness).
+fn sees_player(g: &mut Game, w: u32) {
+    let t = g.time;
+    g.detection.pairs.insert((FormId(w), FormId::PLAYER_REF), (Detection { value: 10.0, band: Band::Detected, ..Default::default() }, t));
+}
+
+/// Own and the helper stand for two legionaries (Rats for VCaesarsLegionFaction, Evil and
+/// tracking crime), Idlers for their disguise faction (ArmorVCaesarsLegionFaction), the
+/// player's friend while the armour is on.
+fn disguised_as_rats(g: &mut Game) {
+    call(g, ADD_TO_FACTION, OWN_REF, &[form(IDLERS), num(0.0)]);
+    call(g, ADD_TO_FACTION, HELPER_REF, &[form(IDLERS), num(0.0)]);
+    call(g, SET_ALLY, PLAYER, &[form(PLAYER_FACTION), form(IDLERS), num(1.0), num(1.0)]);
+}
+
+#[test]
+fn a_crime_against_the_disguise_faction_seen_by_a_member_ends_the_disguise() {
+    // Owner 2026-12-02 (a tester's report: disguised as the Legion at Nipton, the player
+    // killed Vulpes and the other legionaries never turned): a crime against one of the
+    // disguise's people that another of them sees makes the player an enemy of the
+    // disguise faction, and its friendship no longer shields them.
+    use fnv_game::crime::faction_flags::{EVIL, TRACK_CRIME};
+    let player = FormId::PLAYER_REF;
+    let (own, helper) = (FormId(OWN_REF), FormId(HELPER_REF));
+    let mut f = fixture();
+    f.data.faction_flags.insert(FormId(RATS), EVIL | TRACK_CRIME);
+    // The kill at Nipton, seen by a fellow legionary.
+    {
+        let mut g = game(&f);
+        only_near(&mut g, &[OWN_REF, HELPER_REF]);
+        disguised_as_rats(&mut g);
+        assert!(!g.would_attack(helper, player), "fooled");
+        sees_player(&mut g, HELPER_REF);
+        g.player_kills(own);
+        assert!(g.player.enemy_of.contains(&FormId(IDLERS)), "the disguise faction is flagged");
+        assert!(g.would_attack(helper, player), "the disguise is blown");
+    }
+    f.data.faction_flags.insert(FormId(RATS), TRACK_CRIME);
+    // The same kill unseen leaves the disguise.
+    {
+        let mut g = game(&f);
+        disguised_as_rats(&mut g);
+        g.player_kills(own);
+        assert!(!g.player.enemy_of.contains(&FormId(IDLERS)));
+        assert!(!g.would_attack(helper, player), "nobody saw it");
+    }
+    // An assault the victim feels: it saw who hit it, and so did the helper.
+    {
+        let mut g = game(&f);
+        disguised_as_rats(&mut g);
+        sees_player(&mut g, HELPER_REF);
+        let hits = (0..20).take_while(|_| !g.attacked_by(own, player)).count();
+        assert!(hits < 20, "the friend turns once its friendly hits run out");
+        assert!(g.player.enemy_of.contains(&FormId(IDLERS)));
+        assert!(g.would_attack(helper, player));
+    }
 }
 
 #[test]

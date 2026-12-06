@@ -671,8 +671,14 @@ pub fn resurrect_actor(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
     none()
 }
 
-pub fn get_dead_count(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+pub fn get_dead_count(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let b = a.form(0)?;
+    // A co-op guest's world reads the host's deaths (`crate::coop::HostStory`).
+    if !ctx.in_condition {
+        if let Some(n) = g.host_story(ctx.inst).and_then(|h| h.dead.get(&b)) {
+            return Ok(Value::Num(f64::from(*n)));
+        }
+    }
     Ok(Value::Num(g.dead_count(b) as f64))
 }
 
@@ -1154,16 +1160,18 @@ pub fn factions_between(g: &Game, mine: &[FormId], o: FormId, theirs: &[FormId])
     // Ally (2) outranks Friend (3) when an actor has both reactions toward the target
     // [observed: 2026-11-25, FNV 1.4.0.525, w6d8_26_multifaction_precedence_and_disguise_override
     // (alFr=2) and w6d8p2_26_multifaction_swap_order (frAl=2)].
-    let all: Vec<i64> = mine.iter().flat_map(|&x| theirs.iter().map(move |&y| (x, y))).map(|(x, y)| reaction(g, x, y)).collect();
-    if all.contains(&2) {
-        2
-    } else if all.contains(&3) {
-        3
-    } else if all.contains(&1) {
-        1
-    } else {
-        0
+    let mut best = 0;
+    for &x in mine {
+        for &y in theirs {
+            match reaction(g, x, y) {
+                2 => return 2,
+                3 => best = 3,
+                1 if best == 0 => best = 1,
+                _ => {}
+            }
+        }
     }
+    best
 }
 
 /// Whether a mine owned by `owner` spares `actor`: its owner itself; the player's

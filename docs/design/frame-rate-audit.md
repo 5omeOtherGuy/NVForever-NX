@@ -941,7 +941,49 @@ about 0.1 ms.
    `NVF_PLAY_TEST_UPDATE_EXECUTOR=multi` for the default). With frames held by the CPU:
    Goodsprings at 720p 5.67 → 5.36 ms, the Strip 5.93 → 5.68, a 25-a-side battle
    10.72 → 10.62 (two runs each), the Prospector Saloon unchanged. `PreUpdate`,
-   `PostUpdate`, `First` and `Last` measured no different and keep the default.
+   `PostUpdate`, `First` and `Last` measured no different then and kept the default.
+
+   **Since 2026-12-01 every schedule does, in the main app and in the render sub-app**
+   (#5237; main.rs, `SingleThreadedSchedulesPlugin`). Most schedules hold chains of small systems or run
+   once per view (`Core3d`); the multi-threaded executor spends more time waking and
+   parking the task pool's workers than the systems gain from running side by side
+   [hypothesis: it fits the measurement below; no profile of the executor is given here].
+   Systems that spread their own work over the pool (`propagate_parent_transforms`,
+   `check_visibility_cpu_culling`) still do; the pool keeps its size. `ExtractSchedule` keeps its
+   `apply_final_deferred(false)`, which replacing an executor resets. On macOS and iOS the
+   sub-app's `Render` schedule keeps Bevy's default, because `create_surfaces` has to run
+   on the main thread there [design: not run on either].
+
+   One build, the mode chosen by the test aid `NVF_PLAY_TEST_UPDATE_EXECUTOR`:
+   `update-only` (the state before, `Update` alone), `all` (the default; also when the
+   variable is not set) and `multi` (Bevy's default everywhere). A set variable is logged,
+   an unknown value warned about. Not this section's machine or settings: a Windows 11
+   virtual machine with 12 of a Ryzen 7 5700X's 16 processors and an RTX 4080 SUPER passed
+   through to it (Vulkan), the enhanced preset at 1920 × 1080, vsync off, frames held by
+   the CPU; three runs a mode, alternated; a run's figure is the median of its 5 s means
+   after the first 30 s, and the mode's the median of its three runs [observed 2026-12-01].
+   `multi` was not run. The two modes differ in every schedule but `Update` at once, so
+   the table does not say how much of the gain is the main app's and how much the render
+   sub-app's, nor whether November's finding for `PreUpdate`, `PostUpdate`, `First` and
+   `Last` still holds on its own.
+
+   | Scene | `update-only` | `all` | |
+   |---|---|---|---|
+   | Goodsprings, 12:00, standing | 11.46 ms | 9.16 ms | −2.30 ms (−20 %) |
+   | The Strip, 22:00, standing | 11.48 ms | 9.29 ms | −2.19 ms (−19 %) |
+   | REPCONN (`RocketLabMid`), standing | 11.87 ms | 9.24 ms | −2.63 ms (−22 %) |
+   | Prospector Saloon, 20:00, ALC shadows Quality | 8.98 ms | 6.52 ms | −2.46 ms (−27 %) |
+   | Running east from Goodsprings, 120 s (cells streaming) | 12.00 ms | 9.66 ms | −2.34 ms (−20 %) |
+
+   A mode's three runs lie within 0.5 ms of each other. The slowest frame of a run is no
+   different between the modes (15-40 ms at Goodsprings, 160-200 ms in the saloon, in
+   both). The start: the `Startup` schedules take 0.5-0.7 s longer in a row (0.46 → 0.98 s
+   at Goodsprings, 0.44 → 1.06 s in the saloon), and frame 1 0.5-0.8 s longer, except at
+   REPCONN, where it is 0.6 s shorter; from the first log line to the loading screen
+   coming down it is 11.89 → 11.55 s at Goodsprings, 10.89 → 10.06 s on the Strip,
+   7.41 → 7.32 s at REPCONN, 7.63 → 7.36 s in the saloon and 11.76 → 11.86 s for the run
+   east (medians of three; single runs differ by up to 1.2 s). Leaving the `Startup`
+   schedules on Bevy's default was not tried.
 
 Tried and dropped: making Bevy's copy of the frame only when an additive shape needs it
 (7.78 against 7.75 ms without the transmission anchor: nothing); the arms' shade light
@@ -1063,7 +1105,8 @@ missing; the pieces, largest first:
   once to one sample would serve it, soft intersections and the water, and replace the
   0.23 ms copy of the multisampled depth. That changes Bevy's prepass textures.
   2026-11-19 (graphics-enhanced.md §3.1.2): the occlusion's passes now read a depth it resolves
-  once itself (sample 0, bit for bit; `NVF_AO_RESOLVE_DEPTH=0` for the old way), not yet
+  once itself (sample 0, bit for bit; `NVF_AO_RESOLVE_DEPTH=0` for the old way, since #5170
+  a developer aid read only in builds with the aids, `crate::dev_aids::var`), not yet
   measured. The copy stays: it is in `bevy_core_pipeline` (not vendored), and the water's edge
   test reads every sample of it.
 - **The main thread** is at 5.4 ms outdoors once the GPU is out of the way.

@@ -178,6 +178,19 @@ actor meshes`]:
   the Pip-Boy off the arms had no forearm sleeve and the body shown in first person kept
   `PipBoyOff…` in the air where its hidden arm was (#2173).
   Before 2026-10-10 both sleeves were drawn on everyone, and none in first person.
+- [design, #5474] Both player rigs hide a resolved armor or add-on part if any of its
+  BMDT slots is hidden by `ToggleBipedSlotVisibility`. Race body and hand meshes use their
+  corresponding body slots. Race head shapes and extra head parts use Head, and hair
+  uses Hair. The upper-body part owns the outfit's sleeve shapes, including
+  `PipBoyOn…`. The device model uses slot 6 independently. Hiding a slot preserves equipped
+  coverage, the current pose and the NIF node hierarchy. NIF visibility edits and Pip-Boy
+  glow changes made while a slot is hidden still take effect when its meshes return.
+  Hiding slot 6 releases the device's screen claim to the flat menu and excludes the
+  hidden device geometry from pointer hits. Input, the screen claim, device materials and
+  mesh visibility use one full slot mask sampled before pointer dispatch. A change to device
+  eligibility cancels pending pointer
+  input from the old presentation. The display and hit testing return on the same
+  restoration frame. Later script writes take effect with the next frame's sample.
 - Outfits with no `Arms…` shape (#2457). The NCR Trooper Fatigues (`OutfitTrooperFatigues`
   0x0010D2CD: BMDT biped flags Upper Body only; MODL `armor\troupers\ArmorNVNCRTrooperPlain.NIF`,
   MOD3 `…Plain_F.NIF`) [observed: `fnvtool esm decode`] name no shape `Arms…`. Their
@@ -235,6 +248,12 @@ actor meshes`]:
 - The human idle is `meshes\characters\_male\locomotion\mtidle.kf`. `nvforever` plays
   the idle by default (owner decision 2026-10-09; it was the frozen bind pose before);
   `--actor-pose bind` keeps the bind pose (§7).
+
+- `characters\head\headhuman.nif`'s head shape is open at each eye, at the mouth and at the
+  neck (edges used by one triangle once vertices at one place are welded), and has no
+  NiStencilProperty, so it is drawn from one side [observed: the block decoded, 2026-12-02,
+  #5423; the other head models not checked]. The eye, mouth, teeth and tongue models fill the
+  openings [hypothesis].
 
 ### 1.3 Template flags: audit (2026-10-30)
 
@@ -1284,10 +1303,14 @@ All rules here are engine choices unless tagged otherwise. Layer 6 replaces the 
   own phase runs on; its fallback tracks have `UNDER_PRIORITY`, below other tracks.
   [design, #2352] The fallback occupies `BlendPlayer::pose_only`, separate from
   regular layers and consumed only by the pose blender (including its cycle tracking
-  and held-pose cache). Its Clip view copies timing only: no text/sound/event keys,
-  materials, visibility, emitters, lights or free-controller tracks. Filling an omitted
-  bone therefore cannot become an event source or override special-idle materials
-  (`material_anim::actor_material_values`). Its bound transform mask follows all
+  and held-pose cache). Its Clip view copies timing and the idle's material tracks only:
+  no text/sound/event keys, visibility, emitters, lights or free-controller tracks.
+  Filling an omitted bone therefore cannot become an event source.
+  [design] `material_anim::actor_material_values` applies the fallback's material tracks
+  only to (shape, target) pairs no regular layer drives, so a special idle's or upper
+  clip's own material keys still win; a Securitron's screen static and glow keep running
+  under its movement, aim and attack clips, which key no materials. [hypothesis] The
+  original keeps these running from the idle (observer check 169). Its bound transform mask follows all
   active clip identities, ignoring zero or nonfinite weights and the real Idle itself.
   [design, #2352] One root-free `BoundClip` allocation and timing-only Clip view stay
   alive for each real Idle while it plays. Bound and unbound track masks live beside
@@ -2110,6 +2133,12 @@ and run with the limping clips. `engine/nvforever/src/limping.rs` (NPCs, creatur
   weapon stance), names the move; when it does not, the sequence name cleaned the same
   way (a trailing `h2h` dropped) does. The first file in name order wins a move. Moves
   without a limping clip keep the standing one.
+- **Not with a weapon drawn** [design: owner 2026-11-30, #5116]: an armed NPC and the
+  player with the weapon out play the weapon's own walk and run, slowed by the leg as
+  before; the limp returns when the weapon is put away. 12 of the 16 `1hp`/`1hm`
+  limping clips hold only root tracks, so the aim clip held the legs still. The original
+  does limp with a pistol out (animation.md §9.5); smoke
+  `first-person-pistol-crippled-leg-no-limp`.
 - **When** [design; hypothesis for the original]: while either Left or Right Mobility
   Condition (actor values 29, 30) is 0 or below. The leg parts of the body part data
   name those two for people and creatures alike [observed: `NVGecko` BPTD, hind legs
@@ -2419,6 +2448,17 @@ Per prefix (length of equip / unequip in seconds; where the weapon hangs, §9.2)
   as on the body; for the weapons with a model, that model is drawn over the bare hand;
   an in-game first-person look at the Bladed Gauntlet and the power fist would settle
   both].
+  **The boxing gloves** (#5859) are the exception to the second half: their MODL
+  `boxingglovelt.NIF` is the model of their own Left Hand addon `ARMABoxingGloves`, the
+  Right Hand one `ARMABoxingGlovesRT` (`boxingglovert.NIF`) the other (`WeapNVBoxingGloves`
+  0x000E5391, BIPL 0x000E5740) [documented: record decode]. A player saw them on the
+  third-person body and not in first person, where the arms had bare hands and the left
+  glove's model hung from the right forearm; the original shows them in first person
+  [observed: a player's report and log, R-8R8B33CL]. Rule
+  (`first_person::model_is_own_addon`, `wears_weapon_addons_of`): when a weapon's
+  first-person model is the biped model of one of its own addons, the first-person arms
+  wear its addons and the weapon model is not drawn there (nvforever `player_body`); the
+  third-person body is unchanged.
 - That NPCs show holstered weapons at the pelvis or on the back is [hypothesis, from the
   holster clips]; an in-game screenshot of an NPC with a holstered pistol and one with a
   rifle would settle it.

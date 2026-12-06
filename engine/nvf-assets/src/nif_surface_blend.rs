@@ -451,7 +451,8 @@ pub fn source_material<'a>(ordinary: Option<&'a MeshMaterial3d<NifMaterial>>, bl
 /// put the landscape palette in the same table row in bindless mode.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[data(50, NifSurfaceBlendUniform, binding_array(101))]
-#[bindless(limit(512), index_table(range(50..454), binding(100)))]
+#[cfg_attr(any(target_os = "macos", target_os = "ios"), bindless(index_table(range(50..454), binding(100))))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), bindless(limit(512), index_table(range(50..454), binding(100))))]
 #[bind_group_data(NifSurfaceBlendKey)]
 pub struct NifSurfaceBlendColour {
     pub falloff: Vec4,
@@ -566,6 +567,8 @@ impl From<&NifSurfaceBlendColour> for NifSurfaceBlendKey {
             soft: s.soft.x > 0.0,
             // HDR output, as in the ordinary type's key (a live switch prepares both again).
             hdr: crate::nif_material::hdr_output(),
+            // An actor's head is never blended into the landscape.
+            shadow_both_sides: false,
         }, s.mesh_terrain_layout)
     }
 }
@@ -747,6 +750,11 @@ fn blend_interface(descriptor: &mut RenderPipelineDescriptor, layout: HeightLayo
 mod tests {
     use super::*;
     use bevy::render::render_resource::{BindlessDescriptor, BindlessResourceType as R, FragmentState, MultisampleState};
+    #[test]
+    fn blend_keeps_the_ordinary_material_slab_limit() {
+        assert_eq!(NifBlendMaterial::bindless_slot_count().unwrap().resolve(), NifMaterial::bindless_slot_count().unwrap().resolve());
+    }
+
     #[test]
     fn enabled_interface_preserves_descriptors_and_keeps_blend_out_of_prepass() {
         for samples in [1, 4, 8] { for prepass in [false, true] {

@@ -193,6 +193,13 @@ pub struct NavGraph {
     pub by_form: HashMap<u32, u32>,
     /// Doors leaving each triangle.
     pub doors: HashMap<u32, Vec<DoorEdge>>,
+    /// Doors arriving at each triangle, as (triangle they leave, index into its `doors`
+    /// list): the way a search walks doors backwards (#2870).
+    pub doors_into: HashMap<u32, Vec<(u32, usize)>>,
+    /// Forward edges whose landing triangle does not link back at them (one-way ledges,
+    /// portals authored one way): (the triangle they leave, its edge). The backwards search
+    /// walks these too, so a drop onto an island is still a way in (#2870).
+    pub links_into: HashMap<u32, Vec<(u32, u8)>>,
     /// Lock data of door references (authored XLOC; the game updates it as doors are
     /// unlocked, [`NavGraph::set_door_lock`]).
     pub door_locks: HashMap<u32, DoorLock>,
@@ -217,6 +224,9 @@ pub struct NavGraph {
     pub area_space: Vec<Space>,
     /// Doors leaving each area: (triangle the door is next to, index into `doors` of it).
     pub area_doors: HashMap<u32, Vec<(u32, usize)>>,
+    /// Doors arriving in each area (source triangle, index in that triangle's doors).
+    /// The source area is read at query time because either endpoint can be relabelled.
+    pub(crate) incoming_doors_by_area: HashMap<u32, Vec<(u32, usize)>>,
     /// Doors that open in place (no XTEL), by reference ([`crate::doors`]).
     pub in_place: HashMap<u32, crate::doors::InPlaceDoor>,
     /// The doors that open in place standing on each triangle.
@@ -463,6 +473,19 @@ impl NavGraph {
             }
         }
         g.join_one_way_portals();
+        // One-way edges, for the backwards search (#2870): a forward step whose landing
+        // triangle does not link back at it would otherwise be invisible from the goal.
+        for t in 0..g.tris.len() as u32 {
+            for e in 0..3 {
+                let (n, kind) = (g.tris[t as usize].next[e], g.tris[t as usize].kind[e]);
+                if n == NONE || matches!(kind, EdgeKind::Boundary) {
+                    continue;
+                }
+                if !g.tris[n as usize].next.contains(&t) {
+                    g.links_into.entry(n).or_default().push((t, e as u8));
+                }
+            }
+        }
         // Outline vertices.
         g.boundary_vertex = vec![false; g.vertices.len()];
         for t in &g.tris {
@@ -553,7 +576,7 @@ impl NavGraph {
     }
 
     /// Label walkable areas (flood fill over internal and portal edges between usable
-    /// triangles) and index the doors leaving each. Run again after enabling or disabling
+    /// triangles) and index the doors leaving and entering each. Run again after enabling or disabling
     /// navmeshes or joining doors.
     pub fn compute_areas(&mut self) {
         self.area = vec![NONE; self.tris.len()];
@@ -586,13 +609,17 @@ impl NavGraph {
             self.flood_area(s, id, &mut stack);
         }
         self.area_doors.clear();
+        self.incoming_doors_by_area.clear();
         for (&from, list) in &self.doors {
             let a = self.area[from as usize];
-            if a == NONE {
-                continue;
+            if a != NONE {
+                self.area_doors.entry(a).or_default().extend((0..list.len()).map(|i| (from, i)));
             }
-            for i in 0..list.len() {
-                self.area_doors.entry(a).or_default().push((from, i));
+            for (i, door) in list.iter().enumerate() {
+                let to = self.area[door.to as usize];
+                if to != NONE {
+                    self.incoming_doors_by_area.entry(to).or_default().push((from, i));
+                }
             }
         }
         for v in self.area_doors.values_mut() {
@@ -645,6 +672,7 @@ impl NavGraph {
             self.free_areas[first_retired..].sort_unstable_by(|a, b| b.cmp(a));
             for &id in &self.free_areas[first_retired..] {
                 self.area_doors.remove(&id);
+                self.incoming_doors_by_area.remove(&id);
             }
             for &t in &tris {
                 if self.area[t as usize] != NONE || !self.usable(t) {
@@ -665,6 +693,9 @@ impl NavGraph {
                 }
                 if let Some(doors) = self.doors.get(&t) {
                     self.area_doors.entry(area).or_default().extend((0..doors.len()).map(|i| (t, i)));
+                }
+                if let Some(incoming) = self.doors_into.get(&t) {
+                    self.incoming_doors_by_area.entry(area).or_default().extend_from_slice(incoming);
                 }
             }
             self.area_triangles.insert(space, tris);
@@ -711,6 +742,12 @@ impl NavGraph {
         self.doors.clear();
         for (from, e) in doors {
             self.doors.entry(from).or_default().push(e);
+        }
+        self.doors_into.clear();
+        for (&from, list) in &self.doors {
+            for (i, e) in list.iter().enumerate() {
+                self.doors_into.entry(e.to).or_default().push((from, i));
+            }
         }
         self.compute_areas();
     }
@@ -1238,6 +1275,12 @@ mod area_tests {
             assert_eq!(partial.area_doors[&untouched], door_index);
             for i in 0..full.tris.len() {
                 assert_eq!(partial.area[i] == NONE, full.area[i] == NONE);
+                let arrivals = |g: &NavGraph| {
+                    let mut doors = g.incoming_doors_by_area.get(&g.area[i]).cloned().unwrap_or_default();
+                    doors.sort_unstable();
+                    doors
+                };
+                assert_eq!(arrivals(&partial), arrivals(&full));
                 for j in 0..full.tris.len() {
                     assert_eq!(partial.area[i] == partial.area[j], full.area[i] == full.area[j]);
                 }

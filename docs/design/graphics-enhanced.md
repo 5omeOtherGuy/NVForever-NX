@@ -127,8 +127,8 @@ and nothing repeats them.
 stage b it goes into the lighting** (§3.1.2): it scales the ambient light and the lamps that cast
 no shadow, never the sun, the moon or highlights. The placement described below and in §3.1.1,
 a factor multiplied into the picture, is kept as the fallback (`NVF_PLAY_DEBUG_AO=post`, and
-what runs while the lighting hook is not in place). The older estimate described next stays in
-the code as a fallback too (`NVF_PLAY_DEBUG_AO=old`, on the picture, §6). Both share everything
+what runs while the lighting hook is not in place). The older estimate described next was a
+fallback too (`NVF_PLAY_DEBUG_AO=old`, on the picture) until #5170 removed it. Both shared everything
 but the estimate and the denoise: the inputs, half resolution, the picture's two placements
 (after tonemapping, or before a temporal upscaler), the radius, the screen-radius cap, the far
 fade and the output.
@@ -154,12 +154,13 @@ fog takes over). The sky is left alone: the dome is opaque and in the depth prep
 Known limits of the picture placement (stage b's lighting placement removes the first two,
 §3.1.2): it darkens sunlit creases too (a post-process cannot tell ambient from direct
 light); water is not in the depth prepass, so the lake bed's occlusion shows faintly through
-the water surface; the first-person arms take a little occlusion from their own folds.
+the water surface; the first-person arms took a little occlusion from their own folds (until
+#5168, which leaves their depth out of the estimate, §3.1.2 "Who reads it").
 
 While FSR 3.1 upscales (since 2026-11-08) the same pass runs before FSR instead, at FSR's
 render size, multiplied into the HDR picture FSR then accumulates
 ([fsr-upscaling](fsr-upscaling.md), "Ambient occlusion"); `NVF_AO_BEFORE_FSR=0` keeps it
-after tonemapping.
+after tonemapping (a developer aid since #5170, §3.23).
 
 #### 3.1.1 Ground-truth estimate (#2897 stage a)
 
@@ -197,9 +198,34 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   half the radius (`FALLOFF_START`, a quarter of the squared radius) to the radius, the
   same falloff curve as the old estimate's. So a thin post far in front of a wall does not
   hide the wall's sky. A sample off the screen or on the sky raises nothing.
-- **Bias**: a sample's cosine is lowered by 0.03 (`HORIZON_BIAS`) before it may raise a
-  horizon, so a sample on the pixel's own plane (depth rounding, the normal from
-  neighbouring depths) does not occlude it.
+- **Bias** [design: engineering choice, #5168]: a sample's offset from the pixel is moved
+  away from the camera along the view ray by 0.15 % of the pixel's distance (`DEPTH_BIAS`),
+  at most 5 % of the radius (`DEPTH_BIAS_MAX_RATIO`), before it may raise a horizon, so a
+  sample on the pixel's own plane (depth rounding, the normal from neighbouring depths) does
+  not occlude it. Until #5168 the bias lowered the sample's cosine by 0.03 instead, which
+  capped every horizon at 0.97 and hid the near side's occlusion on floors seen at less
+  than about 14°.
+- **Depth pyramid** [design: engineering choice, #5170]: steps reaching 8 pixels or more read
+  a half-, quarter- or eighth-resolution copy of the depth (`depth_pyramid`, `R32Float`,
+  mip ⌊log₂(reach / 4)⌋, at most the third) instead of the full-resolution depth, which bounds
+  the far steps' memory reads; the steps nearer than 8 pixels (the contact shadows) keep the
+  full resolution. Each coarser texel holds the second smallest of the four depths beneath it
+  (`second_smallest`, reverse z: the second farthest), a depth one of them really has, never
+  a blend across a silhouette; a nearer surface covering at most two of the four (a lone
+  pixel, a one-pixel twig across the block) is dropped, so thin leaves do not grow in the
+  coarser levels. Its
+  first level reads through `depth_at`, so the sky and first-person shapes stay out of it.
+  Under an upscaler's expanded depth (`NVF_AO_BEFORE_FSR=0`, the drawn and the picture's
+  sizes differ) the full resolution is read at every step, and the pyramid's passes are
+  skipped (`ssao.rs` `AmbientOcclusion::reads_pyramid`, the shader's `use_pyramid` test).
+  Physical lighting's macro horizon (§3.25, `macro_sky_visibility`) takes the pyramid by the
+  same rule and condition. Where a step reads the pyramid, the Physical erosion's two diagonal
+  taps (`horizon_sample` 2 texels out, `macro_horizon_sample` 3) are the pyramid level's own
+  texels one out on the diagonal (`pyramid_depth_checked`), 2 pixels, at the first level only.
+  The coarser levels take no taps: one texel there is 4 or 8 pixels, so the taps would erase
+  a post many pixels wide, and their texels already dropped what covers at most half a
+  block [design: engineering choice, #5170]. The sun's contact-shadow march (at most 24 pixels) keeps the
+  full resolution.
 - **Pattern**: the slice turn from the 4 × 4 ordered pattern per half-resolution texel (as
   before), the steps' offset from the same cell's sixteen values in another order
   (i → 7i + 5 mod 16), so the denoise's 4 × 4 texels hold every turn and every offset
@@ -209,8 +235,14 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   other alpha-tested plants, whose depth has no plane [observed, 2026-11-18, main session's
   runs, 1920 × 1080, MSAA], hence the denoise's fallback below (its effect on plants still to
   be confirmed in pictures).
-- **Denoise** (`openness_at`): the same 4 × 4 texels around each full-size pixel, all of
-  equal spatial weight (so the sixteen turns cancel), each weighted by how far its distance
+- **Denoise** (`openness_at`): the texels around each full-size pixel on a kernel centred on
+  it [design, #5168, own maths]: on an axis where the pixel is even, offsets −2..2 weighted
+  ½, 1, 1, 1, ½; where it is odd, offsets −1..2 weighted 1 each. Both have their centroid at
+  the pixel and give each of the 4 × 4 pattern's sixteen turns a weight of exactly 1 (so
+  the turns cancel); the window it replaced (the 4 × 4 texels from `half − 2 + odd`) sat
+  half a texel off the even pixels, a one-pixel shift of the whole factor. Physical
+  lighting's first denoise stage (§3.25, `denoise_physical_channels`) takes the same kernel
+  for its core. Each texel is further weighted by how far its distance
   lies from the distance this pixel's plane has at that texel: under the reverse-infinite
   projection a plane's depth values (near / distance) are affine in the screen position, so
   the plane is predicted exactly from the depth gradient (on each axis the neighbouring
@@ -224,8 +256,8 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   foliage averages over most of the sixteen turns again while planes keep the sharp
   plane-aware result; no hard switch, which would draw an edge of its own. The same 16 texel
   reads serve both. A pixel no texel takes at all takes the texel nearest its own distance,
-  as before. The old estimate keeps its own blur (within 5 % of the pixel's distance), so
-  `NVF_PLAY_DEBUG_AO=old` draws the old picture to within rounding [observed, 2026-11-18, main
+  as before. The old estimate kept its own blur (within 5 % of the pixel's distance), so
+  `NVF_PLAY_DEBUG_AO=old` drew the old picture to within rounding (until #5170) [observed, 2026-11-18, main
   session's runs: against a build of main with the switch on, Doc Mitchell's house at 1920 x 1080,
   2 % of the pixels differ by one level of 255 and 57 pixels by more, where two runs of main
   differ in none; the Goodsprings street differs as much as two runs of main do]; its cost is to be measured (both estimates
@@ -258,7 +290,7 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   half resolution, depth-aware denoise` each time the occlusion turns on on the main camera;
   since stage b the line goes on with what runs (§3.1.2), on the picture `, on the picture
   (NVF_PLAY_DEBUG_AO=post)` (`old estimate (12-sample spiral, NVF_PLAY_DEBUG_AO)` with the
-  old estimate; smoke scenarios `ambient-occlusion-gtao`, `ambient-occlusion-gtao-fsr`, both
+  old estimate, until #5170; smoke scenarios `ambient-occlusion-gtao`, `ambient-occlusion-gtao-fsr`, both
   with `NVF_PLAY_DEBUG_AO=post` since stage b).
 
 **Not done** (in this stage; stage b, §3.1.2, did the first):
@@ -287,9 +319,14 @@ lighting it can be kept to the light that a crease really loses.
 **Frame order.** `ao_lighting_pass` runs in `Core3d` after the depth prepass is complete and
 before the main pass (where Bevy's own SSAO runs): the occlusion pass as before, then a
 half-resolution `denoise` pass (`ssao.wesl` `denoise`) that writes, per texel q, the factor of
-full pixel 2q through the apply pass's own filter (`openness_at`, the old estimate and the
-remedies included) with that pixel's distance, into a second two-channel texture. The main
-pass reads it. Under FSR or DLSS the passes run at the render size, the size the main pass
+full pixel 2q through the apply pass's own filter (`openness_at`, the remedies included; the
+old estimate too until #5170) with that pixel's distance, into a second two-channel texture. The main
+pass reads it. Under Physical lighting the textures have four channels and a second, wide
+denoise stage follows (`denoise_wide`, §3.25). Both stages, the occlusion pass and the
+depth pyramid's passes write every texel of their targets and skip the load (`LoadOp::DontCare`,
+ssao.rs `overwrite_ops`, #5170). wgpu refuses such a load when `WGPU_STRICT_WEBGPU_COMPLIANCE`
+is set [documented: wgpu-core 30.0.2 `command/render.rs`, the `DontCare` errors under
+`InstanceFlags::STRICT_WEBGPU_COMPLIANCE`], so the AO passes do not run under that flag. Under FSR or DLSS the passes run at the render size, the size the main pass
 draws at (`upscaler/prep.rs`), whatever `NVF_AO_BEFORE_FSR` says. Whenever the passes cannot run
 (a pipeline still compiling, the depth's sample count changing for a frame, no uniform) the
 texture is cleared to "open", so the main pass never reads stale or undefined data. Texel q
@@ -313,8 +350,11 @@ compiled is the one before (unit tests). Bevy's own ambient call and `diffuse_oc
 left alone: the NIF and terrain shaders subtract exactly that ambient highlight with the
 un-occluded value.
 
-**The upsample** (`nvf_ambient_visibility`): the 2 × 2 half-resolution texels around the
-fragment, each weighted bilinearly and by how near its distance is to the fragment's own (from
+**The upsample** (`nvf_ambient_visibility`): the 3 × 3 half-resolution texels centred on the
+texel nearest the fragment, each weighted by exp2(−2 d²) of its distance d from the fragment
+in texels [design, #5168: an engineering choice; until then the 2 × 2 texels around it,
+weighted bilinearly, which on even pixels could find only texels of the other side of a
+multisampled cut-out's edge] and by how near its distance is to the fragment's own (from
 its world position, so the first-person arms' squeezed depth does not matter), within 5 % plus
 one unit; 1 where no texel matches, beyond the fade, for a texel never written. Under
 multisampling each sample's fragment reads with its own distance, so a plant's outline does
@@ -327,20 +367,35 @@ at plant outlines].
 NIF objects opaque and alpha-tested, the terrain, grass, trees, skinned actors. The
 first-person shapes (the arms, the weapon, the Pip-Boy: `FIRST_PERSON_DEPTH`) take a factor of
 1 on the ambient and the lamps, so only the world is occluded [design, #3075: "exclude them
-from the calculation so only the environment would be affected"]; their glow in the lamps'
+from the calculation so only the environment would be affected"]. Since #5168 they are left
+out of the estimate too: `depth_at` reads their squeezed depth (`FIRST_PERSON_THRESHOLD`, from
+nvf_assets' `FIRST_PERSON_DEPTH_SHARE`) as sky, so the arms and the weapon cast no occlusion on
+the world behind them (they had darkened it as a near occluder), and under the picture
+placement (`NVF_PLAY_DEBUG_AO=post`) they no longer receive any either; their glow in the lamps'
 colour with lamp shadows on was the shade light's relight (vendored bevy_pbr "no directional
 shadows", engine/vendor/README.md). Opted in: the landscape's blended texture layers (they lie on the prepass's surface;
 `nvf_assets` `NifSurfaceKey::terrain_layer`). Opted out: water and refracting NIF shapes (in no
 prepass, the texels under them are the bed's or the wall's behind). Grass and leaf cards read
 it unless their constants say otherwise (`grass.rs` `GRASS_READS_AMBIENT_OCCLUSION`, `tree.rs`
-`LEAVES_READ_AMBIENT_OCCLUSION`, both on). Blended shapes, decals and every other view (the
-reflection camera, the scope lens, the Pip-Boy) do not. A compile test composes the materials
-that read it with the def through Bevy's shader cache (`nvf-shader-tests`).
+`LEAVES_READ_AMBIENT_OCCLUSION`, both on). Decals are opted in too (#5169) because they lie on
+a surface the prepass holds, so the texels under them are that surface's. The opt-in holds under
+Physical lighting too. These are NIF
+shapes with a decal shader flag (`nvf_assets` `NifSurfaceKey::decal`, docs/spec-notes/nif.md
+§6; alpha-blended ones included, multiply-blended ones left out: their colour is a factor on
+the surface behind, which already took the occlusion [design]) and Bevy's forward decals (vendored bevy_pbr `decal/forward.rs`,
+engine/vendor/README.md). The aim is that a decal on a crease does not cover the crease's
+occlusion with an unoccluded patch [design]. Other blended shapes do not read it, including those that
+write depth (hair, blended cut-outs). Bevy leaves blended draws out of the depth prepass, so
+the texels under them belong to whatever stands behind. Every other view (the reflection
+camera, the scope lens, the Pip-Boy) does not read it either. A compile test composes the
+materials that read it with the def through Bevy's shader cache (`nvf-shader-tests`).
 
 **What it scales.** The display-value sum (lights.rs `DISPLAY_HELPERS`): the ambient term, and
 the light of the point and spot lights that cast no shadow at the surface (where bevy_pbr leaves
 their shadow unread: every placed lamp; the Pip-Boy light casts one). Never the directional
-lights (the sun, the moon, an interior's directional light), never a highlight. #2897 asked for
+lights (the sun, the moon, an interior's directional light). Highlights take their own factor,
+`nvf_ao_spec` (ssao_lighting.rs `HIGHLIGHTS`): the lamps' and, since #5169, the environment
+map's reflection (below). #2897 asked for
 the ambient term only; it was widened to the lamps because interiors are lit almost wholly by
 them, and on the ambient alone the occlusion all but vanished indoors: at strength 0.8 and
 exponent 1, Doc Mitchell's house changed 0.7 % of its pixels by more than 2 levels of 255
@@ -389,7 +444,29 @@ At strength 0.8 with no remedy the player still saw the shimmer; with `thin+soft
 shimmer nor halos [observed 2026-11-18, the player's play test]. `thin+soft` is the lighting's
 default [engineering choice: the player's; `thin+wide+soft` measured a little steadier and was
 not played]; the picture placement keeps none, and `NVF_PLAY_DEBUG_AO_VARIANT=none` gives the
-plain estimate in either. The other remedies stay in the aid for comparisons.
+plain estimate in either. `slices3`/`slices4`, `steps8`, `soft` and `thin` stay in the aid for
+comparisons; #5170 removed `wide`, `wide6` and `nearest` (their rows above stay as measured).
+
+Re-measured after #5168's symmetric denoise and 3 × 3 upsample, with the same street, crops,
+24 frames and metric, at 1920 × 1080 with 4x multisampling, on the lighting's own factor
+(`NVF_PLAY_DEBUG_AO=view-lighting`, `--no-grade`, so the upsample is included) [observed
+2026-12-01, the main session's pictures; repeated runs within 2 %]:
+
+| Lighting factor | Bush 1 | Bush 2 |
+|---|---|---|
+| before #5168, `thin+soft` | 0.99 | 2.07 |
+| before #5168, `thin` | 1.14 | 2.50 |
+| #5168, `thin+soft` | 0.93 | 2.05 |
+| #5168, `thin` | 1.07 | 2.60 |
+| #5170 (depth pyramid), `thin+soft` | 0.81 | 1.79 |
+| #5170 (depth pyramid), `thin` | 0.96 | 2.36 |
+
+The new denoise and upsample do not stand in for `soft`: `thin` alone still shimmers more, so
+`thin+soft` stays the default [design: the owner's play-tested choice, kept]. The depth
+pyramid's outer steps (#5170) are steadier again, `thin+soft` about 15 % below main's; its
+two runs differed by 6 % on bush 1. On the picture
+placement's occlusion (`view`), the numbers in the table above's terms: `thin+soft` 0.51 / 1.03
+before and 0.52 / 1.15 after, `thin` 0.70 / 1.60 and 0.67 / 1.81.
 
 **Debug and log.** `NVF_PLAY_DEBUG_AO=view-lighting` draws the factor each fragment's ambient
 took in place of its colour, at the very end of the material's colour (after the fog); the
@@ -409,12 +486,15 @@ failed hook warns once and names the picture placement that runs instead. Smoke 
 pass 0.24 / 0.86, the first stage 0.40 / 0.87, this placement 0.30 / 0.91 (0.25 / 0.87 with the lamp weight at 0); Doc
 Mitchell's house at 2560x1440: 0.34 / 0.46, 0.45 / 0.40, 0.41 / 0.48; Goodsprings at 1920x1080: 0.13 / 0.66, 0.23 / 0.66,
 0.18 / 0.70; Doc Mitchell's house at 1920x1080: 0.18 / 0.28, 0.29 / 0.28, 0.24 / 0.31; Goodsprings under FSR Quality to
-2560x1440: 0.10 / 0.52, 0.20 / 0.52, 0.08 / 0.51-0.54. The main pass reads four texels per shaded fragment (the lamp factor
-is formed from the ambient's read). Not measured: a slower GPU.
+2560x1440: 0.10 / 0.52, 0.20 / 0.52, 0.08 / 0.51-0.54. The main pass reads nine texels per shaded fragment, the 3 × 3 of
+the upsample since #5168 (four, the 2 × 2, when these were measured; the lamp factor is formed from the ambient's read, and
+under Physical lighting the physical loop's own 3 × 3 tent upsample, §3.25, reads nine in its place). Not measured: the main
+pass with nine; a slower GPU.
 
 **Multi-bounce** (2026-11-18): the ambient's factor and the lamps' (those that cast no shadow
 here) take the paper's multi-bounce fit per colour channel from the surface's diffuse colour
-(ssao_lighting.wesl `nvf_ao_multibounce`, ssao_lighting.rs `MULTIBOUNCE`) [documented: Jimenez,
+(ssao_lighting.wesl `nvf_ao_multibounce_display` and `nvf_ao_multibounce_linear`,
+ssao_lighting.rs `MULTIBOUNCE`) [documented: Jimenez,
 Wu, Pesce, Jarabo, "Practical Real-Time Strategies for Accurate Indirect Occlusion", SIGGRAPH
 2016 course: the cubic fit of the visibility after several bounces against the one-bounce
 visibility, per albedo]: never below the plain factor, exactly 1 on open surfaces, a light
@@ -424,6 +504,37 @@ surface's crease lifted more than a dark one's. Its effect on the game's dark te
 by more than 2 levels of 255; the Goodsprings street at 12:30, 0.4 % lighter and 0.46 % darker,
 the swaying plants' and actors' level of change; the house's factor is below 0.9 on 6.2 % of
 the pixels and below 0.7 on 2 %, its edges and corners]. Kept on: it only lifts.
+
+The colour-space step (#5169, 2026-12-01). The paper's fit relates visibilities of linear
+light, and the surface colour it takes (`diffuse_color`) is linear. The display-value sum is
+not linear light: lights.rs shows the sum by the sRGB curve (`nvf_display_to_linear`, world.md
+§8 "Dark values of the sum"). So the display-value hook's ambient line and lamps take
+`nvf_ao_multibounce_display`: the factor is taken as a display value, decoded to linear light
+by that same sRGB curve, given the fit there and encoded back by the curve's inverse
+[design: treating the factor as display-encoded is NVForever's assumption, not the paper's].
+It is still exactly the factor while `MULTIBOUNCE` is off, never below the factor, 1 on open
+surfaces and 0 where the factor is 0. ssao_lighting.wesl cannot import the display sum's
+helpers, because they live in the patched `pbr_functions`, which imports it. It therefore
+carries its own copy of the pair (`nvf_ao_display_to_linear`, `nvf_ao_linear_to_display`),
+and a unit test holds that copy equal to lights/display_shader.rs `DISPLAY_HELPERS`. Light
+that is already linear takes the plain fit on the factor as it is
+(`nvf_ao_multibounce_linear`, the 2026-11-18 function unchanged). That light is Physical
+lighting's lamps, sky light (`nvf_ibl_diff_ao`) and fallback ambient (`nvf_ambient_lin`,
+#4287), and the RTGI volume's bounce (`rtgi_volume/hook.rs`, the values it took before)
+[design]. The 2026-11-18 numbers above were measured with the plain fit on the display
+value. With the decode, the fit lifts a deep crease on a light surface less than before.
+At albedo 0.8 a factor of 0.3 gives 0.48 against 0.62, and 0.5 gives 0.73 against 0.81.
+At albedo 0.5 a factor of 0.5 gives 0.64 against 0.68. A shallow crease (0.8 at albedo 0.8)
+stays about the same, 0.94 against 0.94, and a dark surface stays about the factor
+[engineering count from the two fits (the unit test's mirror), not a measurement].
+With the decode, multi-bounce on against `NVF_PLAY_DEBUG_AO_MULTIBOUNCE=0` still changes the
+pictures very little [observed 2026-12-02, the 2026-11-18 method: enhanced at 1600 x 900,
+clear weather, the sky still, one picture 10 s after the loading screen]. In Doc Mitchell's
+house at 12:00, 0.04 % of the pixels are lighter by more than 2 levels of 255 and none darker;
+two pictures with it on differ in no pixel by that much. On the Goodsprings street at 12:30
+the change (0.49 % lighter, 0.75 % darker) is below what two pictures with it on already
+differ by there (1.99 % and 1.67 %: plants and people move), so the street shows no
+measurable change; the 2026-11-18 street numbers were likely within that noise as well.
 
 **Shimmer** [observed 2026-11-18, the Goodsprings street at 12:30, standing still, enhanced,
 four pictures 0.05 s apart, pixels changing by more than 8 levels between consecutive pictures]:
@@ -466,13 +577,13 @@ cost and the pictures (the main session's in-game run).
 **The depth resolved once under multisampling** (2026-11-19; frame-rate-audit §9 "What is
 left": 0.3 of the pass's 0.6 ms at 1440p 4x was reading the multisampled depth). With a
 multisampled prepass, `ssao.rs` `resolve_depth` first writes sample 0 (the sample every pass
-read; with the aid's `nearest`, the nearest sample) into a single-sampled `Depth32Float`
+read; the aid's `nearest`, the nearest sample, until #5170 removed it) into a single-sampled `Depth32Float`
 texture at the prepass's size (`ssao.wesl` `resolve_depth`, a depth-writing fullscreen pass),
 and the occlusion, denoise and picture passes read that with their single-sampled pipelines:
 one coherent read a pixel instead of 26 reads a half-resolution texel from the multisampled
 texture. The values are the same bit for bit, so the picture is too. Inside the
 `nvf_ambient_occlusion` GPU span; `NVF_AO_RESOLVE_DEPTH=0` reads the multisampled depth as
-before, for the comparison. The start says `ambient occlusion: the multisampled depth resolved
+before, for the comparison (a developer aid since #5170, §3.23). The start says `ambient occlusion: the multisampled depth resolved
 once to one sample for the passes`. Without multisampling (DLSS, FSR, TAA) nothing changes.
 Not done: replacing Bevy's 0.23 ms copy of the multisampled depth (frame-rate-audit §9) with
 this resolve. That copy is in `bevy_core_pipeline` (`prepass/node.rs`, not vendored), and the
@@ -498,14 +609,37 @@ in the open. Not the sun's or the moon's, nor the ambient highlight. Under a tem
 (TAA, FSR, DLSS) the 4 x 4 sample pattern moves a cell each frame (`ssao.wesl`
 `frame_shift`): the denoise's 4 x 4 texels still hold every turn once, so a plane's factor is
 unchanged (0.4% of pixels differ in a still), and the grain left on leaves and outlines
-becomes noise the temporal method averages. Test aids: `NVF_PLAY_DEBUG_AO_SHADOWED`,
-`NVF_PLAY_DEBUG_AO_HIGHLIGHTS`, `NVF_PLAY_DEBUG_AO_STILL`. An Ultra level (the pass at full
+becomes noise the temporal method averages. Test aids (developer aids since #5170, §3.23):
+`NVF_PLAY_DEBUG_AO_SHADOWED`, `NVF_PLAY_DEBUG_AO_HIGHLIGHTS`, `NVF_PLAY_DEBUG_AO_STILL`. An Ultra level (the pass at full
 resolution, 0.41 ms against 0.13 at 4K with DLSS Quality) was built and dropped after a play
 test: "basically not noticeable even at 4k native".
 
+**Environment-map reflections and the subsurface lamps** (#5169, 2026-12-01).
+- *Environment-map occlusion.* In display-value lighting the hook scales the environment
+  map's light (`ENV_LIGHT_HOOKED`) by the highlights' factor `nvf_ao_spec`, both its
+  `.specular` and its `.diffuse`. The display sum's patch sets the surface's diffuse colour to 0
+  there (lights/display_shader.rs `DISPLAY_EDITS`), so `.diffuse` holds only the multi-scatter part of the
+  reflection. An authored reflection then dims in a crease as a lamp's highlight does
+  [design]. The hook leaves alone `diffuse_occlusion`, `specular_occlusion` (the NIF and
+  terrain shaders subtract Bevy's ambient highlight with them), the reflection gate's anchors
+  (`lights/reflection_gate.rs`) and every view outside the world (`nvf_display` false).
+  Physical lighting is not touched by this step: it already has its own occlusion of the
+  sky's reflection (`nvf_ibl_spec_ao`, #4287).
+- *Subsurface lamps.* The subsurface hook is installed only under Physical lighting
+  (`nvf_assets::authored::sss_enabled`), so this acts there, in world views (`nvf_display`
+  marks a world view in both sums). Its clustered lamps (`sss/hook.rs`: skin, foliage, hair and
+  outfit) take the lamps' factor as the
+  display-value hook's lamps do (`POINT_LINE_HOOKED`). A lamp whose shadow is looked up here
+  moves from `nvf_ao_lamps` toward the shadowed share `nvf_ao_shadowed` by what is left of the
+  shadow's fade (`shadows::nvf_shadow_fade`). Before this change such a lamp took none of the
+  factor on these surfaces [design: the display-value lamps' rule]. Under Physical lighting
+  the other lamps switch to the shadowed share without the fade
+  (`PHYSICAL_POINT_LINE_HOOKED`), so the two rules differ there while a shadow fades in or
+  out.
+
 **Not done:** a bent normal (the ambient is a flat colour with no direction), occlusion on
-decals and blended shapes (not in the prepass), and on the ambient highlight (no environment
-reflections exist yet for a specular occlusion to act on, §3 gaps).
+blended shapes outside the decals (not in the prepass), and on the ambient highlight (Bevy's
+ambient call, whose highlight the NIF and terrain shaders subtract un-occluded).
 
 ### 3.2 Longer sun shadows (`fine-shadows`)
 
@@ -2681,13 +2815,24 @@ culls, extracts and queues every face view every frame.
   fade scales the shadow in shadows.wesl.
 - **Maps.**
   - A point light's cube has 512² faces with Shadow resolution 2048, and 1024² with 4096
-    (`PointLightShadowMap`): 6 or 24 MiB a light. The cube texture's room grows in fours
-    while a mode stays on.
+    (`PointLightShadowMap`): 6 or 24 MiB a light. After fades finish, the point pools shrink
+    in groups of four to fit the peak of a rolling 10-second window, and drop to a
+    1×1 cube when empty.
   - A spot light draws one layer of the sun's shadow texture, at the sun's side: each slot
     of the spot room (in fours) costs a layer of 2048² or 4096² (16 or 64 MiB at 32 bits
-    a texel), the price of keeping the room from changing as spot lights come and go.
+    a texel). The spot room stays grow-only.
   - Bias: Bevy's defaults. `NVF_LIGHT_SHADOW_BIAS=<depth>,<normal>` and
     `NVF_LIGHT_SHADOW_NEAR=<units>` override them for a run.
+  - The parts inside an actor's head (mouth, teeth, tongue, eyes) cast no shadow, from a
+    lamp or the sun, so none falls through the lips and lids onto the face [design, #3868].
+    NPCs, the player's own body and a re-dress all get this, because the part's `PartUse`
+    carries it into `spawn_parts` (`actors::is_internal_head_part`). Outdoors the eyes and
+    mouth no longer cast into the sun's map either, a small change to the default look.
+  - The head itself is drawn from both sides in the shadow maps (`NifSurface::shadow_both_sides`),
+    the camera's passes keeping its culling: its mesh is open at the eyes and the mouth
+    [observed: `headhuman.nif`'s open edges], and with the parts behind them out of the maps
+    light came through in the shape of an eye (#5423). The inside of the skull closes them
+    [design].
   - `NVF_PLAY_TEST_LIGHT_SHADOW_HOLD=0` draws every map every frame, for comparing.
 
 **Cost** [observed 2026-11-18: RTX 5090, 1280 × 720, the Prospector Saloon at 22:00, 24
@@ -3520,7 +3665,18 @@ not the original's behaviour; the code is `engine/nvforever/src/distant_objects.
   models while the next four cells' models are asked for. What the 1 ms bounds: starting
   lists, the scan for cells to judge again, and the cells planned and spawned stop at the
   deadline between items; one cell's plan and one reference's spawn (every shape of its
-  model) are never split, so a frame can pass by one of them. Taking finished lists in is
+  model) are never split, so a frame can pass by one of them. Starting lists, planning and
+  spawning each take at least one item a frame even past the deadline, which counts from
+  the system's start [design, #5229]: before, each checked it ahead of its first item, so
+  when the frame's earlier work (the fades of a few hundred cells drawn) used the whole
+  1 ms on a slow processor, a reach grown from 8 to 12 cells started no list and spawned
+  nothing, frame after frame [observed: 2026-12-04, the benchmark's settings sweep on a
+  Ryzen 7 5700X virtual machine, three runs alike; after the change the same step came to
+  rest in all three runs]. **In play** this changes slow machines too: a frame there can
+  now pass the 1 ms by one list started, one cell planned and one reference spawned, where
+  before it did none of them and the cells beyond 8 never came [hypothesis: the same
+  starvation in play, at 12 cells on a slow processor such as the Steam Deck's; not
+  measured in play]. Taking finished lists in is
   bounded by the eight in flight; the override check is one pass over the overrides. A
   settled frame (nothing under way, every loaded and ring cell at rest, the re-judge scan
   through a whole lap for the current block revision, centre, reach and ratio table,
@@ -4234,6 +4390,9 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     5 % in one frame, the camera more than the guard band from the front's, or a sweep not drawn drop
     the front: the next level out, or the taps, take its place until a sweep finishes. A `DENSITY`,
     `SHAPE` or `EROSION` edit of any size restarts the sweeps.
+    A frame whose sweep cannot be drawn for a reason known before it is planned (the noise not on the GPU,
+    the producer compiling) is held: no work, nothing dropped (#5078). The sweep does not wait for the
+    view's own buffer, so a resize, an upscaler's quality or a cloud level switch keeps the sets.
   - *The reader* (`vc_light_handoff`, shader def `LIGHT_VOLUME`): the first two (`LIGHT_TAPS`; at least one) of
     eight intervals growing by half from the sample outward are marched through the light's field, so the
     folds right above still shadow sharply; then the near level is read at the handoff point, mixed over
@@ -4373,22 +4532,24 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     exponential. The layers' path alone, the baseline, is one read.
   - *The fragment texture budget* [design; counted in the code]: wgpu counts every sampled texture a pipeline layout shows the fragment stage,
     outside binding arrays, against `max_sampled_textures_per_shader_stage`. The fullest mesh view
-    layout of a view with the two arrays holds 10 (shadow maps 2, depth and motion prepasses 2,
-    the transmission texture every 3D camera has 1, the sun
-    visibility 2 + 2, the ambient occlusion 1; no tonemapping table, for such views are HDR), and two more
+    layout of a view with the two arrays holds 13 (shadow maps 3 with the far point maps, depth, normal
+    and motion prepasses 3, the transmission texture every 3D camera has 1, the sun
+    visibility 2 + 2, the ambient occlusion 1, the RTGI volume 1; #5077; no tonemapping table, for such
+    views are HDR; the skin colour's two are storage textures, another limit), and two more
     for a reflection cube on a device without binding arrays; the fullest material drawn holds 12 when not
     bindless (the NIF material's: StandardMaterial's 8 with `pbr_specular_textures`, its own 4; the folded
     terrain's 27 are drawn with bindless textures alone) and 10 when the
     world's materials are bindless (the sky's, which stays non-bindless). So the fullest pipeline
-    needs 24 not bindless, 20 bindless. The
+    needs 27 not bindless, 23 bindless. The
     arrays are bound only while the Volumetric clouds row is on with Cloud shadows (`volume_layout`),
     and when the fullest count (measured once, when they are first wanted, from bevy_pbr's own layout
     and the materials' derived layouts on the device) plus 4 fits the limit; otherwise the views
     take the weather-only layout (no bindings 45-46, no `NVF_CLOUD_VOLUME`: the shader compiles
     without the reader and K is the layers'), logged in one line `cloud shadows: ...`
     (sun_visibility.rs `CloudVolumeRoom`, tests `cloud_volume_room_decides_the_layout`,
-    `the_weather_only_layout_leaves_out_bindings_45_and_46`, `shader_variants_are_valid_wgsl`).
-    So the arrays need 28 not bindless, 24 bindless, the margin included; an adapter with 16 keeps the
+    `the_weather_only_layout_leaves_out_bindings_45_and_46`, `fullest_view_textures_are_the_layouts`,
+    `shader_variants_are_valid_wgsl`).
+    So the arrays need 31 not bindless, 27 bindless, the margin included; an adapter with 16 keeps the
     weather-only layout. Either row's switch asks for the other layout's pipelines, kept
     from then on, as the Cloud shadows row's switch does without the volume.
   - *K*: `1 - strength (1 - exp(-depth))` with the layers' strength (`STRENGTH`, the calibration aid
@@ -4618,7 +4779,19 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
 
 ### 3.25 Physical lighting (`physical-pbr`; off in every preset, #3827)
 
-**Carried over** from #3828's branch (its split, part 5, #4199): the light loop, lamps, fog, the sky and its image-based light, exposure and tone, bloom and the materials below. The rest of that branch's physical work comes in its own pull requests, each stacked on this one: the ambient occlusion inside the physical light loop (part 2, #4287; until then the occlusion stays on the picture under this row, logged once), the canopy shading (part 3b, #4266), and skin, eyes and hair (part 6, #4262, §3.26). Not measured or pictured yet.
+**Carried over** from #3828's branch (its split, part 5, #4199): the light loop, lamps, fog, the sky and its image-based light, exposure and tone, bloom and the materials below. The rest of that branch's physical work comes in its own pull requests, each stacked on this one: the ambient occlusion's physical channels and its place inside the physical light loop (part 2, #4287, below), the canopy shading (part 3b, #4266), and skin, eyes and hair (part 6, #4262, §3.26). Not measured or pictured yet.
+
+**The weather's grade outdoors** (imagespace.rs `effective_grade_base`, #5502): the
+grade runs after the tonemapper on display values under either lighting, so the weather's
+tint, saturation and contrast apply under this row as in vanilla; only its brightness is
+set aside, the physical sun, sky and exposure setting how bright the scene is. Without the
+tint and saturation, clear midday came out grey under a deep blue sky where the original is
+warm brown under a pale one [observed: Goodsprings at 12:06, NVWastelandClear, the lab's
+frame `goodsprings_noon`: the ground's saturation 0.24 against the original's 0.53, 0.54
+with them]; with the clear weather's brightness 1.30 too it overshot the original's noon by
+about 60 % [observed, same frame]. Not matched yet: the ground is still about a fifth
+brighter than the original's and the sky darker than its pale haze (the physical exposure
+and sky) [observed, same frame].
 
 **With the volumetric rows** [design: agreed with the volumetric work, 2026-11-26]: Volumetric
 clouds and Volumetric light run under Physical lighting. The clouds are lit as the physical
@@ -4630,7 +4803,12 @@ sun and came out grey against the sky [observed: Goodsprings at 17:30, 2026-11-2
 direct light takes the physical sun's own colour whole (`PHYSICAL_SUN_COLOUR_SHARE` 1, the
 `SUNCOLOUR` aid's value under this row), not the weather's cloud colours at its luminance,
 and their light from below is the dome's mean of overhead and horizon, not the weather's
-Ambient [design]. Volumetric light's air composite still reads the
+Ambient [design]. The haze distant clouds fade toward is that dome too, at the two elevations
+the dome mesh's rings are read at (sky.rs `physical_dome`, volumetric_clouds_air.rs), so they
+fade into the sky drawn behind them (LootJunkieAzza/NVForever#5080) [design]. Volumetric
+light's sunlit share is taken of the display lighting's sun and ambient terms, not the
+physical sun light's, since the air was fitted to them (sky.rs `DisplayLights`, #5080)
+[design]. Volumetric light's air composite still reads the
 picture as display values (medium_air_compose.wesl); how it meets linear light is open with
 its author.
 
@@ -4638,11 +4816,33 @@ its author.
 spooknik's review of #3828, which switched them off]: Bevy gives a view one environment map,
 and both want it. In such a run the reflection cube keeps it: authored materials keep their
 cube, `metal_gain` and room fill through the reflection gate, which goes in after the
-physical light loop (lights/reflection_gate.rs `PHYSICAL_GATE_EDITS`), and every other
-surface takes the light loop's flat physical ambient in place of the sky's image-based light
-(physical_ibl.rs makes none in such a run). Without a pack the sky's light reaches every
-surface. Two cubes at once (the sky's for all, the room's for authored materials) are a
-follow-up.
+physical light loop (lights/reflection_gate.rs `PHYSICAL_GATE_EDITS`), and every surface
+takes the light loop's flat physical ambient in place of the sky's image-based light
+(physical_ibl.rs makes none in such a run). Every surface means every NIF shape too,
+authored or not: the opt-in def is on every NIF main pass and the cube's diffuse light is
+black, so under the gate the two ambient paths are one and do not ask for the environment
+map (#5131); a fragment that reads the cube takes its highlight from it instead of from the
+flat ambient's. Such a run is one whose mount has an authored set with an `_orm` (the
+only kind a NIF reads the cube through; a height-only pack makes no reader): the run's
+reflections state is fixed at the start, under Physical lighting only where the mount has
+one (reflection_sky.rs `run_switch`, the predicate `decide` asks too), so without a pack
+the run lights as with the row off, the sky's light reaching every surface (log lines
+"authored reflections: on, but no authored set in the mount reads a cube ..." and
+"physical PBR: the sky's image-based light is attached to a world camera"). With the row off, authored metals keep the hold in views without a cube and
+`metal_gain` against the sky's light (nif_material.rs `METAL_DEF`). Two cubes at once (the
+sky's for all, the room's for authored materials) are a follow-up.
+
+The reflection cube (reflection_sky.rs) is built in display values, as in the display-value
+look: its sun lobe, its ground and its room mix the directional light with the weather's or
+the cell's ambient and the lamps. Under this row sky.rs gives the directional light a linear
+colour and the row's gain (`PHYSICAL_SUN_GAIN`, by night `PHYSICAL_MOON_GAIN`, indoors
+`PHYSICAL_INTERIOR_DIR_GAIN`), so `reflection_sky::directional` encodes the colour back to
+display values and divides that gain out (`sky::physical_directional_gain`) before the cube
+uses it (#5133) [design]. Read as display values, the sun came into the cube about 68 times
+too bright by day and the ground below the horizon was held at white [hypothesis: worked
+from the code, LootJunkieAzza/NVForever#5133; not yet seen running]. By day the round trip
+is close, not exact: the physical sun's colour is the weather's sunlight blended toward the
+atmosphere's transmittance (sky.rs `physical_sun_color`).
 
 [design, #3827] An addition of NVForever's own for the enhanced look: not a fact about the
 original game, never a parity item, and never to be used to explain a difference from the
@@ -4670,6 +4870,16 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   "Real Shading in Unreal Engine 4"; the 0.22 and 0.09 put a lamp's light at about 0.35 R
   where the display-value falloff had it in the rooms checked]. Light colours are decoded
   from sRGB to linear light (`PHYSICAL_SPECULAR_EDITS`).
+- *The flashlight on first-person shapes*: as in the display-value look (#3121, #3280), the
+  player's flashlight lights the arms, the held weapon and the Pip-Boy (`FIRST_PERSON_DEPTH`)
+  at 0.15 of its diffuse light and 0.10 of its specular light (#5133) [design]. Here a
+  light's diffuse and specular light come from Bevy as one sum, so for the flashlight on
+  those shapes the specular part is evaluated again alone and the rest taken as diffuse
+  (display_shader.rs `nvf_first_person_physical`, with the display sum's own
+  `nvf_is_flashlight` and `nvf_first_person_diffuse`); every other light, and the
+  flashlight on every other shape, is unchanged. Without it the physical falloff, which is
+  about 2.4 at the bulb against the display falloff's 1, washed the arms and weapon out when
+  aimed in [hypothesis: worked from the code, LootJunkieAzza/NVForever#5133].
 - *Sky and ambient*: Bevy's flat ambient is replaced in world views by an image-based
   light from cube maps built each time the sky changes (`physical_ibl.rs`): outdoors the
   sky dome's zenith, middle and horizon colours, a sunlit ground below and the sun's disc
@@ -4690,7 +4900,8 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   (tint, contrast, brightness) is set aside so it is not laid over linear light twice, while
   the game's image-space modifiers still apply (imagespace.rs `effective_grade_base`). The
   eye adaptation meters both ways (lifting dark scenes and darkening bright ones) with its
-  own limits (`eye_adapt.rs`), and runs with the row even when Glow is off. The view is HDR under the row.
+  own limits (`eye_adapt.rs`), and runs with the row even when Glow is off; the game's
+  settings page keeps the row live then (#5135). The view is HDR under the row.
 - *Bloom*: with Glow on, the bloom takes the HDR picture's linear light (post.rs
   `new_with_hdr_glow`).
 - *Materials* (nif_material.wesl and .rs `NVF_PHYSICAL_PBR`, terrain.wesl): the shade light
@@ -4723,6 +4934,42 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 
   Still to come: canopy normals on placed plants, which need the foliage detection of
   §3.24 (#4193).
+- *Ambient occlusion* (with Ambient occlusion on, §3.1; part 2, #4287): under
+  this row the occlusion pass also writes a long-range sky visibility for architecture
+  (about 3 m, foliage counted only by its thickness so a crown does not act as a wall)
+  into its texture's blue channel, and a short screen-space contact shadow towards the
+  sun into its alpha (`ssao.wesl`; the texture is `Rgba16Float` under the row). The sky
+  visibility counts a quarter indoors; the contact shadow is off indoors and fades in as
+  the sun rises from 3 to 14 % above the horizon (ssao.rs `physical_occlusion_vectors`).
+  All three channels go through a two-stage denoise: a core on the symmetric kernel of
+  §3.1's denoise (#5168; it replaced a 4 × 4 window that sat a pixel off) with a stride-2
+  ring of texels four out, then one 7 × 7 à-trous pass (`denoise_wide`: 49 taps at a stride of 2 to 4 texels, plus 5
+  for the depth test; not separable), blurring more with distance (110 to
+  420 units) and over foliage [design]; without the row only the first stage runs, writing
+  the denoised texture itself, and the wide stage's pipeline and in-between texture are
+  not made (#5304), so the occlusion costs what it did before. The row's horizon
+  samples follow §3.1's since #5168: the view-ray bias, and no decay of a horizon from a
+  sample off the screen, on the sky, on a first-person shape or in front beyond the radius;
+  every depth read leaves first-person shapes out (first-person-depth.md §3), the contact
+  shadow's march included [design]. Since #5170 the macro horizon's steps from 8 pixels out
+  read §3.1's depth pyramid, by `gtao_visibility`'s rule, and the wide stage skips its
+  target's load as the other passes do (§3.1.2, "Frame order"). The lighting reads them inside the physical light
+  loop (ssao_lighting/hook.rs `PHYSICAL_HOOK_EDITS`, ssao_lighting.wesl
+  `nvf_physical_occlusion`):
+  - a 3 × 3 depth-aware tent upsample of the texture, with a near and a soft depth
+    tolerance, the soft one taken over foliage and with distance;
+  - the sky's light and the fallback ambient take the local occlusion with the multi-bounce
+    fit times `mix(0.28, 1, sky visibility)`, and the sky's reflection Lagarde and de
+    Rousiers' specular occlusion of the same [documented: "Moving Frostbite to Physically
+    Based Rendering", SIGGRAPH 2014, §4.10.2];
+  - the first directional light (the sun or the moon, an interior's key light) takes the
+    contact shadow in a world view;
+  - lamps take the lamps' factor (a share of it where their shadow is looked up, as in the
+    display-value loop); their highlight takes the diffuse factor, as the physical loop adds
+    a lamp's diffuse light and highlight as one [design].
+
+  The bounce light volume (RTGI) still waits under the row: its hook is written for the
+  display-value sum. Without the row the occlusion looks as before.
 
 | Constant | Value | Tag and basis |
 |---|---|---|
@@ -4740,6 +4987,13 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | `PHYSICAL_LOW_REF`, `PHYSICAL_HIGH_REF` (eye_adapt.rs) | −6.0, −1.2 EV | [design] |
 | `PHYSICAL_LIFT_SLOPE`, `PHYSICAL_MAX_LIFT`, `PHYSICAL_DARKEN_SLOPE`, `PHYSICAL_MAX_DARKEN` | 0.68, 2.6, 0.45, 1.4 | [design] |
 | `PHYSICAL_METER_FILTER` | 10-98 % | [design] the display-value meter's 10-100 % (eye_adapt.rs `METER_FILTER`) less the brightest 2 % |
+| `MACRO_RADIUS`, `MACRO_STEPS` (ssao.wesl) | 220 units, 8 | [design] about 3 m of architecture |
+| the macro horizon's far steps | §3.1's depth pyramid from 8 pixels out (mip ⌊log₂(reach / 4)⌋), its erosion taps one pyramid texel out on the diagonal | [design: engineering choice, #5170] |
+| `MACRO_FALLOFF_START`, `MACRO_THIN_RISE`, `MACRO_THIN_DECAY` | 0.35, 0.22, 0.55 | [design] |
+| the macro horizon's bias | §3.1's view-ray `DEPTH_BIAS` (0.15 % of the distance), at most 5 % of `MACRO_RADIUS` | [design] since #5168, in place of `MACRO_HORIZON_BIAS` (a cosine bias of 0.04) |
+| `MACRO_FADE_START`, `MACRO_FADE_END` | 3,200, 6,500 units | [design] |
+| `CONTACT_STEPS`, `CONTACT_LENGTH`, `CONTACT_FADE_START`, `CONTACT_FADE_END` | 12, 24 units (at most 24 px on screen), 160, 380 units | [design] |
+| sky visibility indoors (ssao.rs) | 0.25 | [design] |
 
 - **Cost**: not measured yet (to be measured as in §5, the Goodsprings and Prospector
   Saloon frames, with the row on and off).
@@ -4822,6 +5076,11 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   skin pixel at about its depth (sss_screen.wesl `hairline`), the strand noise widening
   each pixel's reach. It needs nothing of the hair mesh but that it is drawn, so blended
   shells and alpha-tested cards alike (§4, "Hair edges": a per-mesh rule failed).
+- **The flashlight on first-person shapes** (#5133): the skin's, foliage's, hair's and
+  cloth's terms for a point or spot light take the flashlight's first-person diffuse share
+  of §3.25 (0.15, `nvf_first_person_diffuse`), the skin's oil lobe and the sheen included,
+  so the player's arms take the share the display-value look gives them (sss/hook.rs
+  `FIRST_PERSON_SCALE`) [design].
 
 - **Outfits and armour** (under Physical lighting, without an authored set): each shape
   is sorted by its diffuse texture's path into leather, cloth or metal (`nif_spawn.rs`
@@ -4872,7 +5131,62 @@ Community Shaders code was read or used (the clean-room rule of #1503).
 
 - **Cost**: not measured yet (to be measured as in §5: a face filling the screen in the
   Prospector Saloon, and Goodsprings by day, each part alone).
-- **Screenshots**: before and after, for the owner, still to be taken.
+
+### 3.27 Screen-space bounce light (`ssgi`; experimental, off in every preset, #3827)
+
+**Carried over** from #3828's branch (its split, part 4, #4264, after §3.25's part 5).
+
+[design, #3827] An addition of NVForever's own, as §3.25: not a fact about the original,
+never a parity item. **Screen-space bounce light** (`ssgi`, Graphics > Lighting and
+Effects, after Subsurface scattering; a live switch; in a build with the developer aids
+`NVF_SSGI=1` / `0` / `debug` overrides the row) adds one bounce of diffuse light from the
+lit picture onto nearby surfaces (`ssgi.rs`, `ssgi.wesl`), on the world camera after any
+temporal upscaler and before bloom and tonemapping:
+
+1. a multisampled depth is resolved once (its first sample);
+2. a prefilter makes, per half-resolution texel, the light its drawn texels give off,
+   leaving out the sky, first-person shapes and the Pip-Boy's screen, with up to five
+   levels, and an emitter normal [design, #5222];
+3. a half-resolution horizon march gathers the light of nearby lit surfaces [documented:
+   the horizon-based form of Jimenez et al. 2016, "Practical Real-Time Strategies for
+   Accurate Indirect Occlusion", as in §3.1.1]: at each step one depth, one sample of the
+   prefilter's light at the level as wide as the step's footprint, and one normal;
+4. a half-resolution plane-aware bilateral denoise in two stages, as the ambient
+   occlusion's, which skips pixels past 1.5 times the fade end [design, #5222];
+5. a depth-aware upsample weighted by the surface's estimated diffuse colour, added to the
+   linear picture.
+
+"Half resolution" is half the drawn texels: under an upscaler, half the render size, not
+half the picture's [design, #5222]. Every pass writes its whole target, so none loads or
+clears it (`DontCare`, as §3.25's passes).
+
+The view is HDR while the row is on. Only what is on the screen bounces, and less indoors.
+It does not need Physical lighting, though it was tuned under it [design, decided on #4264].
+It is not to run together with the interior bounce light of #3009. RTGI has no settings row
+yet (only the developer aid `NVF_PLAY_DEBUG_RTGI_MADE`), so the exclusion goes in with that
+row. Its six pipelines (resolve, prefilter, downsample, trace, both denoise stages) are
+queued the first time a view has the row on, so with the row off (every preset) nothing is
+compiled.
+
+| Constant | Value | Tag and basis |
+|---|---|---|
+| `SSGI_RADIUS`, `SSGI_MAX_SCREEN_RADIUS` (ssgi.rs) | 900 units, 260 px | [design] |
+| `SSGI_FADE_START`, `SSGI_FADE_END` | 3,500, 6,500 units | [design] |
+| `SSGI_STRENGTH_OUTDOORS`, `SSGI_STRENGTH_INDOORS` | 2.40, 0.75 | [design] |
+| ssgi.wesl: slices, steps, horizon bias, denoise tolerances, plane weights, sparse limits, soft pull | 4, 8, 0.04, 0.03 / 0.05, 1.0 / 2.0, 3 / 8, 0.4 / 0.65 | [design] |
+| `LIGHT_MIPS` (ssgi.rs); ssgi.wesl `BEYOND_FADE` | 5 levels; 1.5 x the fade end | [design, #5222] |
+
+- **Cost** [observed, 2026-11-27, #4264]: within the run-to-run noise at 1920 x 1080 on an
+  AMD Radeon RX 9070 XT (the Prospector Saloon 2.67-2.68 ms a frame with the row and
+  without, Goodsprings at noon about 3.85-3.95 ms), frames the CPU bounds; the pass's own
+  GPU time is not measured yet. Indoors, at 0.75, the bounce barely shows.
+- **Cost after #5222**: `--log-frame-times` logs each stage (`gpu time in SSGI:`, the
+  `nvf_ssgi/…` spans). [observed 2026-12-02, RTX 4080 SUPER (Vulkan), 3 alternated runs a
+  build, medians of the 5 s periods] `nvf_ssgi` before -> after: Goodsprings at noon,
+  1920 x 1080, FSR Quality 1.61 -> 0.46 ms; the Strip at night, 1920 x 1080, TAA 2.20 ->
+  1.15 ms; Goodsprings at noon, 3840 x 2160, FSR Quality 6.73 -> 1.36 ms (GPU wall 12.08 ->
+  6.49 ms). The trace was 87-89 % of the cost before, 60-65 % after.
+- **Screenshots**: before and after, posted on #4264.
 
 ## 4. Tried and dropped
 
@@ -5200,15 +5514,20 @@ elevation, and the casters each cascade of each light drew; with sun shadows on 
 Debug switch `NVF_PLAY_DEBUG_AO` (read once at the start; for before/after pictures and cost
 runs of the ambient occlusion, §3.1.1, §3.1.2): unset, empty, `0`, `off` or `false` put the
 ground-truth estimate in the lighting (the default), `view-lighting` does that and draws the
-factor each fragment took; on the picture, `post` runs the ground-truth estimate, `old` the old
-estimate and its blur, `view` the ground-truth estimate's factor alone as a grey picture,
-`view-old` the old one's. Anything else is unknown (a warning; the default runs).
+factor each fragment took; on the picture, `post` runs the ground-truth estimate, `view` its
+factor alone as a grey picture. Anything else is unknown (a warning; the default runs). Since
+#5170 only `post` is read in every build (smoke scenarios run the picture placement with it);
+`view-lighting`, `view` and the aids below are developer aids (builds with `dev-aids`, §3.23),
+and the old estimate (`old`, `view-old`) is gone. Physical lighting's occlusion (#4287,
+§3.25: sky visibility, contact shadow, the wide denoise) reads no environment variable of
+its own, so there was nothing of it to put behind `dev-aids`.
 `NVF_PLAY_DEBUG_AO_STRENGTH=<number>` (read once at the start) replaces the ground-truth
 estimate's strength (0.92 in the lighting, `LIGHTING_STRENGTH`; 0.46 on the picture,
-`GTAO_STRENGTH`), held to 0..1; the old estimate keeps its 0.55; the log line then names it
+`GTAO_STRENGTH`), held to 0..1; the log line then names it
 `strength <number> (NVF_PLAY_DEBUG_AO_STRENGTH)`. `NVF_PLAY_DEBUG_AO_VARIANT=<names>` picks the
-remedies for the plants' shimmer (unset: `thin+soft` in the lighting, none on the picture;
-`none` the plain estimate), `NVF_PLAY_DEBUG_AO_LAMPS=<0..1>` the lamps' weight in the lighting
+remedies for the plants' shimmer from `slices3`/`slices4`, `steps8`, `soft` and `thin` (unset:
+`thin+soft` in the lighting, none on the picture; `none` the plain estimate; `wide`, `wide6`
+and `nearest` were removed by #5170), `NVF_PLAY_DEBUG_AO_LAMPS=<0..1>` the lamps' weight in the lighting
 (default 1, 0 the ambient term alone), `NVF_PLAY_DEBUG_AO_EXPONENT=<0.1..2>` its exponent
 (default 1). Before a temporal upscaler
 the grey replaces the HDR picture and still passes through the upscaler and tonemapping;

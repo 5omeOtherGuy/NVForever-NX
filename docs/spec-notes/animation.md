@@ -824,7 +824,9 @@ track) on `Fallout - Meshes.bsa` and `Update.bsa`.
   for where shots are drawn from, §9.9); placed NPCs'
   weapons, which are still drawn as one rigid model (`nvforever::weapons`; NPCs play no
   attack or reload clips yet). The spinning melee weapons (`1hm` and `2hm`
-  `attackspin`) keep combat's swing timing: no spin-up for them.
+  `attackspin`) keep combat's swing timing: no spin-up for them; held, their clip goes
+  round from `Fire` to `Loop` while combat holds the swing (`WeaponAnim::attack_held`,
+  combat-rules.md §10, #5805).
 - NPCs (`nvforever::attack_anims`, since 2026-10-16): a shot from a weapon whose attack
   clip has a `Fire` and a `Loop` key starts the clip at `Fire` (NPCs do not spin up
   [design]); the shots that follow while it plays do not start it again, and it goes
@@ -1090,9 +1092,19 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
   out, keeps its count; a clip new to every slot counts from none); the player's body
   (`anim_blend::Animator`) counts them from a looping layer's time; clamped clips count
   none, which is all the saw blade needs.
-- Not handled [design]: `BSTreadTransfInterpolator` (the Ripper's chain in `1hmidle.kf` and
-  `sneak1hmidle.kf`, Liberty Prime's `1gtequip.kf`), whose formula is not known
-  (nif-engine-gap-audit.md §3.4).
+- **The Ripper's chain** (`BSTreadTransfInterpolator` under a `BSTreadTransfController`
+  on node `Ripper`, in `1hmidle.kf` of both rigs and `sneak1hmidle.kf`; Liberty Prime's
+  `1gtequip.kf` too). The interpolator lists links, each a name and two NiQuatTransforms,
+  and refers to an NiFloatData [documented: nif.xml, schemas/nif/anim.json]. In the
+  first-person `1hmidle.kf` [observed: fnvtool nif decode, Fallout - Meshes.bsa]: 36
+  links `##ripperTooth01`–`36` (nodes of `weaponshandmeleeipper.nif`), each link's
+  second transform the first of the link two on (tooth 01's second is tooth 03's first),
+  and the float 0 → 1, linear, over the Idle's 0.333 s, which loops (cycle type 0).
+  NVForever moves each link from its first transform to its second as the float goes
+  [hypothesis: from those places, which make each loop end where the next begins without
+  a seam], translation in a straight line and rotation by slerp: the sequence reader
+  gives one transform track per link (`fnv_nif::anim::tread_tracks`, #5805), played as
+  any other weapon part. Not compared with the original's chain speed.
 
 ### 9.5 The first-person rig [observed unless tagged]
 
@@ -1159,7 +1171,10 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
   moves anything but the root, and there are no `2hr`/`2ha`/`2hh`/`2hl`/`2hm` ones.
   Limping it is the other way: every `hurt\mt*_hurt.kf` moves `Bip01 Translate` (0.86 and
   0.18 forward and back, 0.30 and 0 sideways, 0.54–0.63 and 0.31–0.41 running) and no
-  `hurt\1hp*` or `hurt\1hm*` moves anything. `sneakmt*` and `sneak2hh*` move only
+  `hurt\1hp*` or `hurt\1hm*` moves anything. The hurt clips' footfalls are evenly spaced:
+  `m:L` at 0.300 s and `m:R` at 0.700 s of the first-person `hurt\1hpforward_hurt.kf`'s
+  and `hurt\mtforward_hurt.kf`'s 0.833 s cycle, so they hold no long-short limp rhythm
+  [observed: `fnvtool nif decode`, 2026-11-28, #4940]. `sneakmt*` and `sneak2hh*` move only
   `Camera1st` (0.09 walking, 0.40 running). The weapons' hold clips key these nodes
   lower, at 25 (`2hraim.kf` in `Update.bsa` only `Bip01 NonAccum`), so a movement clip's
   bob shows under them. Cycles: `1hp`/`1hm` forward 1.267 s, `mt` 1.200 s, every run
@@ -1182,7 +1197,12 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
 
   With the leg crippled, no long-short limp rhythm shows on screen. Ours with Weapon
   Inertia off: a rifle, fists and a limping pistol don't bob (#4682, #4940); the pistol
-  bobs from its clips, 1.68 steps a second walking and 2.38 running (#4941).
+  bobs from its clips, 1.68 steps a second walking and 2.38 running (#4941). Weapon
+  Inertia is on by default since 2026-11-30 (the owner's decision on #4682 and #4940:
+  the clips stay as they are, and its bob is the one these show; player-body.md §1.4a.3).
+  Since #5116 [design: owner 2026-11-30] no limping clips play with a weapon drawn, so the
+  crippled row is not ours any more: the pistol's own walk plays at 0.85 of its pace,
+  about 1.65.
 - Readings [hypothesis]: fists and a limping pistol bob although their clips move
   nothing, so the original bobs the first-person arms by code, whatever the clips hold.
   Whether the `1hp`/`1hm` clips' own bob adds to it isn't known. The weapons differ only

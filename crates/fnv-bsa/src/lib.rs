@@ -497,13 +497,69 @@ impl Archive {
     /// embedded name prefix).
     pub fn read_raw(&mut self, r: &FileRecord) -> Result<Vec<u8>, BsaError> {
         let size = r.stored_size() as usize;
-        if r.offset as u64 + size as u64 > self.file_len {
-            return Err(BsaError::Truncated(format!("data for {} beyond end", fnv_util::text::decode(&r.name))));
-        }
+        self.seek_to_entry(r)?;
         let mut buf = vec![0u8; size];
-        self.file.seek(SeekFrom::Start(r.offset as u64))?;
         self.file.read_exact(&mut buf)?;
         Ok(buf)
+    }
+
+    /// Up to `limit` decoded bytes and the number of bytes actually read from the archive.
+    /// A compressed prefix does not verify the unread data or the zlib trailer.
+    pub fn read_prefix(&mut self, r: &FileRecord, limit: usize) -> Result<(Vec<u8>, u64), BsaError> {
+        if limit == 0 {
+            return Ok((Vec::new(), 0));
+        }
+        let embedded = self.embeds_names();
+        let compressed = self.is_compressed(r);
+        self.seek_to_entry(r)?;
+        let mut remaining = u64::from(r.stored_size());
+        let mut name_bytes_read = 0;
+        let truncated = |reason| BsaError::Truncated(format!("{}: {reason}", fnv_util::text::decode(&r.name)));
+        if embedded {
+            if remaining == 0 {
+                return Err(truncated("empty block"));
+            }
+            let mut length = [0];
+            self.file.read_exact(&mut length)?;
+            name_bytes_read = 1;
+            let name_len = u64::from(length[0]);
+            if remaining <= name_len {
+                return Err(truncated("embedded name"));
+            }
+            self.file.seek(SeekFrom::Current(name_len as i64))?;
+            remaining -= 1 + name_len;
+        }
+
+        let mut body = (&mut self.file).take(remaining);
+        let prefix = if compressed {
+            if remaining < 4 {
+                return Err(truncated("compressed block shorter than 4 bytes"));
+            }
+            let mut size = [0; 4];
+            body.read_exact(&mut size)?;
+            let size = u32::from_le_bytes(size) as usize;
+            let decompress = |err| BsaError::Decompress { path: fnv_util::text::decode(&r.name), err };
+            if size > MAX_DECOMPRESSED_FILE {
+                return Err(decompress(fnv_inflate::InflateError::OutputLimit));
+            }
+            let mut prefix = vec![0; limit.min(size)];
+            fnv_inflate::zlib_prefix(&mut body, &mut prefix).map_err(decompress)?;
+            prefix
+        } else {
+            let mut prefix = vec![0; limit.min(remaining as usize)];
+            body.read_exact(&mut prefix)?;
+            prefix
+        };
+        Ok((prefix, name_bytes_read + remaining - body.limit()))
+    }
+
+    fn seek_to_entry(&mut self, r: &FileRecord) -> Result<(), BsaError> {
+        let offset = u64::from(r.offset);
+        if offset + u64::from(r.stored_size()) > self.file_len {
+            return Err(BsaError::Truncated(format!("data for {} beyond end", fnv_util::text::decode(&r.name))));
+        }
+        self.file.seek(SeekFrom::Start(offset))?;
+        Ok(())
     }
 
     /// Decoded file contents: embedded name stripped, decompressed if needed.
@@ -1003,6 +1059,64 @@ impl<R: Read> Write for CompareWriter<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefixes_stop_inside_large_entries_with_or_without_embedded_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefix.bsa");
+        let data: Vec<_> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
+        for embed in [false, true] {
+            let named = if embed { flags::EMBED_FILE_NAMES } else { 0 };
+            let name = embed.then_some(&b"textures\\image.dds"[..]);
+            let folders = [WriteFolder {
+                name: b"textures".to_vec(),
+                files: [false, true].into_iter().map(|compressed| WriteFile {
+                    name: if compressed { b"packed.dds".to_vec() } else { b"flat.dds".to_vec() },
+                    size_flag_bits: if compressed { SIZE_COMPRESSION_TOGGLE } else { 0 },
+                    data: encode_block(&data, compressed, name),
+                }).collect(),
+            }];
+            write_archive(&mut File::create(&path).unwrap(), flags::DIR_NAMES | flags::FILE_NAMES | named, 2, 0, &folders).unwrap();
+            let mut archive = Archive::open(&path).unwrap();
+            for record in archive.folders[0].files.clone() {
+                let full = archive.extract(&record).unwrap();
+                let (prefix, bytes) = archive.read_prefix(&record, 148).unwrap();
+                assert_eq!(prefix, full[..148]);
+                // Compressed reads include the size header and one buffered zlib chunk.
+                let payload_bytes_read = if archive.is_compressed(&record) { 4 + 4096 } else { 148 };
+                assert_eq!(bytes, u64::from(embed) + payload_bytes_read);
+                assert_eq!(archive.file.stream_position().unwrap(), u64::from(record.offset) + bytes + name.map_or(0, |n| n.len() as u64));
+                assert!(bytes < u64::from(record.stored_size()));
+                assert_eq!(archive.read_prefix(&record, 0).unwrap(), (Vec::new(), 0));
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_prefixes_are_bounded_by_their_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefix.bsa");
+        let mut over = encode_block(b"abc", true, Some(b"over.dds"));
+        over[9..13].copy_from_slice(&((MAX_DECOMPRESSED_FILE + 1) as u32).to_le_bytes());
+        let mut short = encode_block(b"abc", true, Some(b"short.dds"));
+        short.truncate(16);
+        let folders = [WriteFolder { name: b"textures".to_vec(), files: vec![
+            WriteFile { name: b"over.dds".to_vec(), size_flag_bits: SIZE_COMPRESSION_TOGGLE, data: over },
+            WriteFile { name: b"short.dds".to_vec(), size_flag_bits: SIZE_COMPRESSION_TOGGLE, data: short },
+            WriteFile { name: b"name.dds".to_vec(), size_flag_bits: 0, data: vec![2, b'a'] },
+        ] }];
+        write_archive(&mut File::create(&path).unwrap(), flags::DIR_NAMES | flags::FILE_NAMES | flags::EMBED_FILE_NAMES, 2, 0, &folders).unwrap();
+        let mut archive = Archive::open(&path).unwrap();
+        for (name, err) in [("over.dds", fnv_inflate::InflateError::OutputLimit), ("short.dds", fnv_inflate::InflateError::Truncated)] {
+            let (folder, file) = archive.find(&format!("textures/{name}")).unwrap();
+            let record = archive.folders[folder].files[file].clone();
+            assert!(matches!(archive.read_prefix(&record, 3), Err(BsaError::Decompress { err: e, .. }) if e == err));
+            assert!(archive.file.stream_position().unwrap() <= u64::from(record.offset) + u64::from(record.stored_size()));
+        }
+        let (_, file) = archive.find("textures/name.dds").unwrap();
+        let record = archive.folders[0].files[file].clone();
+        assert!(matches!(archive.read_prefix(&record, 3), Err(BsaError::Truncated(_))));
+    }
 
     #[test]
     fn hash_examples() {

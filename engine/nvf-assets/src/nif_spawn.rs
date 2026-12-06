@@ -155,7 +155,8 @@ pub(crate) struct Props {
     dynamic_alpha: bool,
     /// BSShaderFlags bit 18 "Hair" [documented: nif.xml].
     pub(crate) hair: bool,
-    /// The shader property's type is [`SHADER_SKIN`]: the shape is an actor's skin.
+    /// The shader property's type is [`fnv_pbr::shape::SHADER_SKIN`] (shared with `fnvtool pbr
+    /// survey`, with its evidence): the shape is an actor's skin.
     pub(crate) skin: bool,
     /// Eye mesh (`Eye_Environment_Mapping` bit 17, `eyecubemap`, or `characters/eyes/`).
     pub(crate) eye: bool,
@@ -178,11 +179,13 @@ pub(crate) struct Props {
     /// BSShaderFlags2 bit 2 "LOD_Building" [documented: nif.xml]: object LOD block
     /// geometry, cut out by its atlas's alpha (`shape_alpha_mode`).
     lod_building: bool,
-    /// A sequence of the model drives the shape's emissive colour or multiplier
-    /// (`crate::material_anim`): its glow map is loaded even when the stored colour is
+    /// A controller or model sequence drives the shape's emissive colour or multiplier
+    /// (`crate::material_anim`): its glow map is bound even when the stored colour is
     /// black, as the radios' dials store black and light up by their "Open" sequence
     /// (docs/spec-notes/activators.md §2).
     pub(crate) animated_emissive: bool,
+    /// Named actor shape. External clips are resolved after this shared material is built.
+    pub(crate) actor_clip_target: bool,
     /// A clip of the model drives the shape's material alpha ([`shape_alpha_mode`]).
     pub(crate) animated_alpha: bool,
     /// The environment-map inputs of a lit shader property that sets Environment_Mapping
@@ -281,13 +284,6 @@ pub(crate) fn shaded_model(file: &NifFile, dec: &Decoded) -> bool {
     (0..file.blocks.len()).any(|i| dec.is_a(i, "BSShaderProperty"))
 }
 
-/// BSShaderType 14 "SHADER_SKIN" [documented: nif.xml BSShaderType]. In
-/// `Fallout - Meshes.bsa` the 255 visible shapes of this type are exactly those with the
-/// "FaceGen" shader flag (bit 10), and all but 2 (which name no texture) name a head,
-/// upper body or hand texture under `textures\characters\` [observed:
-/// `crates/fnv-nif/examples/skin_survey.rs`, docs/spec-notes/actors.md §3.1].
-pub(crate) const SHADER_SKIN: i64 = 14;
-
 pub(crate) fn text_list(s: &Struct, name: &str) -> Vec<String> {
     s.list(name)
         .unwrap_or_default()
@@ -301,30 +297,26 @@ pub(crate) fn text_list(s: &Struct, name: &str) -> Vec<String> {
 
 /// The glow map of a BSShaderPPLightingProperty: texture-set slot 2, unless the face-gen
 /// (bit 10) or hair (bit 18) shader flag is set [documented: nif.xml BSShaderFlags,
-/// BSShaderTextureSet], in which case slot 2 holds skin or hair maps.
+/// BSShaderTextureSet], in which case slot 2 holds skin or hair maps
+/// ([`fnv_pbr::shape::glow_map`], shared with `fnvtool pbr survey`).
 fn glow_map(shader_flags: i64, textures: &[String]) -> Option<String> {
-    if shader_flags & (1 << 10 | 1 << 18) != 0 {
-        return None;
-    }
-    textures.get(2).filter(|t| !t.is_empty()).cloned()
+    fnv_pbr::shape::glow_map(shader_flags, textures)
 }
 
 /// Whether a BSShaderPPLightingProperty's flags ask for parallax: BSShaderFlags bit 11
-/// "Parallax_Shader_Index_15" [documented: nif.xml BSShaderFlags]. Bit 28
-/// "Parallax_Occlusion" is not asked: no shape of the base game or its DLC sets it, and all
-/// 510 shapes with a slot-3 texture set bit 11 [observed: the per-shape survey of upstream
-/// issue #2979, counts only; docs/spec-notes/nif.md §6 "Parallax height maps"].
+/// "Parallax_Shader_Index_15" ([`fnv_pbr::shape::parallax_flag`], shared with `fnvtool pbr
+/// survey`; its evidence is there).
 pub(crate) fn parallax_flag(shader_flags: i64) -> bool {
-    shader_flags & (1 << 11) != 0
+    fnv_pbr::shape::parallax_flag(shader_flags)
 }
 
-/// The game's own height map of a shape (#2979): texture-set slot 3 ("height"
-/// [documented: nif.xml BSShaderTextureSet]) of a BSShaderPPLightingProperty with the
-/// parallax flag ([`parallax_flag`]); `None` without the flag or with an empty slot. Read
+/// The game's own height map of a shape (#2979): texture-set slot 3 of a
+/// BSShaderPPLightingProperty with the parallax flag ([`parallax_flag`]), not unlit
+/// ([`fnv_pbr::shape::game_height_slot`]); `None` without the flag or with an empty slot. Read
 /// from the slots as they stand, so a record's texture set (`Props::use_texture_set`, TXST
 /// TX04 into slot 3) and the first-person forms replace it as they replace the others.
 pub(crate) fn game_height_slot(props: &Props) -> Option<&str> {
-    props.textures.get(3).filter(|t| props.parallax && !props.unlit && !t.is_empty()).map(String::as_str)
+    fnv_pbr::shape::game_height_slot(&props.textures, props.parallax, props.unlit)
 }
 
 /// The shape is a decal: BSShaderFlags bit 26 "Decal_Single_Pass" or bit 27
@@ -333,9 +325,10 @@ pub(crate) fn game_height_slot(props: &Props) -> Option<&str> {
 /// cracks, markings and insignia laid 0.05 to 1 unit in front of another shape of their
 /// file, a few exactly in its plane [observed: `crates/fnv-nif/examples/decal_survey.rs`,
 /// docs/spec-notes/nif.md §6 "Decal flags"]. They are drawn with a depth offset towards
-/// the camera (`nif_material::decal_bias`) [hypothesis].
+/// the camera (`nif_material::decal_bias`) [hypothesis]. The bit test is
+/// [`fnv_pbr::shape::is_decal`], shared with `fnvtool pbr survey`.
 pub(crate) fn is_decal(shader_flags: i64) -> bool {
-    shader_flags & (1 << 26 | 1 << 27) != 0
+    fnv_pbr::shape::is_decal(shader_flags)
 }
 
 /// The shape bends what lies behind it instead of being drawn: BSShaderFlags bit 15
@@ -344,9 +337,10 @@ pub(crate) fn is_decal(shader_flags: i64) -> bool {
 /// BSShaderPPLightingProperty (the heat-haze shells of explosions), as do Mister Handy's
 /// jet clouds, whose diffuse texture is plain white (`FXWHITE.dds`) [observed]; drawn as
 /// ordinary shapes they show as solid grey or white domes [observed: the Incinerator's
-/// `dlc03flamerexplosion.nif`, owner 2026-10-20].
+/// `dlc03flamerexplosion.nif`, owner 2026-10-20]. The bit test is
+/// [`fnv_pbr::shape::refracts`], shared with `fnvtool pbr survey`.
 pub(crate) fn refracts(shader_flags: i64) -> bool {
-    shader_flags & (1 << 15) != 0
+    fnv_pbr::shape::refracts(shader_flags)
 }
 
 /// Seconds for a refracting shape's normal map to scroll once up its texture: with
@@ -387,33 +381,25 @@ pub(crate) fn uses_falloff(shader_flags: i64) -> bool {
 /// apart from [`env_flags`]: the GECK wiki says the window flag only flips the cube's
 /// orientation in this game [documented: GECK wiki "NIF Shader Properties"], so the two
 /// sets can be drawn with different orientations (`env_map::EnvAids::axes_for`), and
-/// window shapes keep #2669's blend rule.
+/// window shapes keep #2669's blend rule. The bit test is [`fnv_pbr::shape::window_env_flags`].
 pub(crate) fn window_env_flags(shader_flags: i64) -> bool {
-    shader_flags & (1 << 7) != 0 && shader_flags & (1 << 21) != 0
+    fnv_pbr::shape::window_env_flags(shader_flags)
 }
 
 /// Whether shader flags or texture paths identify an eye shape (`Eye_Environment_Mapping`
-/// bit 17, `eyecubemap`, or `characters/eyes/`).
+/// bit 17, `eyecubemap`, or `characters/eyes/`): [`fnv_pbr::shape::is_eye_shape`], shared
+/// with `fnvtool pbr survey`.
 pub(crate) fn is_eye_shape(shader_flags: i64, textures: &[String]) -> bool {
-    if shader_flags & (1 << 17) != 0 {
-        return true;
-    }
-    let has_eye_path = |slot: usize| {
-        textures.get(slot).is_some_and(|t| {
-            let norm = t.replace('\\', "/").to_ascii_lowercase();
-            norm.contains("characters/eyes/") || norm.contains("eyecubemap")
-        })
-    };
-    has_eye_path(0) || has_eye_path(4)
+    fnv_pbr::shape::is_eye_shape(shader_flags, textures)
 }
 
 /// Whether shader flags ask for an environment map: BSShaderFlags bit 7
 /// "Environment_Mapping" [documented: nif.xml flag names; GECK wiki "NIF Shader
 /// Properties": "Enables environment mapping on the object"], with or without the window
 /// flag ([`window_env_flags`]); docs/spec-notes/nif.md §6 "Environment maps on other
-/// shapes" (#2841).
+/// shapes" (#2841). The bit test is [`fnv_pbr::shape::env_flags`].
 pub(crate) fn env_flags(shader_flags: i64) -> bool {
-    shader_flags & (1 << 7) != 0
+    fnv_pbr::shape::env_flags(shader_flags)
 }
 
 /// A shape's environment map ([`env_flags`]): the environment cube (texture set slot 4),
@@ -480,8 +466,8 @@ fn apply_property(file: &NifFile, dec: &Decoded, r: i32, p: &mut Props) {
         // The flag's part; `shape_props` asks the rest of the shape.
         p.vertex_faded = flags & (1 << 3) != 0;
         p.dynamic_alpha = ty == "BSShaderNoLightingProperty" && flags & (1 << 19) != 0;
-        p.hair = flags & (1 << 18) != 0;
-        p.skin = s.int("shader_type") == Some(SHADER_SKIN);
+        p.hair = fnv_pbr::shape::hair_flag(flags);
+        p.skin = fnv_pbr::shape::skin_shader(s.int("shader_type"));
         p.eye = is_eye_shape(flags, &p.textures);
         p.external_emittance = flags & (1 << 29) != 0;
         p.decal = is_decal(flags);
@@ -569,20 +555,24 @@ pub fn is_editor_marker(name: Option<&str>) -> bool {
 /// The test compares alpha with the threshold by bits 10-12 (TestFunction: 4 GREATER, 6
 /// GREATER_EQUAL, ...) [documented: nif.xml AlphaFlags]. Bevy's mask keeps alpha ≥ cutoff,
 /// so GREATER moves the cutoff half a step above the threshold; other functions keep ≥.
-pub(crate) const BLEND_TEST_CUT: i64 = 64;
+///
+/// The mapping is [`fnv_pbr::shape::nif_alpha`], shared with `fnvtool pbr survey`, one mode
+/// for one.
+pub(crate) const BLEND_TEST_CUT: i64 = fnv_pbr::shape::BLEND_TEST_CUT;
 
 pub fn alpha_mode(flags: i64, threshold: i64) -> AlphaMode {
-    let (src, dst) = ((flags >> 1) & 0xF, (flags >> 5) & 0xF);
-    let (blend, test) = (flags & 1 != 0, flags & 0x200 != 0);
-    let strict = (flags >> 10) & 7 == 4;
-    let cutoff = (threshold as f32 + if strict { 0.5 } else { 0.0 }) / 255.0;
-    match (blend, test, src, dst) {
-        (true, _, _, 0) => AlphaMode::Add,
-        (false, true, _, _) => AlphaMode::Mask(cutoff),
-        (true, true, _, _) if threshold >= BLEND_TEST_CUT => AlphaMode::Mask(cutoff),
-        (true, _, 1 | 4, _) => AlphaMode::Multiply,
-        (true, ..) => AlphaMode::Blend,
-        _ => AlphaMode::Opaque,
+    bevy_alpha(fnv_pbr::shape::nif_alpha(flags, threshold))
+}
+
+/// Bevy's alpha mode for a shared one, one for one.
+fn bevy_alpha(a: fnv_pbr::shape::NifAlpha) -> AlphaMode {
+    use fnv_pbr::shape::NifAlpha;
+    match a {
+        NifAlpha::Opaque => AlphaMode::Opaque,
+        NifAlpha::Mask(cutoff) => AlphaMode::Mask(cutoff),
+        NifAlpha::Blend => AlphaMode::Blend,
+        NifAlpha::Add => AlphaMode::Add,
+        NifAlpha::Multiply => AlphaMode::Multiply,
     }
 }
 
@@ -592,8 +582,11 @@ pub fn alpha_mode(flags: i64, threshold: i64) -> AlphaMode {
 /// design: shared by load-time `NiStencilProperty` material creation and live
 /// `SetStencilPropertyValue` updates so both paths produce identical culling].
 pub fn stencil_draw_mode_cull(draw_mode: i64) -> (bool, Option<bevy::render::render_resource::Face>) {
+    // Both faces: [`fnv_pbr::shape::stencil_double_sided`], shared with `fnvtool pbr survey`.
+    if fnv_pbr::shape::stencil_double_sided(draw_mode) {
+        return (true, None);
+    }
     match draw_mode & 3 {
-        3 => (true, None),
         2 => (false, Some(bevy::render::render_resource::Face::Front)),
         _ => (false, Some(bevy::render::render_resource::Face::Back)),
     }
@@ -623,14 +616,8 @@ pub(crate) fn adds_whole(props: &Props) -> bool {
     props.alpha.is_some_and(|(flags, _)| flags & 1 != 0 && (flags >> 1) & 0xF == 0 && (flags >> 5) & 0xF == 0)
 }
 
-/// Alpha cutoff for object LOD geometry: alpha above 128 is drawn [hypothesis: the game's
-/// value is not known; 128 with TEST_GREATER is the most common setting of the
-/// alpha-tested `*_lod.nif` meshes, 45 of 128 shapes, and `watertower01_lod.nif` has 127;
-/// observed: `crates/fnv-nif/examples/lod_alpha_survey.rs`].
-pub(crate) const LOD_BUILDING_CUT: f32 = 128.5 / 255.0;
-
 /// How a shape's alpha is drawn: by its NiAlphaProperty when it has one. Without one,
-/// shapes whose shader sets "LOD_Building" are alpha-tested at [`LOD_BUILDING_CUT`]
+/// shapes whose shader sets "LOD_Building" are alpha-tested at [`fnv_pbr::shape::LOD_BUILDING_CUT`] (alpha above 128)
 /// [hypothesis, docs/spec-notes/world.md §7 "Objects": all 355 object LOD block shapes
 /// in `Fallout - Meshes.bsa` set the flag (no other shape does) and none has a
 /// NiAlphaProperty, yet their atlases carry cut-outs in alpha (trees, pylons, the water
@@ -660,16 +647,21 @@ pub(crate) const LOD_BUILDING_CUT: f32 = 128.5 / 255.0;
 /// draws the rest by depth, as the clips' alphas of 0 and 1 suggest; blending is not
 /// needed for them]. An unlit shape whose only picture is its vertex alpha ([`fades_by_vertex_alpha`]:
 /// the cone of light at the end of Lonesome Road's silo lift, #3443) is blended by it.
-/// Everything else without the property is opaque.
+/// Everything else without the property is opaque. The property's mode and the LOD rule are
+/// [`fnv_pbr::shape::base_alpha`], shared with `fnvtool pbr survey`; the unlit rules (which
+/// read the model's clips) stay here.
 pub(crate) fn shape_alpha_mode(props: &Props) -> AlphaMode {
-    match props.alpha {
-        Some((flags, threshold)) => alpha_mode(flags, threshold),
-        None if props.lod_building => AlphaMode::Mask(LOD_BUILDING_CUT),
-        None if props.unlit && props.dynamic_alpha && props.animated_alpha => AlphaMode::Blend,
-        None if props.unlit && props.dynamic_alpha && props.alpha_gated => AlphaMode::Mask(0.5),
-        None if fades_by_vertex_alpha(props) => AlphaMode::Blend,
-        None => AlphaMode::Opaque,
-    }
+    use fnv_pbr::shape::NifAlpha;
+    let unlit_branch = if props.unlit && props.dynamic_alpha && props.animated_alpha {
+        Some(NifAlpha::Blend)
+    } else if props.unlit && props.dynamic_alpha && props.alpha_gated {
+        Some(NifAlpha::Mask(0.5))
+    } else if fades_by_vertex_alpha(props) {
+        Some(NifAlpha::Blend)
+    } else {
+        None
+    };
+    bevy_alpha(fnv_pbr::shape::base_alpha(props.alpha, props.lod_building, unlit_branch))
 }
 
 /// Whether a shape is an unlit one whose only picture is its vertex alpha: a
@@ -705,15 +697,34 @@ fn vertex_alpha_below_one(dec: &Decoded, shape: usize) -> bool {
 /// controller of that type on it [documented: nif.xml ControlledBlock "Node Name",
 /// "Property Type", "Controller Type"]).
 pub(crate) fn material_alpha_controlled(file: &NifFile, dec: &Decoded, shape: usize) -> bool {
+    material_controller(file, dec, shape, false, |kind, _| kind == "NiAlphaController")
+}
+
+/// Whether a material or shader property carries a controller for emissive color or strength.
+pub(crate) fn material_emissive_controlled(file: &NifFile, dec: &Decoded, shape: usize) -> bool {
+    material_controller(file, dec, shape, true, |kind, block| {
+        kind == "BSMaterialEmittanceMultController"
+            || (kind == "NiMaterialColorController" && dec.get(block).and_then(|c| c.int("target_color")) == Some(3))
+    })
+}
+
+fn material_controller(
+    file: &NifFile,
+    dec: &Decoded,
+    shape: usize,
+    include_shaders: bool,
+    matches: impl Fn(&str, i32) -> bool,
+) -> bool {
     let Some(s) = dec.blocks.get(shape).and_then(|b| b.as_ref().ok()) else { return false };
     s.refs("properties").unwrap_or_default().iter().any(|&r| {
-        if !file.blocks.get(r as usize).is_some_and(|p| p.type_name == "NiMaterialProperty") {
+        let Some(property) = file.blocks.get(r as usize) else { return false };
+        if property.type_name != "NiMaterialProperty" && !(include_shaders && dec.is_a(r as usize, "BSShaderProperty")) {
             return false;
         }
         let mut c = dec.get(r).and_then(|m| m.block_ref("controller"));
         for _ in 0..64 {
             let Some(cr) = c.filter(|&x| x >= 0) else { return false };
-            if file.blocks.get(cr as usize).is_some_and(|b| b.type_name == "NiAlphaController") {
+            if file.blocks.get(cr as usize).is_some_and(|b| matches(&b.type_name, cr)) {
                 return true;
             }
             c = dec.get(cr).and_then(|b| b.block_ref("next_controller"));
@@ -732,14 +743,11 @@ pub(crate) fn material_alpha_controlled(file: &NifFile, dec: &Decoded, shape: us
 /// "blend and test" itself [documented: nif.xml AlphaFlags; hypothesis that the game
 /// tests the vertex alpha: docs/spec-notes/nif.md §6 "Alpha", "Vertex alpha and the
 /// test"]. `mesh` must have been through [`fix_vertex_colors`].
+/// The decision is [`fnv_pbr::shape::blend_cut`], shared with `fnvtool pbr survey`.
 pub(crate) fn blend_cut(props: &Props, mesh: &Mesh) -> Option<f32> {
-    let (flags, threshold) = props.alpha?;
-    if flags & 1 == 0 || !props.vertex_alpha {
-        return None;
-    }
-    let AlphaMode::Mask(cutoff) = alpha_mode(flags, threshold) else { return None };
-    let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR) else { return None };
-    colors.iter().any(|c| c[3] < 1.0).then_some(cutoff)
+    fnv_pbr::shape::blend_cut(props.alpha, props.vertex_alpha, || {
+        matches!(mesh.attribute(Mesh::ATTRIBUTE_COLOR), Some(VertexAttributeValues::Float32x4(colors)) if colors.iter().any(|c| c[3] < 1.0))
+    })
 }
 
 /// Properties of a shape: its ancestors' first, then its own.
@@ -1278,18 +1286,19 @@ pub(crate) fn blended_cutout(props: &Props, cut: Option<f32>, alpha_mode: AlphaM
 /// something to see through [observed: player report R-C66YZC4D, #3230; fnvtool nif
 /// decode]. In a plain scene it drew solid either way [observed: a placed ArmorPowerT45d
 /// on the Searchlight Airport runway, 2026-11-21].
+///
+/// The decision is [`fnv_pbr::shape::blend_is_opaque`], shared with `fnvtool pbr survey`.
 pub(crate) fn blend_is_opaque(props: &Props, cut: Option<f32>, alpha_mode: AlphaMode, opaque_texture: impl FnOnce() -> bool) -> bool {
-    let Some((flags, _)) = props.alpha else { return false };
-    let source_over = (flags >> 1) & 0xF == 6 && (flags >> 5) & 0xF == 7;
-    let nothing_thins_it = cut.is_none()
-        && !props.vertex_alpha
-        && props.material_alpha.unwrap_or(1.0) >= 1.0
-        && !props.animated_alpha
-        && props.falloff.is_none()
-        && !props.unlit
-        && !props.decal
-        && props.refraction.is_none()
-        && !props.hair
+    let thinning = fnv_pbr::shape::Thinning {
+        cut: cut.is_some(),
+        vertex_alpha: props.vertex_alpha,
+        material_alpha: props.material_alpha.unwrap_or(1.0),
+        animated_alpha: props.animated_alpha,
+        falloff: props.falloff.is_some(),
+        unlit: props.unlit,
+        decal: props.decal,
+        refract: props.refraction.is_some(),
+        hair: props.hair,
         // A shape with a window environment map (`shape_env` with the window flag) keeps
         // its blend: blended, its reflection is added over it (`premultiply` below), and
         // that path is left as it is [design, #3230]. (The drinking glass, the glass pitcher and the NCR
@@ -1297,8 +1306,9 @@ pub(crate) fn blend_is_opaque(props: &Props, cut: Option<f32>, alpha_mode: Alpha
         // material alpha 1 and an opaque texture, so the rule takes them too; they drew
         // at alpha 1 before as well [observed: fnvtool nif decode of
         // `clutter\cafeteria\drinkingglass01.nif`; the smoke runs' summary lines].)
-        && !props.env.is_some_and(|e| e.window);
-    matches!(alpha_mode, AlphaMode::Blend) && source_over && nothing_thins_it && opaque_texture()
+        window_env: props.env.is_some_and(|e| e.window),
+    };
+    fnv_pbr::shape::blend_is_opaque(props.alpha, matches!(alpha_mode, AlphaMode::Blend), &thinning, opaque_texture)
 }
 
 /// One shape of a survey of [`blend_is_opaque`] over whole archives
@@ -1579,25 +1589,38 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     let authored = found.as_ref().and_then(crate::authored::PbrSet::authored);
     let height = found.as_ref().and_then(crate::authored::PbrSet::height);
     // A height map is drawn only on an opaque (or, under the alpha-tested switch, an
-    // alpha-tested), single-sided, non-decal shape (`crate::authored::height_gate`, asked
-    // again of the built material): only such a shape gains tangents for one.
-    let height_wanted = height.is_some()
-        && height_mesh_ok
-        && crate::authored::height_alpha(alpha_mode, crate::authored::parallax_mask()).is_ok()
-        && !props.double_sided
-        && !props.decal;
+    // alpha-tested), single-sided, non-decal, lit, non-refracting shape: the shared gate
+    // (`fnv_pbr::height::height_gate`, the one `crate::authored::height_gate` asks again of the
+    // built material and `fnvtool pbr survey` reports), asked here before the tangents are
+    // settled (so as if the mesh had them; a built material has no holes). Only such a shape
+    // gains tangents for one. A set reaches a shape that is lit and does not refract
+    // (`crate::authored::shape_eligible`), and a game height map one that is lit
+    // (`game_height_slot`).
+    let early_gate = fnv_pbr::height::height_gate(&fnv_pbr::height::HeightInputs {
+        unlit: props.unlit,
+        refract: props.refraction.is_some(),
+        holes: false,
+        alpha: crate::authored::alpha_class(alpha_mode),
+        mask_switch: crate::authored::parallax_mask(),
+        double_sided: props.double_sided,
+        decal: props.decal,
+        tangents: true,
+    });
+    let height_wanted = height.is_some() && height_mesh_ok && early_gate.is_ok();
     // The game's own height map (#2979: texture-set slot 3 with the parallax flag), whatever
-    // the Authored materials setting; the same shapes as a set's height map
-    // (`crate::authored::height_gate`), and none at a game depth of 0 (the development
-    // switch, `crate::authored::game_parallax_depth`). Loaded only for a shape that may draw it.
+    // the Authored materials setting; the same shapes as a set's height map, with texture
+    // coordinates, and none at a game depth of 0 (the development switch,
+    // `crate::authored::game_parallax_depth`). Loaded only for a shape that may draw it.
+    // Never on skin, eyes or hair (#5134): their shading reads its maps at the unshifted
+    // coordinates (the skin's curvature and tint, the eye's own iris shift), and a set's
+    // height map never reaches skin or hair either (`crate::authored::shape_eligible`). That
+    // rule is `fnv_pbr::height::game_height_part`, which `fnvtool pbr survey` reports too.
     let game_slot = game_height_slot(props).filter(|_| crate::authored::game_parallax_depth() > 0.0);
     let game_height_wanted = game_slot.is_some()
+        && fnv_pbr::height::game_height_part(props.skin, props.eye, props.hair).is_ok()
         && has_uv
         && height_mesh_ok
-        && props.refraction.is_none()
-        && crate::authored::height_alpha(alpha_mode, crate::authored::parallax_mask()).is_ok()
-        && !props.double_sided
-        && !props.decal;
+        && early_gate.is_ok();
     // The final normal is chosen before the tangents are settled: a set's `_n` or `_p`, or the
     // game's height map, on a shape without a normal map needs tangents on the drawn mesh,
     // given here from `tangents` (kept, stored or generated, as for the game's normal map).
@@ -1613,9 +1636,9 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     // Emitted light × glow map, or uniform without a glow map. Not scaled by the camera
     // exposure (Bevy's default emissive_exposure_weight 0).
     let emissive = shape_emissive(props, alpha_mode);
-    let glow = (emissive.is_some() || props.animated_emissive)
-        .then_some(props.glow.as_deref())
-        .flatten()
+    let bind_glow = emissive.is_some() || props.animated_emissive;
+    let glow = props.glow.as_deref()
+        .filter(|_| bind_glow)
         .and_then(|t| textures.texture(t, true));
     let (reflectance, masked) = specular(props, normal.is_some(), unmasked);
     let physical = crate::authored::physical_pbr();
@@ -1661,6 +1684,9 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         ..default()
     };
     let mut material = nif_material(material);
+    if !bind_glow && props.actor_clip_target {
+        material.extension.actor_clip_glow_path = props.glow.as_deref().map(std::sync::Arc::from);
+    }
     if let Some(f) = shape_falloff(props, alpha_mode) {
         material.extension.falloff = f.params;
     }
@@ -3206,6 +3232,185 @@ mod tests {
         shape_props(&file, &dec, shape, &by_block)
     }
 
+    #[derive(Default)]
+    struct ActorGlowAssets {
+        glow_requests: Vec<String>,
+        images: Assets<Image>,
+        materials: Assets<NifMaterial>,
+        mask: Handle<Image>,
+    }
+
+    impl TextureSource for ActorGlowAssets {
+        fn texture(&mut self, name: &str, srgb: bool) -> Option<Handle<Image>> {
+            if name.ends_with("_g.dds") {
+                assert!(srgb);
+                self.glow_requests.push(name.into());
+                return Some(self.mask.clone());
+            }
+            Some(self.images.add(Image::default()))
+        }
+
+        fn lacks_alpha(&self, _: &Handle<Image>) -> bool { true }
+        fn alpha_is_mask(&self, _: &str) -> bool { false }
+        fn alpha_is_opaque(&self, _: &str) -> bool { false }
+        fn resolve(&self, name: &str) -> String { fnv_vfs::texture_path(name) }
+        fn pbr_set(&mut self, _: &str) -> Option<crate::authored::PbrSet> { None }
+        fn authored_on(&self) -> bool { false }
+    }
+
+    impl crate::model::ModelSink for ActorGlowAssets {
+        fn data(&self) -> &crate::data::GameData { unreachable!("the fixture provides the decoded NIF") }
+        fn mesh(&mut self, _: Mesh) -> Handle<Mesh> { Handle::default() }
+        fn material(&mut self, material: NifMaterial) -> Handle<NifMaterial> { self.materials.add(material) }
+        fn bindposes(&mut self, _: bevy::mesh::skinning::SkinnedMeshInverseBindposes) -> Handle<bevy::mesh::skinning::SkinnedMeshInverseBindposes> {
+            unreachable!("the fixture is rigid")
+        }
+        fn morph(&mut self, _: AssetId<Mesh>, _: std::sync::Arc<crate::morph::ShapeMorph>) {
+            unreachable!("the fixture has no morphs")
+        }
+    }
+
+    #[test]
+    fn actor_emissive_glow_mask_binds_for_a_lit_clip_frame() {
+        use crate::anim_play::{BlendPlayer, BoundClip, Clip, Layer, MaterialTarget, MaterialTrack};
+        use crate::material_anim::{actor_material_values, pose_actor_material, Driven};
+        use bevy::pbr::{StandardMaterialFlags, StandardMaterialUniform};
+        use bevy::render::render_resource::{AsBindGroupShaderType, Extent3d, TextureDimension, TextureFormat};
+        use fnv_nif::anim::{Channel, ValueTrack};
+        use std::sync::Arc;
+
+        let schema = fnv_nif::Schema::load_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif")).unwrap();
+        let bytes = nif(
+            &[
+                ("BSFadeNode", node(0, &[1, 2, 3])),
+                ("NiTriStrips", strips(1, &[4, 5], 7)),
+                ("NiTriStrips", strips(2, &[4, 8], 7)),
+                ("NiTriStrips", strips(u32::MAX, &[4, 5], 7)),
+                ("NiMaterialProperty", black_material(u32::MAX)),
+                ("BSShaderPPLightingProperty", lit_shader_env(1 << 22, 1.0, 6)),
+                ("BSShaderTextureSet", texture_set_block(&["body.dds", "", "lamp_g.dds"])),
+                ("NiTriStripsData", square(0.0)),
+                ("BSShaderPPLightingProperty", lit_shader_env(1 << 22, 1.0, 9)),
+                ("BSShaderTextureSet", texture_set_block(&["body.dds", "", "body_g.dds"])),
+            ],
+            &["Root", "Lamp", "Body"],
+        );
+        let file = NifFile::parse(&bytes, Some(&schema)).unwrap();
+        let dec = Decoded::new(&file, &bytes, &schema);
+        let mut sink = ActorGlowAssets::default();
+        let mask = sink.images.add(Image::new(
+            Extent3d { width: 2, height: 1, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            vec![0, 0, 0, 255, 255, 255, 255, 255],
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::default(),
+        ));
+        sink.mask = mask.clone();
+        let part = crate::actor::prepare_part_into(&mut sink, "actor.nif", Ok((file, bytes, dec)), &mut Vec::new()).unwrap();
+        assert_eq!(part.shapes.len(), 3);
+        assert!(sink.glow_requests.is_empty());
+        let track = MaterialTrack {
+            shape: "LAMP".into(),
+            target: MaterialTarget::SelfIllum,
+            values: Arc::new(ValueTrack::Point3(Channel::Static(Some([0.75, 0.5, 0.25])))),
+            cycle: None,
+            priority: 0,
+        };
+        let clip = Arc::new(Clip::from_controllers(vec![track], Vec::new(), Vec::new()));
+        let mut player = BlendPlayer::new(Vec::new(), Arc::new(Vec::new()));
+        player.layers[0] = Some(Layer { clip: Arc::new(BoundClip::bind(clip, |_| None)), phase: 0.5, weight: 1.0 });
+        let mut values = Vec::new();
+        actor_material_values(&player, &mut values);
+        assert_eq!(values.len(), 1);
+
+        for shape in &part.shapes {
+            let mut material = sink.materials.get(&shape.material).unwrap().clone();
+            assert_eq!(material.base.emissive, LinearRgba::BLACK);
+            assert!(material.base.emissive_texture.is_none());
+            let mut look = shape.stored_look().0;
+            let mut driven = Driven::default();
+            for &(target_shape, target, value, _) in &values {
+                if shape.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(target_shape)) {
+                    look.take(target, value);
+                    driven = driven.or(Driven::of(target));
+                }
+            }
+            pose_actor_material(&mut material, &look, driven, driven, |path| sink.texture(path, true));
+            if shape.name.as_deref() == Some("Lamp") {
+                assert!(!material.base.unlit);
+                assert_eq!(sink.glow_requests, ["lamp_g.dds"]);
+                assert_eq!(material.extension.actor_clip_glow_image, Some(mask.id()));
+                pose_actor_material(&mut material, &look, driven, driven, |_| panic!("reload on a lit frame"));
+                assert_eq!(material.base.emissive_texture.as_ref(), Some(&mask));
+                let gpu: StandardMaterialUniform = material.base.as_bind_group_shader_type(&default());
+                assert_ne!(gpu.flags & StandardMaterialFlags::EMISSIVE_TEXTURE.bits(), 0);
+                assert_eq!(gpu.emissive.truncate(), Vec3::new(0.75, 0.5, 0.25));
+                // The PBR fragment multiplies this uniform by the bound mask's RGB.
+                let pixels = sink.images.get(&mask).unwrap().data.as_deref().unwrap();
+                let emission = |offset| gpu.emissive.truncate() * (f32::from(pixels[offset]) / 255.0);
+                assert_eq!(emission(0), Vec3::ZERO);
+                assert_eq!(emission(4), Vec3::new(0.75, 0.5, 0.25));
+                pose_actor_material(&mut material, &shape.stored_look().0, driven, Driven::default(), |_| panic!("load while restoring"));
+            }
+            assert_eq!(material.base.emissive, LinearRgba::BLACK);
+            assert!(material.base.emissive_texture.is_none());
+            assert!(material.extension.actor_clip_glow_image.is_none());
+        }
+        assert_eq!(sink.glow_requests, ["lamp_g.dds"]);
+    }
+
+    fn black_material(controller: u32) -> Vec<u8> {
+        let mut material = vec![];
+        words(&mut material, &[u32::MAX, 0, controller]);
+        floats(&mut material, &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 10.0, 1.0, 1.0]);
+        material
+    }
+
+    #[test]
+    fn actor_emissive_property_and_shader_controllers_keep_the_rest_black_glow_mask() {
+        let schema = fnv_nif::Schema::load_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif")).unwrap();
+        for (property_chain, shader_chain, linked_emittance) in
+            [(true, false, true), (true, false, false), (false, true, false), (false, false, false)]
+        {
+            let target = if property_chain { 2 } else { 3 };
+            let controller = |next: u32| {
+                let mut out = next.to_le_bytes().to_vec();
+                out.extend(0u16.to_le_bytes());
+                floats(&mut out, &[1.0, 0.0, 0.0, 1.0]);
+                words(&mut out, &[target, u32::MAX]);
+                out
+            };
+            let mut colour_controller = controller(if linked_emittance { 7 } else { u32::MAX });
+            let target_colour = if shader_chain { 3u16 } else { 0 };
+            colour_controller.extend(target_colour.to_le_bytes());
+            let material = black_material(if property_chain { 6 } else { u32::MAX });
+            let mut shader = lit_shader_env(1 << 22, 1.0, 4);
+            if shader_chain {
+                shader[8..12].copy_from_slice(&6u32.to_le_bytes());
+            }
+            let bytes = nif(
+                &[
+                    ("BSFadeNode", node(0, &[1])),
+                    ("NiTriStrips", strips(1, &[2, 3], 5)),
+                    ("NiMaterialProperty", material),
+                    ("BSShaderPPLightingProperty", shader),
+                    ("BSShaderTextureSet", texture_set_block(&["body.dds", "", "lamp_g.dds"])),
+                    ("NiTriStripsData", square(0.0)),
+                    ("NiMaterialColorController", colour_controller),
+                    ("BSMaterialEmittanceMultController", controller(u32::MAX)),
+                ],
+                &["Root", "Torso"],
+            );
+            let file = NifFile::parse(&bytes, Some(&schema)).unwrap();
+            let dec = Decoded::new(&file, &bytes, &schema);
+            let mut sink = ActorGlowAssets::default();
+            let part = crate::actor::prepare_part_into(&mut sink, "actor.nif", Ok((file, bytes, dec)), &mut Vec::new()).unwrap();
+            let material = sink.materials.get(&part.shapes[0].material).unwrap();
+            assert_eq!(material.base.emissive, LinearRgba::BLACK);
+            assert_eq!(material.base.emissive_texture.is_some(), linked_emittance || shader_chain);
+        }
+    }
+
     /// #2841's gate end to end: a lit shader property with Environment_Mapping (bit 7)
     /// alone, decoded from a file, gives a material that binds the slot-4 cube and the
     /// slot-5 mask at the property's scale; with the window flag too it is a window shape;
@@ -3620,6 +3825,31 @@ mod tests {
         assert!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_none(), "no tangents could be made");
         assert!(m.base.depth_map.is_none());
         assert!(!source.asked.iter().any(|(p, _)| p.ends_with("floor_p.dds")), "slot 3 not asked for: {:?}", source.asked);
+    }
+
+    /// #5134: skin, eye and hair shapes take no game height map, flag and slot 3 or not; the
+    /// file is not even asked for.
+    #[test]
+    fn skin_eyes_and_hair_take_no_game_height_map() {
+        if crate::authored::game_parallax_depth() <= 0.0 {
+            return;
+        }
+        let textures = vec![r"textures\test\body.dds".into(), r"textures\test\body_n.dds".into(), String::new(), r"textures\test\body_p.dds".into()];
+        let base = Props { textures, parallax: true, ..Default::default() };
+        for (what, props) in [
+            ("skin", Props { skin: true, ..base.clone() }),
+            ("eye", Props { eye: true, ..base.clone() }),
+            ("hair", Props { hair: true, ..base.clone() }),
+        ] {
+            let mut source = RecordTextures::default();
+            let (m, _) = shape_material_with(&props, &mut crate::texture::bc5_tests::triangle(), &mut source, Tangents::Generate);
+            assert!(m.base.depth_map.is_none(), "{what}");
+            assert!(!source.asked.iter().any(|(p, _)| p.ends_with("body_p.dds")), "{what}: slot 3 not asked for: {:?}", source.asked);
+        }
+        // The same set on an ordinary shape draws it.
+        let mut source = RecordTextures::default();
+        let (m, _) = shape_material_with(&base, &mut crate::texture::bc5_tests::triangle(), &mut source, Tangents::Generate);
+        assert!(m.base.depth_map.is_some());
     }
 
     #[test]

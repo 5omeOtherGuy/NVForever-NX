@@ -144,6 +144,10 @@ Why: the window blit is the last pass that writes the swapchain, and the HUD is 
 into the picture before it, so the HUD's brightness in nits can only be set there.
 Upstream's blit copies the colour unchanged.
 
+[design] `src/upscaling/node.rs` clears the output attachment instead of loading
+it when a ready replace blit covers the whole target. A viewport, blending or
+an unavailable pipeline keeps the camera's original attachment load operation.
+
 Graphics pass (2026-11-23), for bevy#26239 (open upstream): GPU occlusion culling's depth
 pyramid is built from the main pass's region of the depth buffer only, and the downsampling
 shader reads that region (`src/mip_generation/experimental/depth.rs`,
@@ -337,6 +341,18 @@ caller or that readiness check is retired. Retries for meshes not yet uploaded a
 per-view visibility filter of pending entries were tried with it and dropped: the
 `pipboy-first-open` scenarios passed with a clean first opening without them
 (2026-11-07).
+
+Another change (#5340), in `src/material.rs`, marked `NVForever moving transparent sort`:
+`queue_material_meshes` takes the sort centre of every retained transparent and
+transmissive item again each frame from its mesh's current transform
+(`refresh_sort_center`). Upstream keeps the centre an item was queued with, and a mesh
+that only moves is not queued again, so a moving blended mesh sorted by where it was when
+it was last queued. The sky's parts follow the camera, and a cloud layer is queued again
+whenever its material changes (its scroll, a few times a second), so each layer sorted
+by a different past camera position: walking, a layer fell behind the sky dome for single
+frames (the owner's Lonesome Road capture, 2026-12-02; 300 screenshots 1/60 s apart at the
+spot: 19-26 frames with a whole layer gone before, none after). Drop it when upstream
+refreshes retained sort keys for moved meshes.
 
 Another change (held shadow maps, docs/design/frame-rate-audit.md §9 and §10; the game's
 Sun shadows' Performance mode and staggered cascades, nvforever shadow_rate.rs), marked
@@ -701,7 +717,14 @@ nvforever's `ssao_lighting.rs`, built the same way as the sun visibility's:
   def of the same name, pushed only for a pipeline that writes depth (opaque, alpha mask,
   alpha to coverage), the rule Bevy's own `SCREEN_SPACE_AMBIENT_OCCLUSION` def follows: a
   blended draw is not in the depth prepass the occlusion is worked out from. A blended
-  pipeline of such a view keeps the bindings in its layout and leaves them unread.
+  pipeline of such a view keeps the bindings in its layout and leaves them unread (except
+  the explicit opt-ins for surfaces that project onto the prepass depth: landscape layers
+  and NIF surface decals in `nif_material.rs`, and forward decals below).
+- `src/decal/forward.rs`: `ForwardDecalMaterialExt::specialize` pushes
+  `NVF_AMBIENT_OCCLUSION` to vertex and fragment shader defs (when not already present and
+  not `PREPASS_PIPELINE`) whenever `key.mesh_key` has
+  `MeshPipelineKey::NVF_AMBIENT_OCCLUSION`, since forward decals project onto the prepass
+  depth surface without writing depth (#5169).
 
 The shader that reads the bindings is nvforever's (`ssao_lighting.wesl`, patched into
 `apply_pbr_lighting` at run time after the sun visibility's hook). Bevy inserts no such
@@ -987,6 +1010,14 @@ brackets a hit (last layer at or below the surface, the one before above it, a n
 denominator), keeping the last layer's coordinates otherwise instead of extrapolating or
 dividing by zero. The relief refinement is unchanged.
 
+A further guard in `parallaxed_uv` (#5134, comment `NVForever top guard`): when the first tap
+reads depth 0 (a texel at full height), the function returns the original coordinates at
+once. Upstream's march exits its loop there too, but the relief refinement then still steps
+back half a layer and binary-searches forward, ending a sub-texel shift behind the surface
+and spending its steps; nvforever's terrain march (`terrain.wesl` `parallax_shift`) already
+returns at once, so the two now agree on flat-topped height maps. Drop it when upstream's
+march returns early at full height.
+
 Another change (fog parameters, #2993, docs/design/graphics-enhanced.md §3.18), each part
 marked `NVForever fog parameters`, for nvforever's `aerial.rs`:
 
@@ -1010,6 +1041,10 @@ diagonal times the largest scale) is below `nvf_small_caster_texels()` texels of
 cascade's map (`Cascade::texel_size`) is left out of that cascade; `NVF_SMALL_CASTER_TEXELS`
 (default 1, 0 off). Meshes with `NoFrustumCulling` are never left out.
 
+Extended for #4720 [design]. Directional mesh culling compares squared bounding radii
+and computes each caster's affine transform once. For orthographic cascades it checks
+the caster's projected X/Y bounds conservatively before the full frustum test.
+
 Directional shadow cascades ([design, #4931]): `src/cascade.rs` builds cascades
 only for active `Camera3d` views on layers shared with the light. Missing
 `RenderLayers` uses the default layer. The minimap still renders world layer 0
@@ -1023,6 +1058,27 @@ The largest per-view sum, capped by the texture limits, sets the starting layer 
 spot shadows.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
+
+[documented: `Cargo.toml`, `src/settings.rs`, `src/view/window/mod.rs`]
+macOS defaults to Metal; `WGPU_BACKEND` still overrides it. Only Apple targets enable
+wgpu's `vulkan-portability` so the shared `raw_vulkan_init` code compiles there. On Apple, the
+frame pacing diagnostic asks the existing window surface for its present modes rather
+than constructing another surface from an AppKit view on the render thread.
+
+[observed: M1 Pro, Metal] The base material and its extension can disagree on whether
+the device supports bindless resources. On Apple targets only, `src/combined_bind_group.rs`
+falls back to ordinary bindings for both layouts and entries if either material needs it.
+Mixing binding arrays with ordinary uniform buffers made wgpu reject the `NifSurface`
+layout and every pipeline using it.
+
+[observed: M4 Metal logs on PR #3092] The `NifSurface` allocator can also outgrow the
+base material's 64-entry binding arrays. [observed: M5 Pro, PR #3092] `TerrainLayers`
+hit the same limit in the 9×9 full-detail view. On macOS and iOS, `NifSurface`,
+`NifSurfaceBlend` and `TerrainLayers` use the base material's default slab limit.
+
+[design] `src/view/window/screenshot.rs` clears the destination before the
+screenshot blit. Its fullscreen triangle replaces every pixel with all color
+channels enabled.
 
 [design, #3973] `src/camera.rs`, where an HDR view's main target format is chosen: the
 test aid `NVF_PLAY_TEST_HDR_FORMAT=rg11b10` takes `Rg11b10Ufloat` (32 bits a pixel) instead

@@ -1005,6 +1005,17 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   (`StandardMaterial::depth_bias` would move it too, so the offset goes through the
   material's pipeline key instead).
 
+  Shapes in the plane of another without a decal bit [hypothesis, #5798]: an opaque or
+  alpha-tested shape with a triangle in the plane of an earlier shape of its model,
+  overlapping it, gets the same 64 steps as `StandardMaterial::depth_bias`
+  (`model::draw_over_earlier`; object LOD excepted), so it is drawn over that shape
+  every frame, as the file's order would draw it. Without it both pass the depth test
+  and whichever is drawn last wins, which changes from frame to frame: The Pitt's
+  market walls (`dlcpittmarketmidstr2way01.nif` in Fallout 3, the `scol\dlcpittscolmarketbld*`
+  pieces whose sub-meshes overlap), a bottle's label, a fridge's door. Blended shapes
+  are left out, as the material's bias would also move them in the draw order. The
+  model's log says which: `<path>: N shape(s) drawn over an earlier shape they lie on`.
+
   Effect [observed, `nvf-viewer --screenshot`, before and after]:
   - the lifted decals drew correctly before: the reversed 32-bit depth buffer resolves
     0.1 units at these distances. `utlhallsm1waypipe01.nif` differs in 8 pixels of
@@ -1606,6 +1617,28 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   `ssbottle01.nif` 0.5, the Sierra Madre chip 2). 299 are skinned (robots, armour); 41 %
   of the weapons' shapes are such shapes, 88.9 % of those masked. 337 lit files set Env
   Map Fade, among them `clutter\junk\sodabottle01.nif` (gap audit §2.1).
+
+  Extensionless slot-4 paths [observed: read-only Fallout: New Vegas 1.4.0.525
+  data scan, 2026-12-02]. A scan of `BSShaderTextureSet` slot 4 in 86,735
+  archived and loose NIF entries and `TX04` in 3,277 plugin `TXST` records found
+  no extensionless path in the base-game or official FNV DLC archives and masters.
+  The [Nova Arizona](https://www.nexusmods.com/newvegas/mods/85915) archive
+  `NovaArizona - Main.bsa` contains
+  `meshes\aznovaarizona\architecture\dolansprings\azdolanspringsstorewindow.nif`.
+  In that model, `NV_GenStoreWindow:6` uses shader block 13 with Environment_Mapping
+  set and texture-set block 14, whose slot 4 names `textures\effects\shinybright_e`.
+  A loose `meshes\clutter\junk\toolbox01.nif` of unattributed origin names
+  `textures\effects\shinydull_e` in blocks 22 and 28, both linked to
+  Environment_Mapping shaders. Both corresponding `.dds` files in the installed
+  data and in the base-game archive Fallout - Textures2.bsa declare all six cube
+  faces. These paths and shader links can be reproduced
+  with `fnvtool nif decode --schema schemas/nif` on each NIF (use `--path` for the
+  archive member). The installed Nova Arizona release number was unverified.
+
+  These examples require the environment-cube lookup in slot 4. The adjacent
+  slot-5 mask and the diffuse and normal paths in these texture sets are already
+  empty or have extensions. Whether the original game tries `.dds` for the
+  extensionless cube path is [hypothesis]. The scan reads asset data only.
 
   What captures of the original showed (jobs envmap, envmap2 … envmap5, run 2026-11-16 at
   Primm, first person, 1280 × 720; measured in linear light; the pictures stay private).

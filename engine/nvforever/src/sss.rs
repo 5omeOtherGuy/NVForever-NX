@@ -382,6 +382,15 @@ mod tests {
                         assert!(lighting.contains("nvf_sss_point_skin("));
                         assert!(lighting.contains("nvf_sss_spot_skin("));
                         assert!(lighting.contains("nvf_sss_directional_skin("));
+                        let want_fade = "select(vec3(1.0), mix(nvf_ao_lamps, nvf_ao_shadowed, select(0.0, shadows::nvf_shadow_fade(light_id), (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u)), nvf_display)";
+                        for ao_var in ["pt", "sp"] {
+                            let expected = if ao_on {
+                                format!("let nvf_skin_{ao_var}_ao = {want_fade};")
+                            } else {
+                                format!("let nvf_skin_{ao_var}_ao = vec3(1.0);")
+                            };
+                            assert!(lighting.contains(&expected), "skin physical={physical} ao={ao_on}: {expected}");
+                        }
                         let has_shadow_line = lighting
                             .lines()
                             .find(|l| l.contains("let nvf_skin_has_shadow ="))
@@ -415,6 +424,14 @@ mod tests {
                         assert!(lighting.contains("nvf_sss_point_foliage("));
                         assert!(lighting.contains("nvf_sss_spot_foliage("));
                         assert!(lighting.contains("nvf_sss_directional_foliage("));
+                        for ao_var in ["pt", "sp"] {
+                            let expected = if ao_on {
+                                format!("let nvf_foliage_{ao_var}_ao = {want_fade};")
+                            } else {
+                                format!("let nvf_foliage_{ao_var}_ao = vec3(1.0);")
+                            };
+                            assert!(lighting.contains(&expected), "foliage physical={physical} ao={ao_on}: {expected}");
+                        }
                         assert!(!code(&foliage).contains("nvf_sss_point_skin("));
                         if physical {
                             let front_at = lighting.find("lighting_input.diffuse_color = diffuse_color * 0.78;").expect("physical foliage scales direct diffuse");
@@ -442,6 +459,14 @@ mod tests {
                             for f in ["nvf_sss_point_hair(", "nvf_sss_spot_hair(", "nvf_sss_directional_hair("] {
                                 assert!(lighting.contains(f), "{f}");
                             }
+                            for ao_var in ["pt", "sp"] {
+                                let expected = if ao_on {
+                                    format!("let nvf_hair_{ao_var}_ao = {want_fade};")
+                                } else {
+                                    format!("let nvf_hair_{ao_var}_ao = vec3(1.0);")
+                                };
+                                assert!(lighting.contains(&expected), "hair ao={ao_on}: {expected}");
+                            }
                             let zero_at = lighting.find("lighting_input.diffuse_color = vec3(0.0);").expect("hair zeros direct diffuse");
                             let f0_zero_at = lighting.find("lighting_input.F0_dielectric = vec3(0.0);").expect("hair zeros direct F0");
                             let point_at = lighting.find("nvf_sss_point_hair(").unwrap();
@@ -468,6 +493,14 @@ mod tests {
                         if physical {
                             for f in ["nvf_sss_point_outfit(", "nvf_sss_spot_outfit(", "nvf_sss_directional_outfit("] {
                                 assert!(lighting.contains(f), "{f}");
+                            }
+                            for ao_var in ["pt", "sp"] {
+                                let expected = if ao_on {
+                                    format!("let nvf_outfit_{ao_var}_ao = {want_fade};")
+                                } else {
+                                    format!("let nvf_outfit_{ao_var}_ao = vec3(1.0);")
+                                };
+                                assert!(lighting.contains(&expected), "outfit ao={ao_on}: {expected}");
                             }
                         } else {
                             assert!(!lighting.contains("nvf_sss_point_outfit("), "no outfit sheen in display lighting");

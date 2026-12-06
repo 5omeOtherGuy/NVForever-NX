@@ -40,6 +40,7 @@ These choices are settled; pack authors and later versions can rely on them.
 | Height maps on the landscape's texture layers | **implemented** in source, off by default (#3322 stage 1, below: "Terrain layers: parallax"); seen running with the generated ground pack (test aid, 2026-11-22), not yet with a real pack |
 | Metallic | read with the ORM; acts where the view has a reflection cube while the setting Reflections on authored materials is on (`authored-reflections`, on by default, read at the start; `--graphics-only no-authored-reflections`), **held at 0** otherwise (section "Reflections on authored materials") |
 | A pack validator (`fnvtool pbr check`, `fnvtool pbr selftest`) | **implemented** (`crates/fnvtool/src/pbr_check.rs`, docs/cli-contract.md `fnv.pbr.check/1`) |
+| A survey of an existing texture pack (`fnvtool pbr survey`) | **implemented** (`crates/fnvtool/src/pbr_survey.rs`, docs/cli-contract.md `fnv.pbr.survey/1`; below: "Surveying a pack") |
 
 Sections marked "planned" describe how the engine will use a set once those stages land.
 Wherever this note says a member "will be read" or "will be accepted", stage 3 does so for
@@ -129,6 +130,18 @@ them correctly.
 - Recommended formats: `_orm` **BC7** (or BC1 when its quality is enough), `_n` **BC5**
   (unsigned), `_p` **BC4** (unsigned). BC1 and BC3 will be accepted for `_orm` and `_n`
   from stage 3, and for `_p` when height maps land (stage 4); `_albedo` stays reserved.
+- [design] The formats above are the publishing rule, the list `fnvtool pbr check` applies
+  (`fnv_pbr::allowed_formats`, #5132). The engine judges `_p` by the same list. For `_orm`
+  it is more lenient: it refuses only a format whose channels it would misread, one
+  without three colour channels (BC4, BC5, L8, A8L8), with one warning naming the file
+  and its format, and the shapes keep the game's material (a one-channel BC4 `_orm` would
+  otherwise read as roughness 0, a mirror). It still draws an `_orm` in DXT3 or an
+  uncompressed colour layout (A8R8G8B8 and the like), whose red, green and blue read
+  right; its own generated test packs use the uncompressed form for exact values. The
+  check refuses those, so a pack that passes it never relies on them. A loose `_orm` or
+  `_p` is judged by its header before it is loaded, so a refused one is never decoded or
+  uploaded; one in an archive is judged by its own format once decoded [documented:
+  `authored.rs` `orm_refusal`, `header_source`].
 - [design] `_p` must be **unsigned**: signed BC4 (`BC4_SNORM`, FourCC `BC4S`) is refused,
   by `fnvtool pbr check` (an error) and by the engine (one warning; the rest of an authored
   set still applies). A height runs from 0 (lowest) to 1 (highest); a signed sample below 0
@@ -154,7 +167,9 @@ them correctly.
   `textures` folder or the `pbr` folder). It reads each file's DDS headers and size and the
   scalar files: formats per member, sides that are multiples of 4, mip chains, cut-off or
   padded files, `_SRGB` codes, incomplete sets and unmatched files, and it estimates the
-  pack's GPU memory; it exits non-zero on an error. It does not decode or judge the maps'
+  pack's GPU memory (the members the engine would load once the pack passes: no `_n` of a
+  height-only set or beside an `_orm` with an error, no `_p` at a depth of 0); it exits
+  non-zero on an error. It does not decode or judge the maps'
   content (whether the roughness or normals look right): view them in the engine.
 
 ## Scalars: `<stem>.toml`
@@ -376,7 +391,9 @@ game beyond the field test below [documented: `engine/nvf-assets/src/authored.rs
   original draws them this way (`authored::GAME_PARALLAX_DEPTH`, switch
   `NVF_GAME_PARALLAX_DEPTH=<0..0.08>`, 0 draws none and loads none). It takes the same
   shapes as a set's height map (the gate above: by default **opaque only**; alpha-tested
-  shapes only under `NVF_PBR_PARALLAX_MASK=1`), with tangents on the **drawn** mesh: a copy
+  shapes only under `NVF_PBR_PARALLAX_MASK=1`), but never skin, eyes or hair, whose shading
+  reads its maps at the unshifted coordinates (#5134; `fnv_pbr::height::game_height_part`,
+  shared with `fnvtool pbr survey`), with tangents on the **drawn** mesh: a copy
   made from an actor part's kept mesh for a texture swap or a record's texture set
   (`Tangents::Keep`) takes a height map, the game's or a set's, only when that mesh already
   has tangents, since the actor draws the original mesh and tangents made on the copy never
@@ -402,8 +419,10 @@ game beyond the field test below [documented: `engine/nvf-assets/src/authored.rs
   drawn; taking a set off (a swap's `retexture`, `restore`, `make_legacy`) puts it back.
   Later copies that stop qualifying (fades, cloaks, and any copy with an effect shader's
   holes set-up for its whole life, 255 included, since the holes then open by animation
-  alone) drop it as they drop an overlay (`recheck_height` acts on any depth map;
-  `height_gate`); unlit copies clear it. The format is not judged: the maps are read as they
+  alone; a script's live alpha or stencil edit and the caravan table's two-sided coins,
+  #5134) drop it as they drop an overlay (`recheck_height` acts on any depth map;
+  `height_gate`); unlit copies clear it (`clear_for_unlit_copy`: the Pip-Boy's and
+  terminal's copies, projected extra-camera screens and the Vigor Tester's glows, #5134). The format is not judged: the maps are read as they
   load, red channel [hypothesis: the shipped maps are grey DXT1]. `NVF_PBR_VIEW=height`
   shows them like a set's. The exit line `game height maps summary: ...` (printed whatever
   the setting) gives the depth or "off", then the builds that still draw the game's map,
@@ -422,8 +441,10 @@ game beyond the field test below [documented: `engine/nvf-assets/src/authored.rs
   multiple of 4 is refused as well, with one warning naming the file and its size, as the
   validator refuses it (`not-block-aligned`), although the engine could decode an allowed
   format off the grid on the CPU [documented: `authored.rs` `height_size_refusal`]. The size
-  is the file's own, noted when it is decoded (`note_source`); a `_p` whose source the
-  engine did not note is judged by its uploaded format only.
+  is the file's own, read from a loose file's header before it is loaded (`header_source`)
+  or noted when it is decoded (`note_source`); a `_p` whose source the engine did not note
+  is judged by its uploaded format only. The refusal is its own warning, also for a file
+  whose header names an sRGB format and so already got the sRGB note (#5132).
 - [design] **Development switches** (aids for choosing the method, the layers and the
   alpha-tested rule by picture and by frame time without a rebuild; off by default, read once
   at the start, a line in the log when one is set; text that is garbage or out of range is
@@ -580,6 +601,18 @@ What holds for a texture swap and overlapping fades (#3105):
   shapes alike, including two ends in one update and either command-flush ordering) restore
   the mesh's own or swapped material opaque [documented: tests in `fade.rs`,
   `texture_swap.rs`, `effect_shaders.rs`, `nif_mirror.rs`].
+- **Effect shader holes with swaps, edits, projected screens and fades (#5134).** A holes
+  play's temporary copy is marked (`nvf_assets::nif_material::HoledCopy`, source and copy),
+  and `persistent_material` and the extra camera's own-material lookup see through it, so a
+  swap, a script's material edit or a projected screen changes the material beneath it and
+  the play copies the new one (dropping its old copy); the play's end gives back that
+  material, unholed and with its height map. A projected extra-camera screen is marked the
+  same way (`ProjectedCopy`): a swap or an edit on it is projected at the next bind and the
+  detach gives it back lit. Beneath a marked copy a swap or an edit only changes the mark's
+  source (`nvf_play::fade::put_own_material`), so no frame shows it bare. Under a fade or `SetActorAlpha` the holed copy
+  is the fade's original (`queue_retarget`), the play never puts it on over the fade's
+  see-through copy, and that copy's holes open with the play; either may end first
+  [documented: tests in `effect_shaders.rs` and `nif_mirror.rs`, not run on a game yet].
 
 ## Reflections on authored materials
 
@@ -606,10 +639,16 @@ it acts only with Authored materials on, and changes no picture without a pack.
   and reads no cube (`nif_material.wesl`). If the patch cannot be made, no cube is ever
   attached (a log line says so).
 - **Which view.** [design] Only the world camera has a cube, and only when the setting and Authored
-  materials are on, the mount has at least one authored set (`authored::mount_has_sets`)
-  and the patch is installed (`engine/nvforever/src/reflection_sky.rs` `decide`). Bevy's
+  materials are on, the mount has at least one authored set with an `_orm`, the only kind
+  that puts the authored mark on a material (`authored::mount_has_reflecting_sets`; a
+  height-only set makes no reader) and the patch is installed (`engine/nvforever/src/reflection_sky.rs` `decide`). Bevy's
   component goes on once the first fill is on the GPU. The water mirror, the scope, the
-  minigame views and the terminal have none.
+  minigame views and the terminal have none. Under Physical lighting the run's state itself
+  is on only where the mount has such a set (`engine/nvforever/src/reflection_sky.rs`
+  `run_switch`), since there the cube takes the world camera's environment map from the
+  sky's image-based light: every surface, authored or not, then takes the flat ambient and
+  authored materials alone the cube's reflection; without a pack the sky's light reaches
+  every surface (`docs/design/graphics-enhanced.md` §3.25, #5131).
 - **Metallic.** [design] With the setting on, authored materials are built with metallic 1, so the
   ORM's blue acts, but the NIF fragment holds it at 0 in any view without a cube of its own
   on the GPU: the shader def `ENVIRONMENT_MAP` that Bevy sets from the view, and the view's
@@ -737,7 +776,10 @@ at `8a9abf4a9`, then with the experiment's gains at `8e1f196c6`].
   channel reaches 1, so the hue is kept (`nif_material.wesl` `nvf_metal_base`; its CPU
   mirror `authored.rs` `lifted_base`). The glow keeps the unlifted colour, alpha is
   unchanged, and a dielectric (metallic 0) is untouched. Views without a cube, and the
-  setting Reflections on authored materials off, draw the base colour as it is.
+  setting Reflections on authored materials off, draw the base colour as it is, except under
+  Physical lighting: there authored materials are metallic with the setting off too, the
+  view's cube is the sky's image-based light, and the hold and the gain act as with the
+  setting on (the NIF main pass's def `NVF_PBR_METAL`, `nif_material.rs` `METAL_DEF`; #5131).
 - **Per set.** The gain is the scalar file's `metal_gain` (1 to 40), by default 12
   [design, owner 2026-11-21, #3237: the maintainer accepted 12 as a design value]. That
   default was chosen from pictures of **one steel
@@ -1021,7 +1063,9 @@ and is off by default and in both presets [design].
   parallax (its pipeline key leaves it off): anti-tiling reads every texture at two or three
   offset and turned places taken from the world, and a march at the plain coordinate would
   measure other texels than the ones drawn. Sharing the taps would multiply every march
-  step's reads by the taps' count; left for a later stage.
+  step's reads by the taps' count; left for a later stage. So the Terrain parallax row is
+  greyed while anti-tiling is on, in the game and in the launcher, and no height is read
+  from a diffuse's alpha meanwhile (#5135; below).
 - [design] **The switch.** Settings row Terrain parallax (`terrain-parallax`, Graphics ›
   Detail and Distance), off by default and in both presets until its cost is measured
   (whether a look turns it on is the maintainer's call). In the game its availability follows
@@ -1062,12 +1106,17 @@ and is off by default and in both presets [design].
     The diffuses FalloutNV.esm's LTEX records name are opaque DXT1 in the base game's archives
     [observed: jojokengly, #3486; world.md §3], so nothing is read from them. Other layouts with alpha
     (DXT3, BC7, uncompressed) are left out and stay flat, one log line for the first. An alpha
-    that means something else would be read wrongly [hypothesis: none seen].
-  - *Only while Terrain parallax is on* (and the run's Authored materials state is): the
-    textures are made when the switch is on, so a player who leaves it off pays nothing. Switched
-    on in a game, the loaded materials take theirs over some frames
+    that means something else would be read wrongly [hypothesis: none seen]. The verdict is
+    `fnv_pbr::ground::ground_alpha`, which the engine and `fnvtool pbr survey` ("Surveying a
+    pack" below) share.
+  - *Only while Terrain parallax is on* (and the run's Authored materials state is), and
+    anti-tiling does not apply (on, with a texture repeat that places its reads: the march
+    never runs then; #5135): the textures are made when both hold, so a player who leaves
+    parallax off, or anti-tiling on, pays nothing. Switched on (or anti-tiling off) in a
+    game, the loaded materials take theirs over some frames
     (`terrain::sync_alpha_heights`: each file is read on the main thread, a few a frame);
-    switched off, they let go at once and the images leave graphics memory with the texture
+    switched off (or anti-tiling on), they let go at once, keeping the parallax switch's
+    own state so they march again when anti-tiling goes off, and the images leave graphics memory with the texture
     cache's usual grace (five minutes, sooner when memory runs short). On, each such layer
     costs half a byte a texel of graphics memory and a third more for the mips (a 2048 square
     one 2.7 MiB), and its file is read once more (not when it was read ahead).
@@ -1164,3 +1213,43 @@ The first time the index is asked for, the engine logs one line, e.g.
 `fnvtool pbr list --data <Data> [plugins…] [--mods <folder> | --mo2 <instance>]` prints
 every set with its state and, per member, the archive or loose folder that wins
 (`fnv.pbr.listing/1`, docs/cli-contract.md).
+
+## Surveying a pack
+
+[design] `fnvtool pbr survey <folder>… [--data <Data>] [--json <file>]` (docs/cli-contract.md,
+`fnv.pbr.survey/1`) reports what the engine will do with an existing texture pack's files,
+loose or in its `.bsa` archives, without running the game. It repeats for any pack the
+check #3486 made by hand, by the conventions that issue settled: a NIF's own slot-3 height
+map with the parallax flag is drawn when the height gate allows ("Height maps" above) and
+the shape is no skin, eye or hair (#5134); a
+loose `_p` that no NIF of the pack names is not read; a landscape diffuse's DXT5 alpha is a
+terrain height when no set covers the layer ("Heights from a ground pack's diffuse alpha"
+above), and a layer is never faded by that alpha (#3820). The survey cannot know the
+player's settings, so its ground section counts the heights as Terrain parallax would read
+them and adds that with terrain anti-tiling on, these heights are not loaded (#5135: the
+march never runs under it). Five groups: the pack's textures
+(replacers of the game's own told apart with `--data`) and whether the texture loader takes
+them; per NIF shape with slot 3, drawn, flat (with the reason: `skin`, `eye` or `hair`
+first, then the gate's) or not loaded; the
+ground diffuses (with `--data`, those the LTEX records name, `fnv_world::land::ltex_diffuses`)
+and the verdict on their alpha; the sets under `textures\pbr\` (`pbr check`
+summarised, plus the `_orm` files the engine refuses); and the files nothing reads, counted
+by name suffix (`_p`, `_m`, `_rmaos`...).
+
+The survey and the engine share most decisions, and the shared ones cannot drift: the
+height gate (`fnv_pbr::height::height_gate`, which nvf-assets `authored::height_gate` and the
+material build's early test ask), the rule that keeps the game's height map off skin, eyes
+and hair (`fnv_pbr::height::game_height_part`, asked beside the gate by the material build),
+the alpha rules and the shader-flag readers (`fnv_pbr::shape`: the NiAlphaProperty mode and
+the LOD rule, the vertex-alpha cut, the opaque-blend rule, slot 3, the glow slot, the skin
+shader type, the hair flag and the eye rule), the texture loader's rules by shape, format and
+role (fnv-dds `flat_shape_refusal`, `loader_refusal`), the ground-alpha verdict
+(`fnv_pbr::ground::ground_alpha`) and the `_orm` format rule (`fnv_pbr::orm_refusal`). What the
+engine decides on its own types (the walk of a model's properties, the mesh facts, the order
+in which a shape's height map is built, which slots a material reads) the survey follows in
+`crates/fnvtool/src/pbr_survey.rs`, each place naming the engine function it mirrors; those
+copies can drift, and the survey's limits (docs/cli-contract.md) name what it does not see,
+such as a model's clips driving a material's alpha. Its counts are per NIF shape; the
+engine's exit summary ("game height maps: N material builds draw a NIF's own height map")
+counts material builds, one per shape each time a model is built, so the two differ in
+size.

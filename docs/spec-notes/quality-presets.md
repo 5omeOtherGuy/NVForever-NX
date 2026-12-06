@@ -136,6 +136,10 @@ switch, so the INI read never reports one overridden.
   reads <name>` at the start and whenever it changes while the pause menu is open.
 - Smoke: `settings-quality-presets`, `settings-quality-presets-missing`,
   `settings-quality-presets-part`, `settings-enhanced-effects`.
+- A benchmark applies them too (`--benchmark-quality`, [design: #5085]): the same rows set
+  the same way, read from the same folder, a row given on its command line kept;
+  docs/design/benchmark-mode.md, "Quality presets". Smoke: `benchmark-quality-low`,
+  `benchmark-quality-missing`.
 
 ## NVForever's own rows (#2864)
 
@@ -144,6 +148,38 @@ have: Off at Low and Medium, 4 x 4 at High and Very High (`quality.rs` `OWN`). O
 N150's integrated GPU at 1920x1080 with the Low preset's rows, 4 x 4 costs 9 ms of a 73 ms
 frame and 2 x 2 3 ms [observed: #2864]. The Quality row reads a preset only when this row
 matches too. The row, and so a preset's change to it, applies at the next start.
+
+## The Steam Deck preset (#3909)
+
+[design] A fifth choice, **Steam Deck**, NVForever's own: High's rows as `high.ini` gives
+them, with Sun shadows Off and Smooth terrain Off (`quality::STEAM_DECK_ROWS`, `OWN`). Like
+the others it carries no value from the files: it is made from High's file each run, and is
+offered only when that file was read. The two rows it changes are the original's own look
+(no sun shadows from the world, docs/spec-notes/world.md §6; no smoothing of the landscape)
+and the two that cost a Steam Deck's GPU most besides multisampling.
+
+[design] **A Steam Deck's first start** (`quality::deck_first_start`): with no
+`NVForever.ini` yet, or one marked `[Game] FirstStart=1` (`fnv_install::FIRST_START_KEY`:
+whatever makes a new INI writes it, the first start, `fnvtool setup` and the launcher;
+every start clears it to `0`, on any machine), and the machine a Deck (Linux DMI
+`sys_vendor` and `board_vendor` both `Valve`; test aid `NVF_PLAY_TEST_STEAM_DECK=1|0`
+decides instead; `first` also treats the start as a first start, for smoke homes that keep
+their INI), the start takes Steam Deck
+and Anti-aliasing SMAA as picks on the page would, so the INI keeps them and later starts
+are the player's. It runs after the INI is read and before the run's smooth terrain is
+fixed, so the first run already draws without it. A command line that names a row the
+preset sets leaves the preset untaken, and an anti-aliasing switch keeps its value. Rows
+the INI already holds are kept the same way (the launcher marks the INI it makes, and a
+player may set rows there before the first start): Quality or a row the preset sets leaves
+the preset untaken, and a stored Anti-aliasing keeps its value. Other
+machines and later starts are unchanged. An INI made before the mark is a player's who has
+started the game, even with no settings in it, so an update changes none of their rows.
+Windows on a Deck is not recognised.
+
+[observed] Steam Deck LCD, SteamOS, Mesa RADV, 1280x800, uncapped, SMAA, frames a second
+in the steady windows: Goodsprings 12:00 59.3 with High's rows, 67.6 with Steam Deck;
+Novac 12:00 52.5 and 62.3; Primm 12:00 54.6 and 68.1. With 4x multisampling instead of
+SMAA, Steam Deck gave 61.0, 58.8 and 58.4.
 
 ## Main-menu edit measurement (#2248)
 

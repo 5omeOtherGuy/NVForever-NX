@@ -414,12 +414,36 @@ type Extras<'w> = (Option<Res<'w, bevy::input::mouse::AccumulatedMouseScroll>>, 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct WheelRead;
 
+/// Hotkeys held down while play was not running (a menu open): no press, and no hold,
+/// until let go, so a D-pad held in the container menu does not fire its hotkey or open
+/// the wheel the frame the menu closes (#5904).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct StaleHolds([bool; SLOTS]);
+
+impl StaleHolds {
+    /// Whether slot `i`'s control, `down` now, counts this frame: not while play is not
+    /// running (it is marked held from then), nor until a hold carried out of it is let go.
+    pub fn keep(&mut self, i: usize, down: bool, playing: bool) -> bool {
+        if !playing {
+            self.0[i] = down;
+            return false;
+        }
+        if self.0[i] {
+            if down {
+                return false;
+            }
+            self.0[i] = false;
+        }
+        true
+    }
+}
+
 /// The frame's keys, mouse and stick into the wheel; its outcomes carried out.
 #[allow(clippy::too_many_arguments)]
 fn read(
     input: ControlInput,
-    (motion, mut touch_requests, touch_switch): (
-        Res<AccumulatedMouseMotion>, MessageReader<TouchHotkey>, Option<Res<crate::pad::TouchDeviceSwitch>>,
+    (motion, mut touch_requests, touch_switch, mut stale): (
+        Res<AccumulatedMouseMotion>, MessageReader<TouchHotkey>, Option<Res<crate::pad::TouchDeviceSwitch>>, Local<StaleHolds>,
     ),
     (real, clock, state): Clocks,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -483,13 +507,20 @@ fn read(
     } else {
         None
     };
+    let playing = *state.get() == PlayState::Playing;
+    let controller = input.bindings.device == InputDevice::Controller;
     for (i, &c) in CONTROLS.iter().enumerate() {
-        // The D-pad's own presses are the stepping's, not these controls'.
-        let taken = (c == crate::bindings::Control::AmmoSwap && dpad(GamepadButton::DPadRight, false)) || (c == crate::bindings::Control::Hotkey4 && dpad(GamepadButton::DPadLeft, false));
-        if taken {
+        // The D-pad's own presses are the stepping's, not these controls'; with the
+        // Quick Loot list showing, its up and down are the list's (#5904).
+        let taken = (c == crate::bindings::Control::AmmoSwap && dpad(GamepadButton::DPadRight, false))
+            || (c == crate::bindings::Control::Hotkey4 && dpad(GamepadButton::DPadLeft, false))
+            || crate::quick_loot::holds_hotkey(c, controller);
+        let down = input.pressed(c);
+        // A hotkey held through a menu is no press when play comes back (#5904).
+        if !stale.keep(i, down, playing) || taken {
             continue;
         }
-        f.down[i] = input.pressed(c);
+        f.down[i] = down;
         if f.pressed.is_none() && input.just_pressed(c) {
             f.pressed = Some(i);
         }
@@ -747,6 +778,22 @@ mod swap_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hotkey_held_through_a_menu_waits_for_its_release() {
+        let mut s = StaleHolds::default();
+        // Held in the menu: nothing, then still nothing once play is back.
+        assert!(!s.keep(0, true, false));
+        assert!(!s.keep(0, true, true), "the hold carried out of the menu");
+        // Let go: it counts again, and a fresh press is a press.
+        assert!(s.keep(0, false, true));
+        assert!(s.keep(0, true, true));
+        // Another slot, never held in a menu, is not held back.
+        assert!(s.keep(1, true, true));
+        // Not held while the menu was open: counts the frame play is back.
+        assert!(!s.keep(2, false, false));
+        assert!(s.keep(2, true, true));
+    }
 
     #[test]
     fn switching_cancels_pending_and_open_hotkeys_without_using_a_slot() {

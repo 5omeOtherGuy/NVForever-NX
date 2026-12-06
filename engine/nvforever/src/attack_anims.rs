@@ -431,6 +431,11 @@ pub type HeldShot = (Arc<BoundClip>, Option<Arc<BoundClip>>, Option<Arc<BoundCli
 /// the attack playing (read by `locomotion::drive`).
 #[derive(Component, Debug, Clone, Default)]
 pub struct CombatPose {
+    /// The stance (`2hh`, `1hm` …) whose clips the aim's forms, the crouched aim and the
+    /// block idle below were loaded for: a change of weapon to another stance loads them
+    /// again (#5856: a trooper that drew a knife first held its minigun with the knife's
+    /// `1hmaimup.kf` and `1hmaimdown.kf` over the `2hh` clips).
+    pub aim_of: Option<&'static str>,
     pub aim_up: Option<Arc<BoundClip>>,
     pub aim_down: Option<Arc<BoundClip>>,
     /// The iron-sights aim (`2hraimis.kf`) and its up and down forms, for a weapon that
@@ -817,9 +822,15 @@ fn start(
         // crouched either way, so the aim and attacks are the crouched ones.
         new_pose.crouched = fighters.crouched(id) || lo.is_some_and(|l| l.sneaking && !l.swimming);
         new_pose.blocking = fighters.blocking(id);
-        // The aim's up and down forms, once, for an actor with a weapon drawn on it.
-        if hold.is_some() && new_pose.aim_up.is_none() && new_pose.aim_down.is_none() {
-            let w = fighters.weapon(id);
+        // The aim's up and down forms, for an actor with a weapon drawn on it: once for
+        // each stance it draws a weapon of.
+        let w = fighters.weapon(id);
+        if hold.is_some() && new_pose.aim_of != Some(weapon_prefix(w)) {
+            if let Some(was) = new_pose.aim_of.replace(weapon_prefix(w)) {
+                info!("attack anims: {id:08X} aims as its {} weapon now, not its {was} one", weapon_prefix(w));
+            }
+            // The sights' forms are loaded only where the stance has sights.
+            (new_pose.aim_is_up, new_pose.aim_is_down, new_pose.sneak_aim_is_up, new_pose.sneak_aim_is_down) = (None, None, None, None);
             let level = format!("{folder}\\{}aim.kf", weapon_prefix(w));
             new_pose.aim_up = clips.bind(&mut ctx, id, &rig.skeleton, &skel, &aim_variant(&level, Aim::Up));
             new_pose.aim_down = clips.bind(&mut ctx, id, &rig.skeleton, &skel, &aim_variant(&level, Aim::Down));
@@ -842,6 +853,7 @@ fn start(
                 new_pose.sneak_aim_is_up = clips.bind(&mut ctx, id, &rig.skeleton, &skel, &aim_variant(&sneak_is, Aim::Up));
                 new_pose.sneak_aim_is_down = clips.bind(&mut ctx, id, &rig.skeleton, &skel, &aim_variant(&sneak_is, Aim::Down));
             }
+            new_pose.block_idle = None;
             if fnv_actor::player_clips::blocks(prefix) {
                 new_pose.block_idle = clips.first(&mut ctx, id, &rig.skeleton, &skel, &folder, &block_clips(Stance::Stand, prefix)).map(|(_, c)| c);
             }

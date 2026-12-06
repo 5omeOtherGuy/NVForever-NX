@@ -278,9 +278,34 @@ pub struct RefTable {
     /// References whose winning definition carries the Deleted flag (left out).
     pub deleted: u64,
     pub issues: Issues,
+    /// [design] Each base form's first reference (lowest FormID), built on first use
+    /// ([`RefTable::first_of_base`]) and again when the table's size changed.
+    first_by_base: std::sync::RwLock<Option<(usize, HashMap<FormId, FormId>)>>,
 }
 
 impl RefTable {
+    /// The placed reference of `base` with the lowest FormID, as a walk of
+    /// [`RefTable::refs`] in order finds it, without the walk: scripts ask this of
+    /// thousands of bases in one go (`GetBaseAVAlt` on every creature base), and a walk
+    /// per call over every placed reference took minutes.
+    pub fn first_of_base(&self, base: FormId) -> Option<FormId> {
+        let fresh = |m: &Option<(usize, HashMap<FormId, FormId>)>| m.as_ref().filter(|(n, _)| *n == self.refs.len()).map(|(_, m)| m.get(&base).copied());
+        if let Ok(m) = self.first_by_base.read() {
+            if let Some(hit) = fresh(&m) {
+                return hit;
+            }
+        }
+        let mut index: HashMap<FormId, FormId> = HashMap::new();
+        for (&r, p) in &self.refs {
+            index.entry(p.base).or_insert(r);
+        }
+        let hit = index.get(&base).copied();
+        if let Ok(mut m) = self.first_by_base.write() {
+            *m = Some((self.refs.len(), index));
+        }
+        hit
+    }
+
     /// Build from scratch (indexes the load order's cells first).
     pub fn build(lo: &LoadOrder, schema: &Schema) -> RefTable {
         RefTable::from_index(lo, schema, &WorldIndex::build(lo, schema))

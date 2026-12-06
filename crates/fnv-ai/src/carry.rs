@@ -2128,20 +2128,28 @@ impl Ai {
     /// to the player where the original's stays still [observed: playtest 2026-11-04,
     /// issue #1543]).
     pub fn update_held(&mut self, game: &mut Game, dt: f32) {
-        let Some(actor) = game.dialogue.as_ref().map(|c| c.actor) else { return };
-        let Some(a) = self.agents.get(&actor) else { return };
+        let _ = self.turn_held(game, Some(dt));
+    }
+
+    /// Face the player in one update when the picture is frozen in dialogue.
+    /// Return the speaker whose new heading the renderer should use immediately.
+    pub fn update_held_instant(&mut self, game: &mut Game) -> Option<FormId> {
+        self.turn_held(game, None)
+    }
+
+    fn turn_held(&mut self, game: &mut Game, dt: Option<f32>) -> Option<FormId> {
+        let actor = game.dialogue.as_ref()?.actor;
+        let a = self.agents.get(&actor)?;
         if a.using.is_some() || a.rooted || game.extra.get(&actor).is_some_and(|e| e.dead) {
-            return;
+            return None;
         }
         if let (Some(Goal::Talk(talk)), Some(Talking::Speaking)) = (&a.goal, a.talk) {
             if talk.no_headtracking {
-                return;
+                return None;
             }
         }
-        let space = a.walker.space;
-        if let Some(t) = goal::place_of_ref(game, FormId::PLAYER_REF).filter(|t| t.space == space) {
-            self.face(game, actor, t, dt);
-        }
+        let target = goal::place_of_ref(game, FormId::PLAYER_REF).filter(|t| t.space == a.walker.space)?;
+        self.turn_to(game, actor, target, dt).then_some(actor)
     }
 
     /// One update of a Dialogue package [documented: GECK wiki, Dialogue Package,
@@ -2720,15 +2728,25 @@ impl Ai {
     /// heading. One that never turns ([`Ai::fix_heading`]) keeps its heading, whoever
     /// asks: its conversation, a line it says to someone, a fight.
     pub(crate) fn face(&mut self, game: &mut Game, actor: FormId, to: Place, dt: f32) {
+        self.turn_to(game, actor, to, Some(dt));
+    }
+
+    fn turn_to(&mut self, game: &mut Game, actor: FormId, to: Place, dt: Option<f32>) -> bool {
         let a = self.agents.get_mut(&actor).expect("listed");
         if a.fixed || !usable_bearing(a.walker.feet, to.pos) {
-            return;
+            return false;
         }
         let d = [to.pos[0] - a.walker.feet[0], to.pos[1] - a.walker.feet[1]];
-        a.walker.face(heading_of(d), dt);
+        let heading = heading_of(d);
+        if let Some(dt) = dt {
+            a.walker.face(heading, dt);
+        } else {
+            a.walker.heading = heading;
+        }
         let (feet, heading) = (Place { space: a.walker.space, pos: a.walker.feet }, a.walker.heading);
         let cell = goal::cell_of_place(game.world.placed, &feet);
         let _ = game.set_actor_place(actor, cell, feet.pos, heading);
+        true
     }
 
     /// Whether `actor` is where the game is loaded: in one of the cells around the

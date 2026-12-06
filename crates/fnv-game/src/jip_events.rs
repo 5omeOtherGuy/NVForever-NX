@@ -207,6 +207,8 @@ impl JipHandler {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MainLoop {
     pub func: XVal,
+    /// The function script's identity when registered, for session handoff.
+    script_key: Option<Arc<str>>,
     /// The reference it was called on; the player when none [documented].
     pub on: Option<FormId>,
     /// Every this many frames [documented: frames, not time].
@@ -355,6 +357,24 @@ impl Game<'_> {
         on: Option<FormId>,
         registrar: Option<Arc<Registrar>>,
     ) {
+        let script_key = if add {
+            match self.main_loop_callable(&func) {
+                Ok(key) => key,
+                Err(reason) => {
+                    let receiver = on.map_or_else(|| "none".into(), |r| format!("0x{:08X}", r.0));
+                    let callable = diagnostic_value(&func);
+                    self.handler_failed_with_registrar(
+                        "JIP main-loop callback".into(),
+                        format!("cannot register {reason} {callable}"),
+                        || Some(format!("registration=0 callable={callable} receiver={receiver} delay={} flags={flags}", delay.max(1))),
+                        registrar.as_deref(),
+                    );
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let registrars = &mut self.jip.registrars;
         self.jip.main_loop.retain(|m| {
             if m.func == func && m.on == on {
@@ -367,28 +387,12 @@ impl Game<'_> {
         if !add {
             return;
         }
-        // Refuse null/zero callable tokens — including any numeric value that
-        // `run_function_here` (`*x as u32`) would coerce to form 0 (0.0, negative
-        // numbers, fractions below 1.0, NaN) — at registration time with registrar
-        // attribution rather than enqueuing a form-0 callback that fails every frame
-        // (#2603) [design].
-        let is_zero = matches!(func, XVal::Ref(0)) || matches!(func, XVal::Num(n) if (n as u32) == 0);
-        if is_zero {
-            let receiver = on.map_or_else(|| "none".into(), |r| format!("0x{:08X}", r.0));
-            let callable = diagnostic_value(&func);
-            self.handler_failed_with_registrar(
-                "JIP main-loop callback".into(),
-                format!("cannot register zero callable token {callable}"),
-                || Some(format!("registration=0 callable={callable} receiver={receiver} delay={} flags={flags}", delay.max(1))),
-                registrar.as_deref(),
-            );
-            return;
-        }
         let delay = delay.max(1);
         self.jip.seq += 1;
         let seq = self.jip.seq;
         self.jip.main_loop.push(MainLoop {
             func,
+            script_key,
             on,
             delay,
             flags,
@@ -398,6 +402,30 @@ impl Game<'_> {
         if let Some(registrar) = registrar {
             self.jip.registrars.insert(seq, registrar);
         }
+    }
+
+    /// Recheck session callbacks against the destination before they can dispatch [design].
+    pub(crate) fn put_main_loop(
+        &mut self,
+        mut callbacks: Vec<MainLoop>,
+        mut registrars: std::collections::HashMap<u64, Arc<Registrar>>,
+        seq: u64,
+    ) {
+        callbacks.retain(|m| {
+            if self.same_main_loop_script(&m.func, m.script_key.as_ref()) {
+                return true;
+            }
+            let registrar = registrars.remove(&m.seq);
+            self.handler_failed_with_registrar(
+                "JIP main-loop callback".into(),
+                "cannot restore main-loop callback: original function script is unavailable".into(),
+                || Some(m.failure_context()),
+                registrar.as_deref(),
+            );
+            false
+        });
+        self.jip.main_loop = callbacks;
+        self.jip.restore_main_loop_registrars(registrars, seq);
     }
 
     /// Run the handlers of a JIP event, newest first; returns how many ran.

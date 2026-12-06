@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+package nvforever:api@0.1.0;
+
+interface types {
+    type form-id = u32;
+    type ref-id = form-id;
+
+    variant value { none, int(s32), number(f64), form(form-id), text(string) }
+
+    enum error-code { not-found, wrong-type, not-loaded, invalid-arg, denied, wrong-stage, failed }
+    record error { code: error-code, message: string }
+
+    record vec3 { x: f32, y: f32, z: f32 }
+    record quat { x: f32, y: f32, z: f32, w: f32 }
+    record transform { translation: vec3, rotation: quat, scale: f32 }
+}
+
+interface log {
+    enum level { trace, debug, info, warn, error }
+    write: func(l: level, msg: string);
+}
+
+interface game-time {
+    frame: func() -> u64;
+    game-days-passed: func() -> f64;
+    game-hour: func() -> f32;
+    time-scale: func() -> f32;
+    in-menu-mode: func() -> bool;
+}
+
+interface random {
+    next-u32: func() -> u32;
+    next-f32: func() -> f32;
+}
+
+interface codemod {
+    self-id: func() -> string;
+    is-loaded: func(id: string) -> option<string>;
+    api-version: func() -> string;
+}
+
+world code-mod {
+    import types;
+    import log;
+    import game-time;
+    import random;
+    import codemod;
+
+    export init: func() -> result<_, string>;
+    export on-visual-tick: func(dt: f32);
+    export on-config-changed: func(key: string);
+    export on-shutdown: func();
+}

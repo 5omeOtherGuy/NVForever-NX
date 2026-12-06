@@ -259,7 +259,7 @@ fn image_space_glow(
         interior,
     );
     let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
-    let bloom_preset = presets.as_deref().map_or(crate::tone_presets::BloomPreset::default(), |t| t.effective_for_scene_ref(in_studio).bloom);
+    let bloom_preset = presets.as_deref().map_or(crate::tone_presets::BloomPreset::default(), |t| t.effective_values(in_studio).bloom);
     let (intensity, low_freq) = glow_with_preset(base_intensity, bloom_preset);
     let pass = modified_bright_pass(hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE], ratio(fnv_world::imagespace::HDR_BRIGHT_SCALE), ratio(fnv_world::imagespace::HDR_BRIGHT_CLAMP));
     if (pass.strength - *told).abs() > 0.05 {
@@ -297,7 +297,7 @@ fn sync_post_effects_preset(
     let (bloom, post) = presets.as_deref().map_or(
         (crate::tone_presets::BloomPreset::default(), crate::tone_presets::PostPreset::default()),
         |t| {
-            let p = t.effective_for_scene_ref(in_studio);
+            let p = t.effective_values(in_studio);
             (p.bloom, p.post)
         },
     );

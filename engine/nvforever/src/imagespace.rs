@@ -816,7 +816,7 @@ pub(crate) fn update_grade(
         reproject: Mat4::IDENTITY,
         photo: combine_post_look(
             tone_presets.as_deref().map_or([0.0; 3], |t| {
-                t.effective_for_scene_ref(creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio)).post.finish()
+                t.effective_values(creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio)).post.finish()
             }),
             photo.as_deref().map_or([0.0; 4], |p| p.finish()),
         ),

@@ -60,6 +60,9 @@ use bevy::text::FontSize;
 /// within this many seconds) takes no guest again.
 const SUMMON_SAME: f32 = 2.0;
 const SUMMON_NEAR: f32 = 64.0;
+/// How long a guest that was summoned counts as being at the summon's place, though it
+/// still reports the old one while it loads (`settled_guests`) [design].
+const SUMMON_SETTLE: f32 = 15.0;
 
 /// Whether two summons go to the same place.
 fn same_summon(a: &Effect, b: &Effect) -> bool {
@@ -124,6 +127,8 @@ pub(super) struct Repl {
     pub summon: Option<(u32, u32, [f32; 3], f32)>,
     /// The host's: the friendly-fire rule as last sent to the guests (`None`: send it).
     rules_sent: Option<bool>,
+    /// The extra games choice last sent to the guests (`games`).
+    games_sent: Option<bool>,
     /// The host's: guests whose stream started again, to be told the animation group
     /// each reference was last asked to play (a rocket bay a script opened before they
     /// joined stays open for them).
@@ -148,6 +153,9 @@ pub(super) struct Repl {
     sync_asked: Vec<(u8, u32)>,
     /// The host's: the last summon each guest was sent, and when ([`same_summon`]).
     summoned: HashMap<u8, (f32, Effect)>,
+    /// The host's: guests seen at the place of their last summon; they report their own
+    /// place from then on ([`settled_guests`]).
+    summon_arrived: BTreeSet<u8>,
     /// A guest's: the serial of the host's last answer to its `Effect::Sync`.
     pub sync_done: Option<u32>,
     /// A guest's: when the stream last set each reference's enabled flag. The host's
@@ -638,6 +646,13 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
     let r = &mut coop.repl;
     let host_checks = &mut coop.checks;
     let guests: Vec<(u8, Place, [f32; 3], f32)> = coop.peers.iter().filter(|(_, p)| !p.lost).filter_map(|(&id, p)| p.samples.back().map(|(_, s)| (id, s.place, s.feet, s.yaw))).collect();
+    // For a script's move of the host: where each guest is, or is going.
+    for g in &guests {
+        if r.summoned.get(&g.0).is_some_and(|(_, summon)| has_arrived(summon, g.1, g.2)) {
+            r.summon_arrived.insert(g.0);
+        }
+    }
+    let settled = settled_guests(&guests, &r.summoned, &r.summon_arrived, now);
     let game = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game);
     if guests.is_empty() {
         sim.world.set_tracking(false);
@@ -683,7 +698,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     // out of sight with no walkable way to where the host went (#5364:
                     // Ramos's MoveTo into Hidden Valley's inner bunker, whose only door
                     // needs a key no player can get, left a guest outside for good).
-                    let (mut near, far) = near_guests(r.host_was, &guests);
+                    let (mut near, far) = near_guests(r.host_was, &settled);
                     let to = fnv_nav::Place {
                         space: match sim.world.placed.world_of(cell) {
                             Some(w) => fnv_nav::Space::World(w.0),
@@ -691,8 +706,12 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                         },
                         pos: s.pos,
                     };
-                    let (stranded, far): (Vec<u8>, Vec<u8>) = far.into_iter().partition(|id| {
-                        nav.zip(guests.iter().find(|g| g.0 == *id)).is_some_and(|(graph, g)| no_way(graph, &sim.world, nav_place(g.1, g.2), to))
+                    // Only a guest the host left behind in its own place can be stranded by
+                    // this move: one elsewhere in the world was never with the host, and a
+                    // locked door on the way to the new spot is no reason to pull it.
+                    let (with_host, mut elsewhere) = left_with_host(r.host_was, far, &settled);
+                    let (stranded, far): (Vec<u8>, Vec<u8>) = with_host.into_iter().partition(|id| {
+                        nav.zip(settled.iter().find(|g| g.0 == *id)).is_some_and(|(graph, g)| no_way(graph, &sim.world, nav_place(g.1, g.2), to))
                     });
                     let names = |ids: &[u8]| ids.iter().map(|i| format!("player {}", i + 1)).collect::<Vec<_>>().join(", ");
                     info!(
@@ -702,6 +721,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                         if stranded.is_empty() { String::new() } else { format!("; {} out of sight with no walkable way there, taken along too", names(&stranded)) },
                         if far.is_empty() { String::new() } else { format!("; {} too far, left where they are", names(&far)) }
                     );
+                    let mut far = far;
+                    far.append(&mut elsewhere);
                     near.extend(stranded);
                     r.left_behind = near.is_empty().then(|| (now, summon.clone()));
                     if !near.is_empty() {
@@ -716,6 +737,11 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             r.rules_sent = Some(coop.friendly_fire);
             info!("replication: the rules go to the guests: friendly fire {}", if coop.friendly_fire { "on" } else { "off" });
             effects.push(Effect::Rules { friendly_fire: coop.friendly_fire });
+        }
+        if r.games_sent != Some(coop.extra_games) {
+            r.games_sent = Some(coop.extra_games);
+            info!("replication: the extra games go to the guests: {}", if coop.extra_games { "on" } else { "off" });
+            effects.push(Effect::Games { extra: coop.extra_games });
         }
         // The body parts gone on the host.
         effects.append(&mut r.dismembered);
@@ -749,6 +775,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             r.effects_sent += 1;
             for &id in &to {
                 r.summoned.insert(id, (now, summon.clone()));
+                r.summon_arrived.remove(&id);
             }
             for id in to {
                 for item in repl::pack_effects(std::slice::from_ref(&summon), ITEM) {
@@ -770,6 +797,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         match e {
             Event::RelReset { id } => {
                 r.rules_sent = None;
+                r.games_sent = None;
                 if !r.anims_for.contains(&id) {
                     r.anims_for.push(id);
                 }
@@ -1097,6 +1125,12 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                         info!("replication: the host's answer {serial}: this game holds the host's world here");
                                         r.sync_done = Some(serial);
                                     }
+                                }
+                                Effect::Games { extra } => {
+                                    if coop.host_extra != Some(extra) {
+                                        info!("replication: the host's extra games: {}", if extra { "on" } else { "off" });
+                                    }
+                                    coop.host_extra = Some(extra);
                                 }
                                 Effect::Rules { friendly_fire } => {
                                     if coop.friendly_fire != friendly_fire {
@@ -1799,6 +1833,48 @@ fn near_guests(host: Option<(Place, [f32; 3])>, guests: &[(u8, Place, [f32; 3], 
     (n.iter().map(|g| g.0).collect(), f.iter().map(|g| g.0).collect())
 }
 
+/// Of the guests out of sight of the host's old spot (`far`), those in the place the host
+/// stood in (the ones it can have left behind, the only ones a move can strand) and those
+/// in another place (never with it). No place known for the host: all are with it.
+fn left_with_host(host: Option<(Place, [f32; 3])>, far: Vec<u8>, guests: &[GuestAt]) -> (Vec<u8>, Vec<u8>) {
+    far.into_iter().partition(|id| host.is_none_or(|(hp, _)| guests.iter().find(|g| g.0 == *id).is_some_and(|g| g.1 == hp)))
+}
+
+/// Whether a guest reporting `place` and `feet` is at the summon's spot: in its place and
+/// within [`fnv_game::coop::STORY_NEAR`] units of it. The place alone is not enough: a
+/// worldspace is the whole outdoors, so a guest summoned within it still reports its old
+/// feet on the next frame.
+fn has_arrived(summon: &Effect, place: Place, feet: [f32; 3]) -> bool {
+    match summon {
+        Effect::Summon { interior, world, pos, .. } => {
+            place == summon_place(*interior, *world) && (0..3).map(|i| (feet[i] - pos[i]).powi(2)).sum::<f32>() <= fnv_game::coop::STORY_NEAR * fnv_game::coop::STORY_NEAR
+        }
+        _ => false,
+    }
+}
+
+/// The place a summon names.
+fn summon_place(interior: u32, world: u32) -> Place {
+    if interior != 0 { Place::Interior(interior) } else { Place::Exterior(world) }
+}
+
+/// The guests as the host should place them: one summoned within [`SUMMON_SETTLE`] seconds
+/// that has not yet been seen at the summon's place (`arrived`) is at the summon's place,
+/// not the place it still reports while it loads (once there, it reports its own), so a second
+/// scripted move in that time takes it along from where it is going, not leaves it behind
+/// (the host at C, the guest alone at B).
+fn settled_guests(guests: &[GuestAt], summoned: &HashMap<u8, (f32, Effect)>, arrived: &BTreeSet<u8>, now: f32) -> Vec<GuestAt> {
+    guests
+        .iter()
+        .map(|&(id, place, feet, yaw)| match summoned.get(&id) {
+            Some((at, Effect::Summon { interior, world, pos, yaw })) if now - at < SUMMON_SETTLE && !arrived.contains(&id) => {
+                (id, summon_place(*interior, *world), *pos, *yaw)
+            }
+            _ => (id, place, feet, yaw),
+        })
+        .collect()
+}
+
 /// A player's place as the nav graph names it.
 fn nav_place(place: Place, feet: [f32; 3]) -> fnv_nav::Place {
     let space = match place {
@@ -1958,6 +2034,60 @@ mod tests {
         let guests = [(0u8, here, [500.0, 0.0, 0.0], 0.0), (1, here, [3000.0, 0.0, 0.0], 0.0), (2, Place::Exterior(0xDA726), [0.0; 3], 0.0)];
         assert_eq!(near_guests(Some((here, [0.0; 3])), &guests), (vec![0], vec![1, 2]));
         assert_eq!(near_guests(None, &guests).0, vec![0, 1, 2]);
+    }
+
+    /// A host's scripted move into a locked interior (the Lucky 38 elevators to the
+    /// penthouse) strands only a guest the host left in its own place; a far guest in
+    /// another worldspace or cell (5000+ units off) was never with it and is left alone.
+    #[test]
+    fn a_scripted_move_strands_only_guests_left_in_the_hosts_place() {
+        let (outside, far_world, building) = (Place::Exterior(0x0000_0A11), Place::Exterior(0x0000_0B2D), Place::Interior(0x0001_2345));
+        let guests: Vec<GuestAt> = vec![(0, outside, [4000.0, 0.0, 0.0], 0.0), (1, far_world, [9000.0, 0.0, 0.0], 0.0), (2, building, [6000.0, 0.0, 0.0], 0.0)];
+        let host = Some((outside, [0.0; 3]));
+        let (near, far) = near_guests(host, &guests);
+        assert!(near.is_empty());
+        assert_eq!(left_with_host(host, far, &guests), (vec![0], vec![1, 2]), "only the one left in the host's own place can be stranded (#5364 kept)");
+        assert_eq!(left_with_host(None, vec![0, 1, 2], &guests).0, vec![0, 1, 2], "no place known: as before");
+    }
+
+    /// A second scripted move while a summoned guest still loads (it reports its old
+    /// place): the guest counts as at the first summon's place, so it is not left alone at
+    /// B while the host is at C.
+    #[test]
+    fn a_second_move_while_a_guest_loads_takes_it_along() {
+        let (old, b) = (Place::Exterior(0x0000_0B2D), Place::Interior(0x0001_2345));
+        let guests: Vec<GuestAt> = vec![(0, old, [9000.0, 0.0, 0.0], 0.0)];
+        let mut summoned = HashMap::new();
+        summoned.insert(0u8, (10.0f32, Effect::Summon { interior: 0x0001_2345, world: 0, pos: [100.0, 0.0, 0.0], yaw: 0.0 }));
+        let host_at_b = Some((b, [100.0, 0.0, 0.0]));
+        let now = settled_guests(&guests, &summoned, &BTreeSet::new(), 12.0);
+        assert_eq!(now[0].1, b, "loading: at the summon's place");
+        assert_eq!(near_guests(host_at_b, &now).0, vec![0], "so near the host at B, and taken along");
+        let late = settled_guests(&guests, &summoned, &BTreeSet::new(), 10.0 + SUMMON_SETTLE + 1.0);
+        assert_eq!(late[0].1, old, "after the settle time: as it reports");
+        assert_eq!(settled_guests(&guests, &HashMap::new(), &BTreeSet::new(), 12.0), guests, "never summoned: as reported");
+        // Arrived at B at 13 s and walked on into another cell: it reports where it is.
+        let walked_on: Vec<GuestAt> = vec![(0, Place::Interior(0x0001_9999), [5.0, 0.0, 0.0], 0.0)];
+        let arrived: BTreeSet<u8> = [0u8].into();
+        assert_eq!(settled_guests(&walked_on, &summoned, &arrived, 14.0), walked_on, "arrived: its own place, not the summon's");
+        assert_eq!(settled_guests(&walked_on, &summoned, &BTreeSet::new(), 14.0)[0].1, b, "not yet seen there: still the summon's");
+    }
+
+    /// Within one worldspace the place is the same before and after a summon, so only the
+    /// feet say the guest has arrived: a guest summoned across the Mojave still reports
+    /// its old spot on the next frame and must not count as arrived.
+    #[test]
+    fn a_guest_summoned_within_a_worldspace_has_arrived_only_at_the_spot() {
+        let world = Place::Exterior(0x0000_0B2D);
+        let summon = Effect::Summon { interior: 0, world: 0x0000_0B2D, pos: [50000.0, 0.0, 0.0], yaw: 0.0 };
+        assert!(!has_arrived(&summon, world, [0.0, 0.0, 0.0]), "same worldspace, still at the old spot");
+        assert!(has_arrived(&summon, world, [50100.0, 50.0, 0.0]), "beside the spot");
+        assert!(!has_arrived(&summon, Place::Interior(0x0001_2345), [50000.0, 0.0, 0.0]), "another place");
+        let guests: Vec<GuestAt> = vec![(0, world, [0.0; 3], 0.0)];
+        let mut summoned = HashMap::new();
+        summoned.insert(0u8, (10.0f32, summon));
+        let now = settled_guests(&guests, &summoned, &BTreeSet::new(), 11.0);
+        assert_eq!(now[0].2, [50000.0, 0.0, 0.0], "not arrived: placed at the spot, so a second move finds it there");
     }
 
     fn open_values(_: FormId) -> Option<Vec<Value>> {

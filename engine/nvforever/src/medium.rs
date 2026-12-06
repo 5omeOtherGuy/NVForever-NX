@@ -2504,7 +2504,7 @@ fn trace_draw<'a, P, G>(volume: Option<&'a (P, G)>, legacy: Option<&'a P>, group
 #[allow(clippy::too_many_arguments)]
 fn pick_trace_draw<'a>(
     lv_draw: Option<&'a (RenderPipeline, BindGroup, bool)>,
-    ids: &[Option<CachedRenderPipelineId>; 2],
+    legacy: Option<&'a RenderPipeline>,
     ids_aerial: &[Option<CachedRenderPipelineId>; 2],
     views: bool,
     group: &'a BindGroup,
@@ -2519,7 +2519,7 @@ fn pick_trace_draw<'a>(
             return Some((pipe, group, Some(bg)));
         }
     }
-    ids[usize::from(views)].and_then(|id| cache.get_render_pipeline(id)).map(|pipe| (pipe, group, None))
+    legacy.map(|pipe| (pipe, group, None))
 }
 
 /// Between the depth prepass and the main pass. The image's extent is checked first: at a size
@@ -2578,7 +2578,7 @@ pub(crate) fn medium_trace_pass(
         crate::volumetric_clouds_lightvol::gpu::lv_encode(&mut lv, &mut ctx, (&cache, &device), (t, c, nb, ns, ne), diagnostics, aerial_bg.is_some())
     });
     let drawn = match (p.mode, trace_group) {
-        (MediumMode::Reference, Some(group)) => match pick_trace_draw(lv_draw.as_ref(), &pl.reference, &pl.reference_aerial, p.views, &group, aerial_bg, &cache) {
+        (MediumMode::Reference, Some(group)) => match pick_trace_draw(lv_draw.as_ref(), pl.reference[usize::from(p.views)].and_then(|id| cache.get_render_pipeline(id)), &pl.reference_aerial, p.views, &group, aerial_bg, &cache) {
             Some(draw) => {
                 let span = diagnostics.time_span(ctx.command_encoder(), "nvf_medium_trace");
                 fullscreen_pass_with_group1(&mut ctx, "medium_trace_pass", &[(&p.far, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_DISTANCE)], Some(draw));
@@ -2589,7 +2589,7 @@ pub(crate) fn medium_trace_pass(
         },
         (MediumMode::Default, Some(group)) => {
             let ready = (
-                pick_trace_draw(lv_draw.as_ref(), &pl.tiles, &pl.tiles_aerial, p.views, &group, aerial_bg, &cache),
+                pick_trace_draw(lv_draw.as_ref(), pl.tiles[usize::from(p.views)].and_then(|id| cache.get_render_pipeline(id)), &pl.tiles_aerial, p.views, &group, aerial_bg, &cache),
                 pl.resolve.and_then(|id| cache.get_render_pipeline(id)),
                 gpu.resolve.as_ref(),
                 p.trace_light.as_ref(),

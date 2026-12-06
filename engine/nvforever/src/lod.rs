@@ -1155,6 +1155,44 @@ fn spawn_entity(commands: &mut Commands, root: Entity, mesh: Handle<Mesh>, mater
     e
 }
 
+/// Roughness and dielectric reflectance shared by loaded terrain (`terrain.rs`) and
+/// distant LOD terrain chunks (both generated and game-shipped under Physical lighting,
+/// #6158). Reflectance 0.2 keeps Bevy's grazing Fresnel `f90` near 0.32 instead of the
+/// ~0.81 produced by the near-object unflagged default (0.32).
+const LOD_TERRAIN_ROUGHNESS: f32 = nvf_assets::nif_surface_blend::LAND_PERCEPTUAL_ROUGHNESS;
+const LOD_TERRAIN_REFLECTANCE: f32 = nvf_assets::nif_surface_blend::LAND_REFLECTANCE;
+
+/// Whether a game-shipped LOD terrain chunk's material still needs its terrain overrides
+/// (`depth_bias`, model-space normal Y orientation, and matte roughness/reflectance under
+/// Physical lighting, #6158).
+fn lod_terrain_material_needs_setup(mat: &NifMaterial, physical: bool) -> bool {
+    let unmasked_physical = physical
+        && mat.base.specular_texture.is_none()
+        && mat.extension.emissive_rule.w < 0.5
+        && mat.base.metallic == 0.0;
+    mat.base.depth_bias == 0.0
+        || mat.base.flip_normal_map_y
+        || (unmasked_physical
+            && (mat.base.perceptual_roughness < LOD_TERRAIN_ROUGHNESS
+                || mat.base.reflectance > LOD_TERRAIN_REFLECTANCE))
+}
+
+/// Apply the terrain surface overrides to a game-shipped LOD terrain chunk material (#6158).
+/// Leaves display-value lighting untouched (`physical == false`) and respects specular-masked
+/// or authored PBR materials.
+fn apply_lod_terrain_surface(mat: &mut NifMaterial, physical: bool) {
+    mat.base.depth_bias = -50.0;
+    mat.base.flip_normal_map_y = false;
+    if physical
+        && mat.base.specular_texture.is_none()
+        && mat.extension.emissive_rule.w < 0.5
+        && mat.base.metallic == 0.0
+    {
+        mat.base.perceptual_roughness = mat.base.perceptual_roughness.max(LOD_TERRAIN_ROUGHNESS);
+        mat.base.reflectance = mat.base.reflectance.min(LOD_TERRAIN_REFLECTANCE);
+    }
+}
+
 /// Spawn one terrain chunk: generated when ready (level 4), else the game's.
 fn spawn_terrain(
     commands: &mut Commands,
@@ -1210,11 +1248,13 @@ fn spawn_terrain(
         };
         // Push LOD terrain behind loaded terrain where both exist. Its normal map is
         // in model space (green = north, module docs), so it must not get the
-        // green flip that tangent-space NIF normal maps need.
-        if models.materials.get(&s.material).is_some_and(|m| m.base.depth_bias == 0.0 || m.base.flip_normal_map_y) {
+        // green flip that tangent-space NIF normal maps need. Under Physical lighting,
+        // align unflagged terrain chunks with loaded and generated terrain roughness
+        // and reflectance (#6158).
+        let physical = nvf_assets::authored::physical_pbr();
+        if models.materials.get(&s.material).is_some_and(|m| lod_terrain_material_needs_setup(m, physical)) {
             if let Some(mut mat) = models.materials.get_mut(&s.material) {
-                mat.base.depth_bias = -50.0;
-                mat.base.flip_normal_map_y = false;
+                apply_lod_terrain_surface(&mut mat, physical);
             }
         }
         // A missing diffuse would draw white: the fallback colour instead (#3096). The gate
@@ -1474,8 +1514,8 @@ fn poll_generated(lod: &mut LodState, models: &mut ModelCtx) {
             base_color_texture: Some(models.images.add(d)),
             normal_map_texture: Some(models.images.add(n)),
             // As the loaded terrain's materials (terrain.rs).
-            perceptual_roughness: 0.95,
-            reflectance: 0.2,
+            perceptual_roughness: LOD_TERRAIN_ROUGHNESS,
+            reflectance: LOD_TERRAIN_REFLECTANCE,
             ..default()
         }));
         let hs: Vec<Option<&[f32]>> = baked.heights.iter().map(|h| h.as_deref()).collect();
@@ -1977,5 +2017,59 @@ mod tests {
             assert!(n.truncate().dot((mid - centre).truncate()) > 0.0, "outwards {t:?}");
         }
         assert_eq!(skirt_depth(4), 512.0);
+    }
+
+    #[test]
+    fn lod_terrain_surface_matches_loaded_land_under_physical_only() {
+        // Unflagged game LOD terrain chunk under Physical lighting: reflectance 0.32 -> 0.2,
+        // roughness 0.86 -> 0.95 (#6158).
+        let mut phys = nif_material(StandardMaterial {
+            perceptual_roughness: 0.86,
+            reflectance: 0.32,
+            flip_normal_map_y: true,
+            ..default()
+        });
+        assert!(lod_terrain_material_needs_setup(&phys, true));
+        apply_lod_terrain_surface(&mut phys, true);
+        assert_eq!(phys.base.depth_bias, -50.0);
+        assert!(!phys.base.flip_normal_map_y);
+        assert_eq!(phys.base.perceptual_roughness, LOD_TERRAIN_ROUGHNESS);
+        assert_eq!(phys.base.reflectance, LOD_TERRAIN_REFLECTANCE);
+        assert!(!lod_terrain_material_needs_setup(&phys, true));
+
+        // Display-value mode keeps its matte 0.0 reflectance and original roughness.
+        let mut disp = nif_material(StandardMaterial {
+            perceptual_roughness: 0.72,
+            reflectance: 0.0,
+            flip_normal_map_y: true,
+            ..default()
+        });
+        apply_lod_terrain_surface(&mut disp, false);
+        assert_eq!(disp.base.perceptual_roughness, 0.72);
+        assert_eq!(disp.base.reflectance, 0.0);
+        assert!(!lod_terrain_material_needs_setup(&disp, false));
+
+        // Authored PBR or specular-masked materials are left alone.
+        let mut authored = nif_material(StandardMaterial {
+            perceptual_roughness: 0.60,
+            reflectance: 0.5,
+            flip_normal_map_y: true,
+            ..default()
+        });
+        authored.extension.emissive_rule.w = 1.0;
+        apply_lod_terrain_surface(&mut authored, true);
+        assert_eq!(authored.base.perceptual_roughness, 0.60);
+        assert_eq!(authored.base.reflectance, 0.5);
+
+        let mut masked = nif_material(StandardMaterial {
+            perceptual_roughness: 0.65,
+            reflectance: 2.0,
+            specular_texture: Some(Handle::default()),
+            flip_normal_map_y: true,
+            ..default()
+        });
+        apply_lod_terrain_surface(&mut masked, true);
+        assert_eq!(masked.base.perceptual_roughness, 0.65);
+        assert_eq!(masked.base.reflectance, 2.0);
     }
 }

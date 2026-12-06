@@ -210,6 +210,32 @@ screen's height):
 - The container menu's note shows for a container whose record has the Respawns flag
   [hypothesis: every such container]; a refused trade's words show in the same place
   [design].
+- [documented, #5920] The deployed Stewie Tweaks `nvse_stewie_tweaks.ini` under
+  `[Tweaks]` reads `; add a warning in the subtitles bar if the opened container is set to respawn`
+  and `bContainerRespawnsMessage = 1`. Under `[Container Respawn Warning]` it reads
+  `sWarningText = Storing items here seems unsafe.`. The deployed Stewie Tweaks readme
+  describes the same subtitle and lists `sWarningText` and `bHideOnNPCs`.
+  The deployed text does not identify its release version. Only the INI and readme
+  were consulted for this behavior, with no DLL or third-party implementation
+  source inspection. [Stewie Tweaks documentation](https://www.nexusmods.com/newvegas/mods/66347?tab=docs)
+- [design, #5920] At open, the ordinary ContainerMenu uses
+  `World::container_respawns` for the container base, so the session's
+  `SetContainerRespawns` override takes precedence over the authored flag.
+  For a respawning container, an off toggle suppresses the warning. An on toggle
+  uses the non-empty `sWarningText` or the existing note. The shared Stewie INI
+  parser trims the value and removes inline `;` comments outside double quotes.
+  Both `"Safe warning." ; comment` and `Safe warning. ; comment` yield
+  `Safe warning.`. A semicolon inside a quoted span stays in the text, including
+  after an unmatched opening quote (`"unclosed ; comment`). The warning removes
+  double quotes only when one matching pair encloses the whole value and the
+  interior contains no double quotes. A lone `"`, unmatched quotes and multiple
+  quoted spans such as `"foo" "bar"` stay literal. The unwrapped text is trimmed,
+  so `""` and `"   "` use the existing note. An absent or invalid toggle (such as
+  `maybe`) also uses the existing note. The mod-owned lookup merges the base INI
+  beneath modular INIs as in [Stewie modular INIs](stewie-modular-inis.md).
+  Tiled `CM_Subtitle/string` and the hand-built menu share the open-time result.
+  The actor-container `bHideOnNPCs` behavior and refreshes of the flag while a
+  container stays open are outside this behavior.
 - The world behind is darkened by a third [observed] with the background picture's soft
   edges; its blur is not built (the message box note has the same gap).
 - `ShowBarterMenu` (fnv-game) opens the menu for scripts (MenuMode 1053) and asks the

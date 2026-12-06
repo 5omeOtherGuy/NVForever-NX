@@ -1062,6 +1062,13 @@ this change.
    following a valid entry, and unobserved 3rd-line tokens (such as `false`) still
    emit `malformed include/target` warnings [design].
 
+   - `[design]` **Omitted line-2 condition default:** A 1-line `<prefab>::<target>`
+     public entry with no condition line (at EOF or immediately followed by another
+     valid `<prefab>::<target>` entry) defaults its omitted condition to
+     `Condition::True` (unconditionally enabled) while retaining any following entry.
+     Malformed condition lines (including non-entry lines containing `:`) still emit a
+     warning and skip the entry.
+
    [design] `fnv_ui::uio::{Lists, Condition, Report}` parses forgivingly, records
    malformed lines with list/line locations, and evaluates against a `Source` plus
    an active-plugin predicate. `Source::list(dir)` defaults empty; `MemSource`, the

@@ -156,6 +156,18 @@ apart and the last row/column coincides with the neighbour's first.
   The mismatching pairs lie mostly outside the playable map area (e.g. y = −55..−64 and
   y = 63, where the map spans x −35..25, y −25..35 per WRLD MNAM); the few inside differ
   by one step (8 units).
+- **A LAND without VHGT** [observed: `fnvtool esm survey`, `world cells` / `heights`]: 407
+  of FalloutNV.esm's 29,363 LANDs have no `VHGT` (and no `VNML`), with DATA flag bit 0
+  clear and texture layers. Nearly all lie in the small worldspaces: FreesideWorld 65 of
+  108 LANDs, FreesideNorthWorld 62, FreesideFortWorld 65, GamorrahWorld 33,
+  BoulderCityWorld 13, GreenhouseWorld01 5 of 15, TestMap01 162; WastelandNV has 2, off
+  the map at (23, −65) and (24, −65). NVForever reads such a LAND as flat at its
+  worldspace's default land height (`DNAM`), normals straight up (`fnv_world::land::load_land`,
+  #5681) [hypothesis: GreenhouseWorld01's (−1, −2) and (−1, −3) lie under greenhouse rooms
+  whose every reference stands at z 1000, its default land height, and players of the
+  original walk on ground there; with no ground drawn or collided with, a player saw the
+  water plane far below]. Observer check 5681-ground-without-heights: the ground's height
+  in a greenhouse, and at a Freeside edge cell without VHGT.
 - **Normals (VNML)** [observed]: 33 × 33 × (x, y, z) **signed** bytes, same layout as the
   heights (the xEdit layout names them as unsigned). Against normals computed from the
   heights by central differences, the mean angle is 1.06° read as signed, 59.9° as

@@ -339,12 +339,19 @@ pub const HOST_STAGES_DONE: usize = 32;
 /// [design].
 ///
 /// - **What it holds.** Each quest the host's game has a state for (its stage, the
-///   highest [`HOST_STAGES_DONE`] stages done, running, ended), and every variable of the
-///   quests' scripts, as the host's game has them now ([`Game::story_view`]). nvforever's
+///   highest [`HOST_STAGES_DONE`] stages done, running, ended), every variable of the
+///   quests' scripts, the variables of placed references that some script reads by name
+///   (`SomeREF.var`) and the deaths of the actor bases scripts ask GetDeadCount of
+///   ([`StoryReads`]), as the host's game has them now ([`Game::story_view`]). nvforever's
 ///   `coop` sends them; a guest's game keeps the newest of each here.
 /// - **Who reads it.** A script on a placed reference (a door, an activator, a trigger:
-///   [`InstKey::Ref`]): `Quest.var`, GetStage, GetStageDone, GetQuestRunning and
-///   GetQuestCompleted give the host's when it sent that quest [design]. The world's
+///   [`InstKey::Ref`]): `Quest.var`, `OtherREF.var` (another reference's variable, not its
+///   own), GetStage, GetStageDone, GetQuestRunning, GetQuestCompleted and GetDeadCount give
+///   the host's when it sent that one [design]. The Silver Rush's door asks whether Simon
+///   searched the player (`VFSSimonREF.simonsearched`), whether he is dead and the quest's
+///   stage before it opens; the guest's own Simon had searched nobody, so the door started
+///   his search conversation on the guest where the host's world was past it (#5178
+///   [observed: co-op pilot, birds-of-a-feather]). The world's
 ///   references are the host's world's; a quest's own script (a mod's settings, the
 ///   guest's own story), a result script and a condition read the guest's own game, so
 ///   a guest's mod settings kept in quest variables stay its own [design].
@@ -353,8 +360,73 @@ pub const HOST_STAGES_DONE: usize = 32;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HostStory {
     pub quests: BTreeMap<FormId, HostQuestState>,
-    /// Quest script variables: (quest, variable index) to value.
+    /// Script variables: (quest or placed reference, variable index) to value.
     pub vars: BTreeMap<(FormId, u16), fnv_script::vm::Value>,
+    /// GetDeadCount: deaths by actor base.
+    pub dead: BTreeMap<FormId, u32>,
+}
+
+/// GetDeadCount's opcode (`crate::functions` table).
+const GET_DEAD_COUNT: u16 = 0x1054;
+
+/// What the host's story carries besides its quests ([`HostStory`]), found once in every
+/// compiled unit of the load order ([`GameData::story_reads`]): the variables of placed
+/// references that a script reads by name (`SomeREF.var`), and the actor bases a script
+/// asks GetDeadCount of. Classic expressions and calls are looked into; extended
+/// expressions (`let`, `eval`) are not [design: few, and a mod's].
+#[derive(Debug, Default)]
+pub struct StoryReads {
+    pub ref_vars: BTreeSet<(FormId, u16)>,
+    pub dead: BTreeSet<FormId>,
+}
+
+/// [`StoryReads`] of the load order's units.
+pub(crate) fn story_reads(data: &GameData) -> StoryReads {
+    let mut out = StoryReads::default();
+    for c in &data.units {
+        let form = |r: RefIndex| match c.unit.slot(r) {
+            Some(RefSlot::Form(f)) => Some(FormId(f)),
+            _ => None,
+        };
+        let var = |v: &fnv_script::VarRef, out: &mut StoryReads| {
+            if let (Some(r), VarSlot::Local { index, .. }) = (v.on, v.var) {
+                if let Some(f) = form(r).filter(|f| !data.is_quest(*f)) {
+                    out.ref_vars.insert((f, index));
+                }
+            }
+        };
+        let call = |call: &fnv_script::Call, out: &mut StoryReads| {
+            if call.opcode == GET_DEAD_COUNT {
+                if let Some(b) = call.args.first().and_then(|a| if let Arg::Ref(r) = a { form(*r) } else { None }) {
+                    out.dead.insert(b);
+                }
+            }
+            for a in &call.args {
+                match a {
+                    Arg::Var(v) => var(v, out),
+                    Arg::FormatVars(vs) => vs.iter().for_each(|a| if let Arg::Var(v) = a { var(v, out) }),
+                    _ => {}
+                }
+            }
+        };
+        let expr = |e: &Expr, out: &mut StoryReads| {
+            for t in &e.0 {
+                match t {
+                    Token::Var { var: v } => var(v, out),
+                    Token::Call { call: k } => call(k, out),
+                    _ => {}
+                }
+            }
+        };
+        c.program.walk(&mut |s| match s {
+            Stmt::Set { expr: e, .. } => expr(e, &mut out),
+            Stmt::If { arms, .. } => arms.iter().for_each(|a| expr(&a.cond, &mut out)),
+            Stmt::Unmatched { cond: Some(e), .. } => expr(e, &mut out),
+            Stmt::Call { call: k } => call(k, &mut out),
+            _ => {}
+        });
+    }
+    out
 }
 
 /// One quest of the [`HostStory`].
@@ -680,8 +752,18 @@ impl Game<'_> {
                 _ => None,
             })
             .flat_map(|(q, i)| i.vars.iter().map(move |(ix, v)| ((q, *ix), *v)))
-            .collect();
-        HostStory { quests, vars }
+            .collect::<BTreeMap<_, _>>();
+        // Placed references' variables read by name elsewhere, and GetDeadCount's bases
+        // ([`StoryReads`]): every one, 0 too, so a value going back to 0 reaches the guests.
+        let reads = self.data.story_reads();
+        let mut vars = vars;
+        for &(r, ix) in &reads.ref_vars {
+            if let Some((key @ crate::game::InstKey::Ref { .. }, _)) = self.instance_of(r) {
+                vars.insert((r, ix), self.var(key, ix));
+            }
+        }
+        let dead = reads.dead.iter().map(|b| (*b, self.dead_count(*b))).collect();
+        HostStory { quests, vars, dead }
     }
 
     /// A guest's: the host's story for a script running as `inst`, when it reads the

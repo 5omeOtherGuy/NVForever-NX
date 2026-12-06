@@ -688,6 +688,20 @@ All of it is in `GameSnapshot`.
   dialogue with chosen options from the player", is what makes "the game … pause in
   the background", unlike his earlier spoken lines; not yet captured]. §6 says what
   that means for scripts. The conversation's own lines go on in real time.
+- **The speaker stays in the conversation until it closes.** A package change that a
+  line's result script asks of its speaker (EvaluatePackage, AddScriptPackage, ResetAI)
+  waits: the speaker keeps the package it talks under while the conversation with a
+  player (this game's own, or another player's in a co-op host's game) is open, and chooses
+  its package again once it has closed (`Game::in_player_conversation`,
+  `Game::release_conversation_packages`). In single player game time stands still behind
+  the conversation, so the speaker could not walk off anyway; a co-op host's world goes on
+  behind a conversation (`Game::world_runs_in_menu`), where a begin script that hands its
+  speaker a Travel package (Sunny Smiles's line that sets off the Goodsprings gunfight, in
+  VMS16) sent her walking in the middle of her own line. The begin result still runs when
+  the line starts and the end result when its last response is over, as above; only what
+  they do to the speaker's AI waits [design; hypothesis: the original's AI does not move
+  an actor that is talking to the player, and what it was asked then takes effect after the
+  conversation].
 - **A line.** The begin result script runs when the line starts, the end result script
   when its last response is over [documented: Category:Dialogue]. Responses follow each
   other in number order; each lasts `Game::response_seconds` of real time (the one place a response

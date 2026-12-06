@@ -2361,6 +2361,10 @@ pub struct Game<'a> {
     /// frame, nvf-play `coop_talk`; empty outside a session). Only the players' hits
     /// hurt them meanwhile, or nobody's ([`Game::coop_talk_kill`]; `combat::talk_guard`).
     pub coop_talking: BTreeSet<FormId>,
+    /// Actors whose package change was held back because they were in a conversation with a
+    /// player ([`Game::in_player_conversation`]); each chooses again once it is over
+    /// ([`Game::release_conversation_packages`]). Not saved.
+    pub(crate) conversation_held: BTreeSet<FormId>,
     /// Co-op, the host's setting "Players can kill NPCs in conversation" (on by default).
     pub coop_talk_kill: bool,
     /// The hello and idle chatter lines said of late, with when (`Game::time`): no actor
@@ -3492,6 +3496,7 @@ impl<'a> Game<'a> {
             say_to_unsaid: Vec::new(),
             moving_talkers: BTreeSet::new(),
             coop_talking: BTreeSet::new(),
+            conversation_held: BTreeSet::new(),
             coop_talk_kill: true,
             idle_said: BTreeMap::new(),
             said: SaidLines::default(),
@@ -5856,6 +5861,7 @@ impl<'a> Game<'a> {
         // in play ([`Game::world_runs_in_menu`]), as it does without a menu.
         if self.menu.is_none() || self.world_runs_in_menu {
             if world_logic {
+                self.release_conversation_packages();
                 self.tick_packages();
             }
             self.update_image_modifiers(dt);

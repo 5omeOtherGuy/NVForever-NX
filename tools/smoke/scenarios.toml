@@ -4788,10 +4788,11 @@ order = [["test aid NVF_PLAY_TEST_WAIT: Point(0.677, 0.576)", "test aid NVF_PLAY
 [[scenario]]
 name = "sleep-goodsprings-24h"
 source = "CLAUDE.md: after changes to the wait and sleep menu or to the play clock it advances (fnv_sim::World::advance_hours, sky_follows_game)"
+note = "15:00, not 22:00 (as #5838): Easy Pete sleeps in the bed 0x00176ACE from 22:00 to 08:00 (EasyPeteSleepPackage), so at 22:00 the player's activation finds him on it and the bed is never used"
 areas = ["wait", "clock"]
 paths = ["engine/nvf-play/src/wait*", "crates/fnv-sim/src/world.rs", "crates/fnv-sim/src/actions.rs", "engine/nvforever/src/main.rs"]
 env = { NVF_PLAY_TEST_NEAR = "00176ACE", NVF_PLAY_TEST_ACTIVATE = "16", NVF_PLAY_TEST_WAIT = "22:open,23.5:hours=24,24.5:accept" }
-args = ["--cell", "GSHouseInterior03", "--play", "--hour", "22"]
+args = ["--cell", "GSHouseInterior03", "--play", "--hour", "15"]
 run_seconds = 40
 expect = [
   "wait menu: open as sleep (the player lies on a bed)",
@@ -6347,6 +6348,21 @@ expect = [
 order = [["menu: a script opens the barter menu with 0x00104C79", "menu: figures of 10mm Pistol", "menu: close"]]
 
 [[scenario]]
+name = "barter-card-condition"
+source = "#6099 (player report R-2AMLNHF6, 0.9.1): in the barter menu an item's condition bar was drawn where its label goes"
+note = "Chet's barter opened by script at 9 s; the pointer rests on the player's first row (the 10mm Pistol given) at 14 s; shots at 15 s"
+areas = ["ui", "barter", "menus"]
+paths = ["engine/nvf-play/src/menu/look.rs", "engine/nvf-play/src/pipboy/frame.rs", "engine/nvf-play/src/pipboy/items.rs"]
+env = { NVF_PLAY_AIDS_FROM_SCRIPTS = "0", NVF_PLAY_TEST_SCRIPT_MENUS = "off", NVF_PLAY_TEST_SCRIPT = "9:call:0x00104C79:ShowBarterMenu", NVF_PLAY_TEST_GIVE = "0000000F:100,0000434F:1,00176AC4:3", NVF_PLAY_TEST_POINTER = "14:600:186,20:off", NVF_PLAY_TEST_SHOTS = "15:barter_card.png" }
+args = ["--cell", "GSGeneralStore", "--play", "--no-voice", "--no-messages", "--size", "1280x720"]
+run_seconds = 24
+expect = [
+  { re = 'menu: open Barter', label = "the barter menu opens" },
+  { re = 'menu: meter of 10mm Pistol Condition at \d+ in, \d+ wide: clear of its title', label = "the condition meter stands past its label" },
+  { re = 'menu: meter of .* over its title', count = 0, label = "no meter covers its label" },
+]
+
+[[scenario]]
 name = "tiles-barter"
 source = "[design] barter-menu.md section 9, issue #1468: the barter view from its file, rows, prices, purses, offered squares, caps direction, Accept and Exit use the existing model and its sounds"
 note = "[hypothesis] Pointer coordinates borrow the container's measured geometry at 1280x720: first rows at y 186, left bar x 362, Accept at 1320:690 and Exit at 1340:738. Confirm against the barter capture. [design] At 14, 16 and 18 seconds the pointer crosses from the player's list to the merchant's and back before clicking, exercising the focus rects over disabled rows. The dialogue opens Chet's shop; the automatic barter aid is delayed beyond the run so tile input makes the trade. All aids use the start clock. Shots show empty Accept, an offered pistol, the returned pistol, the sale, the accepted trade, category, and scroll."
@@ -7371,6 +7387,21 @@ order = [[
   { re = 'dialogue zoom: in on \S+ \(its head as drawn\): .*; view (?P<n>\d+) units tall \(drawn \d+ tall\)', range = [100, 135], label = "Victor is framed by his height, on his head bone" },
   { re = 'dialogue: conversation with \S+ ended', label = "the conversation with Victor ends" },
   { re = 'dialogue zoom: out from \d+ units: the view is back at vertical (?P<n>[\d.]+)°', range = [59.8, 59.8], label = "the field of view is given back after Victor" },
+]]
+
+[[scenario]]
+name = "dialogue-zoom-handy"
+source = "#6093 (owner's playtest 2026-12-05): talking to a Mr. Handy, the dialogue camera zoomed in and out rapidly and never settled. A robot's framing must settle once and hold for the conversation, as a human's does"
+note = "REPCONN HQ's main floor at 20:00, outside visiting hours: the Mr. Handy REPCONMrHandy (0x000E7520) is put 300 units in front of the player at 3 s and faced at 5 s; its script gives it REPCON1stFloorDialoguePackage, and it comes up and says its warning (REPCONHQGreeting 0x000E77D5, 7.4 s). Shots 0.5 s apart from 11 s, to compare the framing"
+areas = ["dialogue", "camera", "creatures"]
+paths = ["engine/nvf-play/src/dialogue_zoom.rs", "engine/nvf-play/src/dialogue_look.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:0x000E7520:player:300:0:0", NVF_PLAY_TEST_FACE = "5:000E7520", NVF_PLAY_TEST_TALK = "0:*=", NVF_PLAY_TEST_TALK_DELAY = "8", NVF_PLAY_TEST_SHOTS = "11:handy_a.png,11.5:handy_b.png,12:handy_c.png,12.5:handy_d.png" }
+args = ["--cell", "RepconHQ01", "--play", "--hour", "20", "--no-voice", "--no-messages", "--size", "1280x720", "--fov", "75"]
+run_seconds = 30
+order = [[
+  { re = 'dialogue zoom: in on 0x000E7520 \(its head as drawn\)', label = "the view narrows on the robot's head" },
+  { re = 'dialogue: conversation with 0x000E7520 ended', label = "his warning ends" },
+  { re = 'dialogue zoom: held while in: .* (?P<n>\d+) swings of 0\.5° or more', range = [0, 0], label = "the view never went back and forth while fully in (19.1° to 28.7° and back before #6093; settling once as it comes up is no swing)" },
 ]]
 
 [[scenario]]
@@ -13631,10 +13662,10 @@ order = [[
 
 [[scenario]]
 name = "hud-sneak-companion"
-source = "issue #1159 (docs/spec-notes/hud.md §9): sneaking with only a following companion near shows [UNSEEN], though the companion detects the player"
+source = "issue #1159 (docs/spec-notes/hud.md §9): sneaking with only a following companion near shows [UNSEEN], though the companion detects the player; #6106: nor does the companion set the detection meter (CAUTION, DANGER) its log lines report (engine/nvforever/src/detection.rs)"
 note = "Boone hired by his recruit line at 3 s in his room (as follower-boone; no one else in the cell); the player sneaks at 14 s, Boone following beside: his detection of the player is measured and logged, the sneak word stays [UNSEEN]"
 areas = ["hud", "detection", "followers"]
-paths = ["engine/nvf-play/src/hud.rs", "crates/fnv-game/src/followers.rs"]
+paths = ["engine/nvf-play/src/hud.rs", "crates/fnv-game/src/followers.rs", "engine/nvforever/src/detection.rs"]
 env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "3:info:0x0015F30D:CraigBooneREF", NVF_PLAY_TEST_CONTROL = "14:sneak" }
 args = ["--cell", "NovacBoonesRoom", "--play", "--hour", "12", "--no-voice"]
 run_seconds = 24
@@ -13646,6 +13677,10 @@ expect = [
 forbid = [
   { re = 'hud: sneak \[(SPOTTED|ALERT)\]', label = "Boone alone sets neither [SPOTTED] nor [ALERT]" },
 ]
+order = [[
+  { re = 'CraigBooneREF: package FollowersBooneFollowPlayerDEFAULT', label = "hired" },
+  { re = 'detection: the player is HIDDEN \(only the player.s companions within reach\)', label = "then Boone, following and within reach, is left out of the meter: HIDDEN (#6106; before his hire he counts like anyone)" },
+]]
 
 # ------------------------------------------------------------------ enemies left behind (issue #3390)
 
@@ -14485,11 +14520,11 @@ expect = [
 [[scenario]]
 name = "crippled-sleep-heals"
 source = "crippled limbs (docs/spec-notes/crippled-limbs.md §6): a sleep heals crippled limbs outside Hardcore [observed: FalloutNV.esm MESG HelpHealingLimbs]"
-note = "the console cripples the player's left leg; the player lies on the Goodsprings house bed (as sleep-goodsprings-24h) and sleeps 2 hours"
+note = "15:00, not 22:00 (as #5838): Easy Pete sleeps in the bed 0x00176ACE from 22:00 to 08:00 (EasyPeteSleepPackage), so at 22:00 the player's activation finds him on it and the bed is never used. the console cripples the player's left leg; the player lies on the Goodsprings house bed (as sleep-goodsprings-24h) and sleeps 2 hours"
 areas = ["wait", "combat"]
 paths = ["crates/fnv-game/src/needs.rs", "engine/nvf-play/src/aid.rs"]
 env = { NVF_PLAY_TEST_CONSOLE = "10:player.DamageAV LeftMobilityCondition 1000;10.5:close", NVF_PLAY_TEST_NEAR = "00176ACE", NVF_PLAY_TEST_ACTIVATE = "16", NVF_PLAY_TEST_WAIT = "22:open,23.5:hours=2,24.5:accept" }
-args = ["--cell", "GSHouseInterior03", "--play", "--hour", "22", "--no-voice"]
+args = ["--cell", "GSHouseInterior03", "--play", "--hour", "15", "--no-voice"]
 run_seconds = 34
 expect = [
   "combat: player's left leg crippled",
@@ -14501,11 +14536,11 @@ expect = [
 [[scenario]]
 name = "sleep-heals-health"
 source = "issue #1177: outside Hardcore a sleep restores all Health (and crippled limbs) [observed: the owner in the original, 2026-10-31]; a wait restores none (docs/spec-notes/wait-menu.md §10)"
-note = "the console takes 50 Health from the player; the player lies on the Goodsprings house bed (as crippled-sleep-heals) and sleeps 2 hours"
+note = "15:00, not 22:00 (as #5838): Easy Pete sleeps in the bed 0x00176ACE from 22:00 to 08:00 (EasyPeteSleepPackage), so at 22:00 the player's activation finds him on it and the bed is never used. the console takes 50 Health from the player; the player lies on the Goodsprings house bed (as crippled-sleep-heals) and sleeps 2 hours"
 areas = ["wait", "aid"]
 paths = ["crates/fnv-game/src/needs.rs", "engine/nvf-play/src/aid.rs"]
 env = { NVF_PLAY_TEST_CONSOLE = "10:player.DamageAV Health 50;10.5:close", NVF_PLAY_TEST_NEAR = "00176ACE", NVF_PLAY_TEST_ACTIVATE = "16", NVF_PLAY_TEST_WAIT = "22:open,23.5:hours=2,24.5:accept" }
-args = ["--cell", "GSHouseInterior03", "--play", "--hour", "22", "--no-voice"]
+args = ["--cell", "GSHouseInterior03", "--play", "--hour", "15", "--no-voice"]
 run_seconds = 34
 expect = [
   "wait menu: open as sleep (the player lies on a bed)",
@@ -15637,6 +15672,22 @@ expect = [
   "death camera: 1 death(s) shown, the player dead at exit",
 ]
 forbid = [{ text = "death recovery:", label = "camera-only fixture does not dispatch recovery during its unchanged observation window" }]
+
+[[scenario]]
+name = "death-cam-first-looking-down"
+source = "issue #5840 (player report R-9JWG569P: \"When dying, the head disappears\"): the first-person death view is fixed to the head, and the body is drawn without its head, so a view that looked down the falling body showed the cut at the neck. Owner 2026-12-04: the view cannot turn to certain angles, never down or back into the body (engine/nvforever/src/death_cam.rs OFF_BODY, keep_off_body)"
+note = "First person on the Goodsprings road (death-cam-first's spot); the player looks 70 degrees down at 6 s and is killed at 10 s. Frames death_down_0..2.png (10.5, 11.2, 12 s) are before the fade to black: no collar, shoulders or neck of the body round the hidden head [manual]"
+areas = ["combat", "camera"]
+paths = ["engine/nvforever/src/death_cam.rs", "engine/nvforever/src/ragdoll.rs"]
+env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_LOOK = "6:0:-70", NVF_PLAY_TEST_CONSOLE = "10:player.killactor;11:close", NVF_PLAY_TEST_SHOTS = "10.5:death_down_0.png,11.2:death_down_1.png,12:death_down_2.png" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice", "--no-messages"]
+run_seconds = 22
+expect = [
+  "death camera: the player died in first person: the body drops as a ragdoll, the view stays on its head",
+  { re = 'death camera: the picture.s nearest corner stayed (?P<n>[\d.]+) degrees or more off the way into the body \(the view kept off it in [1-9]\d* frames\)', range = [94.9, 180], label = "looking down at the death, the view is turned off the body: no part of the picture comes within 95 degrees of the way into it while the ragdoll falls" },
+]
+forbid = ["Caught rendering error"]
+manual = "death_down_0.png, death_down_1.png, death_down_2.png: no headless neck, collar or shoulders seen from inside the head"
 
 [[scenario]]
 name = "death-fade"

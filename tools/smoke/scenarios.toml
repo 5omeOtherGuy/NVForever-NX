@@ -367,7 +367,7 @@ forbid = ["Caught rendering error", "Mismatched pop_error_scope", "lowered to 10
 name = "memory-budget-capped"
 source = "#1170: the asset caches' keep limits follow the machine's RAM and the GPU's memory budget (VK_EXT_memory_budget); with the test aids capping the GPU budget at 512 MB, the limits go to their least (30 s, 128 per cache) and the flight over Goodsprings uses over 85 % of it (this process's use of the device-local heaps, VK_EXT_memory_budget), which presses the caches (they keep the least, 30 s and 128)"
 areas = ["renderer"]
-paths = ["engine/nvforever/src/memory_budget.rs", "engine/nvf-assets/src/release.rs"]
+paths = ["engine/nvforever/src/memory_budget.rs", "engine/nvf-assets/src/release.rs", "engine/nvforever/src/lod.rs"]
 env = { NVF_PLAY_TEST_VRAM_MB = "512" }
 args = ["--cell", "Goodsprings", "--auto-fly", "4000"]
 run_seconds = 40
@@ -375,6 +375,7 @@ expect = [
   { re = 'memory budget: RAM \d+ MB .*GPU budget 512 MB \(test aid; the device.s \d+ MB, VK_EXT_memory_budget, device-local heaps; this process uses \d+ MB', label = "the GPU budget read, then capped by the test aid", known_failing = { linux = "Linux 2026-11-10: wgpu-hal 30 leaves VK_EXT_memory_budget off on Mesa's RADV, so the line names amdgpu sysfs and this process's use from fdinfo instead of the extension" } },
   "caches keep unused models and textures 30 s, at most 128 per cache",
   { re = 'memory budget: near a budget, caches pressed \(GPU: this process uses \d+ of 512 MB', label = "the flight's use of the device-local heaps near the 512 MB budget presses the caches" },
+  { re = 'memory budget: held when caches pressed: \d+ images \(\d+ MB\), \d+ meshes; \d+ cells drawn \(\d+ dying, \d+ spawning, outdoors\); land of wastelandnv: \d+ terrain chunks', label = "with it, what is held: images, meshes, cells and the distant land (#5439)" },
 ]
 
 [[scenario]]
@@ -5904,17 +5905,25 @@ expect = [
 [[scenario]]
 name = "new-game-walk-off"
 source = "#3046 (players' reports 0.8.0: player_stuck at the bed (2229, 2314) and the Vigor Tester (1857, 1858) in Doc Mitchell's house, 3 installs): a full new game, the opening's menus answered; VCG01 stage 55 gives back movement, the wake-up idle lets the player go beside the bed, and the movement keys walk the player off it (a --cell start runs the opening differently, PR #3195)"
-note = "the keys are held from 100 s, after stage 55 (about 70 s into the run on the owner's machine): forward 4 s, right 4 s, back 6 s; the player ends near (1703, 1977), about 620 units from the bed spot"
+note = "the keys are held from 100 s, after stage 55 (about 70 s into the run on the owner's machine): forward 4 s, right 4 s, back 6 s; the player ends near (1703, 1977), about 620 units from the bed spot. Stage 55 and the let-go are timed independently: Doc's line takes about 9 s and the stand clip ends about 1.3 s after stage 50 (#5138)"
 areas = ["controls", "chargen"]
 paths = ["engine/nvf-play/src/control.rs", "engine/nvforever/src/reports/mod.rs", "engine/nvforever/src/player_body.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_MOVE = "100:1:0,104:0:0,106:0:1,110:0:0,112:-1:0,118:0:0" }
 args = ["--play", "--new-game", "--no-voice"]
 run_seconds = 130
-order = [[
-  "VCG01 stage 55 set",
-  { re = 'player view: a second after the idle the character stands at \((?P<n>\d+), 23\d\d, 7361\)', range = [2150, 2300], label = "let go beside the bed (the first reported spot)" },
-  "test aid: movement keys forward 1 right 0",
-]]
+# Two independent chains: stage 55 and the let-go each come before the keys, in either
+# order between them. Movement stays disabled until stage 55, so an early let-go does not
+# allow walking early (#5138).
+order = [
+  [
+    "VCG01 stage 55 set",
+    "test aid: movement keys forward 1 right 0",
+  ],
+  [
+    { re = 'player view: a second after the idle the character stands at \((?P<n>\d+), 23\d\d, 7361\)', range = [2150, 2300], label = "let go beside the bed (the first reported spot)" },
+    "test aid: movement keys forward 1 right 0",
+  ],
+]
 expect = [
   { re = 'physics: the player stepped up \d+ times, feet at \((?P<n>-?\d+), ', range = [-100000, 2100], label = "the player walked off the bed spot (x below 2100)" },
   { re = "controls summary: .*held back: nothing", label = "no movement held back by the scripts" },
@@ -6853,7 +6862,7 @@ env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SCRIPT = "3:objective:
 args = ["--cell", "GSHouseInterior03", "--play", "--no-voice"]
 run_seconds = 45
 order = [[
-  "quest message on screen: New quest: BACK IN THE SADDLE",
+  "quest message on screen: Quest added: BACK IN THE SADDLE",
   { text = "quest message on screen: Talk to Sunny Smiles in the Prospector Saloon." },
   { text = "quest message on screen: COMPLETED: Talk to Sunny Smiles in the Prospector Saloon. | Meet Sunny Smiles behind the Prospector Saloon." },
 ]]
@@ -11186,17 +11195,17 @@ args = ["--cell", "NovacBoonesRoom", "--play", "--hour", "12", "--no-voice"]
 run_seconds = 70
 expect = [
   { re = 'companion wheel: open on CraigBooneREF', label = "activating the hired companion opens the wheel" },
-  { re = 'companion wheel: stay_follow \(Wait\): CraigBooneREF says \S+ \(FollowersWait\)', label = "Wait says his FollowersWait line" },
+  { re = 'companion wheel: stay_follow \(Wait Here\): CraigBooneREF says \S+ \(FollowersWait\)', label = "Wait says his FollowersWait line" },
   { re = 'CraigBooneREF: package FollowersBooneFollowPlayerWAIT', label = "his Wait package after the wheel closes" },
   { re = 'companion wheel: stay_follow \(Follow\): CraigBooneREF says \S+ \(FollowersLetsGo\)', label = "Follow says his Let's Go line" },
   { re = 'companion wheel: stay_follow now shows Follow', label = "Wait shows on the wheel as soon as it is pressed (owner, 2026-10-27)" },
   { re = 'companion wheel: stay_follow now shows Wait', label = "Follow (Let's Go's end script) takes effect as soon as it is pressed (owner, 2026-10-27)" },
-  { re = 'companion wheel: near_far \(Far\): CraigBooneREF says \S+ \(FollowersTacticsDistanceLong\)', label = "Far says the long-distance line" },
+  { re = 'companion wheel: near_far \(Keep Distance\): CraigBooneREF says \S+ \(FollowersTacticsDistanceLong\)', label = "Far says the long-distance line" },
   { re = 'CraigBooneREF: package FollowersBooneFollowPlayerLONG', label = "his long Follow package" },
-  { re = 'companion wheel: aggressive_passive \(Aggressive\): CraigBooneREF says \S+ \(FollowersTacticsCombatAggressive\)', label = "Aggressive" },
-  { re = 'companion wheel: ranged_melee \(Melee\): CraigBooneREF says \S+ \(FollowersTacticsCombatMelee\)', label = "Melee (his combat style)" },
-  { re = 'companion wheel: stimpak \(Heal\): \S+ used on CraigBooneREF', label = "a stimpak used on the hurt companion" },
-  { re = 'CraigBooneREF: backs up from the player', label = "Step Back walks him away" },
+  { re = 'companion wheel: aggressive_passive \(Be Aggressive\): CraigBooneREF says \S+ \(FollowersTacticsCombatAggressive\)', label = "Aggressive" },
+  { re = 'companion wheel: ranged_melee \(Use Melee\): CraigBooneREF says \S+ \(FollowersTacticsCombatMelee\)', label = "Melee (his combat style)" },
+  { re = 'companion wheel: stimpak \(Use Stimpak\): \S+ used on CraigBooneREF', label = "a stimpak used on the hurt companion" },
+  { re = 'CraigBooneREF: backs up from the player', label = "Back Up walks him away" },
   { re = 'sneaking: CraigBooneREF .*crouches and sneaks', label = "he sneaks with the player" },
   { re = 'menu: a script opens .*inventory \(OpenTeammateContainer\)', label = "Inventory opens his inventory" },
   { re = 'menu: open Container.*\(\d+ non-playable stacks hidden\)', label = "his rifle and Magical Companion Ammo (Non-Playable) are not listed (owner, 2026-10-20)" },
@@ -13728,7 +13737,7 @@ env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-69850,5700,8650", "--hour", "12"]
 run_seconds = 28
 expect = [
-  { re = 'hud: sneak \[(UNSEEN|SPOTTED|ALERT|COMBAT)\]', label = "a sneak word once the player sneaks" },
+  { re = 'hud: sneak \[(HIDDEN|DETECTED|CAUTION|DANGER)\]', label = "a sneak word once the player sneaks" },
   { re = 'hud: enemy health \S.* 0x[0-9A-F]{8} \d+ %', label = "the bighorner's health on the enemy bar" },
 ]
 order = [[
@@ -13740,8 +13749,8 @@ order = [[
 
 [[scenario]]
 name = "hud-sneak-companion"
-source = "issue #1159 (docs/spec-notes/hud.md §9): sneaking with only a following companion near shows [UNSEEN], though the companion detects the player; #6106: nor does the companion set the detection meter (CAUTION, DANGER) its log lines report (engine/nvforever/src/detection.rs)"
-note = "Boone hired by his recruit line at 3 s in his room (as follower-boone; no one else in the cell); the player sneaks at 14 s, Boone following beside: his detection of the player is measured and logged, the sneak word stays [UNSEEN]"
+source = "issue #1159 (docs/spec-notes/hud.md §9): sneaking with only a following companion near shows [HIDDEN], though the companion detects the player; #6106: nor does the companion set the detection meter (CAUTION, DANGER) its log lines report (engine/nvforever/src/detection.rs)"
+note = "Boone hired by his recruit line at 3 s in his room (as follower-boone; no one else in the cell); the player sneaks at 14 s, Boone following beside: his detection of the player is measured and logged, the sneak word stays [HIDDEN]"
 areas = ["hud", "detection", "followers"]
 paths = ["engine/nvf-play/src/hud.rs", "crates/fnv-game/src/followers.rs", "engine/nvforever/src/detection.rs"]
 env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "3:info:0x0015F30D:CraigBooneREF", NVF_PLAY_TEST_CONTROL = "14:sneak" }
@@ -13750,10 +13759,10 @@ run_seconds = 24
 expect = [
   { re = 'CraigBooneREF: package FollowersBooneFollowPlayerDEFAULT', label = "hired: his Follow package" },
   { re = 'detection: \S*Boone\S* .*→ the player: \S+ → detected', label = "Boone detects the player" },
-  { re = 'hud: sneak \[UNSEEN\]', label = "the sneak word is [UNSEEN]" },
+  { re = 'hud: sneak \[HIDDEN\]', label = "the sneak word is [HIDDEN]" },
 ]
 forbid = [
-  { re = 'hud: sneak \[(SPOTTED|ALERT)\]', label = "Boone alone sets neither [SPOTTED] nor [ALERT]" },
+  { re = 'hud: sneak \[(DETECTED|CAUTION)\]', label = "Boone alone sets neither [DETECTED] nor [CAUTION]" },
 ]
 order = [[
   { re = 'CraigBooneREF: package FollowersBooneFollowPlayerDEFAULT', label = "hired" },
@@ -13764,7 +13773,7 @@ order = [[
 
 [[scenario]]
 name = "hud-sneak-left-behind"
-source = "issue #3390 (docs/design/alert.md §2): an enemy whose pair with the player is measured no more (its cell unloaded) loses the player: [COMBAT] goes, and it goes Lost and then Normal on the timers"
+source = "issue #3390 (docs/design/alert.md §2): an enemy whose pair with the player is measured no more (its cell unloaded) loses the player: [DANGER] goes, and it goes Lost and then Normal on the timers"
 note = "a gecko (NVCrGecko, the first created reference, 0xFF000000) placed at the player in Goodsprings at 3 s, put 600 units away and set on the player at 6 s, the player sneaking from 7 s; at 10 s the player is moved to the XMarker in Boone's room (0x000CAEB6, NovacBoonesRoom), where no enemy is. The gecko: hidden 1 s later, Lost 15 s after it last detected the player, Normal 30 s after it was hidden. Not run yet"
 areas = ["hud", "detection", "combat"]
 paths = ["crates/fnv-game/src/awareness.rs", "engine/nvforever/src/detection.rs", "engine/nvf-play/src/hud.rs"]
@@ -13773,8 +13782,8 @@ args = ["--cell", "Goodsprings", "--pos=-68375,4800,8700", "--heading", "0", "--
 run_seconds = 70
 order = [[
   { re = 'alert: .*FF000000 (Normal|Alert) → Combat', label = "the gecko fights the player" },
-  { re = 'hud: sneak \[COMBAT\]', label = "in the fight the sneak word is [COMBAT]" },
-  { re = 'hud: sneak \[(UNSEEN|SPOTTED)\]', label = "left behind, it is [COMBAT] no more" },
+  { re = 'hud: sneak \[DANGER\]', label = "in the fight the sneak word is [DANGER]" },
+  { re = 'hud: sneak \[(HIDDEN|DETECTED)\]', label = "left behind, it is [DANGER] no more" },
   { re = 'alert: .*FF000000 Combat → Lost', label = "the gecko loses the player" },
   { re = 'alert: .*FF000000 Lost → Normal', label = "and gives up" },
 ]]
@@ -14196,14 +14205,14 @@ order = [[
 
 [[scenario]]
 name = "reputation-box"
-source = "owner's playtest list 5, items 12 and 13 (docs/spec-notes/reputation.md, hud.md §11): leaving the start finds Goodsprings ('Place found'); fame with Goodsprings opens its box at fame level 2, infamy with the Powder Gangers their boxes up to infamy level 3; the Pip-Boy's General page lists both"
+source = "owner's playtest list 5, items 12 and 13 (docs/spec-notes/reputation.md, hud.md §11): leaving the start finds Goodsprings ('You have discovered'); fame with Goodsprings opens its box at fame level 2, infamy with the Powder Gangers their boxes up to infamy level 3; the Pip-Boy's General page lists both"
 areas = ["hud", "pipboy"]
 paths = ["engine/nvf-play/src/reputation.rs", "engine/nvf-play/src/message_menu.rs", "engine/nvf-play/src/crime.rs", "engine/nvf-play/src/compass.rs", "engine/nvf-play/src/pipboy/stats/*", "crates/fnv-game/src/functions/reputation.rs"]
 env = { NVF_PLAY_TEST_TILE_MENUS = "", NVF_PLAY_TEST_SCRIPT_MENUS = "2.5", NVF_PLAY_TEST_CONSOLE = "12:player.addreputation 00104C22 1 5;12.3:close;17:player.addreputation 001558E6 0 5;17.2:player.addreputation 001558E6 0 5;17.4:player.addreputation 001558E6 0 5;17.6:close", NVF_PLAY_TEST_PIPBOY = "32:open,33:page=stats,34:tab=4,36:close", NVF_PLAY_TEST_SHOTS = "6,14,19,35" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--heading", "50", "--size", "1280x720"]
 run_seconds = 38
 expect = [
-  { re = 'quest message on screen: Place found: GOODSPRINGS', label = "the start's town found" },
+  { re = 'quest message on screen: You have discovered: GOODSPRINGS', label = "the start's town found" },
   { re = 'compass: \d+ actors \(\d+ hostile\), [1-9]\d* map markers \([1-9]\d* found\)', label = "the found town's marker on the compass" },
   "reputation: Goodsprings Neutral -> Trusted (fame 12, infamy 0)",
   { re = 'reputation: Powder Gangers \S.* -> Reviled', label = "the Powder Gangers' last box at infamy level 3 (Reviled)" },
@@ -14996,7 +15005,7 @@ env = { NVFOREVER_HOME = "controls-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 148 of 148 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
+  { re = 'controls: 150 of 150 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
 ]
 
 [[scenario]]
@@ -15638,7 +15647,7 @@ env = { NVFOREVER_HOME = "controller-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 148 of 148 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
+  { re = 'controls: 150 of 150 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
 ]
 
 [[scenario]]
@@ -15712,7 +15721,7 @@ env = { NVFOREVER_HOME = "look-sensitivity-home", NVF_PLAY_TEST_SCRIPT_MENUS = "
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 148 of 148 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
+  { re = 'controls: 150 of 150 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
 ]
 
 [[scenario]]
@@ -27905,16 +27914,16 @@ order = [[
 expect = [
   { re = 'tiles: HUDMainMenu drawn from tiles \(\d+ file tiles, [1-9]\d* code tiles\); hand-built HUD hidden\s*$', label = "the messages, quest notices and subtitles are no longer kept hand-built" },
   "corner message: \"You are now Well Rested!\" for 10 s, icon default",
-  "tiles: QuestReminder banner New quest: BACK IN THE SADDLE",
+  "tiles: QuestReminder banner Quest added: BACK IN THE SADDLE",
   "tiles: QuestReminder 1 objectives: Talk to Sunny Smiles in the Prospector Saloon.",
   "tiles: QuestReminder 2 objectives: COMPLETED: Talk to Sunny Smiles in the Prospector Saloon. | Meet Sunny Smiles behind the Prospector Saloon.",
   { re = 'script: print "tiles notices 130 2 470 400"', label = "the copies at the original's observed paths: the text *:1 at x 130 depth 2, the bracket *:0 470 wide, the subtitle text at x 400" },
 ]
-manual = "tiles_hud_notices_banner.png: \"New quest\" over BACK IN THE SADDLE at the left, \"You are now Well Rested!\" beside its icon and bracket at the top left, drawn once (no hand-built copy under them); tiles_hud_notices_objectives.png: the two objectives with a filled and an open square, the message still at the top left; compare with quest-messages' and corner-messages' frames"
+manual = "tiles_hud_notices_banner.png: \"Quest added\" over BACK IN THE SADDLE at the left, \"You are now Well Rested!\" beside its icon and bracket at the top left, drawn once (no hand-built copy under them); tiles_hud_notices_objectives.png: the two objectives with a filled and an open square, the message still at the top left; compare with quest-messages' and corner-messages' frames"
 
 [[scenario]]
 name = "tiles-hud-discovered"
-source = "[design] T12 leftovers (docs/spec-notes/hud.md §14.11): reputation-box's start with [UI] TileMenus=HUDMainMenu: leaving the start finds Goodsprings, and 'Place found' over GOODSPRINGS is drawn from QuestReminder's copies, at the place the owner's screenshot shows it (quest-messages.md); Region_Location gets the same banner's copies, hidden (drawn once) [hypothesis: hud.md §14 maps discoveries to Region_Location]"
+source = "[design] T12 leftovers (docs/spec-notes/hud.md §14.11): reputation-box's start with [UI] TileMenus=HUDMainMenu: leaving the start finds Goodsprings, and 'You have discovered' over GOODSPRINGS is drawn from QuestReminder's copies, at the place the owner's screenshot shows it (quest-messages.md); Region_Location gets the same banner's copies, hidden (drawn once) [hypothesis: hud.md §14 maps discoveries to Region_Location]"
 note = "as reputation-box's start, without its reputation steps"
 areas = ["ui", "hud", "quest-messages"]
 paths = ["engine/nvf-play/src/tiles/notices.rs", "engine/nvf-play/src/tiles/mod.rs", "engine/nvf-play/src/quest_messages.rs"]
@@ -27922,11 +27931,11 @@ env = { NVF_PLAY_TEST_TILE_MENUS = "HUDMainMenu", NVF_PLAY_TEST_SCRIPT_MENUS = "
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--heading", "50", "--size", "1280x720"]
 run_seconds = 10
 expect = [
-  { re = 'quest message on screen: Place found: GOODSPRINGS', label = "the start's town found (the hand-built queue)" },
-  { re = 'tiles: QuestReminder banner Place found: GOODSPRINGS', label = "the tile HUD draws the same line" },
-  { re = 'tiles: Region_Location banner Place found: GOODSPRINGS \(not drawn\)', label = "the tile HUD writes it under Region_Location too, not drawn there" },
+  { re = 'quest message on screen: You have discovered: GOODSPRINGS', label = "the start's town found (the hand-built queue)" },
+  { re = 'tiles: QuestReminder banner You have discovered: GOODSPRINGS', label = "the tile HUD draws the same line" },
+  { re = 'tiles: Region_Location banner You have discovered: GOODSPRINGS \(not drawn\)', label = "the tile HUD writes it under Region_Location too, not drawn there" },
 ]
-manual = "tiles_hud_discovered.png: \"Place found\" over GOODSPRINGS at the left, as on reputation-box's frame at 6 s, once"
+manual = "tiles_hud_discovered.png: \"You have discovered\" over GOODSPRINGS at the left, as on reputation-box's frame at 6 s, once"
 
 [[scenario]]
 name = "tiles-hud-subtitles"
@@ -34226,7 +34235,7 @@ expect = [
 name = "native-crash-dump"
 source = "#2055, docs/design/player-reports.md section 3.2 (#1425, #1825): a native crash leaves a minidump beside the run log (engine/nvforever/src/native_crash.rs)"
 areas = ["crash"]
-paths = ["engine/nvforever/src/native_crash.rs", "engine/nvforever/src/crash.rs"]
+paths = ["engine/nvforever/src/native_crash.rs", "engine/nvforever/src/crash.rs", "engine/nvforever/src/foreign_modules.rs"]
 # Windows only: the minidump is that side's evidence; native-crash-signal covers Linux.
 requires = ["WINDIR"]
 # A thread of its own writes to an unmapped address 5 s after the first frame: the process ends with 0xC0000005.
@@ -34240,6 +34249,8 @@ expect = [
   { re = 'native crash, exception 0xC0000005; dump written to .*crash-\d{8}-\d{6}-\d+\.dmp', label = "the dump beside the run log" },
   { re = '\.dmp; at 0x[0-9A-F]+ nvforever\.exe\+0x[0-9A-F]+', label = "where the code was: the game's own module and the offset (#4958)" },
   { re = 'native crash inside an overlay', max = 0, label = "no overlay named for a crash in the game's own code" },
+  { re = 'native crash on a thread that ran no NVForever code', max = 0, label = "the crashing thread's unwound frames include the game's own (#6058)" },
+  { re = 'foreign modules: ', max = 0, label = "nothing foreign loaded from the program folder (#6058)" },
 ]
 
 [[scenario]]
@@ -38531,6 +38542,40 @@ expect = [{ text = "tonemapping presets: Smoke Dusk (exposure +0.50 EV, contrast
 forbid = [{ text = "tonemapping presets: Default", label = "the saved pick not read" }, { text = "Caught rendering error", label = "a rendering (validation) error" }]
 
 [[scenario]]
+name = "visual-preset-builtins"
+source = "docs/design/tonemapping-presets.md: under Physical lighting, built-in opt-in looks AgX Neutral and Mojave Filmic switch Bevy's Tonemapping curve, grading, and bloom/halation live, and Default restores neutral values"
+areas = ["graphics", "ui"]
+paths = ["engine/nvforever/src/tone_presets.rs", "engine/nvforever/src/post.rs", "engine/nvforever/src/lights.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "8:15", NVF_PLAY_TEST_SETTINGS = "9:page,10:tonemap-preset=AgX Neutral,11.5:tonemap-preset=Mojave Filmic,13:tonemap-preset=Default" }
+args = ["--cell", "Goodsprings", "--play", "--size", "1280x720", "--hour", "12", "--graphics-only", "physical-pbr,glow,bloom", "--no-voice", "--no-lodgen", "--no-messages"]
+run_seconds = 18
+order = [[
+  { text = "tonemapping presets: AgX Neutral (curve agx, exposure +0.00 EV, contrast 1.00, highlights 0.00)", label = "AgX Neutral applies AgX under Physical lighting" },
+  { text = "tonemapping presets: Mojave Filmic (curve agx, exposure +0.00 EV, contrast 1.00, highlights 0.08, bloom x1.08 halation 0.15)", label = "Mojave Filmic applies AgX, grading, and halation" },
+  { text = "tonemapping presets: Default (exposure +0.00 EV, contrast 1.00, highlights 0.00)", label = "Default restores neutral grading and curve" },
+]]
+forbid = [
+  { text = "display clip kept", label = "curve override should not be held under Physical lighting" },
+  { text = "Caught rendering error", label = "a rendering (validation) error" },
+]
+
+[[scenario]]
+name = "visual-preset-display-guard"
+source = "docs/design/tonemapping-presets.md: in display-value mode, picking an AgX preset keeps the display clip instead of double-curving, and Toggle Visual Preset switches A/B between the active preset and Default"
+areas = ["graphics", "ui"]
+paths = ["engine/nvforever/src/tone_presets.rs", "engine/nvforever/src/lights.rs", "engine/nvf-play/src/bindings.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "8:13", NVF_PLAY_TEST_SETTINGS = "9:page,10:tonemap-preset=Mojave Filmic,11:bind:Toggle Visual Preset=F11", NVF_PLAY_TEST_KEYS = "15:f11,17:f11" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--size", "1280x720", "--no-voice", "--no-lodgen", "--no-messages"]
+run_seconds = 20
+order = [[
+  { text = "tonemapping presets: Mojave Filmic (curve agx (display clip kept), exposure +0.00 EV, contrast 1.00, highlights 0.08, bloom x1.08 halation 0.15)", label = "display-value mode holds the curve on display clip while applying grading" },
+  { text = "tonemapping presets: Mojave Filmic bypassed (showing Default)", label = "Toggle Visual Preset bypasses to Default" },
+  { text = "tonemapping presets: Default (exposure +0.00 EV, contrast 1.00, highlights 0.00)", label = "bypass applies Default to the world camera" },
+  { text = "tonemapping presets: Mojave Filmic restored", label = "second press restores the active preset" },
+]]
+forbid = [{ text = "Caught rendering error", label = "a rendering (validation) error" }]
+
+[[scenario]]
 name = "occlusion-culling-row-pick"
 source = "#3783, docs/settings-reference.md occlusion-culling: the Graphics row Occlusion culling is off by default and is read once at the start; turning it on in the page keeps this run as it was (off) and writes the next start's choice. occlusion-culling-row starts in the same home"
 areas = ["graphics", "ui"]
@@ -38737,6 +38782,7 @@ forbid = [
   { text = "DeviceLost", label = "the GPU device was lost" },
 ]
 note = "Written 2026-11-25 (the split of #3828); first run 2026-11-26 on vanilla data: PASS."
+
 [[scenario]]
 name = "physical-lighting-volumetric"
 source = "[design, agreed with the volumetric work 2026-11-26] docs/design/graphics-enhanced.md §3.25 (engine/nvforever/src/sky.rs `physical_cloud_light`, volumetric_clouds.rs `compose_uniform`): started with --graphics-only physical-pbr,volumetric-clouds-high,volumetric-light at Goodsprings at 17:30, the volumetric rows run under Physical lighting: the graphics line names both, the light in the air is wanted, and nothing fails to compile"
@@ -38959,6 +39005,7 @@ forbid = [
   { text = "co-op test guest: SmokeGuest failed to join", label = "the guest is not refused (the password matches)" },
   { text = "co-op: the lobby browser:", label = "the Browse request does not fail" },
 ]
+
 [[scenario]]
 name = "coop-pause-only-when-all-in-menus"
 source = "#5225 co-op: one player's pause menu must not stop the shared world; it stops only when every player is in a menu, with a pause symbol top left, and runs again as soon as one leaves"
@@ -38979,6 +39026,7 @@ expect = [
 forbid = [
   { text = "panicked", label = "no panic" },
 ]
+
 [[scenario]]
 name = "coop-browse-location-outdoors"
 source = "[design] docs/design/coop-lobby-browser.md (the Browse table's Location column): a host outdoors lists the place as the Pip-Boy names it, Goodsprings's map region (#5002 test 5: a host in Goodsprings listed none)"
@@ -39149,6 +39197,39 @@ forbid = [
   { text = "panicked", label = "no panic" },
   { text = "split: no lobby for player 2", label = "the loopback lobby opens" },
   { re = '''split: player 2's game \(pid \d+\) did not quit in''', label = "player 2's game quits when told, not ended" },
+]
+
+[[scenario]]
+name = "split-screen-p2-picks-and-stays"
+source = "[design] docs/design/split-screen.md (player 2's saves, input): with two stand-in controllers, split screen gives player 2 one of its own and relays its buttons to player 2's game; player 2 picks the first save on its Load Game page (a premade), its game restarts into that save and joins the lobby again, and stays in the game (#5497, #5600: picking no longer ends split screen) until player 1's game quits and tells it to"
+note = "Player 1's log only (player 2's console is in the home's split/p2-console.txt). Both pads are pressed: only player 2's is relayed, the other is player 1's. The pick is player 2's own pause-menu aid, passed as NVF_SPLIT_TEST_P2_PAUSE_MENU. Windows only. The look of the halves and a real second controller are checked by hand (docs/handoff/split-screen-release-check.md)"
+areas = ["coop", "split"]
+paths = ["engine/nvforever/src/split.rs", "engine/nvforever/src/split/**", "engine/nvf-play/src/split_screen.rs", "engine/nvf-coop/src/seam.rs", "engine/nvforever/src/handoff.rs", "crates/fnv-game/src/split_premade.rs"]
+platforms = ["windows"]
+env = { NVFOREVER_HOME = "split-screen-pick-home", NVF_PLAY_TEST_SPLIT_PADS = "2,30:0:South,30.5:1:South,32:0:LeftStickY=1:1,32:1:LeftStickY=1:1", NVF_SPLIT_TEST_P2_PAUSE_MENU = "12:pick" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--split"]
+run_seconds = 90
+expect = [
+  { text = "split: split screen on", label = "--split starts split screen" },
+  { re = 'split: controllers assigned \(2 connected, .*player 2 has Test controller [12] ', label = "player 2 gets a stand-in controller of its own (the first when player 1 plays on the keyboard and mouse, the second when player 1 plays on a controller, as the kept home may say)" },
+  { re = '''split: player 2's game started \(pid \d+\) to pick from''', label = "player 2's game starts on its picker with the premades" },
+  { text = "co-op: Player 2 joined", min = 2, label = "player 2 joins, then joins again from the premade it picked" },
+  { re = '''split: player 2's game \(pid \d+\) ended \(exit code: 0\)''', label = "the pick hands player 2's game over to a new run on the save (a clean end)" },
+  { re = '''split: player 2's controller pressed South: relayed to player 2's game''', label = "player 2's button goes to player 2's game, not player 1's" },
+  { text = "split: the game quits: player 2's game is told to quit", label = "the exit tells player 2's game to quit" },
+]
+order = [[
+  { re = '''split: player 2's game \(pid \d+\) ended \(exit code: 0\)''', label = "player 2 picks and its game hands over" },
+  { text = "co-op: Player 2 joined", label = "the new run joins" },
+  { text = "split: the game quits: player 2's game is told to quit", label = "then the exit tells it to quit" },
+]]
+forbid = [
+  { text = "panicked", label = "no panic in player 1's game" },
+  { text = "split: no lobby for player 2", label = "the loopback lobby opens for the pick" },
+  { text = "split: player 2 left", label = "player 2 stays after picking (#5497)" },
+  { text = "split: split screen ended", label = "split screen is not ended before the exit" },
+  { re = '''split: player 2's game \(pid \d+\) ended \((?!exit code: 0\))''', label = "player 2's game does not die (only clean handovers)" },
+  { re = '''split: player 2's game \(pid \d+\) did not quit in''', label = "player 2's game quits when told" },
 ]
 
 [[scenario]]
@@ -39996,4 +40077,21 @@ expect = [
   { re = 'menu: open Container\(0x00096BCE\)', min = 2, label = "his inventory opened twice by the aid" },
   { re = 'test aid \[after storing one back\].*Stored 1st Recon Beret', label = "his beret stored back on him" },
   { re = 'equipment review: .* (0x)?00096BCE equips \S+ 0x000CCEBF \(his inventory changed in the container menu\)', count = 1, label = "he wears it again once the menu closes (HatNCR1stReconBeret, #6092)" },
+]
+
+[[scenario]]
+name = "stall-watch-dump"
+source = "#5370 (engine/nvforever/src/stall_watch.rs, exit_watch.rs): a player's main loop froze for 30 s and the run log only showed a gap. A main loop that draws no frame for 10 s is logged, the exit watcher is asked for a minidump of the game from its own process, and frames coming back are logged with the stall's length"
+note = "the main thread sleeps 13 s, 6 s after the first frame (NVF_PLAY_TEST_STALL); the dump itself lands in <home>/logs/crash-<time>-<pid>.dmp (checked by hand: 729 KB)"
+areas = ["crash"]
+paths = ["engine/nvforever/src/stall_watch.rs", "engine/nvforever/src/exit_watch.rs"]
+platforms = ["windows"]
+env = { NVF_PLAY_TEST_STALL = "6:13" }
+args = ["--cell", "Goodsprings"]
+run_seconds = 30
+expect = [
+  "test aid NVF_PLAY_TEST_STALL: the main thread sleeps 13 s",
+  { re = 'stall: the main loop has drawn no frame for 1\d s \(after frame \d+\); the exit watcher is asked for a dump of the game \(crash-\d{8}-\d{6}-\d+\.dmp\)', label = "the stall logged, and a dump asked of the exit watcher" },
+  { re = 'stall: frames again after 1[2-4]\.\d s without one', label = "frames again, with the stall's length" },
+  "run log: the game exited normally",
 ]

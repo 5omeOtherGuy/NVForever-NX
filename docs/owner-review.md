@@ -183,6 +183,17 @@ the bullet and note the ruling in the spec it links to.
   rule otherwise for the old 0.4 drone, or for silence (or ducking) while marking.
   [docs/design/vats-mode.md](design/vats-mode.md) §4.
 
+- **The default gun crosshair: a big cross of bars, or the original's arrows (#5369).**
+  [observed: `engine/nvf-play/src/reticle.rs`] With a gun or a thrown weapon drawn, the
+  crosshair is by default NVForever's own: Dynamic crosshair on and Crosshair style
+  Cross (the Display rows on the Interface tab). That is four bars from
+  `interface\hud\target_{top,bottom,left,right}.dds`, each drawn 32 by 8 interface units
+  (about 36 by 9 pixels at 1080p). The original shows the plain `glow_crosshair.dds`
+  arrows in play [documented: `hudtemplates.xml`]. A player found ours "too big and
+  thick" (0.8.1). Choices, none built: (a) keep Cross as the default but draw the bars
+  at half size; (b) make Arrows (the original's picture, parting with the spread) the
+  default style; (c) turn Dynamic crosshair off by default; with any of them, (d) a
+  crosshair size row on the Interface tab. Until you rule, nothing changes.
 - **Does a StartCombat order end when the search gives up (#5126)?** [design conflict] Since
   36771e3f5 (#4990) an actor a script ordered to fight keeps the order after its party's
   complete searches find nothing, until StopCombat, death, disabling or unloading; its tests
@@ -338,6 +349,14 @@ the bullet and note the ruling in the spec it links to.
 
 ## Tier 3: rules where we chose to differ, or that the original has no answer for
 
+- **Quick Loot says "X added" in the corner for every take (#5498).** [design] A take
+  through the Quick Loot box is said as a script's AddItem says it: "Stimpak added" for
+  each stack, or "N items added (M in all)" for four stacks or more in one take. Two
+  player reports (0.9.0) ask for no message: the Quick Loot mod shows none, and many
+  single takes queue messages that stay in the corner for minutes. Ways to go: (a) no
+  message for Quick Loot takes (an ordinary pick-up from the world still says it);
+  (b) one summary per take, as now for four or more; (c) a setting. Until you rule,
+  nothing changes ([Quick Loot](design/quick-loot.md) §3).
 - **Killing soldiers of a side you started a fight with costs karma (#3401).** [design:
   your earlier ask that killing innocents cost karma] A Neutral NPC killed in a fight the
   player started is a murder, −25 karma each (a quarter of `fKarmaModKillingEvilActor`).

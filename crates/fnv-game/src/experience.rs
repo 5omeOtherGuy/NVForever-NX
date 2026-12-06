@@ -36,6 +36,7 @@ pub const DEFAULT_XP_BUMP: f64 = 150.0;
 
 /// Where experience came from ([`award`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
 pub enum Source {
     Kill,
     PickLock,
@@ -87,6 +88,7 @@ pub fn award(g: &mut Game, source: Source, amount: f64) -> f64 {
         let (v, by) = g.entry_point(FormId::PLAYER_REF, crate::perks::ADJUST_EXPERIENCE_POINTS, amount);
         // The player's XP tweak, after the perks [design: docs/design/tweaks.md].
         let v = v * g.tweaks.xp_multiplier;
+        let v = g.code_mod_hook(crate::code_mod::Hook::XpReward { source: source as u32 }, v);
         // The factors are 32-bit (1.3 is 1.2999999523): to thousandths first, so that
         // 100 × 1.3 is 130, not 129.
         (((v.max(0.0) * 1000.0).round() / 1000.0).trunc(), by)

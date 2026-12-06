@@ -23,7 +23,7 @@ use std::{
 type GuestResult<T> = Result<T, types::Error>;
 type HostResult<T> = wasmtime::Result<T>;
 
-fn error(code: ErrorCode, message: impl Into<String>) -> types::Error {
+pub(super) fn error(code: ErrorCode, message: impl Into<String>) -> types::Error {
     types::Error {
         code,
         message: message.into(),
@@ -48,17 +48,20 @@ fn world_error(value: SimError) -> types::Error {
     error(code, value.to_string())
 }
 
-fn trap(e: types::Error) -> wasmtime::Error {
+pub(super) fn trap(e: types::Error) -> wasmtime::Error {
     wasmtime::Error::msg(format!("{:?}: {}", e.code, e.message))
 }
 
 impl Data {
-    fn permit(&self, permission: &str) -> GuestResult<()> {
+    pub(super) fn permit(&self, permission: &str) -> GuestResult<()> {
         if !self.permissions.contains(permission) {
             return Err(error(
                 ErrorCode::Denied,
                 format!("permission {permission} is required"),
             ));
+        }
+        if permission == "game.write" && self.in_hook {
+            return Err(error(ErrorCode::WrongStage, "gameplay writes cannot run in a hook"));
         }
         if self.visual_log.is_some() {
             return Err(error(
@@ -76,7 +79,7 @@ impl Data {
         self.game("game.read", move |game| call(game)).await
     }
 
-    async fn game<T: Send + 'static>(
+    pub(super) async fn game<T: Send + 'static>(
         &mut self,
         permission: &str,
         call: impl FnOnce(&mut Game<'_>) -> GuestResult<T> + Send + 'static,
@@ -880,7 +883,7 @@ impl storage::Host for Data {
     }
 
     fn set(&mut self, key: String, data: Vec<u8>) -> HostResult<GuestResult<()>> {
-        if let Err(e) = self.permit("save") {
+        if let Err(e) = self.permit_mutation("save") {
             return Ok(Err(e));
         }
         if key.len() > fnv_save::MAX_CODE_MOD_KEY_BYTES
@@ -908,10 +911,12 @@ impl storage::Host for Data {
         Ok(Ok(()))
     }
 
-    fn remove(&mut self, key: String) -> HostResult<()> {
-        self.permit("save").map_err(trap)?;
+    fn remove(&mut self, key: String) -> HostResult<GuestResult<()>> {
+        if let Err(e) = self.permit_mutation("save") {
+            return Ok(Err(e));
+        }
         self.storage.remove(&key);
-        Ok(())
+        Ok(Ok(()))
     }
 
     fn keys(&mut self) -> HostResult<Vec<String>> {

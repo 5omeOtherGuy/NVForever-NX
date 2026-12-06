@@ -38,7 +38,10 @@ impl<'a> Game<'a> {
             }
         }
         for (list, perk) in lists {
-            self.add_death_list(r, list, perk);
+            let rolls = self.code_mod_hook(crate::code_mod::Hook::LootRoll { holder: r, list }, 1.0);
+            for _ in 0..rolls as u8 {
+                self.add_death_list(r, list, perk);
+            }
         }
     }
 

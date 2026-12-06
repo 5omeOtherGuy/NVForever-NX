@@ -5352,6 +5352,7 @@ dependencies = [
  "ash",
  "bevy",
  "clap",
+ "core-foundation-sys",
  "flate2",
  "fnv-actor",
  "fnv-ai",

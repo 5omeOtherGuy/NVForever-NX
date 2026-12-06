@@ -95,7 +95,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// host refuses it as an action of no known game.
 /// 188 adds the host's extra-games choice to the reliable effects
 /// ([`crate::repl::Effect::Games`], tag 12), which an older guest cannot unpack.
-pub const VERSION: u8 = 188;
+/// 189 adds the shared blackjack table (action game 1: its asks, tags 1-5, and its tells,
+/// tags 16-17), which an older host does not answer.
+pub const VERSION: u8 = 189;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;

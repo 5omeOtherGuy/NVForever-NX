@@ -700,6 +700,12 @@ impl<'a> Game<'a> {
     /// A co-op host's talk with a story NPC waits for the other players to come near it
     /// ([`Game::story_gate`]).
     pub fn start_dialogue(&mut self, actor: FormId, topic: Option<FormId>) -> Result<FormId, String> {
+        // A companion a co-op guest leads talks to its leader through the guest's request
+        // (`crate::coop_companions`): the host's own hire and fire lines would run with the
+        // host's limit variables and leave the roster's link behind.
+        if self.coop_led(actor) {
+            return Err(format!("{} is with another player", self.data.name(actor)));
+        }
         if self.story_gate(actor) {
             return Err(format!("{} waits until every player is near", self.data.name(actor)));
         }
@@ -771,6 +777,9 @@ impl<'a> Game<'a> {
             }
             let choices = self.guest_opening(actor, topic);
             if !choices.iter().any(|c| Some(c.topic) != data.goodbye) {
+                if self.coop_view.lost {
+                    return Err("The host cannot find you yet.".to_string());
+                }
                 return Err(format!("{} has nothing to trade or play with a co-op guest", data.name(actor)));
             }
             let first = choices[0].info;
@@ -1098,7 +1107,12 @@ impl<'a> Game<'a> {
     /// (GetRandomPercent) may be rolled differently here and when it is offered: a line
     /// taken to lead on by a follow-up or a Link From then brings the ordinary topic list,
     /// as before.
-    fn ends_conversation(&mut self, actor: FormId, topic: FormId, def: &InfoDef) -> bool {
+    pub(crate) fn ends_conversation(
+        &mut self,
+        actor: FormId,
+        topic: FormId,
+        def: &InfoDef,
+    ) -> bool {
         if def.goodbye || self.data.goodbye != Some(topic) {
             return def.goodbye;
         }
@@ -1410,6 +1424,29 @@ impl<'a> Game<'a> {
         self.expand_codes(&self.choice_text(c))
     }
 
+    /// Whether choosing `c` does nothing but end the conversation (#6090): it ends it
+    /// ([`Choice::goodbye`]), and its line offers nothing further (no choices, follow-ups or
+    /// added topics) and has no result script with a statement in it. A companion's Wait
+    /// or Fire choice also has the Goodbye flag, but its begin script gives the order
+    /// [observed: FalloutNV.esm, VNPCFollowers' FollowersWait line 0x000B16BD sets
+    /// CraigBooneREF.Waiting and calls EvaluatePackage]. A line of the GOODBYE topic itself
+    /// leaves whatever its scripts: it is what the actor says when the player exits the
+    /// menu [documented: GECK wiki, Conversation Tab], so Tab still says it and runs them.
+    /// What Tab picks.
+    pub fn choice_only_leaves(&self, c: &Choice) -> bool {
+        let data = self.data;
+        let empty = |u: crate::data::UnitId| {
+            let mut n = 0usize;
+            data.unit(u).program.walk(&mut |_| n += 1);
+            n == 0
+        };
+        let goodbye_topic = data.goodbye == Some(c.topic);
+        c.goodbye
+            && data.infos.get(&c.info).is_some_and(|d| {
+                d.choices.is_empty() && d.follow_ups.is_empty() && d.add_topics.is_empty() && (goodbye_topic || d.begin.into_iter().chain(d.end).all(empty))
+            })
+    }
+
     /// Whether the player is dim: Intelligence at or below
     /// `iDialogueDummySpeakThisIntOrBelow` (3 in FalloutNV.esm [observed]). A dim player's
     /// lines show their topic's Dumb Response (DIAL TDUM: "Peace." is "Pizza.", "Where
@@ -1438,8 +1475,36 @@ impl<'a> Game<'a> {
             return Err("the actor is still speaking".into());
         }
         let (actor, lines) = (c.actor, c.lines);
-        let choice = c.choices.get(index).cloned().ok_or_else(|| format!("no choice {index} ({} offered)", c.choices.len()))?;
-        self.emit(EventKind::ChoiceMade { actor, index, topic: choice.topic, info: choice.info });
+        let choice = c
+            .choices
+            .get(index)
+            .cloned()
+            .ok_or_else(|| format!("no choice {index} ({} offered)", c.choices.len()))?;
+        self.emit(EventKind::ChoiceMade {
+            actor,
+            index,
+            topic: choice.topic,
+            info: choice.info,
+        });
+        // A co-op guest's pick of its companion's line is the host's to run: the host's world
+        // decides whether the companion joins, and with the guest as its leader
+        // (`crate::coop_companions`).
+        if self.coop_guest
+            && self
+                .coop_view
+                .offers
+                .get(&actor)
+                .is_some_and(|v| v.contains(&choice.info))
+        {
+            self.coop_view
+                .out
+                .push(crate::coop_companions::Request::Line {
+                    actor,
+                    info: choice.info,
+                });
+            self.end_dialogue_as(ended::GOODBYE);
+            return Ok(choice.info);
+        }
         // A Fallout 3 style speech challenge (the flag and a DNAM difficulty 1..=5) rolls
         // against the player's Speech, Charisma, Karma, weapon state and actor disposition
         // (`Game::speech_challenge_chance`) [documented: GECK wiki Speech Formula (Fallout 3)].

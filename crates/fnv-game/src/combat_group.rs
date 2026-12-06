@@ -396,7 +396,7 @@ impl Game<'_> {
         let base = actor_value(self, actor, crate::actor_values::CONFIDENCE).unwrap_or(2.0).round() as i64;
         let rating = (base + self.awareness.tactics.boosts.get(&actor).copied().unwrap_or(0) as i64).min(4);
         let threshold = crate::combat_style::confidence_threshold(rating as f64, |name, d| crate::combat::setting(self, name, d));
-        let frenzied = actor_value(self, actor, crate::actor_values::AGGRESSION).unwrap_or(0.0) >= 3.0;
+        let frenzied = self.is_frenzied(actor);
         let (group_ratio, personal_ratio) = self.threat_ratios(actor);
         let survival = self.combat_style(actor).is_some_and(|s| s.flee_personal_survival);
         let by_group = group_ratio.is_some_and(|r| flees(r, threshold, modifier));
@@ -418,7 +418,7 @@ impl Game<'_> {
     pub fn always_flees(&mut self, actor: FormId) -> bool {
         let base = actor_value(self, actor, crate::actor_values::CONFIDENCE).unwrap_or(2.0).round() as i64;
         let rating = base + self.awareness.tactics.boosts.get(&actor).copied().unwrap_or(0) as i64;
-        rating <= 0 && actor_value(self, actor, crate::actor_values::AGGRESSION).unwrap_or(0.0) < 3.0
+        rating <= 0 && !self.is_frenzied(actor)
     }
 
     /// Whether `actor` never fights: a child, an actor whose race has the Child flag
@@ -580,6 +580,11 @@ impl Game<'_> {
         let hearers = self.alarm_hearers(near);
         for c in changes {
             let (Some(about), Some(from)) = (c.about, near.get(&c.actor).copied()) else { continue };
+            // A Frenzied actor never forms combat groups or calls allies [documented:
+            // GECK wiki AI Data Tab; observed: npc-behaviour-compare.md §16.7].
+            if self.is_frenzied(c.actor) {
+                continue;
+            }
             // A fight a script gave it against a player who did not provoke it: its allies
             // stay out (`crate::provocation`, "Assistance").
             if self.allies_stay_out(c.actor, about) {
@@ -609,7 +614,7 @@ impl Game<'_> {
                 if receiver == c.actor || receiver == about || receiver == FormId::PLAYER_REF || (where_[0] - from[0]).hypot(where_[1] - from[1]) > ALARM_RADIUS {
                     continue;
                 }
-                if self.is_dead(receiver) || !self.present(receiver) || self.awareness.state(receiver) == State::Combat || self.combat_disabled(receiver) {
+                if self.is_dead(receiver) || !self.present(receiver) || self.awareness.state(receiver) == State::Combat || self.combat_disabled(receiver) || self.is_frenzied(receiver) {
                     continue;
                 }
                 // A package that skips Fallout behaviour without Observe Combat Behavior

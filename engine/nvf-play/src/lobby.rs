@@ -227,7 +227,7 @@ pub enum Mode {
     Host,
     Join,
     /// The Lobby menu, opened by the pause menu's Lobby entry: the session's options on
-    /// three tabs ([`LobbyTab`]) [design: the owner, 2026-12-05].
+    /// three tabs ([`LobbyTab`]) [design].
     Options,
 }
 

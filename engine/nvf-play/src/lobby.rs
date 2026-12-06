@@ -2707,7 +2707,7 @@ mod tests {
         run_take(&mut screen, &state, &[Act::Back]);
         assert_eq!((screen.emotes, screen.mode), (None, Some(Mode::Options)));
         run_take(&mut screen, &state, &[Act::Back]);
-        assert_eq!(screen.mode, Some(Mode::Host), "the Co-op screen it was opened from");
+        assert_eq!(screen.mode, None, "closed, back to the pause menu it was opened from");
     }
 
     /// The Emotes list: the window always holds the cursor, jump keys and the wheel stop at the

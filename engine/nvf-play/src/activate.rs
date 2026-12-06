@@ -1219,7 +1219,7 @@ pub(crate) fn activate(
                 None => true,
             };
             if allowed {
-                let r = crate::hotkeys::use_slot(&mut sim.world, Some(crate::hotkeys::Slot { item: item.0, mods: 0 }));
+                let r = crate::hotkeys::use_slot(&mut sim.world, Some(crate::hotkeys::Slot::new(item.0, 0)));
                 if let crate::hotkeys::Used::UsedUp(u) = r {
                     if let Some(m) = used.as_mut() {
                         m.write(crate::ItemUsed { item: u.0, limb: None });

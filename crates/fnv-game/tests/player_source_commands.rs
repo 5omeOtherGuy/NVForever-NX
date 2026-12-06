@@ -286,7 +286,7 @@ fn focused_vanilla_census_keeps_source_support_separate_from_native_encoding() {
     let (console, other) = functions::console::unhandled_unused(&catalogue);
     for name in [
         "AdvancePCLevel", "ModPCAttribute", "RemoveReputationExact", "SetPCExpelled",
-        "GetPCExpelled", "ShowNameMenu", "KillAllActors", "ModScale",
+        "GetPCExpelled", "ShowNameMenu", "KillAllActors", "ModScale", "GetArmorRatingUpperBody",
     ] {
         assert!(!console.iter().chain(&other).any(|n| n == name));
     }

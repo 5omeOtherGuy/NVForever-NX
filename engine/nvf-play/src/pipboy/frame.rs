@@ -381,7 +381,8 @@ pub fn lead_line_end() -> f32 {
 
 /// A page's title in its heading (font 4, 70 in, on the heading's line); where the line
 /// goes on after it. In the screen menu the title is left out, the header of page names
-/// above the line in its place ([`header`]), and the line runs on from the lead line
+/// standing on the line in its place ([`header`], lifting above it only when heading text
+/// runs into the boxes), and the line runs on from the lead line
 /// [design: the owner, 2026-10-31, not the page's name twice].
 pub fn heading_title(p: &mut ChildSpawnerCommands, c: &mut Ctx, title: &str) -> f32 {
     let (x0, y0) = (MAIN.min.x, MAIN.min.y);
@@ -599,10 +600,11 @@ pub fn hover_boxes(mut pip: ResMut<PipBoy>, mut boxes: Query<(&TabHoverBox, &mut
     }
 }
 
-type ShownFrame = (Page, usize, Frame, bool, u32);
+type ShownFrame = (Page, usize, Frame, bool, bool, u32);
 
 /// Rebuild the frame (and with it every page's body) when the Pip-Boy's page or tab
-/// changed, or it came up, or a page went over to its tiles or back. A page drawn from its
+/// changed, or it came up, or a page went over to its tiles or back, or the screen
+/// header lifted/settled for intruding heading text. A page drawn from its
 /// file (`crate::tiles::stats_menu::StatsTiles::ready` or
 /// `crate::tiles::inventory_menu::InventoryTiles::ready`, each the one decision) keeps the shell and
 /// the screen menu's header, and has none of the hand-built page: its heading and tab line are
@@ -628,14 +630,32 @@ pub fn draw(
     // Laid out in the Pip-Boy's screen texture, at its size whatever the UI scale (#1631).
     let _canvas = crate::interface::original_units();
     let Some(screen) = screen else { return };
-    let tiled = tiles.is_some_and(|t| t.ready.is_some()) || inventory.is_some_and(|t| t.ready.is_some());
-    // The repair page likewise (`crate::tiles::repair_menu::RepairTiles::ready`).
-    let tiled = tiled || repair_tiles.is_some_and(|t| t.ready.is_some());
-    // The weapon mod menu likewise (`crate::tiles::item_mod_menu::ItemModTiles::ready`).
-    let tiled = tiled || item_mod_tiles.is_some_and(|t| t.ready.is_some());
-    // The DATA page likewise, on the tabs it draws (`crate::tiles::map_menu::MapTiles::ready`).
-    let tiled = tiled || map_tiles.is_some_and(|t| t.ready.is_some());
-    let want = pip.shown().then(|| (pip.page, pip.tab(), pip.frame, tiled, crate::cjk_font::revision()));
+    let active_pieces: Option<&[crate::tiles::draw::Piece]> = if let Some(t) = tiles.as_deref().filter(|t| t.ready.is_some()) {
+        Some(&t.pieces)
+    } else if let Some(t) = inventory.as_deref().filter(|t| t.ready.is_some()) {
+        Some(&t.pieces)
+    } else if let Some(t) = repair_tiles.as_deref().filter(|t| t.ready.is_some()) {
+        Some(&t.pieces)
+    } else if let Some(t) = item_mod_tiles.as_deref().filter(|t| t.ready.is_some()) {
+        Some(&t.pieces)
+    } else if let Some(t) = map_tiles.as_deref().filter(|t| t.ready.is_some()) {
+        Some(&t.pieces)
+    } else {
+        None
+    };
+    let tiled = active_pieces.is_some();
+    let lifted = if pip.shown() && pip.frame != Frame::Device {
+        active_pieces.filter(|pieces| !pieces.is_empty()).is_some_and(|pieces| {
+            let bc = crate::interface::bc_supported(formats.as_deref());
+            kit.load(data.as_deref(), &mut images, bc);
+            let face = kit.face(HEADER_FONT);
+            let widths = Page::ALL.map(|p| face.font.lines(p.title(), None).into_iter().next().map_or(0.0, |l| l.width));
+            header_intruded(&header_boxes(widths, face.font.size), pieces)
+        })
+    } else {
+        false
+    };
+    let want = pip.shown().then(|| (pip.page, pip.tab(), pip.frame, tiled, lifted, crate::cjk_font::revision()));
     if want == *shown && (want.is_none() || !roots.is_empty()) {
         return;
     }
@@ -643,7 +663,7 @@ pub fn draw(
     for e in &roots {
         commands.entity(e).despawn();
     }
-    let Some((page, tab, frame, tiled, _)) = want else { return };
+    let Some((page, tab, frame, tiled, lifted, _)) = want else { return };
     // The screen menu is plain, as the barter menu is: the device's own screen around the
     // pages is `device_screen.rs`'s, on the device only (docs/design/screen-menu.md §2).
     let device = frame == Frame::Device;
@@ -653,7 +673,7 @@ pub fn draw(
     commands.spawn((PipBoyRoot, root, UiTargetCamera(screen.camera), Name::new("Pip-Boy menus"))).with_children(|r| {
         // The shell every view of a page keeps: the screen menu's header.
         if !device {
-            header(r, &mut c, page);
+            header(r, &mut c, page, lifted);
         }
         if !tiled {
             hand_built_page(r, &mut c, page, tab);
@@ -678,12 +698,27 @@ struct HeaderHover;
 const HEADER_FONT: usize = 4;
 const HEADER_GAP: f32 = TITLE_GAP * 2.0;
 
-/// Place the page names across the canvas's top margin. Keep a tab's worth of vertical
-/// padding between the buttons and the heading line, where XML can position card text
-/// close to the rule (docs/spec-notes/pipboy.md §5.1).
+/// Where the header puts the three names' boxes on the canvas: from the title's place,
+/// standing on the heading's line (their foot on it), each as wide as its name and a
+/// tab's padding and as high as a tab.
 pub fn header_boxes(widths: [f32; 3], text_h: f32) -> [Rect; 3] {
-    let foot = MAIN.min.y - TAB_VERBUF;
-    let h = (text_h + TAB_VERBUF).min(foot);
+    header_boxes_at(widths, text_h, false)
+}
+
+/// Lifted header placement used only when the current page's heading text runs into
+/// [`header_boxes`]: keeps a tab's vertical padding above the heading line, with height
+/// capped to the top margin (docs/spec-notes/pipboy.md §5.1).
+pub fn header_boxes_lifted(widths: [f32; 3], text_h: f32) -> [Rect; 3] {
+    header_boxes_at(widths, text_h, true)
+}
+
+fn header_boxes_at(widths: [f32; 3], text_h: f32, lifted: bool) -> [Rect; 3] {
+    let (foot, h) = if lifted {
+        let foot = MAIN.min.y - TAB_VERBUF;
+        (foot, (text_h + TAB_VERBUF).min(foot))
+    } else {
+        (MAIN.min.y + THICK, text_h + TAB_VERBUF)
+    };
     let mut x = MAIN.min.x + TITLE_X - TAB_HORBUF / 2.0;
     widths.map(|w| {
         let r = Rect::new(x, foot - h, x + w + TAB_HORBUF, foot);
@@ -692,14 +727,52 @@ pub fn header_boxes(widths: [f32; 3], text_h: f32) -> [Rect; 3] {
     })
 }
 
-/// The screen menu's header: STATS, ITEMS and DATA above the heading's line,
-/// the page shown boxed and filled as the tab shown is, the others
-/// dimmed; a name under the pointer boxed; a click shows its page.
-fn header(r: &mut ChildSpawnerCommands, c: &mut Ctx, page: Page) {
+/// Whether any visible, non-empty heading text piece runs into the on-the-line header
+/// boxes (e.g. modded heading cards or long carry-weight figures).
+pub(crate) fn header_intruded(boxes: &[Rect; 3], pieces: &[crate::tiles::draw::Piece]) -> bool {
+    pieces.iter().any(|piece| {
+        if piece.colour[3] <= 0.0 {
+            return false;
+        }
+        let crate::tiles::draw::Look::Text { string, .. } = &piece.look else {
+            return false;
+        };
+        if string.trim().is_empty() {
+            return false;
+        }
+        let mut rect = Rect::new(
+            piece.rect.left as f32,
+            piece.rect.top as f32,
+            (piece.rect.left + piece.rect.width) as f32,
+            (piece.rect.top + piece.rect.height) as f32,
+        );
+        if let Some(clip) = piece.clip {
+            rect = rect.intersect(Rect::new(
+                clip.left as f32,
+                clip.top as f32,
+                (clip.left + clip.width) as f32,
+                (clip.top + clip.height) as f32,
+            ));
+        }
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return false;
+        }
+        boxes.iter().any(|&b| {
+            let overlap = rect.intersect(b);
+            overlap.width() > 0.0 && overlap.height() > 0.0
+        })
+    })
+}
+
+/// The screen menu's header, in place of the page's title: STATS, ITEMS and DATA on the
+/// heading's line (or lifted above it when `lifted` is true), the page shown boxed and
+/// filled as the tab shown is, the others dimmed; a name under the pointer boxed; a click
+/// shows its page.
+fn header(r: &mut ChildSpawnerCommands, c: &mut Ctx, page: Page, lifted: bool) {
     let line = amber(LINE);
     let text_h = c.line_height(HEADER_FONT);
     let widths = Page::ALL.map(|p| c.width(HEADER_FONT, p.title()));
-    for (p, b) in Page::ALL.into_iter().zip(header_boxes(widths, text_h)) {
+    for (p, b) in Page::ALL.into_iter().zip(header_boxes_at(widths, text_h, lifted)) {
         let selected = p == page;
         let local = Rect::new(0.0, 0.0, b.width(), b.height());
         // Centred in its box by the letters themselves: across by the line's width, down
@@ -887,6 +960,22 @@ mod tests {
         assert_eq!(&col[..4], &[1.0, 1.0, 0.0, 0.0]);
         assert!(col[4..].iter().all(|&l| (l - 2.0 / 3.0).abs() < 1e-5));
         assert_eq!(scanline_column(b"not a dds"), None);
+    }
+
+    #[test]
+    fn the_header_names_stand_on_the_heading_line() {
+        // Widths about the title font's for the three names.
+        let boxes = header_boxes([110.0, 110.0, 90.0], 34.0);
+        for w in boxes.windows(2) {
+            assert!(w[1].min.x - w[0].max.x >= HEADER_GAP - 1e-3, "{boxes:?}");
+        }
+        for r in boxes {
+            // On the line, inside the canvas's top margin (shown by the screen menu).
+            assert!((r.max.y - (MAIN.min.y + THICK)).abs() < 1e-3 && r.min.y >= 0.0, "{r:?}");
+        }
+        // From where the title stands, ending before the right half of the menus.
+        assert!((boxes[0].min.x - (MAIN.min.x + TITLE_X - TAB_HORBUF / 2.0)).abs() < 1e-3);
+        assert!(boxes[2].max.x < MAIN.min.x + MAIN.width() * 0.75);
     }
 
     #[test]

@@ -606,10 +606,13 @@ sources for the mod layout.
 [Version 9.48 archive](https://www.moddb.com/mods/vanilla-ui-plus/downloads/vanilla-ui-plus-nv)
 and [changelog](https://www.moddb.com/mods/vanilla-ui-plus/news/vanilla-ui-plus-changelog).
 
-[design] The NVForever screen shell places its page buttons and matching
-hitboxes above the heading rule, with the tab's vertical padding as clearance.
-The available height in the canvas margin caps the button height. This
-placement also applies to unmodded Stats, Items and Data in screen mode.
+[design] The NVForever screen shell keeps its page buttons and matching
+hitboxes on the heading rule (`foot = MAIN.min.y + THICK`) for stock Stats,
+Items and Data pages so they look unchanged. Only when visible heading text
+actually intersects those on-the-line boxes (such as modded heading cards or
+long carry-weight values) does it lift the buttons and hitboxes above the
+heading rule with the tab's vertical padding as clearance (`foot = MAIN.min.y -
+TAB_VERBUF`), capping button height to the canvas top margin.
 
 Implementation: `pipboy/stats/mod.rs` (layout, keys, pointer, test aid), `model.rs` (the
 words and rules), `read.rs` (the records and the player's figures). Sources:

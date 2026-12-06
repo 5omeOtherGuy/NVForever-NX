@@ -42,8 +42,8 @@
 //!   actor under the walk test,
 //!   and one marked [`BodyHeld`] (in furniture or lying down: `furniture.rs` marks the
 //!   actors it seats).
-//! - **Posture** ([`posture`], read from the chest as posed, each frame) [design: the fork
-//!   owner, 2026-11-30]. Standing: as above. Seated (marked [`BodyHeld`], the chest
+//! - **Posture** ([`posture`], read from the chest as posed, each frame) [design,
+//!   #6134]. Standing: as above. Seated (marked [`BodyHeld`], the chest
 //!   upright: a chair, a stool, a counter): the body stays, and the head turns in the
 //!   chest's own frame at most [`SEATED_YAW_LIMIT`] to a side and [`SEATED_PITCH_LIMIT`]
 //!   up or down from the level ([`limited_seated`]). Lying down (the chest past
@@ -51,7 +51,7 @@
 //!   turns, the head stays where it rests and only lip sync moves the face; the view
 //!   still aims at the face. The head used to be turned in the actor's upright space
 //!   whatever the posture, which twisted a sleeping actor's neck off its collar
-//!   [observed: the fork owner's report, 2026-11-30, Chet in bed].
+//!   [observed: v0.8.1 player screenshots, 2026-11-30, #6134, Chet in bed].
 //! - **Nobody turns** when the actor is dead or a ragdoll (never touched), is not a
 //!   human-style NPC (a creature, a robot, a talking activator), has no such bone, or its
 //!   body part data does not allow head tracking. The view still turns to it.
@@ -102,16 +102,16 @@ pub const HEAD_YAW_LIMIT_MAX: f32 = 80.0 * PI / 180.0;
 pub const HEAD_PITCH_LIMIT: f32 = 30.0 * PI / 180.0;
 /// A seated actor's head ([`Posture::Seated`]) turns at most this far to either side of
 /// its chest, and [`SEATED_PITCH_LIMIT`] up or down from the level, both measured in the
-/// chest's own frame ([`limited_seated`]) [design: the fork owner, 2026-11-30: the body
-/// stays seated, a gentle turn of the head only].
+/// chest's own frame ([`limited_seated`]) [design, #6134: the body stays seated, a
+/// gentle turn of the head only].
 pub const SEATED_YAW_LIMIT: f32 = 45.0 * PI / 180.0;
 pub const SEATED_PITCH_LIMIT: f32 = 20.0 * PI / 180.0;
 /// A chest that leans further than this from upright lies down ([`Posture::Lying`]): in
-/// bed, on a bedroll, on the ground. Its head is not turned at all [design: the fork
-/// owner, 2026-11-30: "the head stays on the pillow"; a head turned in the actor's upright
-/// space twisted a sleeping Chet's neck off his collar, observed 2026-11-30]. A seated
-/// actor hunched over a table or one standing bent over its work leans less [hypothesis:
-/// no idle of the data was measured for it].
+/// bed, on a bedroll, on the ground. Its head is not turned at all [design, #6134:
+/// the head stays on the pillow; a head turned in the actor's upright space twisted a
+/// sleeping Chet's neck off his collar, observed: v0.8.1 player screenshots, 2026-11-30].
+/// A seated actor hunched over a table or one standing bent over its work leans less
+/// [hypothesis: no idle of the data was measured for it].
 pub const LYING_TILT: f32 = 60.0 * PI / 180.0;
 /// The share of the turn the neck bone next to the head is turned by; the neck bones
 /// take evenly growing shares up to it ([`shares`]) [design].
@@ -1210,7 +1210,7 @@ mod tests {
 
     #[test]
     fn a_standing_head_keeps_the_data_limits() {
-        // The fork owner kept the game's data for standing actors: 60° to a side
+        // Standing actors keep the game's data (#6134): 60° to a side
         // (`DefaultBodyPartData`), at most 80° if the data asks more, 30° up and down.
         let deg = |a: f32| (a.to_degrees() * 1000.0).round() / 1000.0;
         assert_eq!((deg(HEAD_YAW_LIMIT), deg(HEAD_YAW_LIMIT_MAX), deg(HEAD_PITCH_LIMIT)), (60.0, 80.0, 30.0));

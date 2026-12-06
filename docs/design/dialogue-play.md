@@ -476,7 +476,7 @@ original's values, unless a line carries another tag. What is known of the origi
   - an actor marked `dialogue_look::BodyHeld`: in furniture or lying down
     (`furniture.rs` marks the actors it seats or lays down). (Until furniture use was
     built every living actor was drawn standing, and nothing marked actors so.)
-- **Posture** (2026-11-30) [design: the fork owner, 2026-11-30], read each frame from
+- **Posture** (2026-11-30) [design, #6134], read each frame from
   the chest as posed (the bone above the turned neck, against its bind pose;
   `dialogue_look::posture`):
   - **standing**: as above (the body part data's 60°, at most 80°, from the chest; 30°
@@ -492,7 +492,7 @@ original's values, unless a line carries another tag. What is known of the origi
     only lip sync moves the face (a head that head tracking had on the player eases back
     over 0.6 s); the view still aims at the face (§8.2). Before, the head was turned in
     the actor's upright space whatever the posture, which twisted a sleeping Chet's neck
-    sideways off his collar [observed: the fork owner's report, 2026-11-30].
+    sideways off his collar [observed: v0.8.1 player screenshots, 2026-11-30, #6134].
   The 60° is a [hypothesis] that no idle of a standing or seated actor leans its chest
   that far; no idle was measured. A posture that changes during the conversation (an
   actor getting up) changes the rule from that frame on, logged as "dialogue look:
@@ -802,7 +802,7 @@ and turned away by `NVF_PLAY_TEST_LOOK`.
 `dialogue-zoom` (Gameplay, on by default), `--no-dialogue-zoom`; it does not need
 `dialogue-look`. With that off nobody turns to the player, but the view still turns onto
 the speaker's face and follows it, exactly as with it on (the renderer still says where
-the face is, `nvforever` `dialogue_look.rs`) [design: the fork owner, 2026-11-30]. Until
+the face is, `nvforever` `dialogue_look.rs`) [design, #6134]. Until
 then the view narrowed wherever the player happened to look and the zoom's lock kept it
 there, which could leave the speaker out of the picture.
 

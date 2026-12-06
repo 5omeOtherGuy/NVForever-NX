@@ -24,7 +24,7 @@
 //!   allow the player to free look the rest of the time"]. With
 //!   [`LookSettings::recentre_on_choices`] on (`nvforever --dialogue-recentre`) the view
 //!   eases back onto the face over [`RECENTRE_SECONDS`] each time the choices appear.
-//! - **The close-up aims without the turning** [design: the fork owner, 2026-11-30]:
+//! - **The close-up aims without the turning** [design, #6134]:
 //!   with [`LookSettings::enabled`] off (`--no-dialogue-look`) the actor does not turn
 //!   (the renderer reads the same setting) and, without the zoom, neither does the view;
 //!   while the zoom is wanted the view turns onto the face and follows it exactly as with

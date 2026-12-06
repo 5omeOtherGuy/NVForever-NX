@@ -7453,7 +7453,7 @@ expect = [
 
 [[scenario]]
 name = "dialogue-zoom-no-look"
-source = "docs/design/dialogue-play.md §8.8: the close-up does not need dialogue-look; with the turning off the renderer still says where the head is (nvforever dialogue_look.rs), and the view still turns onto the speaker's face (the fork owner, 2026-11-30)"
+source = "docs/design/dialogue-play.md §8.8: the close-up does not need dialogue-look; with the turning off the renderer still says where the head is (nvforever dialogue_look.rs), and the view still turns onto the speaker's face (#6134)"
 note = "As dialogue-zoom with --no-dialogue-look: the actor does not turn, the view does, onto the face, and narrows there, from the head's distance and not the hit volume's. Until 2026-11-30 the view stayed where it looked and this scenario expected no view turn"
 areas = ["dialogue", "camera"]
 paths = ["engine/nvf-play/src/dialogue_zoom.rs", "engine/nvf-play/src/dialogue_look.rs", "engine/nvforever/src/dialogue_look.rs"]

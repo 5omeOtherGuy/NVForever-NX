@@ -1,14 +1,20 @@
 //! Serial benchmark orchestration. Each scene starts a fresh engine process, or, with
 //! `--benchmark-process shared`, each preset starts one for all of its world routes.
 
+mod battle;
+mod folder;
 mod path;
 mod report;
 mod runtime;
+pub(crate) mod sweep;
+mod sweep_report;
+mod sweep_run;
 mod torture;
 mod upload;
 
 pub(crate) use report::Process;
 pub(crate) use runtime::{exit_status, Runtime};
+pub(crate) use sweep::{Baseline as SweepBaseline, Mode as SweepMode};
 pub(crate) use torture::Pool;
 
 use crate::{graphics::Preset, Args};
@@ -212,7 +218,7 @@ pub(crate) struct Job {
     #[serde(skip)]
     clouds: bool,
     /// `--benchmark-settings stored`: the player's stored rows stand, and no scene sets a
-    /// choice of its own.
+    /// choice of its own. Also for a settings sweep, whose rows must exist.
     #[serde(skip)]
     stored: bool,
     /// `--benchmark-overlay`: the performance overlay is drawn (the default).
@@ -222,6 +228,16 @@ pub(crate) struct Job {
     /// them (sent: the scene process cannot see the test aid's folder).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quality: Option<QualityJob>,
+    /// Scenes of the scene folder (#5088): a scene the load order cannot run (its
+    /// worldspace, cell or keys, its weather, a battle's base) is written as skipped, with
+    /// the reason beside its capture ([`Job::skip`]), not a failed run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    skip_data_errors: bool,
+    /// `--benchmark-sweep`: the process plans the settings sweep once the rows are registered,
+    /// then prints the plan and exits (`--benchmark-sweep-plan`) or measures it after warm-up
+    /// (sweep.rs, sweep_run.rs).
+    #[serde(default)]
+    sweep: Option<sweep::Request>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -231,20 +247,31 @@ struct SceneJob {
     screenshot: Option<PathBuf>,
 }
 
-/// The scenes each engine process runs, as ranges of the suite: all of them in one shared
-/// process, else one each.
-fn batches(count: usize, process: Process) -> Vec<Range<usize>> {
-    match process {
-        Process::Shared if count > 0 => std::iter::once(0..count).collect(),
-        _ => (0..count).map(|i| i..i + 1).collect(),
+/// The scenes each engine process runs, as ranges of the suite: in a shared run each stretch
+/// of world routes in one process, else one each. A battle scene always runs alone: its
+/// process is a play-mode one (#5421).
+fn batches(scenes: &[path::Scene], process: Process) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (i, scene) in scenes.iter().enumerate() {
+        let joins = process == Process::Shared
+            && scene.battle.is_none()
+            && out
+                .last()
+                .is_some_and(|r| r.end == i && scenes[r.start].battle.is_none());
+        match out.last_mut() {
+            Some(last) if joins => last.end = i + 1,
+            _ => out.push(i..i + 1),
+        }
     }
+    out
 }
 
 /// The process mode a run uses: torture scenes switch world streaming off and bring their
 /// own rigs, and actors build the start worldspace's residents and navmesh once, so both
-/// keep one process per scene.
-fn process_mode(requested: Process, torture: bool, actors: bool) -> Process {
-    if torture || actors {
+/// keep one process per scene; so do scene-folder scenes (`folder`), so that a scene the
+/// load order cannot run is skipped alone (#5088).
+fn process_mode(requested: Process, torture: bool, actors: bool, folder: bool) -> Process {
+    if torture || actors || folder {
         Process::Fresh
     } else {
         requested
@@ -295,7 +322,16 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
     if cfg!(target_os = "android") {
         return Err("benchmark runs require the desktop executable".into());
     }
-    let (scenes, builtin) = path::Suite::load(selection)?;
+    let selected = path::Suite::select(selection, folder::default_folder().as_deref())?;
+    let from_folder = selected.folder_scenes();
+    let (scenes, builtin) = (selected.scenes, selected.builtin);
+    if from_folder {
+        eprintln!(
+            "benchmark: {} scene(s) from the scene folder ({}); scenes the load order cannot run are skipped",
+            scenes.len(),
+            selected.files.join(", ")
+        );
+    }
     let ttw = is_ttw(selection);
     if torture::selection(selection) && args.benchmark_actors {
         return Err("torture scenes use their own procedural rigs".into());
@@ -305,7 +341,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
     if stored && torture::selection(selection) {
         return Err("torture scenes bring their own graphics; --benchmark-settings stored is for world routes".into());
     }
-    let install = crate::setup::game_install(args.data.as_deref())?;
+    let install = crate::setup::game_install(args.data.as_deref(), true)?;
     let quality = quality_job(
         args.benchmark_quality,
         stored,
@@ -323,24 +359,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         );
         job
     });
-    let out = match &args.benchmark_out {
-        Some(path) => path.clone(),
-        None => fnv_install::EngineHome::default_root()
-            .ok_or("benchmark output requires --benchmark-out when no engine home is available")?
-            .join("benchmarks")
-            .join(uuid::Uuid::new_v4().to_string()),
-    };
-    let out = std::path::absolute(&out).map_err(|e| e.to_string())?;
-    fnv_install::guard_write(&out, Some(&install)).map_err(|e| e.to_string())?;
-    if let Some(parent) = out.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    std::fs::create_dir(&out).map_err(|e| {
-        format!(
-            "benchmark requires a new output directory ({}): {e}",
-            out.display()
-        )
-    })?;
+    let out = output_dir(args, &install)?;
     if args.benchmark_screenshots {
         std::fs::create_dir(out.join("screenshots")).map_err(|e| e.to_string())?;
     }
@@ -353,7 +372,9 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         builtin,
         actors: args.benchmark_actors,
         weather_seed: WEATHER_SEED,
+        suite_version: path::suite_version(selection, builtin),
         skipped: Vec::new(),
+        scene_files: selected.files,
         presets: Vec::new(),
     };
     let requested = args.benchmark_process.unwrap_or_default();
@@ -361,9 +382,19 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         requested,
         torture::selection(selection),
         args.benchmark_actors,
+        from_folder,
     );
     if process != requested {
-        eprintln!("benchmark: torture scenes and --benchmark-actors run one process per scene");
+        // The launcher reads a line starting "torture scenes " as a notice (nvf-launcher
+        // bench.rs `notice`).
+        if from_folder {
+            eprintln!("benchmark: scene-folder scenes run one process per scene");
+        } else {
+            eprintln!("benchmark: torture scenes and --benchmark-actors run one process per scene");
+        }
+    }
+    if scenes.iter().any(|s| s.battle.is_some()) {
+        eprintln!("benchmark: battle scenes run one process each, in the play mode, with actors whatever --benchmark-actors says");
     }
     if stored {
         // Whether the file holds any of the rows is known once a process has read it: the
@@ -383,7 +414,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         let name = preset_name(preset);
         let stem = |scene: &path::Scene| format!("{name}-{}", scene.id);
         let mut results = Vec::new();
-        for batch in batches(scenes.len(), process) {
+        for batch in batches(&scenes, process) {
             let batch = &scenes[batch];
             let ids: Vec<&str> = batch.iter().map(|scene| scene.id.as_str()).collect();
             eprintln!("benchmark: {name} / {}", ids.join(", "));
@@ -414,63 +445,25 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
                 stored,
                 overlay: true,
                 quality: quality.clone(),
+                skip_data_errors: from_folder,
+                sweep: None,
             };
-            let mut command = Command::new(&executable);
-            command
-                .args(&line[1..])
-                .arg("--benchmark-job")
-                .stdin(Stdio::piped());
-            // Test aids can move the camera, override the renderer or write extra output.
-            for (key, _) in std::env::vars_os() {
-                if key.to_str().is_some_and(|key| {
-                    let key = key.to_ascii_uppercase();
-                    key.starts_with("NVF_PLAY_TEST_") || key == "NVF_PLAY_AIDS_FROM_SCRIPTS"
-                }) {
-                    command.env_remove(key);
-                }
-            }
-            command
-                .env("NVF_PLAY_TEST_PROFILE_ENCODERS", "1")
-                .env("NVF_REPORTS", "0");
-            let payload = serde_json::to_vec(&job).map_err(|e| e.to_string())?;
-            let mut child = command.spawn().map_err(|e| format!("{label}: {e}"))?;
-            if let Err(e) = child
-                .stdin
-                .take()
-                .expect("piped child stdin")
-                .write_all(&payload)
-            {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("{label}: {e}"));
-            }
-            let deadline = Instant::now() + deadline(batch.len());
-            loop {
-                match child.try_wait() {
-                    Ok(Some(status)) if status.success() => break,
-                    Ok(Some(status)) => return Err(format!("{label} exited with {status}")),
-                    Ok(None) if Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(100))
-                    }
-                    wait => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(format!(
-                            "{label}: {}",
-                            wait.err()
-                                .map_or_else(|| "scene timed out".into(), |e| e.to_string())
-                        ));
-                    }
-                }
-            }
+            run_job(&executable, &line[1..], &job, &label)?;
             for scene in &job.scenes {
                 let stem = stem(&scene.scene);
                 let result: Option<report::SceneReport> = report::read_json(&scene.report)?;
                 let Some(result) = result else {
-                    if !ttw {
-                        return Err(format!("{stem}: missing scene capture"));
-                    }
-                    report.skipped.push(format!("{stem} — {TTW_REQUIRED}"));
+                    let reason = if ttw {
+                        TTW_REQUIRED.to_owned()
+                    } else {
+                        // A scene-folder scene the load order cannot run (`Job::skip`).
+                        let note = skip_note(&scene.report);
+                        let reason = std::fs::read_to_string(&note)
+                            .map_err(|_| format!("{stem}: missing scene capture"))?;
+                        std::fs::remove_file(&note).map_err(|e| e.to_string())?;
+                        reason.trim().to_owned()
+                    };
+                    report.skipped.push(format!("{stem} — {reason}"));
                     std::fs::remove_file(&scene.report).map_err(|e| e.to_string())?;
                     continue;
                 };
@@ -509,6 +502,78 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
     Ok(())
 }
 
+/// Start one engine process for `job` with the command line `args` (after the program's name)
+/// and wait for it to end, for at most [`deadline`] of its scenes.
+fn run_job(executable: &std::path::Path, args: &[String], job: &Job, label: &str) -> Result<(), String> {
+    let mut command = Command::new(executable);
+    command.args(args).arg("--benchmark-job").stdin(Stdio::piped());
+    // Test aids can move the camera, override the renderer or write extra output.
+    for (key, _) in std::env::vars_os() {
+        if key.to_str().is_some_and(|key| {
+            let key = key.to_ascii_uppercase();
+            key.starts_with("NVF_PLAY_TEST_") || key == "NVF_PLAY_AIDS_FROM_SCRIPTS"
+        }) {
+            command.env_remove(key);
+        }
+    }
+    command
+        .env("NVF_PLAY_TEST_PROFILE_ENCODERS", "1")
+        .env("NVF_REPORTS", "0");
+    let payload = serde_json::to_vec(job).map_err(|e| e.to_string())?;
+    let mut child = command.spawn().map_err(|e| format!("{label}: {e}"))?;
+    if let Err(e) = child
+        .stdin
+        .take()
+        .expect("piped child stdin")
+        .write_all(&payload)
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("{label}: {e}"));
+    }
+    let deadline = Instant::now() + deadline(job.scenes.len());
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("{label} exited with {status}")),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            wait => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{label}: {}",
+                    wait.err()
+                        .map_or_else(|| "scene timed out".into(), |e| e.to_string())
+                ));
+            }
+        }
+    }
+}
+
+/// The run's new output folder: `--benchmark-out`, else a new one under the engine home's
+/// `benchmarks`; never in the game folder (`fnv_install::guard_write`).
+fn output_dir(args: &Args, install: &fnv_install::GameInstall) -> Result<PathBuf, String> {
+    let out = match &args.benchmark_out {
+        Some(path) => path.clone(),
+        None => fnv_install::EngineHome::default_root()
+            .ok_or("benchmark output requires --benchmark-out when no engine home is available")?
+            .join("benchmarks")
+            .join(uuid::Uuid::new_v4().to_string()),
+    };
+    let out = std::path::absolute(&out).map_err(|e| e.to_string())?;
+    fnv_install::guard_write(&out, Some(install)).map_err(|e| e.to_string())?;
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::fs::create_dir(&out).map_err(|e| {
+        format!(
+            "benchmark requires a new output directory ({}): {e}",
+            out.display()
+        )
+    })?;
+    Ok(out)
+}
+
 fn revision() -> Result<String, &'static str> {
     let built = std::env::current_exe()
         .and_then(std::fs::metadata)
@@ -530,7 +595,8 @@ impl Job {
         let mut job: Job =
             serde_json::from_slice(&data).map_err(|e| format!("invalid benchmark job: {e}"))?;
         job.check(args.benchmark_actors)?;
-        job.stored = args.benchmark_settings == Some(SettingsSource::Stored);
+        job.stored =
+            args.benchmark_settings == Some(SettingsSource::Stored) || job.sweep.is_some();
         job.overlay = args.benchmark_overlay.unwrap_or_default() == Overlay::On;
         let first = &job.scenes[0].scene;
         let start = first.waypoints[0];
@@ -549,6 +615,9 @@ impl Job {
         if args.benchmark_actors {
             args.npc_packages = vec!["all".into()];
             args.npc_timescale = 0.0;
+        }
+        if let Some(spot) = first.player_spot() {
+            battle_args(args, start, spot);
         }
         args.no_overlay = true;
         args.no_music = true;
@@ -576,11 +645,15 @@ impl Job {
         Ok(job)
     }
 
-    /// A job has valid scenes, and only world routes of a shared run share a process.
+    /// A job has valid scenes, and only world routes of a shared run share a process (never a
+    /// battle scene).
     fn check(&self, actors: bool) -> Result<(), String> {
         if self.scenes.is_empty()
             || (self.scenes.len() > 1
-                && (self.process != Process::Shared || self.torture.is_some() || actors))
+                && (self.process != Process::Shared
+                    || self.torture.is_some()
+                    || actors
+                    || self.scenes.iter().any(|s| s.scene.battle.is_some())))
         {
             return Err("invalid benchmark job: these scenes cannot share a process".into());
         }
@@ -599,7 +672,18 @@ impl Job {
         self.torture.is_some()
     }
 
-    /// `--benchmark-settings stored`.
+    /// A battle scene's job (#5421): one scene, run in the play mode.
+    pub(crate) fn battle(&self) -> bool {
+        self.scenes.len() == 1 && self.scenes[0].scene.battle.is_some()
+    }
+
+    /// A settings sweep that measures: after warm-up the process stands at the first key and
+    /// the sweep drives it (sweep_run.rs), instead of the scene's path.
+    pub(crate) fn sweeps(&self) -> bool {
+        self.sweep.as_ref().is_some_and(|s| s.measure)
+    }
+
+    /// `--benchmark-settings stored`, or a settings sweep: the rows are registered.
     pub(crate) fn stored_settings(&self) -> bool {
         self.stored
     }
@@ -612,6 +696,38 @@ impl Job {
     /// `--benchmark-quality`: the quality preset this process applies.
     pub(crate) fn quality(&self) -> Option<&QualityJob> {
         self.quality.as_ref()
+    }
+
+    /// A scene-folder job (#5088): data errors skip its scenes.
+    pub(crate) fn skips_data_errors(&self) -> bool {
+        self.skip_data_errors
+    }
+
+    /// Write every scene of the job as skipped for `reason` (a scene-folder scene the load
+    /// order cannot run): no capture, and the reason beside it for the driver
+    /// ([`skip_note`]), which lists it in the report's `skipped`. The line said is the one
+    /// the launcher reads (`benchmark: <id> skipped. <reason>`).
+    pub(crate) fn skip(&self, reason: &str) -> AppExit {
+        exit_status(self.scenes.iter().try_for_each(|scene| {
+            let id = &scene.scene.id;
+            let reason = reason.strip_prefix(&format!("{id}: ")).unwrap_or(reason);
+            eprintln!("benchmark: {id} skipped. {reason}");
+            report::write_json(&scene.report, &None::<report::SceneReport>)?;
+            let mut note = report::writer(&skip_note(&scene.report))?;
+            writeln!(note, "{reason}")
+                .and_then(|_| note.flush())
+                .map_err(|e| e.to_string())
+        }))
+    }
+
+    /// Whether the registered rows take the INI's values: not for a sweep from a fresh
+    /// install's (`--benchmark-sweep-baseline defaults`).
+    pub(crate) fn reads_ini(&self) -> bool {
+        self.stored
+            && self
+                .sweep
+                .as_ref()
+                .is_none_or(|sweep| sweep.baseline == sweep::Baseline::Stored)
     }
 
     /// Without the TTW masters every scene of the job is written as skipped.
@@ -727,6 +843,12 @@ impl Job {
     }
 }
 
+/// Beside a scene's capture `report` (`.<preset>-<id>.json`): why the scene was skipped
+/// (`.<preset>-<id>.skip`).
+fn skip_note(report: &std::path::Path) -> PathBuf {
+    report.with_extension("skip")
+}
+
 /// `scene`'s start cell and, outdoors, its keys exist in the worldspace `world` draws.
 fn validate_scene(world: &crate::world::WorldData, scene: &path::Scene) -> Result<(), String> {
     let cell = &scene.cell;
@@ -756,7 +878,55 @@ fn validate_scene(world: &crate::world::WorldData, scene: &path::Scene) -> Resul
             }
         }
     }
+    if let Some(battle) = &scene.battle {
+        // Fighters stand on the worldspace's ground (nvf-play `stage_battle`), so a battle
+        // needs an exterior start cell, and each side and the player a mapped cell.
+        if interior {
+            return Err(format!(
+                "{}: battle: {cell} is an interior cell; a battle needs an exterior scene",
+                scene.id
+            ));
+        }
+        let spots = battle
+            .sides
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (format!("side {}", i + 1), s.x, s.y))
+            .chain(scene.player_spot().map(|p| ("player".to_owned(), p.x, p.y)));
+        for (what, x, y) in spots {
+            if world.grid_cell(fnv_world::cell_of(x, y)).is_none() {
+                return Err(format!(
+                    "{}: battle {what}: {x},{y} is outside mapped cells of {}",
+                    scene.id, scene.world
+                ));
+            }
+        }
+    }
     Ok(())
+}
+
+/// A battle scene's process (#5421): the play mode, which alone runs combat, detection and
+/// AI, with the benchmark holding the view through the free camera (`battle::drive`). The
+/// player stands at `spot` (dropped from the first key's height, then put on the ground when
+/// the battle is staged) with god mode on (`--god`'s state, `nvf_play::combat`); no message
+/// boxes; actors on whatever `--benchmark-actors` says, living by their packages as in any
+/// play run. Detection of the player and the HUD are switched off through the game's own
+/// state once the scripts run (`battle::drive`): the stripped test aids are not used.
+fn battle_args(args: &mut Args, key: path::Waypoint, spot: path::Spot) {
+    args.play = true;
+    args.menu = false;
+    args.new_game = false;
+    args.no_actors = false;
+    // The play mode adds `all` itself when none are given (main.rs).
+    args.npc_packages.clear();
+    args.god = true;
+    args.no_messages = true;
+    // The sky keeps the scene's hour (the game clock still runs for the AI); the weather is
+    // already held by `--weather`, which the job gives (a pin, sky.rs `pinned`).
+    args.still_sky = true;
+    args.pos = Some(format!("{},{},{}", spot.x, spot.y, key.z));
+    args.heading = key.yaw;
+    args.pitch = 0.0;
 }
 
 pub(crate) fn install(app: &mut App, job: Job, start: Instant) {
@@ -798,12 +968,46 @@ pub(crate) fn install(app: &mut App, job: Job, start: Instant) {
                 .before(nvf_play::settings::fix_smooth_terrain),
         );
     }
-    app.add_plugins(crate::pipeline_gate::PipelineGatePlugin)
-        .init_resource::<runtime::Captured>()
+    // The play mode adds the gate too (a battle scene's process, #5421): a plugin is added
+    // once.
+    if !app.is_plugin_added::<crate::pipeline_gate::PipelineGatePlugin>() {
+        app.add_plugins(crate::pipeline_gate::PipelineGatePlugin);
+    }
+    let battle = job.battle();
+    let sweep = job.sweep.clone();
+    app.init_resource::<runtime::Captured>()
         .insert_resource(Runtime::new(job, start))
-        .insert_resource(bevy::winit::WinitSettings::continuous())
-        .add_systems(Update, runtime::tick.before(crate::fly::fly));
-    if stored {
+        .insert_resource(bevy::winit::WinitSettings::continuous());
+    if battle {
+        // The view goes to the free camera before the play mode's physics set puts it there
+        // (`nvf_play::free_cam::fly`, after `control::place_camera`).
+        app.add_systems(
+            Update,
+            (
+                runtime::tick
+                    .before(crate::fly::fly)
+                    .before(nvf_play::PlaySet::Physics),
+                battle::drive
+                    .after(runtime::tick)
+                    .before(nvf_play::PlaySet::Physics),
+            ),
+        );
+    } else {
+        app.add_systems(Update, runtime::tick.before(crate::fly::fly));
+    }
+    if let Some(request) = sweep {
+        if request.measure {
+            // Planned once warm-up is over, then measured row by row (sweep_run.rs).
+            app.insert_resource(request);
+            sweep_run::install(app);
+        } else {
+            // The plan from the rows as registered and read, then the process ends (sweep.rs).
+            app.insert_resource(request).add_systems(
+                PostStartup,
+                sweep::print_plan.after(nvf_play::settings::apply_stored),
+            );
+        }
+    } else if stored {
         // The rows as the INI left them, once read (settings.rs `register_for_benchmark`):
         // nothing in the run changes them after.
         app.add_systems(
@@ -849,7 +1053,18 @@ fn test_job(selection: &str, process: Process) -> Job {
         stored: false,
         overlay: true,
         quality: None,
+        skip_data_errors: false,
+        sweep: None,
     }
+}
+
+/// A shared job over the stock suite's world routes: every stock scene but the battle, which
+/// never shares a process (#5421), for tests.
+#[cfg(test)]
+fn shared_routes_job() -> Job {
+    let mut job = test_job("all", Process::Shared);
+    job.scenes.retain(|s| s.scene.battle.is_none());
+    job
 }
 
 #[cfg(test)]
@@ -1030,27 +1245,38 @@ mod tests {
 
     #[test]
     fn shared_runs_batch_a_presets_world_routes_and_scale_the_deadline() {
-        assert_eq!(batches(5, Process::Fresh), [0..1, 1..2, 2..3, 3..4, 4..5]);
-        assert_eq!(batches(5, Process::Shared), [Range { start: 0, end: 5 }]);
-        assert_eq!(batches(1, Process::Shared), [Range { start: 0, end: 1 }]);
-        assert!(batches(0, Process::Shared).is_empty());
-        assert_eq!(process_mode(Process::Shared, false, false), Process::Shared);
-        assert_eq!(process_mode(Process::Shared, true, false), Process::Fresh);
-        assert_eq!(process_mode(Process::Shared, false, true), Process::Fresh);
-        assert_eq!(process_mode(Process::Fresh, false, false), Process::Fresh);
+        let (stock, _) = path::Suite::load("all").unwrap();
+        assert_eq!(stock.len(), 8);
+        assert_eq!(
+            batches(&stock, Process::Fresh),
+            [0..1, 1..2, 2..3, 3..4, 4..5, 5..6, 6..7, 7..8]
+        );
+        // The seven world routes share one process; the battle, last, runs in its own.
+        assert_eq!(batches(&stock, Process::Shared), [0..7, 7..8]);
+        assert_eq!(batches(&stock[..1], Process::Shared), [Range { start: 0, end: 1 }]);
+        assert!(batches(&[], Process::Shared).is_empty());
+        assert_eq!(process_mode(Process::Shared, false, false, false), Process::Shared);
+        assert_eq!(process_mode(Process::Shared, true, false, false), Process::Fresh);
+        assert_eq!(process_mode(Process::Shared, false, true, false), Process::Fresh);
+        assert_eq!(process_mode(Process::Shared, false, false, true), Process::Fresh);
+        assert_eq!(process_mode(Process::Fresh, false, false, false), Process::Fresh);
         assert_eq!(batch_process(Process::Shared, 5), Process::Shared);
         assert_eq!(batch_process(Process::Shared, 1), Process::Fresh);
         assert_eq!(batch_process(Process::Fresh, 1), Process::Fresh);
         assert_eq!(deadline(1), Duration::from_secs(900));
         assert_eq!(deadline(5), Duration::from_secs(4500));
-        // One process takes the whole stock suite through the job's payload.
-        let shared = test_job("all", Process::Shared);
+        // One process takes the stock suite's world routes through the job's payload; the
+        // whole suite, battle and all, never shares one.
+        let shared = shared_routes_job();
         assert!(shared.check(false).is_ok());
         assert!(shared.check(true).is_err());
         let decoded: Job = serde_json::from_slice(&serde_json::to_vec(&shared).unwrap()).unwrap();
-        assert_eq!(decoded.scenes.len(), 5);
+        assert_eq!(decoded.scenes.len(), 7);
         assert_eq!(decoded.process, Process::Shared);
+        assert!(test_job("all", Process::Shared).check(false).is_err());
         assert!(test_job("all", Process::Fresh).check(false).is_err());
+        let battle = test_job("battle-goodsprings", Process::Fresh);
+        assert!(battle.battle() && battle.check(false).is_ok() && battle.check(true).is_ok());
         let mut torture = test_job("all", Process::Shared);
         torture.torture = Some(torture::Workload::Overdraw);
         assert!(torture.check(false).is_err());
@@ -1171,6 +1397,88 @@ mod tests {
             let skipped: Option<report::SceneReport> = report::read_json(&scene.report).unwrap();
             assert!(skipped.is_none());
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// #5421: a battle scene runs alone in a shared run, the world routes on either side of
+    /// it sharing as asked; a job never holds a battle scene with another.
+    #[test]
+    fn battle_scenes_run_alone_and_world_routes_still_share() {
+        let (stock, _) = path::Suite::load("all").unwrap();
+        let routes: Vec<path::Scene> = stock.into_iter().filter(|s| s.battle.is_none()).collect();
+        assert_eq!(routes.len(), 7);
+        let battle = path::tests::battle_fixture();
+        let mut scenes = routes[..2].to_vec();
+        scenes.push(battle.clone());
+        scenes.extend(routes[2..5].iter().cloned());
+        scenes.push(battle.clone());
+        assert_eq!(batches(&scenes, Process::Shared), [0..2, 2..3, 3..6, 6..7]);
+        assert_eq!(batches(&scenes, Process::Fresh).len(), 7);
+        assert_eq!(batches(&scenes[2..3], Process::Shared), [Range { start: 0, end: 1 }]);
+        // Two battles in a row: each alone.
+        assert_eq!(batches(&[battle.clone(), battle.clone()], Process::Shared), [0..1, 1..2]);
+        let mut job = shared_routes_job();
+        job.scenes[1].scene = battle.clone();
+        assert!(!job.battle());
+        assert!(job.check(false).is_err(), "a battle scene never shares");
+        job.scenes.truncate(2);
+        job.scenes.remove(0);
+        job.process = Process::Fresh;
+        assert!(job.battle());
+        assert!(job.check(false).is_ok());
+        assert!(job.check(true).is_ok(), "one scene: --benchmark-actors changes nothing");
+        // Its payload carries the battle to the scene process.
+        let decoded: Job = serde_json::from_slice(&serde_json::to_vec(&job).unwrap()).unwrap();
+        assert_eq!(decoded.scenes[0].scene.battle, battle.battle);
+        assert!(!test_job("all", Process::Shared).battle());
+        assert!(!shared_routes_job().battle());
+    }
+
+    /// #5421: a battle scene's process is the play mode with god mode, no message boxes and
+    /// actors (whatever --benchmark-actors says), the player at its spot.
+    #[test]
+    fn a_battle_job_runs_the_play_mode_with_the_player_out_of_the_picture() {
+        let line = crate::with_default_mode(
+            ["nvforever", "--benchmark", "battle-fixture", "--benchmark-job"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        );
+        let mut args = Args::try_parse_from(line).unwrap();
+        assert!(!args.play && !args.god && !args.no_messages);
+        args.no_actors = true;
+        args.npc_packages = vec!["all".into()];
+        let scene = path::tests::battle_fixture();
+        let key = scene.waypoints[0];
+        battle_args(&mut args, key, scene.player_spot().unwrap());
+        assert!(args.play && !args.menu && !args.new_game);
+        assert!(args.god && args.no_messages && args.still_sky);
+        assert!(!args.no_actors && args.npc_packages.is_empty());
+        assert_eq!(args.pos.as_deref(), Some("-69900,1500,9150"));
+        assert_eq!(args.heading, key.yaw);
+    }
+
+    /// #5088: a scene-folder job writes a scene the load order cannot run as skipped, with
+    /// its reason beside the capture for the driver; other jobs carry no such switch.
+    #[test]
+    fn a_scene_folder_job_writes_skipped_scenes_with_their_reason() {
+        let dir = std::env::temp_dir().join(format!("nvf-bench-skip-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut job = test_job("goodsprings-day", Process::Fresh);
+        assert!(!serde_json::to_string(&job).unwrap().contains("skip_data_errors"));
+        job.skip_data_errors = true;
+        let decoded: Job = serde_json::from_slice(&serde_json::to_vec(&job).unwrap()).unwrap();
+        assert!(decoded.skips_data_errors());
+        for scene in &mut job.scenes {
+            scene.report = dir.join(&scene.report);
+        }
+        assert_eq!(job.skip("goodsprings-day: no worldspace Elsewhere"), AppExit::Success);
+        let scene = &job.scenes[0];
+        let capture: Option<report::SceneReport> = report::read_json(&scene.report).unwrap();
+        assert!(capture.is_none());
+        let note = skip_note(&scene.report);
+        assert_eq!(note.file_name().unwrap(), ".enhanced-goodsprings-day.skip");
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "no worldspace Elsewhere\n");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

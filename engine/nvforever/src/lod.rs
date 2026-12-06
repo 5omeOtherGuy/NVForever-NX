@@ -415,6 +415,19 @@ impl BlockStats {
 }
 
 impl LodState {
+    /// What the distant land holds, for the memory budget's log (#5439): `land of <world>:
+    /// <n> terrain chunks (<m> outgoing), <b> object blocks, meshes of <k> chunks`.
+    pub fn held_text(&self) -> String {
+        format!(
+            "land of {}: {} terrain chunks ({} outgoing), {} object blocks, meshes of {} chunks",
+            if self.world_name.is_empty() { "none" } else { &self.world_name },
+            self.terrain.len(),
+            self.outgoing.len(),
+            self.block_entities.len(),
+            self.meshes.len()
+        )
+    }
+
     /// The terrain chunks' entities (shadow_probe.rs).
     pub fn terrain_entities(&self) -> impl Iterator<Item = Entity> + '_ {
         self.terrain.values().chain(self.outgoing.values()).flat_map(|t| t.entities.iter().copied())

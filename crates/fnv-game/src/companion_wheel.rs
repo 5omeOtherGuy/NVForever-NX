@@ -134,22 +134,26 @@ impl Command {
         })
     }
 
-    /// The button's words: what it does now [design: NVForever's own short words for each
-    /// command, #2984; a plugin's sCWheelUseStimPack is not read here].
+    /// The button's words: what picking it does now. The original's words where its screen
+    /// was seen showing them [observed: docs/spec-notes/screen-strings-observed.md, companion wheel, #5566]: Be Aggressive,
+    /// Use Stimpak, Wait Here, Talk To, Back Up, Keep Distance, Open Inventory, Use Melee.
+    /// The other states' words are NVForever's, by analogy [design]. FalloutNV.esm's
+    /// `sCWheelUseStimPack` reads "Use StimPak" but the screen shows "Use Stimpak", so the
+    /// setting is not read here [observed].
     pub fn label(self, alt: bool) -> &'static str {
         match (self, alt) {
-            (Command::AggressivePassive, false) => "Aggressive",
-            (Command::AggressivePassive, true) => "Passive",
-            (Command::UseStimpak, _) => "Heal",
-            (Command::StayFollow, false) => "Wait",
+            (Command::AggressivePassive, false) => "Be Aggressive",
+            (Command::AggressivePassive, true) => "Be Passive",
+            (Command::UseStimpak, _) => "Use Stimpak",
+            (Command::StayFollow, false) => "Wait Here",
             (Command::StayFollow, true) => "Follow",
-            (Command::Talk, _) => "Talk",
-            (Command::BackUp, _) => "Step Back",
-            (Command::NearFar, false) => "Far",
-            (Command::NearFar, true) => "Near",
-            (Command::OpenInventory, _) => "Inventory",
-            (Command::RangedMelee, false) => "Ranged",
-            (Command::RangedMelee, true) => "Melee",
+            (Command::Talk, _) => "Talk To",
+            (Command::BackUp, _) => "Back Up",
+            (Command::NearFar, false) => "Keep Distance",
+            (Command::NearFar, true) => "Stay Close",
+            (Command::OpenInventory, _) => "Open Inventory",
+            (Command::RangedMelee, false) => "Use Ranged",
+            (Command::RangedMelee, true) => "Use Melee",
         }
     }
 }
@@ -168,11 +172,10 @@ pub struct State {
     /// hurt [hypothesis for both].
     pub enabled: bool,
     pub label: &'static str,
-    /// The lines under the wheel (the file's `CWM_ButtonContextText`): Heal's are the
-    /// companion's health and the stimpaks carried, "HP 94/285" and "Stimpak 84" (HP as the
-    /// built-in label of `sHitPointsShort`, Stimpak the item's own name); Inventory's the
-    /// companion's carry weight, "Weight 95/100" [design: our own words, #2984; the figures
-    /// what the owner asked for on 2026-10-19]; the others have none [hypothesis].
+    /// The lines under the wheel (the file's `CWM_ButtonContextText`): Use Stimpak's are the
+    /// companion's health and the stimpaks carried, "HP 94/285" and "Stimpak 84"; Open
+    /// Inventory's the companion's carry weight, "Wg 95/100" [observed: docs/spec-notes/screen-strings-observed.md: "HP 230/230",
+    /// "Stimpak 9", "Wg 17/145"]; the others have none [hypothesis].
     pub context: Option<String>,
 }
 
@@ -232,6 +235,7 @@ impl Game<'_> {
         if !self.has_companion_wheel(companion) || self.menu.is_some() || self.dialogue.is_some() {
             return false;
         }
+        self.consume_wake_talk(companion);
         self.companions.wheel = Some(companion);
         self.open_menu(MENU_CODE);
         true
@@ -330,7 +334,7 @@ impl Game<'_> {
                 Command::Talk | Command::BackUp => true,
                 Command::OpenInventory => {
                     if let Ok(e) = self.world.encumbrance(companion) {
-                        context = Some(format!("Weight {:.0}/{:.0}", e.weight.floor(), e.capacity));
+                        context = Some(format!("Wg {:.0}/{:.0}", e.weight.floor(), e.capacity));
                     }
                     c.topic(alt).is_some_and(|t| self.can_say_topic(companion, t))
                 }

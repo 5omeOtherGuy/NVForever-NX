@@ -90,12 +90,18 @@ pub struct DownedPlayers {
 #[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
 pub struct CoopPeerActors(pub std::collections::BTreeMap<u8, fnv_sim::FormId>);
 
+/// The stand-in actors (on the host) of the players whose games say they have the Meltdown
+/// perk, kept by `nvforever`'s `coop.rs` from their states; a stand-in holds no perks of
+/// its own, so the host's Meltdown asks this (`crate::combat`). Empty outside co-op and on a guest.
+#[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
+pub struct CoopMeltdown(pub std::collections::BTreeSet<fnv_sim::FormId>);
+
 
 pub struct CoopDownedPlugin;
 
 impl Plugin for CoopDownedPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<DownedScreen>().init_resource::<SyncingScreen>().init_resource::<DownedPlayers>().init_resource::<CoopPeerActors>();
+        app.init_resource::<DownedScreen>().init_resource::<SyncingScreen>().init_resource::<DownedPlayers>().init_resource::<CoopPeerActors>().init_resource::<CoopMeltdown>();
         if app.world().contains_resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>() {
             app.add_systems(Update, (draw, draw_syncing).in_set(PlaySet::Ui));
         }

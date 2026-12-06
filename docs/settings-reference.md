@@ -379,7 +379,7 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 - Off by default; kept in `NVForever.ini` `[Settings]` [design].
 - Greyed while a lobby is open or this game is a guest in one.
 - Registered in `engine/nvf-play/src/lobby.rs`
-The name-tag rows and `kill-in-conversation` are what only a co-op game uses; each is greyed while the
+The name-tag rows, `kill-in-conversation` and `extra-coop-games` are what only a co-op game uses; each is greyed while the
 Co-op switch (the main menu's Co-op entry) is off, its value kept ("Needs Co-op.", the shared `NEEDS`
 table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too).
 
@@ -410,7 +410,23 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 - On the page: On: only players can hurt and kill an NPC another player is talking to. Off: nobody can until the talk ends.
   The host's choice counts for all.
+- Not shown on the game's own Settings page: in a co-op game it is on the pause menu's Lobby page (the host's
+  to change; a guest's Lobby page does not show it). The launcher's page still lists it here: a [design]
+  Lobby-only row (docs/design/settings-page.md §0 item 6).
 - Registered in `engine/nvf-play/src/coop_talk.rs`
+
+### `extra-coop-games`: Extra co-op games
+
+- On the page: On: games NVForever adds that the original lacks (Caravan against a player) appear.
+  Off: none do. The host's choice counts for all.
+- Off by default. It covers every game NVForever adds that the original does not have; the original's own games
+  (single-player Caravan, the casino tables, shared in co-op) are not gated by it. With it off the wheel entry,
+  the table props and the prompts do not appear at all.
+- Not shown on the game's own Settings page: in a co-op game it is on the pause menu's Lobby page (the host's to
+  change; a guest sees it greyed and follows the host's choice). The launcher's page still lists it here: a
+  [design] Lobby-only row (docs/design/settings-page.md §0 item 6).
+- Greyed while Co-op is off.
+- Registered in `engine/nvf-play/src/extra_games.rs`
 
 ### `coop-connection`: Co-op connection
 

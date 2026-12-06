@@ -663,8 +663,13 @@ fn barter_offers_the_merchants_owned_loose_items() {
     select(&mut m, Side::Container, "Paradise Lost");
     m.apply(&mut w, Command::One);
     m.apply(&mut w, Command::One);
-    m.apply(&mut w, Command::Accept);
+    let a = m.apply(&mut w, Command::Accept);
     assert!(m.status.as_deref().is_some_and(|s| s.starts_with("Traded")), "{:?}", m.status);
+    // Told as bought, not picked up: paid for, never theft (#5913).
+    let mut bought = a.bought.clone();
+    bought.sort();
+    assert_eq!(bought, [FormId(CHIP_LOOSE_REF), FormId(BOOK_LOOSE_REF), FormId(BOOK_LOOSE_REF2)]);
+    assert!(a.picked.is_empty(), "{:?}", a.picked);
     assert_eq!((count(&mut w, 0x14, CHIP), count(&mut w, 0x14, PLAIN_BOOK)), (1, 2));
     assert_eq!((count(&mut w, BOX_REF, CHIP), count(&mut w, BOX_REF, PLAIN_BOOK)), (0, 0));
     for r in [CHIP_LOOSE_REF, BOOK_LOOSE_REF, BOOK_LOOSE_REF2] {

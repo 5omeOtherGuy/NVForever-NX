@@ -24,6 +24,10 @@ pub mod game {
     /// The actor a player is in a conversation with, 0 for none (`crate::coop_talk`;
     /// table 0).
     pub const TALK: u8 = 40;
+    /// A co-op companion's lines and commands to the host and the host's party, offers and
+    /// answers back (`crate::coop_companions`; table 0 to the host, a guest's id or
+    /// [`EVERYONE`] from it).
+    pub const COMPANION: u8 = 61;
     /// The table of an action for every player.
     pub const EVERYONE: u32 = u32::MAX;
 }

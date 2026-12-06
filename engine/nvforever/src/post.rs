@@ -56,6 +56,12 @@ pub struct PostEffects {
     pub params: Vec4,
 }
 
+/// Unscaled base [`PostEffects`] parameters from Graphics settings (`graphics.rs`), kept
+/// beside [`PostEffects`] so visual presets (`tone_presets.rs`) can rescale bloom and
+/// sharpening live without re-running `apply_graphics`.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct PostEffectsBase(pub Vec4);
+
 impl PostEffects {
     #[allow(dead_code)]
     pub fn new(bloom: bool, sharpen: bool) -> Self {
@@ -70,10 +76,35 @@ impl PostEffects {
         };
         PostEffects { params: Vec4::new(threshold, knee, if bloom { intensity } else { 0.0 }, if sharpen { SHARPENING } else { 0.0 }) }
     }
+
+    /// Apply a visual preset's `[bloom]` and `[post]` sharpening controls onto `base`
+    /// parameters. Neutral defaults (`BloomPreset::default()`, `sharpening = 1.0`) return
+    /// `base` bit-identically; off switches (`z == 0` or `w == 0`) stay off.
+    pub fn with_preset(base: Vec4, bloom: crate::tone_presets::BloomPreset, post: crate::tone_presets::PostPreset) -> Self {
+        if bloom.is_default() && post.sharpening == 1.0 {
+            return PostEffects { params: base };
+        }
+        let threshold = if base.z > 0.0 { (base.x + bloom.threshold).clamp(0.1, 2.0) } else { base.x };
+        let intensity = if base.z > 0.0 { (base.z * bloom.intensity).clamp(0.0, 3.0) } else { 0.0 };
+        let sharpen = if base.w > 0.0 { (base.w * post.sharpening).clamp(0.0, 1.0) } else { 0.0 };
+        PostEffects { params: Vec4::new(threshold, base.y, intensity, sharpen) }
+    }
 }
 
 fn effective_glow_intensity(base: f32, physical: bool, interior: bool) -> f32 {
     if physical && interior { base * 0.60 } else { base }
+}
+
+/// Apply a visual preset's `[bloom]` controls onto the HDR light glow's intensity and
+/// low-frequency halation boost. Default returns `(base_intensity, GLOW_LOW_FREQUENCY_BOOST)`
+/// bit-identically.
+fn glow_with_preset(base_intensity: f32, bloom: crate::tone_presets::BloomPreset) -> (f32, f32) {
+    if bloom.is_default() {
+        return (base_intensity, GLOW_LOW_FREQUENCY_BOOST);
+    }
+    let intensity = (base_intensity * bloom.intensity).clamp(0.0, GLOW_MODIFIED_MAX.max(base_intensity));
+    let low_freq = (GLOW_LOW_FREQUENCY_BOOST + bloom.halation).clamp(0.0, crate::tone_presets::BLOOM_HALATION_RANGE.1);
+    (intensity, low_freq)
 }
 
 /// A camera whose bloom is the light glow ([`glow_bloom`], strength from the image space).
@@ -252,6 +283,8 @@ pub fn modified_bright_pass(scale: f32, scale_ratio: f32, clamp_ratio: f32) -> P
 fn image_space_glow(
     sky: Option<Res<crate::sky::SkyState>>,
     screen: Option<Res<crate::imagespace::ScreenModifiers>>,
+    presets: Option<Res<crate::tone_presets::TonePresets>>,
+    creator: Option<Res<nvf_play::creator::CreatorMenu>>,
     mut cams: Query<(&mut bevy::post_process::bloom::Bloom, Option<&mut BrightPass>), With<ImageSpaceGlow>>,
     mut told: Local<f32>,
 ) {
@@ -260,17 +293,28 @@ fn image_space_glow(
     let hdr = &sky.cinematic().hdr;
     let physical = nvf_assets::authored::physical_pbr();
     let interior = sky.interior.is_some();
-    let intensity = effective_glow_intensity(
+    let base_intensity = effective_glow_intensity(
         modified_glow(glow_intensity(hdr), ratio(fnv_world::imagespace::HDR_BRIGHT_SCALE)),
         physical,
         interior,
     );
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let bloom_preset = presets.as_deref().map_or(crate::tone_presets::BloomPreset::default(), |t| t.effective_for_scene_ref(in_studio).bloom);
+    let (intensity, low_freq) = glow_with_preset(base_intensity, bloom_preset);
     let pass = modified_bright_pass(hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE], ratio(fnv_world::imagespace::HDR_BRIGHT_SCALE), ratio(fnv_world::imagespace::HDR_BRIGHT_CLAMP));
     if (pass.strength - *told).abs() > 0.05 {
         info!("light glow: bright pass {:.2} (Bright Scale {:.1})", pass.strength, hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE]);
         *told = pass.strength;
     }
-    let want_bloom = bloom_for_mode(intensity, physical, interior);
+    let mut want_bloom = bloom_for_mode(intensity, physical, interior);
+    // A visual preset's halation (#5558) adds to the lighting mode's own low-frequency boost
+    // [design]: display values start from GLOW_LOW_FREQUENCY_BOOST, as the preset alone did;
+    // Physical lighting starts from its halation (#6073). The default preset adds nothing.
+    let halation = low_freq - GLOW_LOW_FREQUENCY_BOOST;
+    if halation != 0.0 {
+        let most = crate::tone_presets::BLOOM_HALATION_RANGE.1.max(want_bloom.low_frequency_boost);
+        want_bloom.low_frequency_boost = (want_bloom.low_frequency_boost + halation).clamp(0.0, most);
+    }
     for (mut b, effects) in &mut cams {
         let changed = b.intensity != want_bloom.intensity
             || b.low_frequency_boost != want_bloom.low_frequency_boost
@@ -294,6 +338,36 @@ fn image_space_glow(
     }
 }
 
+/// Rescale [`PostEffects`] from [`PostEffectsBase`] whenever the active visual preset,
+/// character creator studio state, or base graphics switches change.
+fn sync_post_effects_preset(
+    presets: Option<Res<crate::tone_presets::TonePresets>>,
+    creator: Option<Res<nvf_play::creator::CreatorMenu>>,
+    mut was_studio: Local<bool>,
+    mut cams: Query<(Ref<PostEffectsBase>, &mut PostEffects)>,
+) {
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let studio_changed = in_studio != *was_studio;
+    *was_studio = in_studio;
+    let preset_changed = studio_changed || presets.as_ref().is_some_and(|p| p.is_changed());
+    let (bloom, post) = presets.as_deref().map_or(
+        (crate::tone_presets::BloomPreset::default(), crate::tone_presets::PostPreset::default()),
+        |t| {
+            let p = t.effective_for_scene_ref(in_studio);
+            (p.bloom, p.post)
+        },
+    );
+    for (base, mut fx) in &mut cams {
+        if !preset_changed && !base.is_changed() {
+            continue;
+        }
+        let want = PostEffects::with_preset(base.0, bloom, post);
+        if fx.params != want.params {
+            fx.params = want.params;
+        }
+    }
+}
+
 pub struct PostPlugin;
 
 impl Plugin for PostPlugin {
@@ -305,7 +379,7 @@ impl Plugin for PostPlugin {
             ExtractComponentPlugin::<BrightPass>::default(),
             UniformComponentPlugin::<BrightPass>::default(),
         ))
-        .add_systems(PostUpdate, image_space_glow);
+        .add_systems(PostUpdate, (image_space_glow, sync_post_effects_preset));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .add_systems(RenderStartup, init_pipelines)
@@ -634,5 +708,32 @@ mod tests {
         assert_eq!(phys_in.composite_mode, BloomCompositeMode::Additive);
         assert!(phys_in.low_frequency_boost < phys_out.low_frequency_boost);
         assert!(phys_in.intensity < phys_out.intensity);
+    }
+
+    #[test]
+    fn visual_preset_bloom_and_sharpening_respect_switches_and_default_noop() {
+        let base = PostEffects::new_with_hdr_glow(true, true, false).params;
+        assert_eq!(
+            PostEffects::with_preset(base, crate::tone_presets::BloomPreset::default(), crate::tone_presets::PostPreset::default()).params,
+            base,
+            "default preset is bit-identical"
+        );
+        let bloom = crate::tone_presets::BloomPreset { intensity: 1.5, threshold: -0.1, halation: 0.25 };
+        let post = crate::tone_presets::PostPreset { sharpening: 0.5, ..Default::default() };
+        let scaled = PostEffects::with_preset(base, bloom, post).params;
+        assert!((scaled.x - (base.x - 0.1)).abs() < 1e-6);
+        assert!((scaled.z - base.z * 1.5).abs() < 1e-6);
+        assert!((scaled.w - base.w * 0.5).abs() < 1e-6);
+
+        // Off graphics switches remain off regardless of preset multipliers.
+        let bloom_off = PostEffects::new_with_hdr_glow(false, false, false).params;
+        let still_off = PostEffects::with_preset(bloom_off, bloom, post).params;
+        assert_eq!(still_off.z, 0.0);
+        assert_eq!(still_off.w, 0.0);
+
+        // HDR glow scaling + halation boost.
+        assert_eq!(glow_with_preset(0.09, crate::tone_presets::BloomPreset::default()), (0.09, GLOW_LOW_FREQUENCY_BOOST));
+        let (gi, lf) = glow_with_preset(0.09, bloom);
+        assert!((gi - 0.135).abs() < 1e-6 && (lf - 0.25).abs() < 1e-6);
     }
 }

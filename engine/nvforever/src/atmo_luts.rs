@@ -517,7 +517,7 @@ pub fn twilight_gate(sun_y: f32, clearness: f32) -> f32 {
 /// alone gives a saturated orange-red horizon and a blue upper sky; the painted glow it
 /// replaces (2026-12-04) used three fixed colours, and its mauve arch outweighed the
 /// scattering four to six times above 8 degrees, so the upper sky came out a flat magenta
-/// [observed: CPU simulation of this sky, NVWastelandClear at 19:57].
+/// [hypothesis: worked from a CPU simulation of this sky's shader, NVWastelandClear at 19:57].
 pub fn twilight_glow(dir: Vec3, sun_dir: Vec3, clearness: f32, colours: TwilightColours) -> Vec3 {
     let s = sun_dir.normalize_or(Vec3::Y);
     let twilight = twilight_gate(s.y, clearness);

@@ -1089,7 +1089,9 @@ impl Game<'_> {
             if !self.world.is_enabled(other).unwrap_or(false) {
                 return Some(Hostile::No);
             }
-            if self.kin_in_round(actor, other) {
+            // A Frenzied actor (Aggression >= 3) attacks members of its own faction too
+            // [observed: npc-behaviour-compare.md §16.7; documented: GECK wiki AI Data Tab].
+            if self.kin_in_round(actor, other) && aggression(actor)? < 3 {
                 return Some(Hostile::No);
             }
             // "Defensive Combat": "The actor will not attack an NPC or creature, unless he
@@ -1099,7 +1101,13 @@ impl Game<'_> {
                 return Some(Hostile::No);
             }
         }
-        let relation = self.relation_in_round(actor, other);
+        let mut relation = self.relation_in_round(actor, other);
+        // "Cannot be set to be Friend or Ally to anyone" [documented: GECK wiki AI Data
+        // Tab]: a Frenzied target loses Ally/Friend protection here as well as in
+        // `Game::reaction_to`.
+        if matches!(relation, 2 | 3) && other != FormId::PLAYER_REF && aggression(other).is_some_and(|a| a >= 3) {
+            relation = 0;
+        }
         let aggression = aggression(actor)?;
         let hostile = match aggression {
             a if a >= 3 => true,
@@ -1555,12 +1563,39 @@ impl Game<'_> {
         self.awareness.barks.push((topic, actor, line));
     }
 
+    /// `actor`'s current Aggression (0 Unaggressive … 3 Frenzied), read-only. Reuses
+    /// the detection round's cached value while one is active so round hostility and
+    /// reaction/group checks stay consistent without re-walking template chains.
+    pub fn aggression_of(&self, actor: FormId) -> f64 {
+        if let Some(&a) = self.detection_round.as_ref().and_then(|r| r.aggression.get(&actor)) {
+            return a as f64;
+        }
+        let code = AGGRESSION;
+        let base = self
+            .extra
+            .get(&actor)
+            .and_then(|e| e.actor_values.get(&code))
+            .copied()
+            .unwrap_or_else(|| self.def_following(actor, |d| d.template_ai).and_then(|d| d.aggression).unwrap_or(0) as f64);
+        let perm = self.extra.get(&actor).and_then(|e| e.av_permanent.get(&code)).copied().unwrap_or(0.0);
+        let temp = self.extra.get(&actor).and_then(|e| e.av_temporary.get(&code)).copied().unwrap_or(0.0);
+        let dmg = self.extra.get(&actor).and_then(|e| e.av_damage.get(&code)).copied().unwrap_or(0.0);
+        base + perm + temp - dmg
+    }
+
+    /// Whether `actor` is Frenzied (`Aggression >= 3`): attacks anyone else, cannot be
+    /// Friend or Ally to anyone, and never forms combat groups with other actors
+    /// [documented: GECK wiki AI Data Tab; observed: npc-behaviour-compare.md §16.7].
+    pub fn is_frenzied(&self, actor: FormId) -> bool {
+        actor != FormId::PLAYER_REF && self.aggression_of(actor) >= 3.0
+    }
+
     /// Whether two actors are of one group for the Detection lines' cooldown: the same
     /// actor, the same base form, or a faction in common [design: the rule by which
     /// [`Game::would_attack`] keeps them from fighting each other; the game's combat
-    /// groups are not built].
+    /// groups are not built]. Frenzied actors never share a group.
     pub fn bark_mates(&self, a: FormId, b: FormId) -> bool {
-        a == b || self.kin(a, b)
+        a == b || (!self.is_frenzied(a) && !self.is_frenzied(b) && self.kin(a, b))
     }
 
     /// Whether two actors are of one kind, so that they never fight each other: placed
@@ -1832,6 +1867,25 @@ impl Game<'_> {
             }
         }
     }
+
+    /// Clear `actor`'s active combat state and scripted `StartCombat` orders on an
+    /// essential knockout [observed: npc-behaviour-compare.md §16.5, `essential_getup`].
+    /// Unlike [`Game::stop_combat`], crime hostility is left intact so an essential actor
+    /// made hostile by a crime or its own factions can re-engage after waking [design].
+    /// Pushing the `State -> Normal` change (and thus firing `OnCombatEnd` on the next
+    /// tick) is a [hypothesis: §16.5 observed `IsInCombat 0` at knockout; `OnCombatEnd`
+    /// was not recorded].
+    pub(crate) fn clear_essential_knockout_combat(&mut self, actor: FormId) {
+        self.awareness.forced.retain(|(a, _)| *a != actor);
+        self.awareness.unreachable_noticed.retain(|&(a, _), _| a != actor);
+        self.provocations.calm(actor);
+        self.awareness.tactics.calm(actor);
+        if let Some(a) = self.awareness.actors.remove(&actor) {
+            if a.state != State::Normal {
+                self.awareness.changes.push(Change { actor, from: a.state, to: State::Normal, time: self.time, about: None, cause: None, at: None, value: None });
+            }
+        }
+    }
 }
 
 impl Game<'_> {
@@ -1875,6 +1929,11 @@ impl Game<'_> {
 /// `actor.StartCombat target` ([`Game::start_combat`]).
 /// A co-op random encounter's `StartCombat player` is with the player nearest the
 /// attacker (`crate::coop`, the encounter notes).
+/// Ignored when neither actor is Frenzied and the caller is in a faction that makes it
+/// an Ally or Friend of the target [documented: GECK wiki StartCombat; observed:
+/// npc-behaviour-compare.md §16.4, two allied GoodspringsFaction settlers stayed at
+/// IsInCombat 0]. Kept in the script wrapper so non-script callers (`ForceCombatTarget`,
+/// Find/Ambush packages) are not blocked.
 pub fn start_combat(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let mut target = a.form(0)?;
@@ -1882,6 +1941,9 @@ pub fn start_combat(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
         if let Some((p, _)) = g.nearest_player(r) {
             target = p;
         }
+    }
+    if !g.is_frenzied(r) && !g.is_frenzied(target) && matches!(faction_relation(g, r, g.as_player(target)), 2 | 3) {
+        return none();
     }
     g.start_combat(r, target);
     none()

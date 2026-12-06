@@ -238,7 +238,7 @@ fn wait_and_follow_say_the_followers_topics_and_their_results_set_waiting() {
     let f = fixture();
     let mut g = hired(&f);
     let b = button(&mut g, Command::StayFollow);
-    assert!(!b.alt && b.enabled && b.label == "Wait");
+    assert!(!b.alt && b.enabled && b.label == "Wait Here");
     let out = g.wheel_command(Command::StayFollow).unwrap();
     assert!(matches!(out, Outcome::Said { topic, .. } if topic == FormId(0xA01)), "{out:?}");
     // The begin script ran at once.
@@ -252,7 +252,7 @@ fn wait_and_follow_say_the_followers_topics_and_their_results_set_waiting() {
     assert!(matches!(out, Outcome::Said { topic, .. } if topic == FormId(0xA02)), "{out:?}");
     assert_eq!(var_of(&g, "Waiting"), 0.0);
     let b = button(&mut g, Command::StayFollow);
-    assert!(!b.alt && b.label == "Wait");
+    assert!(!b.alt && b.label == "Wait Here");
     assert!(g.line_goes_on_in_menu(companion()));
     assert!(g.speech[0].end_ran, "kept from running again at the line's end");
     frames(&mut g, 600);
@@ -285,7 +285,7 @@ fn talk_closes_the_wheel_and_inventory_asks_for_the_teammates_container() {
     let f = fixture();
     let mut g = hired(&f);
     let b = button(&mut g, Command::OpenInventory);
-    assert!(b.context.as_deref().is_some_and(|c| c == "Weight 0/200"), "{b:?}");
+    assert!(b.context.as_deref().is_some_and(|c| c == "Wg 0/200"), "{b:?}");
     assert!(matches!(g.wheel_command(Command::OpenInventory).unwrap(), Outcome::Said { .. }));
     assert_eq!(g.teammate_containers, vec![companion()]);
     let out = g.wheel_command(Command::Talk).unwrap();
@@ -491,4 +491,79 @@ fn the_reason_a_stranger_attacks_the_companion_names_the_player() {
     g.store(fnv_game::game::InstKey::Ref { reference: c }, Some(FormId(SCRIPT)), AGGRESSIVE, fnv_script::vm::Value::Num(1.0), "test", false);
     assert_eq!(g.hostility_reason(c, other), Some(Hostile::DefendsThePlayer));
     assert_eq!(g.would_attack(c, other), g.hostility_reason(c, other).is_some());
+}
+
+/// A guest's companion: hired by the host's script as a teammate, led by `GUEST`.
+const GUEST: u64 = 2;
+
+fn guests(f: &Fixture) -> Game<'_> {
+    let mut g = game(f);
+    g.extra.entry(companion()).or_default().teammate = true;
+    g.coop_party.claim(companion(), GUEST).unwrap();
+    g
+}
+
+#[test]
+fn a_companion_already_waiting_is_let_go_when_its_leader_is_back_though_the_session_ended_between() {
+    let f = fixture();
+    let mut g = guests(&f);
+    let stand = g.world.place(FormId::PLAYER_BASE, Some(FormId(CELL)), [0.0; 3], [0.0; 3], 1).unwrap();
+    let here = std::collections::BTreeMap::from([(GUEST, stand)]);
+    // The guest is there, then gone: the companion is put to wait by the roster.
+    g.time += 1.0;
+    g.coop_companions_tick(true, here.clone());
+    g.time += 1.0;
+    g.coop_companions_tick(true, Default::default());
+    assert_eq!(var_of(&g, "Waiting"), 1.0);
+    assert!(g.coop_party.links().all(|(_, l)| l.held), "the roster put it to wait");
+    // The session ends (or the host saves and loads) with the guest still away: the
+    // link is kept, `held` with it.
+    g.time += 1.0;
+    g.coop_companions_tick(false, Default::default());
+    g.time += 1.0;
+    g.coop_companions_tick(true, Default::default());
+    assert_eq!(var_of(&g, "Waiting"), 1.0, "still waiting");
+    assert!(g.coop_party.links().all(|(_, l)| l.held), "the first tick of the new session keeps what it held");
+    // The guest is back: the companion follows again.
+    g.time += 1.0;
+    g.coop_companions_tick(true, here);
+    assert_eq!(var_of(&g, "Waiting"), 0.0, "let go again: no Resume was lost");
+}
+
+#[test]
+fn a_companion_that_was_told_to_wait_stays_waiting_when_its_leader_comes_back() {
+    let f = fixture();
+    let mut g = guests(&f);
+    let stand = g.world.place(FormId::PLAYER_BASE, Some(FormId(CELL)), [0.0; 3], [0.0; 3], 1).unwrap();
+    g.set_ref_var_named(companion(), "Waiting", 1.0);
+    g.time += 1.0;
+    g.coop_companions_tick(true, Default::default());
+    assert!(g.coop_party.links().all(|(_, l)| !l.held), "it was waiting by its leader's word, not the roster's");
+    g.time += 1.0;
+    g.coop_companions_tick(true, std::collections::BTreeMap::from([(GUEST, stand)]));
+    assert_eq!(var_of(&g, "Waiting"), 1.0);
+}
+
+#[test]
+fn the_hosts_cell_change_does_not_bring_a_companion_a_guest_leads() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.extra.entry(companion()).or_default().teammate = true;
+    g.world.get(FormId::PLAYER_REF).unwrap().cell = Some(FormId(CELL));
+    g.world.get(companion()).unwrap().cell = Some(FormId(CELL));
+    assert!(g.bring_teammates(None).contains(&companion()), "the host's own teammate comes along");
+    g.coop_party.claim(companion(), GUEST).unwrap();
+    assert!(!g.bring_teammates(None).contains(&companion()), "the guest's does not");
+}
+
+#[test]
+fn the_host_neither_talks_to_nor_commands_a_companion_a_guest_leads() {
+    let f = fixture();
+    let mut g = guests(&f);
+    assert!(!g.has_companion_wheel(companion()), "no wheel for the host");
+    assert!(!g.open_companion_wheel(companion()));
+    assert!(g.start_dialogue(companion(), None).is_err(), "no conversation for the host");
+    // Once the guest lets it go, it is the host's again.
+    g.coop_party.release(companion());
+    assert!(g.has_companion_wheel(companion()));
 }

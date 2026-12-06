@@ -1470,16 +1470,20 @@ below cover them all.
 
 ### `tonemap-preset`: Tonemapping preset
 
-- On the page: A look on the tonemapper: exposure, contrast, highlight roll-off. Default is
-  the shipped look. Presets are files in NVForever's Tonemapping folder. Not in the
+- On the page: Visual look preset: tonemapping, colour grading, bloom and post effects.
+  Default is the shipped look. Presets live in NVForever's Tonemapping folder. Not in the
   original.
-- In full: Default and the presets found in `<NVForever home>\Tonemapping\` at the start,
-  one TOML file each (docs/design/tonemapping-presets.md has the format). The pick takes
-  effect at once, in either lighting mode and with HDR output, and is kept by its name; a
-  name no longer on disk falls back to Default. The eye adaptation still applies on top.
-  HDR output's calibration stays the display's own.
+- In full: Default, built-in opt-in looks (AgX Neutral, Mojave Filmic), and user TOML
+  presets found in `<NVForever home>\Tonemapping\` at the start
+  (docs/design/tonemapping-presets.md has the format). Applies tonemapping curve (under
+  Physical lighting), colour grading, bloom/halation scaling, and post effects (sharpening,
+  warmth, vignette, film grain) live without a restart. Editing an active preset file on
+  disk reloads it live; Toggle Visual Preset (Controls > Additional Features) compares it
+  against Default. Kept by name in `NVForever.ini`; a missing name falls back to Default.
+  Eye adaptation still applies on top, and HDR calibration stays the display's own.
 - Command-line switches: none
 - More: docs/design/tonemapping-presets.md (#4690)
+
 ### `bloom`: Bloom
 
 - On the page: On: light brighter than a sunlit white wall (the sun, lamps, windows) glows
@@ -1839,7 +1843,12 @@ graphics preset leaves the switch off. Enhanced turns it on.
   toward the edge of that reach and into the weather's fog, give way to the real lights as their cells load,
   and fade away as the sun rises. A lamp that is switched off, or disabled by the game,
   shows none. Sprites only: nothing is lit and no shadow is cast. Off in both presets; not
-  in the original. Outdoors only.
+  in the original. Outdoors only. Under Physical lighting (`physical-pbr`) the reach is
+  24 cells and at most 600 glows are drawn, with a core peak of 1.95 in place of 1.0, added
+  to the picture as linear light so bright cores feed the bloom, and far glows (35,000 to
+  82,000 units) drawn wider and softer [design: look and budget choices of ours,
+  `distant_lights.rs` `Limits::PHYSICAL`]. Twice the reach is about four times the cells
+  read and drawn from.
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.22
 - Registered in `engine/nvforever/src/settings.rs`

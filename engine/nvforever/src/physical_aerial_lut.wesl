@@ -240,8 +240,8 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
         // The added part takes the dome's horizon colour (`air_rgb`: `weather_fog_rgb`, dimmed
         // at twilight), not the thin air's own in-scatter scaled up: over a short path that is
         // a saturated blue, and scaled to the floor it drew far ranges brighter and bluer than
-        // the horizon they should fade into [observed: Goodsprings toward New Vegas at 17:00,
-        // 2026-12-04].
+        // the horizon they should fade into [design: judged in NVForever's own frame,
+        // Goodsprings toward New Vegas at 17:00, 2026-12-04].
         if floor_t < phys_t {
             phys_l += air_rgb * (phys_t - floor_t);
             phys_t = floor_t;

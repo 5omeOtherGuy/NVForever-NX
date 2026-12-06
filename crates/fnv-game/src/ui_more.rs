@@ -108,6 +108,24 @@ pub(crate) fn yes(b: bool) -> XVal {
     XVal::Num(if b { 1.0 } else { 0.0 })
 }
 
+/// A user trait (`_name`) a gradual change names on a tile that is there but lacks it,
+/// made with the value 0 so the change has somewhere to run [hypothesis, from the
+/// original's behaviour with mods made for it: MCM Extender's search bar cursor reads
+/// `_search_cursor_<_MCMExt+Pulse>`, and no menu file declares `_MCMExt+Pulse`; only its
+/// `SetUIFloatGradual "StartMenu\_MCMExt+Pulse" 1 2.5 1 2` writes it, yet the original
+/// shows the cursor `|`, not the 0 a missing trait reads (#5900)]. A tile's own traits
+/// (`alpha`, `width`) are not made: the tile type decides those.
+fn made_user_trait(g: &mut Game, path: &str) -> Option<(TileId, usize)> {
+    let cut = path.rfind(['\\', '/'])?;
+    let (tile_path, name) = (&path[..cut], &path[cut + 1..]);
+    if !name.starts_with('_') || name.len() < 2 {
+        return None;
+    }
+    let tile = g.ui_tree.find_tile(tile_path)?;
+    g.ui_tree.set_trait(tile, name, Value::Num(0.0));
+    g.ui_tree.find_trait(path)
+}
+
 /// A trait's name as the tile holds it.
 pub(crate) fn trait_name(ui: &Ui, tile: TileId, k: usize) -> String {
     ui.tile(tile).traits[k].name.clone()
@@ -637,7 +655,7 @@ pub fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XVal]) ->
     Some(Ok(match lname.as_str() {
         // [documented: SetUIFloatGradual] `path [start [end [duration [mode]]]]`. No return
         // value is documented: 1 when the trait is there [design].
-        "setuifloatgradual" => match g.ui_tree.find_trait(&path) {
+        "setuifloatgradual" => match g.ui_tree.find_trait(&path).or_else(|| made_user_trait(g, &path)) {
             Some((t, k)) => {
                 let name = trait_name(&g.ui_tree, t, k);
                 yes(gradual(g, Owner::Jip, t, &name, args.get(1..).unwrap_or(&[])))

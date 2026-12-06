@@ -566,12 +566,20 @@ pub struct PhotoMode {
     /// The photo lights and the Lights tab's chosen row (`crate::photo_lights::Row::ALL`).
     pub lights: PhotoLights,
     pub light_row: usize,
+    /// Opened in co-op: the shared world goes on, only this player's view holds.
+    pub coop: bool,
 }
 
 impl PhotoMode {
-    /// Photo mode holds the world as a menu does.
+    /// Alone, photo mode holds the world as a menu does.
     pub fn holds_world(&self) -> bool {
-        self.on
+        self.on && !self.coop
+    }
+
+    /// In co-op, photo mode holds only this player's view: what is drawn stands still (poses,
+    /// particles, faces, water, wind, clouds, the sky) while the world goes on under it.
+    pub fn holds_view(&self) -> bool {
+        self.on && self.coop
     }
 
     /// Brightness, saturation and contrast factors for the grade while open.
@@ -841,6 +849,39 @@ struct GridRoot;
 #[derive(Component)]
 struct NoticeRoot;
 
+/// Co-op: what is drawn holds the pose it had when photo mode opened, while the game reads
+/// the live one. After the transforms are propagated each frame, every entity that moved
+/// is drawn where it was then (its `GlobalTransform` swapped for the one kept at the
+/// start); at the next frame's start the live one goes back, so the simulation, the
+/// network and the physics never see the held one. What is spawned later is held where it
+/// is first drawn. The cameras and the interface are left alone.
+#[derive(Resource, Default)]
+struct HeldView {
+    on: bool,
+    frozen: HashMap<Entity, GlobalTransform>,
+    /// The cameras and what hangs from them: never held.
+    skip: std::collections::HashSet<Entity>,
+    live: Vec<(Entity, GlobalTransform)>,
+}
+
+/// The held view's systems (after the transforms are propagated): what reads drawn places
+/// after them (a fire volume following its emitter) runs after this set.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HeldViewSet;
+
+/// Run condition: photo mode is closed, so what only moves the picture runs. While it is
+/// open those systems wait and catch up on close: in co-op the world's clock goes on under
+/// the held view, and alone the paused clock leaves a few on the real clock (lip sync).
+pub fn view_live(photo: Option<Res<PhotoMode>>) -> bool {
+    !photo.is_some_and(|p| p.on)
+}
+
+/// Whether the player is in a co-op game with someone else (the lobby lists this player
+/// too, so alone in an open lobby the game pauses as it does without co-op).
+fn in_coop(lobby: Option<&crate::lobby::LobbyState>) -> bool {
+    lobby.is_some_and(|l| l.players.len() > 1)
+}
+
 /// `NVF_PLAY_TEST_PHOTO`.
 #[derive(Resource, Default, Debug, PartialEq)]
 struct PhotoAid(Vec<(f32, String)>);
@@ -877,6 +918,8 @@ impl Plugin for PhotoModePlugin {
         app.init_resource::<PhotoMode>()
             .init_resource::<PhotoRequest>()
             .init_resource::<Darkroom>()
+            .init_resource::<HeldView>()
+            .add_systems(First, restore_live)
             .insert_resource(PhotoAid(aid))
             .add_systems(Update, toggle.after(PlaySet::Scripts).before(PlaySet::Ui))
             .add_systems(Update, hold_world.in_set(PlaySet::Sync))
@@ -884,7 +927,13 @@ impl Plugin for PhotoModePlugin {
             .add_systems(Update, (adjust, count_notice, developed, draw).chain().in_set(PlaySet::Ui))
             .add_systems(Update, lift.in_set(PlaySet::Sync).before(crate::aim_zoom::zoom).before(crate::dialogue_zoom::apply))
             .add_systems(Update, zoom.in_set(PlaySet::Sync).after(crate::aim_zoom::zoom).after(crate::dialogue_zoom::apply))
-            .add_systems(PostUpdate, hide_interface.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate))
+            .add_systems(
+                PostUpdate,
+                (
+                    hide_interface.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+                    (keep_start, hold_view).chain().in_set(HeldViewSet).after(bevy::transform::TransformSystems::Propagate).before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+                ),
+            )
             .add_systems(Startup, make_soft);
     }
 }
@@ -914,14 +963,14 @@ fn toggle(
         Option<Res<crate::free_cam::FreeCam>>,
         Option<Res<crate::kill_cam::KillCam>>,
     ),
-    (player, body): (Option<Res<Player>>, Res<BodyView>),
+    (player, body, lobby): (Option<Res<Player>>, Res<BodyView>, Option<Res<crate::lobby::LobbyState>>),
     mut next: ResMut<NextState<PlayState>>,
     cams: Query<(&Transform, &Projection), With<PlayerCamera>>,
     mut aid_actions: Local<Vec<String>>,
 ) {
-    // `open` and `close` are this system's; the rest go on to `adjust`.
+    // `open`, `open-coop` and `close` are this system's; the rest go on to `adjust`.
     for a in due(&mut aid, time.elapsed_secs()) {
-        if a == "open" || a == "close" {
+        if a == "open" || a == "open-coop" || a == "close" {
             aid_actions.push(a);
         } else {
             aid.0.push((f32::NEG_INFINITY, a));
@@ -958,7 +1007,10 @@ fn toggle(
     if resuming {
         return;
     }
-    let asked = std::mem::take(&mut request.0) || by_aid(&mut aid_actions, "open") || pressed;
+    // `open-coop` (test aid): opened as in a co-op game, the world going on under the held
+    // view, so the hold can be checked in one window.
+    let as_coop = by_aid(&mut aid_actions, "open-coop");
+    let asked = std::mem::take(&mut request.0) || by_aid(&mut aid_actions, "open") || as_coop || pressed;
     if !asked {
         return;
     }
@@ -972,6 +1024,7 @@ fn toggle(
         Projection::Perspective(p) => p.fov,
         _ => crate::free_cam::vertical_fov(75.0),
     };
+    let coop = in_coop(lobby.as_deref()) || as_coop;
     let pivot = body.pivot.unwrap_or(p.eye());
     let cam = space::to_game(t.translation);
     let v = [pivot[0] - cam[0], pivot[1] - cam[1], pivot[2] - cam[2]];
@@ -983,21 +1036,26 @@ fn toggle(
         (v[0].atan2(v[1]), (v[2] / len).asin().clamp(-MAX_PITCH, MAX_PITCH), len.clamp(MIN_DIST, MAX_DIST))
     };
     let f = &mut *photo;
-    (f.on, f.active, f.selected, f.panel_hidden, f.shot, f.held, f.notice) = (true, true, 0, false, Shot::Idle, None, None);
+    (f.on, f.active, f.coop, f.selected, f.panel_hidden, f.shot, f.held, f.notice) = (true, true, coop, 0, false, Shot::Idle, None, None);
     (f.heading, f.pitch, f.dist, f.pan, f.pov, f.vfov) = (heading, pitch, dist, [0.0; 3], control.pov, vfov);
     (f.tab, f.free_at, f.auto_focus, f.light_row) = (0, None, dist, 0);
     f.lights.clear();
     f.settings = PhotoSettings::new(game_fov(vfov));
     control.pov = Pov::Third;
-    next.set(PlayState::Menu);
-    info!("photo mode: open (the game pauses), zoom {:.0}°", f.settings.fov);
+    if !coop {
+        next.set(PlayState::Menu);
+    }
+    let what = if coop { "co-op: the view holds, the world goes on" } else { "the game pauses" };
+    info!("photo mode: open ({what}), zoom {:.0}°", f.settings.fov);
 }
 
 fn close_photo(photo: &mut PhotoMode, control: &mut PlayerControl, next: &mut NextState<PlayState>) {
     photo.on = false;
     photo.active = false;
     control.pov = photo.pov;
-    next.set(PlayState::Playing);
+    if !photo.coop {
+        next.set(PlayState::Playing);
+    }
     photo.settings.reset();
     if !photo.lights.lights.is_empty() {
         info!("photo mode: {} photo lights removed", photo.lights.lights.len());
@@ -1555,6 +1613,58 @@ fn hide_interface(
     }
 }
 
+/// What the held view holds: drawn things, not the cameras or the interface.
+type Drawn = (Without<Camera>, Without<Node>, Without<crate::photo_lights::PhotoLightSource>);
+
+/// Co-op: what is drawn on the frame photo mode opens is kept.
+fn keep_start(photo: Res<PhotoMode>, mut held: ResMut<HeldView>, all: Query<(Entity, &GlobalTransform), Drawn>, cams: Query<Entity, With<PlayerCamera>>, children: Query<&Children>) {
+    let want = photo.holds_view();
+    if want == held.on {
+        return;
+    }
+    held.on = want;
+    if !want {
+        info!("photo mode: the view goes live again");
+        return;
+    }
+    let skip: std::collections::HashSet<Entity> = cams.iter().flat_map(|c| std::iter::once(c).chain(children.iter_descendants(c))).collect();
+    held.frozen = all.iter().filter(|(e, _)| !skip.contains(e)).map(|(e, g)| (e, *g)).collect();
+    held.skip = skip;
+    info!("photo mode: the view holds ({} things drawn as they are now; the world goes on)", held.frozen.len());
+}
+
+/// Co-op: draw what moved where it was kept; the live place is put back at the next
+/// frame's start ([`restore_live`]).
+fn hold_view(mut held: ResMut<HeldView>, mut moved: Query<(Entity, &mut GlobalTransform), (Changed<GlobalTransform>, Drawn)>) {
+    if !held.on {
+        return;
+    }
+    let h = &mut *held;
+    for (e, mut g) in &mut moved {
+        if h.skip.contains(&e) {
+            continue;
+        }
+        // Spawned since photo mode opened: held where it is first drawn.
+        let kept = *h.frozen.entry(e).or_insert(*g);
+        if *g != kept {
+            h.live.push((e, *g));
+            *g = kept;
+        }
+    }
+}
+
+fn restore_live(mut held: ResMut<HeldView>, mut q: Query<&mut GlobalTransform>) {
+    for (e, g) in std::mem::take(&mut held.live) {
+        if let Ok(mut now) = q.get_mut(e) {
+            *now = g;
+        }
+    }
+    if !held.on && !held.frozen.is_empty() {
+        held.frozen = HashMap::new();
+        held.skip.clear();
+    }
+}
+
 // ---- drawing ---------------------------------------------------------------------------
 
 /// The soft backdrop's picture: dark, fading out over its edges (made here, no file), as
@@ -1713,7 +1823,7 @@ fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: 
             glass(p, -110.0, -80.0, PANEL_W + 220.0, height + 160.0);
             let mut y = PAD;
             c.text_in(p, FontKind::Title, "PHOTO MODE", PAD, y - 4.0, false, bright);
-            c.text_in(p, FontKind::Body, "Paused", PAD, y + title_h - 14.0, false, dim);
+            c.text_in(p, FontKind::Body, if f.coop { "Co-op: the world goes on" } else { "Paused" }, PAD, y + title_h - 14.0, false, dim);
             y += title_h + 30.0;
             // The tabs: the one shown bright and underlined.
             // Spread by their text's widths with even gaps, so four tabs never run together
@@ -1806,6 +1916,18 @@ fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alone_photo_mode_holds_the_world_and_in_co_op_only_the_view() {
+        let mut f = PhotoMode { on: true, ..default() };
+        assert!(f.holds_world() && !f.holds_view());
+        f.coop = true;
+        assert!(!f.holds_world() && f.holds_view());
+        f.on = false;
+        assert!(!f.holds_world() && !f.holds_view());
+        let lobby = crate::lobby::LobbyState { players: vec!["a (host)".into(), "b".into()], ..Default::default() };
+        assert!(in_coop(Some(&lobby)) && !in_coop(Some(&crate::lobby::LobbyState::default())) && !in_coop(None));
+    }
 
     /// The field of view `vertical_fov(110)` (93.9° vertical), a wide gameplay setting.
     fn gameplay() -> f32 {

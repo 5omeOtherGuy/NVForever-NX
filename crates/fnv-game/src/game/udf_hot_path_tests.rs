@@ -16,6 +16,9 @@ const CELL_00: FormId = FormId(0x200);
 const CELL_10: FormId = FormId(0x201);
 const CELL_20: FormId = FormId(0x202);
 const NPC_BASE: FormId = FormId(0x400);
+const CREA_BASE: FormId = FormId(0x401);
+const CELL_30: FormId = FormId(0x203);
+const CREATURE_30: FormId = FormId(0x503);
 const WEAP_LOW: FormId = FormId(0x410);
 const WEAP_A: FormId = FormId(0x810);
 const WEAP_B: FormId = FormId(0x811);
@@ -103,6 +106,10 @@ fn pack_wander(id: FormId, edid: &str) -> Vec<u8> {
 }
 
 fn ext_cell(id: FormId, gx: i32, gy: i32, achr_id: FormId, edid: &str, flags: u32) -> Vec<u8> {
+    ext_cell_of(id, gx, gy, (b"ACHR", NPC_BASE), achr_id, edid, flags)
+}
+
+fn ext_cell_of(id: FormId, gx: i32, gy: i32, (sig, base): (&[u8; 4], FormId), achr_id: FormId, edid: &str, flags: u32) -> Vec<u8> {
     let x = gx as f32 * 4096.0 + 100.0;
     let y = gy as f32 * 4096.0 + 100.0;
     let mut data = Vec::with_capacity(24);
@@ -110,7 +117,7 @@ fn ext_cell(id: FormId, gx: i32, gy: i32, achr_id: FormId, edid: &str, flags: u3
     data.extend_from_slice(&y.to_le_bytes());
     data.extend_from_slice(&0.0f32.to_le_bytes());
     data.extend_from_slice(&[0u8; 12]);
-    let placed = record(b"ACHR", flags, achr_id.0, &[sub(b"EDID", z(edid)), sub(b"NAME", NPC_BASE.0.to_le_bytes().to_vec()), sub(b"DATA", data)]);
+    let placed = record(sig, flags, achr_id.0, &[sub(b"EDID", z(edid)), sub(b"NAME", base.0.to_le_bytes().to_vec()), sub(b"DATA", data)]);
     let cell_rec = record(b"CELL", 0, id.0, &[sub(b"DATA", vec![0]), sub(b"XCLC", [gx.to_le_bytes(), gy.to_le_bytes()].concat())]);
     [cell_rec, group(id.0.to_le_bytes(), 6, &group(id.0.to_le_bytes(), 9, &placed))].concat()
 }
@@ -125,6 +132,7 @@ fn fixture() -> Fixture {
         ext_cell(CELL_00, 0, 0, ACTOR_00, "Actor00", 0),
         ext_cell(CELL_10, 1, 0, ACTOR_10, "Actor10", 0),
         ext_cell(CELL_20, 2, 0, ACTOR_20, "Actor20", 0),
+        ext_cell_of(CELL_30, 3, 0, (b"ACRE", CREA_BASE), CREATURE_30, "Creature30", 0),
     ]
     .concat();
     let wrld_block = [
@@ -152,6 +160,7 @@ fn fixture() -> Fixture {
             ]
             .concat(),
         ),
+        top(b"CREA", &record(b"CREA", 0, CREA_BASE.0, &[sub(b"EDID", z("Robot"))])),
         top(b"SCPT", &scpt(&table, UDF_FACT, "UdfFact", fact_src)),
         top(b"WRLD", &wrld_block),
     ]
@@ -258,4 +267,53 @@ fn multi_cell_getrefs_cached_loaded_type_array_and_followers_match_semantics() {
     assert_eq!(eval_num(&mut g, r#"SetFunctionValue (GetUIFloat "TestHUD/List/Row:3/x")"#), -999.0);
     assert_eq!(eval_num(&mut g, r#"SetFunctionValue (SetUIFloatAlt "TestHUD/List/*:1/x" 99)"#), 1.0);
     assert_eq!(eval_num(&mut g, r#"SetFunctionValue (GetUIFloatAlt "TestHUD/List/Row:1/x")"#), 99.0);
+}
+
+/// GetLoadedTypeArray lists any type GetType gives, not only inventory types, and a mod
+/// index of -1 filters nothing: Securitrons On Alert finds its Securitrons with
+/// `GetLoadedTypeArray 43 -1` (creature bases) and `60 -1` (placed creatures), and with
+/// both lists empty no face ability ever reached a Securitron, so its SwapTexture calls
+/// never ran. Placed references come from the loaded cells.
+#[test]
+fn loaded_type_array_lists_actor_bases_and_loaded_references() {
+    let f = fixture();
+    let mut g = game(&f);
+    let size = |g: &mut Game<'_>, call: &str| eval_num(g, &format!("array_var a\nlet a := {call}\nSetFunctionValue (ar_Size a)"));
+    let at = |g: &mut Game<'_>, call: &str, i: usize| eval_num(g, &format!("array_var a\nlet a := {call}\nref r\nlet r := a[{i}]\nSetFunctionValue r"));
+
+    // Inventory types as before; -1 is every plugin, 0 this one, 1 none.
+    assert_eq!(size(&mut g, "GetLoadedTypeArray 40"), 3.0);
+    assert_eq!(size(&mut g, "GetLoadedTypeArray 40 -1"), 3.0);
+    assert_eq!(size(&mut g, "GetLoadedTypeArray 40 0"), 3.0);
+    assert_eq!(size(&mut g, "GetLoadedTypeArray 40 1"), 0.0);
+
+    // NPC_ (42): the actor bases; below 0x800 the highest first, as for the weapons.
+    assert_eq!(g.data.forms_of_type(42), vec![NPC_BASE, FormId::PLAYER_BASE]);
+    assert_eq!(size(&mut g, "GetLoadedTypeArray 42 -1"), 2.0);
+    // The placed actors are not listed as records: they are references.
+    assert!(g.data.forms_of_type(59).is_empty());
+    // Cells (57): exterior cells only while loaded (the fixture has no interiors).
+    assert_eq!(size(&mut g, "GetLoadedTypeArray 57"), 0.0);
+
+    // ACHR (59): the references of the loaded cells only.
+    g.loaded_cells.insert(CELL_00);
+    g.loaded_cells.insert(CELL_20);
+    assert_eq!(size(&mut g, "GetLoadedTypeArray 59 -1"), 2.0);
+    assert_eq!(at(&mut g, "GetLoadedTypeArray 59 -1", 0), f64::from(ACTOR_00.0));
+    assert_eq!(at(&mut g, "GetLoadedTypeArray 59 -1", 1), f64::from(ACTOR_20.0));
+    // CREA (43): the creature base; ACRE (60): the placed creature once its cell loads.
+    assert_eq!(size(&mut g, "GetLoadedTypeArray 43 -1"), 1.0);
+    assert_eq!(at(&mut g, "GetLoadedTypeArray 43 -1", 0), f64::from(CREA_BASE.0));
+    assert_eq!(size(&mut g, "GetLoadedTypeArray 60 -1"), 0.0);
+    g.loaded_cells.insert(CELL_30);
+    assert_eq!(size(&mut g, "GetLoadedTypeArray 60 -1"), 1.0);
+    assert_eq!(at(&mut g, "GetLoadedTypeArray 60 -1", 0), f64::from(CREATURE_30.0));
+    // The creature is not an ACHR.
+    assert_eq!(size(&mut g, "GetLoadedTypeArray 59 -1"), 2.0);
+    assert_eq!(size(&mut g, "GetLoadedTypeArray 57"), 3.0, "the three loaded exterior cells");
+    // GetBaseAVAlt on a base form reads its first placed reference (an index, not a
+    // walk of every reference per call); a base placed nowhere gives 0.
+    assert_eq!(g.world.placed.first_of_base(CREA_BASE), Some(CREATURE_30));
+    assert_eq!(g.world.placed.first_of_base(NPC_BASE), Some(ACTOR_00));
+    assert_eq!(g.world.placed.first_of_base(WEAP_A), None);
 }

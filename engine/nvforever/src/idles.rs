@@ -219,6 +219,10 @@ pub struct Playing<C> {
     fresh: bool,
     /// Holds its actor in place until it ends ([`holds_in_place`]).
     pub holds: bool,
+    /// Whether a weapon action interrupts this first-person inspection.
+    inspect: bool,
+    /// A first-person gameplay overlay keeps the player's look when its camera track ends.
+    pub(crate) gameplay_overlay: bool,
     /// Whether the actor was seated on furniture (`on_furniture`, state 3) when this
     /// idle started, so seated gestures and dialogue idles fade out if it starts getting
     /// off furniture (#3407).
@@ -280,7 +284,7 @@ impl<C> IdleSlot<C> {
             self.prev = Some(old);
         }
         self.serial = self.serial.wrapping_add(1);
-        self.cur = Some(Playing { idle, group: None, source, owner, clip, play, serial: self.serial, fresh: true, holds: false, seated: false, file });
+        self.cur = Some(Playing { idle, group: None, source, owner, clip, play, serial: self.serial, fresh: true, holds: false, inspect: false, gameplay_overlay: false, seated: false, file });
         true
     }
 
@@ -459,13 +463,46 @@ pub struct PlayerIdles {
     pub under_menu: bool,
 }
 
-/// Movement camera overlays animate the view without owning position; other
-/// sections retain the scene hold (docs/spec-notes/movement-camera-holds.md).
-fn camera_idle_holds(section: u8) -> bool {
-    section != 1 // IDLE Animation Group Section: Movement (fnv_actor::idle::SECTIONS).
+/// A script-started first-person idle holds the player's position only while a
+/// script has movement locked; the Movement section never holds, so a moving
+/// camera overlay stays under physics [design]
+/// (docs/spec-notes/movement-camera-holds.md).
+fn camera_idle_holds(section: u8, movement_locked: bool) -> bool {
+    movement_locked && section != 1 // IDLE Animation Group Section: Movement (fnv_actor::idle::SECTIONS).
+}
+
+/// Match the resolved animation path so a runtime-cloned idle uses the same policy.
+fn first_person_gameplay_idle(path: &str) -> (bool, bool) {
+    let mut parts = strip_meshes_prefix(path);
+    parts.make_ascii_lowercase();
+    let folder = parts.strip_prefix("characters\\_male\\idleanims\\").and_then(|path| path.split_once('\\'));
+    match folder.map(|(folder, _)| folder) {
+        Some("b42inspect") => (true, true),
+        Some("b42inject" | "b42bash") => (true, false),
+        _ => (false, false),
+    }
 }
 
 impl PlayerIdles {
+    fn interrupt_inspect(&mut self, control: &PlayerControl) -> Option<&'static str> {
+        self.first.cur.as_ref().filter(|p| p.inspect && !p.play.gone())?;
+        let action = if control.holstered_by_input {
+            "holster"
+        } else if control.third_person_view() {
+            return None;
+        } else if control.trigger {
+            "fire"
+        } else if control.aiming {
+            "aim"
+        } else {
+            return None;
+        };
+        // The outgoing scene can still own the camera. Resume its own play clock
+        // so removing the overlay neither clears that hold nor leaves it frozen.
+        self.first.cur = self.first.prev.take().filter(|p| p.holds && !p.play.gone());
+        Some(action)
+    }
+
     pub fn holds_camera(&self) -> bool {
         self.first.playing().is_some_and(|p| p.holds)
             || self.first.shown().any(|(p, weight)| weight > 0.0 && p.holds)
@@ -691,7 +728,7 @@ pub fn play_npc_sequences(
     mut layer_eases: Local<HashMap<(u32, u32), f32>>,
 ) {
     let Some(game) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) else { return };
-    let dt = if game.menu.is_some() { 0.0 } else { time.delta_secs().min(0.1) };
+    let dt = if game.menu.is_some() && !game.world_runs_in_menu { 0.0 } else { time.delta_secs().min(0.1) };
     let me = FormId::PLAYER_REF;
     let same = |a: &str, b: &str| a.replace('/', "\\").eq_ignore_ascii_case(&b.replace('/', "\\"));
     let wanted: Vec<(u32, String)> = game
@@ -849,26 +886,38 @@ pub fn play_npc_sequences(
 
 /// The clip of an idle and its playback, as its record, active kNVSE overrides, and text
 /// keys say; a creature's standing look loops until replaced (`IdleSource::Standing`).
-fn load(ctx: &mut ActorCtx, game: &Game, actor: FormId, pov: Option<IdlePov>, idle: FormId, rng: &mut Rng, endless: bool) -> Result<(Arc<Clip>, IdlePlay, String), String> {
+fn load(ctx: &mut ActorCtx, game: &Game, actor: FormId, pov: Option<IdlePov>, idle: FormId, rng: &mut Rng, source: IdleSource) -> Result<(Arc<Clip>, IdlePlay, String), String> {
     let def = game.idle_def(idle).ok_or("not an idle animation")?;
     let path = clip_path_for(game, actor, pov, idle).ok_or("it names no file")?;
     let clip = ctx.clip(&path).ok_or_else(|| format!("{path} does not load"))?;
     let keys = IdleKeys::read(clip.start, clip.stop, &clip.text_keys);
     let passes = match def.loops(|n| rng.below(n)) {
-        _ if endless => None,
+        _ if source == IdleSource::Standing => None,
         Loops::Forever => None,
         Loops::Times(n) => Some(n),
     };
-    let play = effect_play(&clip, keys, passes);
+    let play = effect_play(&clip, keys, passes, holds_effects(source));
     Ok((clip, play, path))
 }
 
 /// [design, #2685] CLAMP effect tracks keep their final values until replacement.
 const HOLD_CLAMP_EFFECT_IDLES: bool = true;
 
-fn effect_play(clip: &Clip, keys: IdleKeys, passes: Option<u32>) -> IdlePlay {
+/// Whether an idle from `source` may hold its end as an effect idle (#2685): only one a
+/// script or a package asked for, as the chamber's `MrHouseOpen` (`PlayIdle`). An idle
+/// the actor picks by itself is a passing gesture: a Securitron's fidgets, looks about,
+/// greeting and hit reactions are CLAMP and key its screen, and held they froze its whole
+/// body (hover, antenna, screen) in their last frame until something replaced them
+/// [observed: `specialidle_fidgeta.kf` … `specialidle_hithead.kf`, CLAMP, Screen01:0 or
+/// ScreenStatic:0 material tracks; hypothesis: in the original the actor goes back to its
+/// idle after them].
+fn holds_effects(source: IdleSource) -> bool {
+    matches!(source, IdleSource::Script | IdleSource::PackageBegin | IdleSource::PackageEnd | IdleSource::PackageChange)
+}
+
+fn effect_play(clip: &Clip, keys: IdleKeys, passes: Option<u32>, holds: bool) -> IdlePlay {
     let play = IdlePlay::new(keys, passes);
-    if HOLD_CLAMP_EFFECT_IDLES && clip.cycle_type == 2 && (!clip.materials.is_empty() || !clip.emitters.is_empty()) {
+    if HOLD_CLAMP_EFFECT_IDLES && holds && clip.cycle_type == 2 && (!clip.materials.is_empty() || !clip.emitters.is_empty()) {
         // [design, #2685] CLAMP overrides a record's repeat count for effect idles.
         IdlePlay::new(keys, Some(1)).clamped()
     } else {
@@ -943,6 +992,36 @@ fn describe(game: &Game, idle: FormId, play: &IdlePlay) -> String {
 /// What [`drive`] reads and writes of a drawn actor.
 type Drawn = (Entity, &'static RefVisual, &'static ActorRig, Option<&'static mut ActorIdle>, Option<&'static Locomotion>, Option<&'static WeaponHold>);
 
+/// Install the input-driven cancellation ahead of the same frame's body pose.
+pub(crate) fn install_inspect_cancellation(app: &mut App) {
+    app.add_systems(Update, cancel_inspect
+        .in_set(nvf_play::PlaySet::Physics)
+        .before(nvf_play::player::BodySet));
+}
+
+fn cancel_inspect(
+    mut player_idles: ResMut<PlayerIdles>,
+    control: Res<PlayerControl>,
+    mut script: Option<ResMut<ScriptState>>,
+    mut st: ResMut<Idles>,
+) {
+    let game = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game);
+    if game.as_ref().is_some_and(|g| g.menu.is_some()) {
+        return;
+    }
+    let Some(action) = player_idles.interrupt_inspect(&control) else { return };
+    info!("idle: first-person inspection interrupted by {action}");
+    if let Some(game) = game {
+        let idle = player_idles.first.playing().or(player_idles.third.playing()).map(|p| p.idle);
+        game.set_idle_playing(FormId::PLAYER_REF, idle.map(FormId));
+        if let Some(idle) = idle {
+            st.told.insert(FormId::PLAYER_REF.0, idle);
+        } else {
+            st.told.remove(&FormId::PLAYER_REF.0);
+        }
+    }
+}
+
 /// Take the idles asked for, run the collections, start and advance what plays.
 #[allow(clippy::too_many_arguments)]
 pub fn drive(
@@ -977,8 +1056,8 @@ pub fn drive(
     // stage that opens the trait menu starts the birth scene's last section, which
     // played out behind the menu; hypothesis: the original's menu mode stops it].
     // ... except the player's body at a menu played in the world (`PlayerIdles::under_menu`).
-    let body_dt = if pi.under_menu { dt } else if game.menu.is_some() { 0.0 } else { dt };
-    let dt = if game.menu.is_some() { 0.0 } else { dt };
+    let body_dt = if pi.under_menu { dt } else if game.menu.is_some() && !game.world_runs_in_menu { 0.0 } else { dt };
+    let dt = if game.menu.is_some() && !game.world_runs_in_menu { 0.0 } else { dt };
     // Between frames the game being played keeps its world in the simulation
     // (`nvf_play::script::with_world`); conditions are evaluated with it put back.
     let mut with_world = |game: &mut Game<'static>, f: &mut dyn FnMut(&mut Game<'static>)| match sim.as_deref_mut().filter(|_| played) {
@@ -1629,7 +1708,7 @@ pub fn drive(
                 st.stats.clip_read_late += 1;
                 debug!("idle: {name}: the clip of {} was not read in {} ms: read now", game.data.name(idle), CLIP_WAIT.as_millis());
             }
-            let (clip, play, resolved_path) = match load(&mut ctx, game, actor, pov, idle, &mut st.rng, source == IdleSource::Standing) {
+            let (clip, play, resolved_path) = match load(&mut ctx, game, actor, pov, idle, &mut st.rng, source) {
                 Ok(l) => l,
                 Err(why) => {
                     st.stats.no_clip += 1;
@@ -1664,8 +1743,17 @@ pub fn drive(
                 // applies) [design, #2349: whether the original holds the player is
                 // observer check 131; documented: `_1stperson\skeleton.nif`]. A first-person
                 // arm-only idle (`ForcePlayIdle idle 2`) without `Camera1st` likewise keeps
-                // look and movement free [design].
-                let holds = first && drives_camera && source != IdleSource::Activate && camera_idle_holds(game.idle_def(idle).map_or(0, |d| d.section));
+                // look and movement free [design]. A script-started overlay (B42 Inject,
+                // B42 Loot) holds nothing either: a position hold needs movement locked
+                // in this same frame [design, #5506].
+                let (gameplay, inspect) = if first && source == IdleSource::Script {
+                    first_person_gameplay_idle(file.as_deref().unwrap_or_default())
+                } else {
+                    (false, false)
+                };
+                let movement_locked = game.controls_locked()[nvf_play::control::group::MOVEMENT];
+                let holds = first && drives_camera && !gameplay && source != IdleSource::Activate
+                    && camera_idle_holds(game.idle_def(idle).map_or(0, |d| d.section), movement_locked);
                 if holds && pi.held.is_none() {
                     pi.held = player.as_deref().map(|p| Held { feet: p.placed.unwrap_or(p.feet), free: p.feet, heading: p.heading, pitch: p.pitch });
                 }
@@ -1673,6 +1761,8 @@ pub fn drive(
                 if first {
                     if let Some(current) = pi.first.cur.as_mut() {
                         current.holds = holds;
+                        current.inspect = inspect;
+                        current.gameplay_overlay = gameplay;
                     }
                 }
                 match source {
@@ -2407,7 +2497,7 @@ mod tests {
         clip.materials.push(MaterialTrack { shape: "OwnedGlow".into(), target: MaterialTarget::SelfIllum,
             values: Arc::new(ValueTrack::Point3(Channel::Static(Some([0.2; 3])))), cycle: None, priority: 1 });
         let keys = IdleKeys::read(0.0, 2.0, &[]);
-        let mut play = effect_play(&clip, keys, Some(3));
+        let mut play = effect_play(&clip, keys, Some(3), holds_effects(IdleSource::Script));
         play.advance(100.0);
         assert_eq!((play.time(), play.weight(), play.gone()), (2.0, 1.0, false));
         let mut slot = ActorIdle::default();
@@ -2415,14 +2505,26 @@ mod tests {
         let mut player = BlendPlayer::new(Vec::new(), Arc::new(Vec::new()));
         slot.layers(&mut player);
         assert_eq!(player.layers[IDLE_LAYER].as_ref().unwrap().phase, 1.0);
+        // A package's idle holds as a script's does.
+        let mut asked = effect_play(&clip, keys, Some(1), holds_effects(IdleSource::PackageBegin));
+        asked.advance(100.0);
+        assert!(!asked.ended());
+        // The same clip as an idle the actor picks itself (a Securitron's fidget or look
+        // about, its screen keyed): it plays out and fades, so its idle comes back.
+        for picked in [IdleSource::CalmIdle, IdleSource::CombatIdle, IdleSource::Fidget, IdleSource::Standing, IdleSource::Gesture] {
+            let mut gesture = effect_play(&clip, keys, Some(1), holds_effects(picked));
+            gesture.advance(3.0);
+            gesture.advance(1.0);
+            assert!(gesture.gone(), "{picked:?}");
+        }
         clip.cycle_type = 0;
-        let mut ordinary = effect_play(&clip, keys, Some(1));
+        let mut ordinary = effect_play(&clip, keys, Some(1), true);
         ordinary.advance(3.0);
         ordinary.advance(1.0);
         assert!(ordinary.gone());
         clip.cycle_type = 2;
         clip.materials.clear();
-        let mut ordinary = effect_play(&clip, keys, Some(1));
+        let mut ordinary = effect_play(&clip, keys, Some(1), true);
         ordinary.advance(3.0);
         ordinary.advance(1.0);
         assert!(ordinary.gone());
@@ -2474,14 +2576,14 @@ mod tests {
         });
         let mut p = PlayerIdles::default();
         p.first.start(1, IdleSource::Script, None, clip.clone(), play(0.7, 0.0, None));
-        p.first.cur.as_mut().unwrap().holds = camera_idle_holds(1);
+        p.first.cur.as_mut().unwrap().holds = camera_idle_holds(1, true);
         p.first.advance(2.0);
         assert!(p.first.playing().is_some(), "the movement overlay keeps looping");
         assert!(!p.holds_camera(), "walking must remain under physics control");
         // A scene using the same track still holds position; repeated requests do
         // not turn its hold off, and fading it out eventually releases it.
         p.first.start(2, IdleSource::Script, None, clip.clone(), play(1.0, 0.3, None));
-        p.first.cur.as_mut().unwrap().holds = camera_idle_holds(7);
+        p.first.cur.as_mut().unwrap().holds = camera_idle_holds(7, true);
         assert!(p.holds_camera(), "a new cinematic holds even at zero fade-in weight");
         p.first.advance(0.1);
         assert!(p.holds_camera());
@@ -2490,17 +2592,174 @@ mod tests {
         p.first.advance(0.1);
         p.first.check_owner(|_| None); // The next frame clears the request's fresh flag.
         p.first.start(3, IdleSource::Script, None, clip, play(0.7, 0.3, None));
-        p.first.cur.as_mut().unwrap().holds = camera_idle_holds(1);
+        p.first.cur.as_mut().unwrap().holds = camera_idle_holds(1, true);
         assert!(p.holds_camera(), "the outgoing scene still contributes during its fade");
         p.first.advance(0.5);
         assert!(!p.holds_camera());
     }
 
     #[test]
-    fn only_the_movement_section_releases_a_camera_position_hold() {
-        assert!(!camera_idle_holds(1));
+    fn with_movement_locked_only_the_movement_section_releases_a_camera_position_hold() {
+        assert!(!camera_idle_holds(1, true));
         for section in [0, 2, 3, 4, 5, 6, 7, 20, 21, 63, 255] {
-            assert!(camera_idle_holds(section), "section {section} keeps its existing hold");
+            assert!(camera_idle_holds(section, true), "section {section} keeps its existing hold");
+        }
+    }
+
+    #[test]
+    fn a_script_idle_does_not_hold_the_player_without_a_movement_lock() {
+        // B42 Inject and B42 Loot start a first-person overlay from script without
+        // locking movement: the player keeps walking while the overlay plays [design, #5506].
+        for section in [0, 1, 2, 7, 255] {
+            assert!(!camera_idle_holds(section, false), "section {section} holds nothing unlocked");
+        }
+    }
+
+    #[test]
+    fn scripted_gameplay_idle_paths_leave_other_camera_locks_alone() {
+        assert_eq!(first_person_gameplay_idle("Meshes/Characters/_Male/IdleAnims/B42Inspect/Types/Pose.kf"), (true, true));
+        assert_eq!(first_person_gameplay_idle("characters\\_male\\idleanims\\B42Inject\\Item.kf"), (true, false));
+        assert_eq!(first_person_gameplay_idle("characters/_male/idleanims/B42Bash/Bash.kf"), (true, false));
+        assert_eq!(first_person_gameplay_idle("characters/_male/idleanims/Scene/B42Inspect.kf"), (false, false));
+    }
+
+    fn inspect_test_clip() -> Arc<Clip> {
+        Arc::new(Clip {
+            name: "OwnedInspect".into(), start: 0.0, stop: 2.0, frequency: 1.0, cycle_type: 0,
+            tracks: Vec::new(), priorities: Vec::new(), skipped: 0, accum_root: None,
+            text_keys: Vec::new(), visibility: Vec::new(), emitters: Vec::new(), materials: Vec::new(),
+            free: Vec::new(), free_visibility: Vec::new(), lights: Vec::new(),
+        })
+    }
+
+    fn playing_inspect() -> PlayerIdles {
+        let mut p = PlayerIdles::default();
+        p.first.start(1, IdleSource::Script, None, inspect_test_clip(), play(2.0, 0.1, None));
+        p.first.cur.as_mut().unwrap().inspect = true;
+        p
+    }
+
+    #[test]
+    fn aiming_firing_and_holstering_interrupt_only_first_person_inspect() {
+        let clip = inspect_test_clip();
+        let ready = PlayerControl { weapon_out: true, ..Default::default() };
+        for (control, action) in [
+            (PlayerControl { aiming: true, ..ready }, "aim"),
+            (PlayerControl { trigger: true, ..ready }, "fire"),
+            (PlayerControl {
+                weapon_out: false, holstered_by_input: true, pov: nvf_play::control::Pov::Third, ..ready
+            }, "holster"),
+        ] {
+            let mut p = PlayerIdles::default();
+            p.first.start(1, IdleSource::Script, None, clip.clone(), play(2.0, 0.1, None));
+            assert_eq!(p.interrupt_inspect(&control), None);
+            p.first.cur.as_mut().unwrap().inspect = true;
+            assert_eq!(p.interrupt_inspect(&ready), None);
+            assert_eq!(p.interrupt_inspect(&control), Some(action));
+            assert!(p.first.playing().is_none());
+        }
+    }
+
+    #[test]
+    fn accepted_holster_cancels_inspect_after_the_automatic_pov_switch() {
+        use bevy::input::mouse::AccumulatedMouseScroll;
+        use nvf_play::{PlaySet, bindings::Bindings, control, tweaks::TweakSettings};
+
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<Bindings>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .init_resource::<Time>()
+            .init_resource::<Idles>()
+            .insert_state(nvf_play::PlayState::Playing)
+            .insert_resource(TweakSettings { pov_follows_weapon: true, ..Default::default() })
+            .insert_resource(PlayerControl { weapon_out: true, ..Default::default() })
+            .insert_resource(playing_inspect())
+            .configure_sets(Update, (PlaySet::Input, PlaySet::Physics).chain())
+            .add_systems(Update, control::read_controls.in_set(PlaySet::Input));
+        install_inspect_cancellation(&mut app);
+
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyR);
+        app.update();
+        assert!(app.world().resource::<PlayerIdles>().first.playing().is_some());
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear();
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(control::HOLSTER_HOLD));
+        app.update();
+
+        let control = app.world().resource::<PlayerControl>();
+        assert_eq!(control.pov, control::Pov::Third);
+        assert!(!control.weapon_out);
+        assert!(control.holstered_by_input);
+        assert!(app.world().resource::<PlayerIdles>().first.playing().is_none());
+    }
+
+    #[test]
+    fn scripted_fighting_lock_does_not_cancel_inspect() {
+        let mut p = playing_inspect();
+        let mut control = PlayerControl { weapon_out: true, ..Default::default() };
+        let locks = nvf_play::control::ControlLocks { fighting: true, ..Default::default() };
+        locks.apply(&mut nvf_play::player::MoveIntent::default(), &mut control);
+        assert!(!control.weapon_out);
+        assert!(!control.holstered_by_input);
+        assert_eq!(p.interrupt_inspect(&control), None);
+        assert!(p.first.playing().is_some_and(|idle| idle.inspect));
+    }
+
+    #[test]
+    fn cancelling_inspect_during_a_crossfade_keeps_the_scene_camera_hold() {
+        let mut p = PlayerIdles::default();
+        p.first.start(2, IdleSource::Script, None, inspect_test_clip(), play(2.0, 0.1, Some(1)));
+        let scene = p.first.cur.as_mut().unwrap();
+        scene.holds = true;
+        scene.fresh = false;
+        let serial = scene.serial;
+        p.first.advance(0.2);
+        p.first.start(1, IdleSource::Script, None, inspect_test_clip(), play(2.0, 0.1, None));
+        p.first.cur.as_mut().unwrap().inspect = true;
+        p.first.advance(0.05);
+        assert!(p.first.prev.as_ref().is_some_and(|idle| idle.serial == serial));
+        assert!(p.holds_camera());
+
+        let action = PlayerControl { weapon_out: true, aiming: true, ..Default::default() };
+        assert_eq!(p.interrupt_inspect(&action), Some("aim"));
+        assert!(p.first.playing().is_some_and(|idle| idle.serial == serial));
+        assert!(p.holds_camera());
+        assert!(p.first.shown().all(|(idle, _)| !idle.inspect));
+        p.first.advance(2.0);
+        assert!(!p.first.playing().is_some_and(|idle| idle.holds));
+        p.first.advance(0.25);
+        assert!(!p.holds_camera());
+    }
+
+    #[test]
+    fn inspect_is_gone_on_the_weapon_action_frame_before_body_posing() {
+        use nvf_play::{PlaySet, player::BodySet};
+
+        for action in [
+            PlayerControl { weapon_out: true, aiming: true, ..Default::default() },
+            PlayerControl { weapon_out: true, trigger: true, ..Default::default() },
+            PlayerControl {
+                holstered_by_input: true, pov: nvf_play::control::Pov::Third, ..Default::default()
+            },
+        ] {
+            let mut p = playing_inspect();
+            p.first.advance(0.2);
+            assert!(p.first.covers());
+            let mut app = App::new();
+            app.insert_resource(p)
+                .init_resource::<Idles>()
+                .insert_resource(action)
+                .configure_sets(Update, (PlaySet::Physics, PlaySet::Scripts).chain())
+                .configure_sets(Update, BodySet.in_set(PlaySet::Physics))
+                .add_systems(Update, (|p: Res<PlayerIdles>| {
+                    // These are the slot queries used by body posing and sight gating.
+                    assert!(!p.first.covers());
+                    assert!(p.first.shown().next().is_none());
+                }).in_set(BodySet));
+            install_inspect_cancellation(&mut app);
+            app.update();
         }
     }
 

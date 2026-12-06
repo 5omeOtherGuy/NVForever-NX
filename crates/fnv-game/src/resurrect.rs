@@ -53,6 +53,12 @@
 //!   when its cell is [observed: rs1: Chet killed and raised in the unloaded general
 //!   store, GetDead 0, position unchanged, standing when the player arrived].
 //! - It leaves combat (`Game::stop_combat`) [hypothesis: a new actor starts calm].
+//! - A dead actor's effect shaders played by script stop (`ScriptLooks::stop_all`): a
+//!   plasma or laser death plays its goo or ash until stopped, ending with the body
+//!   dissolved (GooificationEffect's script 0x000C7691: two `PlayMagicShaderVisuals`
+//!   without a duration [observed: decompiled 2026-12-06]), and a spore carrier its own
+//!   script got up again was drawn dissolved, fighting unseen [observed: player report
+//!   R-ZXBXX3C5, #6104]. [design: a body generated again starts with no death looks.]
 
 use crate::functions::base_of;
 use crate::game::Game;
@@ -108,6 +114,12 @@ impl Game<'_> {
             self.script_looks.critical_changed.push(r);
         }
         self.remove_ash_pile(r);
+        // A dead actor's shaders played by script stop: the death's goo or ash plays
+        // until stopped and ends with the body dissolved, and the body drawn alive again
+        // took it back on and stood there invisible (#6104).
+        if regenerated && self.script_looks.stop_all(r) {
+            tracing::info!("resurrect: {r}: the effect shaders scripts played on its body stop");
+        }
         let mut restocked = 0;
         if regenerated {
             restocked = self.roll_again(r, rolls);

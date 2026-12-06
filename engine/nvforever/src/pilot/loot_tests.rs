@@ -205,6 +205,7 @@ fn assert_loot_runs_on_add(errand: Errand, source: Option<FormId>, remaining: i3
         terminal_input: &mut terminal_input,
         travel: &mut travel,
         activated: &mut activated,
+        combat: None,
         object_hits: None,
         dt: 0.0,
     };

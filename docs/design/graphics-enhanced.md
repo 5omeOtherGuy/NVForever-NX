@@ -3665,7 +3665,18 @@ not the original's behaviour; the code is `engine/nvforever/src/distant_objects.
   models while the next four cells' models are asked for. What the 1 ms bounds: starting
   lists, the scan for cells to judge again, and the cells planned and spawned stop at the
   deadline between items; one cell's plan and one reference's spawn (every shape of its
-  model) are never split, so a frame can pass by one of them. Taking finished lists in is
+  model) are never split, so a frame can pass by one of them. Starting lists, planning and
+  spawning each take at least one item a frame even past the deadline, which counts from
+  the system's start [design, #5229]: before, each checked it ahead of its first item, so
+  when the frame's earlier work (the fades of a few hundred cells drawn) used the whole
+  1 ms on a slow processor, a reach grown from 8 to 12 cells started no list and spawned
+  nothing, frame after frame [observed: 2026-12-04, the benchmark's settings sweep on a
+  Ryzen 7 5700X virtual machine, three runs alike; after the change the same step came to
+  rest in all three runs]. **In play** this changes slow machines too: a frame there can
+  now pass the 1 ms by one list started, one cell planned and one reference spawned, where
+  before it did none of them and the cells beyond 8 never came [hypothesis: the same
+  starvation in play, at 12 cells on a slow processor such as the Steam Deck's; not
+  measured in play]. Taking finished lists in is
   bounded by the eight in flight; the override check is one pass over the overrides. A
   settled frame (nothing under way, every loaded and ring cell at rest, the re-judge scan
   through a whole lap for the current block revision, centre, reach and ratio table,
@@ -4769,6 +4780,18 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
 ### 3.25 Physical lighting (`physical-pbr`; off in every preset, #3827)
 
 **Carried over** from #3828's branch (its split, part 5, #4199): the light loop, lamps, fog, the sky and its image-based light, exposure and tone, bloom and the materials below. The rest of that branch's physical work comes in its own pull requests, each stacked on this one: the ambient occlusion's physical channels and its place inside the physical light loop (part 2, #4287, below), the canopy shading (part 3b, #4266), and skin, eyes and hair (part 6, #4262, §3.26). Not measured or pictured yet.
+
+**The weather's grade outdoors** (imagespace.rs `effective_grade_base`, #5502): the
+grade runs after the tonemapper on display values under either lighting, so the weather's
+tint, saturation and contrast apply under this row as in vanilla; only its brightness is
+set aside, the physical sun, sky and exposure setting how bright the scene is. Without the
+tint and saturation, clear midday came out grey under a deep blue sky where the original is
+warm brown under a pale one [observed: Goodsprings at 12:06, NVWastelandClear, the lab's
+frame `goodsprings_noon`: the ground's saturation 0.24 against the original's 0.53, 0.54
+with them]; with the clear weather's brightness 1.30 too it overshot the original's noon by
+about 60 % [observed, same frame]. Not matched yet: the ground is still about a fifth
+brighter than the original's and the sky darker than its pale haze (the physical exposure
+and sky) [observed, same frame].
 
 **With the volumetric rows** [design: agreed with the volumetric work, 2026-11-26]: Volumetric
 clouds and Volumetric light run under Physical lighting. The clouds are lit as the physical

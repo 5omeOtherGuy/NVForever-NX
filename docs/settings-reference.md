@@ -705,10 +705,12 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 
 ### `crosshair-style`: Crosshair style
 
-- On the page: With Dynamic crosshair on. Cross: four bars that part with the spread.
-  Arrows: the plain crosshair's two arrows part instead.
-- In full: With Dynamic crosshair on and a gun or thrown weapon drawn. Cross: four bars that
-  part with the spread. Arrows: the plain crosshair's two arrows part instead.
+- On the page: With Dynamic crosshair on and a gun or thrown weapon drawn; otherwise the
+  arrows show. Cross: four bars that part with the spread. Arrows: the plain crosshair's two
+  arrows part instead.
+- In full: With Dynamic crosshair on and a gun or thrown weapon drawn; holstered, unarmed or
+  with a melee weapon the arrows show whatever the style. Cross: four bars that part with the
+  spread. Arrows: the plain crosshair's two arrows part instead.
 - Registered in `engine/nvf-play/src/reticle.rs`
 
 ### `location-load-screens`: Location-specific loading screens
@@ -843,7 +845,7 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 - On the page: Machine and game CPU use, read once a second. Game use is cores kept busy:
   1.0 is one full core.
 - In full: Machine and game CPU use, read once a second while shown. Windows uses
-  performance counters; Linux uses /proc. Missing machine readings say Not available. Game
+  performance counters; Linux uses /proc; macOS uses Mach host statistics and getrusage. Missing machine readings say Not available. Game
   use is cores kept busy: 1.0 is one full core.
 - More: docs/design/settings-page.md (Performance usage availability)
 - Registered in `engine/nvforever/src/settings.rs`
@@ -851,10 +853,12 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 ### `fps-counter-gpu`: Counter: GPU use
 
 - On the page: GPU use, read once a second: on Windows the busiest engine across programs;
-  on Linux the whole device's, or the game's own where the driver tells.
+  on Linux the whole device's, or the game's own where the driver tells; on macOS the whole
+  GPU's.
 - In full: GPU use, read once a second while shown. Windows: busiest engine across programs.
   Linux: NVIDIA NVML, then amdgpu, then DRM client time. DRM reads game use and says game;
-  the other Linux sources read whole-device use. Missing readings say Not available.
+  the other Linux sources read whole-device use. macOS: the GPU driver's whole-GPU utilisation
+  (IORegistry `PerformanceStatistics`). Missing readings say Not available.
 - More: docs/design/settings-page.md (Performance usage availability)
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -873,11 +877,12 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 ### `fps-counter-ram`: Counter: RAM
 
 - On the page: The game's RAM and the machine's RAM in use. Marked ! while under a tenth is
-  free and the game keeps fewer unused assets. Windows only.
-- In full: The game's memory in RAM (its working set, from Windows once a second while the
-  counter shows) and the share of the machine's RAM in use (read every 2 seconds). Marked !
-  while the game keeps fewer unused models and textures because the machine has under a
-  tenth of its RAM free. Windows only.
+  free and the game keeps fewer unused assets. Windows, Linux and macOS.
+- In full: The game's memory in RAM (once a second while the counter shows: its working set
+  on Windows, resident set on Linux, memory footprint on macOS) and the share of the
+  machine's RAM in use (read every 2 seconds; on macOS the kernel's available-memory level).
+  Marked ! while the game keeps fewer unused models and textures because the machine has
+  under a tenth of its RAM free.
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `fps-counter-loaded`: Counter: loaded
@@ -1463,17 +1468,19 @@ below cover them all.
 
 ### `tonemap-preset`: Tonemapping preset
 
-- On the page: Visual look preset: tonemapping, colour grading, bloom and post effects.
-  Default is the shipped look. Presets live in NVForever's Tonemapping folder. Not in the
-  original.
+- On the page: Visual look preset: tonemapping, grading, bloom, post, lighting and
+  atmosphere. Default is the shipped look. Presets live in the Tonemapping folder. Not in
+  the original.
 - In full: Default, built-in opt-in looks (AgX Neutral, Mojave Filmic), and user TOML
   presets found in `<NVForever home>\Tonemapping\` at the start
   (docs/design/tonemapping-presets.md has the format). Applies tonemapping curve (under
-  Physical lighting), colour grading, bloom/halation scaling, and post effects (sharpening,
-  warmth, vignette, film grain) live without a restart. Editing an active preset file on
-  disk reloads it live; Toggle Visual Preset (Controls > Additional Features) compares it
-  against Default. Kept by name in `NVForever.ini`; a missing name falls back to Default.
-  Eye adaptation still applies on top, and HDR calibration stays the display's own.
+  Physical lighting), colour grading, bloom/halation scaling, post effects (sharpening,
+  warmth, vignette, film grain), time-of-day and interior/exterior lighting multipliers,
+  eye-adaptation bias/speed, atmosphere scaling, and an optional `.cube` 3D LUT live
+  without a restart. Editing an
+  active preset file on disk reloads it live; Toggle Visual Preset (Controls > Additional
+  Features) compares it against Default. Kept by name in `NVForever.ini`; a missing name
+  falls back to Default. HDR calibration stays the display's own.
 - Command-line switches: none
 - More: docs/design/tonemapping-presets.md (#4690)
 

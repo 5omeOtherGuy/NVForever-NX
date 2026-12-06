@@ -4742,6 +4742,44 @@ impl<'a> Game<'a> {
         self.data.script(FormId(id)).or_else(|| self.compiled_slots.get(&id).and_then(|&i| self.compiled_files.get(i).copied()))
     }
 
+    /// Resolve a main-loop token using the dispatcher's numeric conversion [design].
+    /// A script key binds session registrations to the original callable.
+    pub(crate) fn main_loop_callable(&self, f: &fnv_script::vm::XVal) -> Result<Option<std::sync::Arc<str>>, &'static str> {
+        use fnv_script::vm::XVal;
+        let id = match f {
+            XVal::Ref(id) => *id,
+            XVal::Num(n) => *n as u32,
+            _ => return Err("non-callable token"),
+        };
+        if id == 0 {
+            return Err("zero callable token");
+        }
+        if let Some(&index) = self.lambda_slots.get(&id) {
+            let lambda = &self.lambdas[index];
+            return if lambda.unit.is_some() && matches!(&*lambda.lambda, fnv_script::ir::XExpr::Lambda { .. }) {
+                Ok(None)
+            } else {
+                Err("unavailable lambda token")
+            };
+        }
+        self.callable_script(id)
+            .filter(|unit| unit.has_block(fnv_script::ir::FUNCTION_BLOCK))
+            .map(|unit| Some(unit.shared_key().clone()))
+            .ok_or("unresolved or non-function callable token")
+    }
+
+    pub(crate) fn same_main_loop_script(&self, f: &fnv_script::vm::XVal, key: Option<&std::sync::Arc<str>>) -> bool {
+        use fnv_script::vm::XVal;
+        use std::sync::Arc;
+
+        let (XVal::Ref(id), Some(key), Ok(Some(current))) = (f, key, self.main_loop_callable(f)) else {
+            return false;
+        };
+        // Authored keys identify records across Game instances. CompileScript units
+        // share a synthetic key, so only the original allocation identifies the body.
+        Arc::ptr_eq(key, &current) || (key == &current && self.data.script(FormId(*id)).is_some())
+    }
+
     /// Human-readable identifier for a script callable (FormID-backed UDF, compiled-file
     /// UDF, or lambda) used to enrich runtime error units such as delayed calls [design].
     /// Returns `None` when `f` does not resolve to a known script unit so unresolved
@@ -5255,8 +5293,7 @@ impl<'a> Game<'a> {
     /// Take over what lasts for the session ([`Game::take_session`]).
     pub fn put_session(&mut self, s: Session) {
         self.handlers = s.handlers;
-        self.jip.main_loop = s.main_loop;
-        self.jip.restore_main_loop_registrars(s.main_loop_registrars, s.jip_seq);
+        self.put_main_loop(s.main_loop, s.main_loop_registrars, s.jip_seq);
         self.restarted_seen = s.restarted_seen;
         self.handler_seq = s.handler_seq;
         self.pp_put_session(s.pp);
@@ -7623,11 +7660,25 @@ impl<'a> Game<'a> {
         on: Option<FormId>,
         action_ref: Option<FormId>,
         initial_allowed: bool,
-        mut build_args: impl FnMut(bool) -> Vec<fnv_script::vm::XVal>,
+        build_args: impl FnMut(bool) -> Vec<fnv_script::vm::XVal>,
     ) -> bool {
+        self.dispatch_numeric_pre_event(event, on, action_ref, initial_allowed, build_args, |allowed, value| {
+            allowed && value != 0.0
+        })
+    }
+
+    fn dispatch_numeric_pre_event<T: Copy>(
+        &mut self,
+        event: &str,
+        on: Option<FormId>,
+        action_ref: Option<FormId>,
+        initial: T,
+        mut build_args: impl FnMut(T) -> Vec<fnv_script::vm::XVal>,
+        mut apply_return: impl FnMut(T, f64) -> T,
+    ) -> T {
         use fnv_script::vm::XVal;
         let mut handlers: Vec<_> = self.handlers.iter().filter(|h| h.event.eq_ignore_ascii_case(event)).cloned().collect();
-        if handlers.is_empty() { return initial_allowed; }
+        if handlers.is_empty() { return initial; }
         handlers.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.seq.cmp(&b.seq)));
         // A callback may unregister an array-filtered later callback. Keep the
         // dispatch snapshot's filters alive while its current allowed flag changes.
@@ -7636,16 +7687,16 @@ impl<'a> Game<'a> {
         }
         self.event_names.push(event.into());
         let door_run = self.npc_door_run.take();
-        let mut allowed = initial_allowed;
+        let mut state = initial;
         for handler in &handlers {
             // Skip any later handler unregistered mid-dispatch by an earlier handler
             // [observed: `w6d1_13_pre_scripted_lambda_and_unregister`, `lateRan=0`].
             if !self.handlers.iter().any(|live| live.seq == handler.seq) { continue; }
-            let args = build_args(allowed);
+            let args = build_args(state);
             if !self.handler_matches(handler, &args, on) { continue; }
             let ctx = RunCtx { self_ref: on, action_ref, ..RunCtx::default() };
             match self.run_function(&handler.func, on.map(|r| Value::Ref(r.0)), args, None, ctx) {
-                Ok(XVal::Num(value)) if self.udf_value_set && value == 0.0 => allowed = false,
+                Ok(XVal::Num(value)) if self.udf_value_set => state = apply_return(state, value),
                 Ok(_) => {},
                 Err(error) => self.handler_failed(format!("event handler for {event}"), error),
             }
@@ -7655,7 +7706,39 @@ impl<'a> Game<'a> {
         for handler in &handlers {
             for (_, filter) in &handler.filters { self.ext.release(filter); }
         }
-        allowed
+        state
+    }
+
+    /// Adjust combat-hit health damage using explicit numeric callback returns.
+    pub(crate) fn pre_hit_health_damage(
+        &mut self,
+        target: FormId,
+        info: &crate::combat::HitInfo,
+        damage: f64,
+    ) -> f64 {
+        use fnv_script::vm::XVal;
+        const EVENT: &str = "ITR:OnPreHitDamage";
+        // A callback's own hit follows ordinary damage rules without re-entering this event.
+        if self.event_names.iter().any(|name| name.eq_ignore_ascii_case(EVENT)) {
+            return damage;
+        }
+        let reported = f64::from(damage.min(f64::from(f32::MAX)) as f32);
+        self.dispatch_numeric_pre_event(
+            EVENT,
+            None,
+            None,
+            damage,
+            |_| vec![
+                XVal::Ref(target.0),
+                XVal::Ref(info.attacker.map_or(0, |r| r.0)),
+                XVal::Ref(info.weapon.map_or(0, |r| r.0)),
+                XVal::Num(reported),
+                XVal::Num(f64::from(info.location)),
+            ],
+            |current, scale| {
+                if scale.is_finite() { (current * scale.max(0.0)).min(f64::MAX) } else { current }
+            },
+        )
     }
 
     /// Regular activation only: after OnActivate observers and before a block or

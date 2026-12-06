@@ -93,9 +93,12 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 171: the companions' action game (`nvf_play::coop_companions`, game 61 on the action
 /// item): a guest's requests to the host and the host's party, offers and answers; a 164
 /// host refuses it as an action of no known game.
-/// 198 adds the host's extra-games choice ([`crate::repl::Effect::Games`], tag 12) and lobby
-/// settings, every row by key ([`crate::repl::Effect::Lobby`], tag 11), which an older guest
-/// cannot unpack.
+/// 188 adds the host's extra-games choice to the reliable effects
+/// ([`crate::repl::Effect::Games`], tag 12), which an older guest cannot unpack.
+/// 189 adds the shared blackjack table (action game 1: its asks, tags 1-5, and its tells,
+/// tags 16-17), which an older host does not answer.
+/// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
+/// tag 11), which an older guest cannot unpack.
 pub const VERSION: u8 = 198;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;

@@ -151,7 +151,7 @@ with three tabs; Back closes it to the pause menu. The Co-op screen has no Lobby
   home: `crate::emotes::EmoteSlots`; the list scrolls with the cursor (Up/Down, Page Up/Down, Home/End,
   the mouse wheel), marks the emote now in the slot "(this slot)" and any other slot that has an emote
   (choosing it swaps the two); one press assigns and returns to the slots, Back/Esc steps out one level),
-  and the host's games options (extra co-op games, listen and listen-skills; nothing reads these yet). Future settings go here.
+  and the host's games options (extra co-op games). Future settings go here.
 
 Who changes what: the host edits Gameplay, Progression and Social's games options; they are kept in
 `coop-lobby.ini` beside `NVForever.ini` so they stay as they are after a lobby closes, and new lobbies start

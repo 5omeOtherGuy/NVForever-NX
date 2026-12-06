@@ -1086,7 +1086,7 @@ mod tests {
         assert!(unpack_effects(&bad).is_none());
         assert!(unpack_effects(&[kind::EFFECTS, 9, 0, 0, 0, 0]).is_none());
         assert!(unpack_effects(&[kind::EFFECTS, 10, 0, 0, 0, 0]).is_none());
-        assert!(unpack_effects(&[kind::EFFECTS, 11, 0, 0, 0, 0]).is_none());
+        assert!(unpack_effects(&[kind::EFFECTS, 13, 0, 0, 0, 0]).is_none());
     }
 
     #[test]

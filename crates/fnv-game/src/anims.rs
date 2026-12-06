@@ -281,6 +281,54 @@ pub fn play_group(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     none()
 }
 
+/// `[actor.]SkipAnim`: skip the calling reference's current animation [documented:
+/// GECK wiki https://geckwiki.com/index.php?title=SkipAnim]. Clears any active or
+/// pending object animation group and idle animation state for the calling reference
+/// and queues an idle stop for the live engine (`g.gaps.idle_stops`) [design: non-idle
+/// skeletal animation skip is not separately queued].
+pub fn skip_anim(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let on = ctx.subject()?;
+    g.anims.set_playing(on, None);
+    g.anims.requests.retain(|r| r.on != on);
+    g.set_idle_playing(on, None);
+    g.idle_requests.retain(|r| r.actor != on);
+    g.idle_picks.retain(|&a| a != on);
+    g.gaps.idle_stops.push(on);
+    none()
+}
+
+/// Catalogue-unnumbered vanilla animation functions handled as named source calls
+/// (`docs/spec-notes/skip-anim.md`).
+pub(crate) fn handles_source(name: &str) -> bool {
+    name.eq_ignore_ascii_case("SkipAnim")
+}
+
+/// Execute a catalogue-unnumbered vanilla animation source call (`SkipAnim`).
+/// An explicit empty or unknown receiver fails rather than falling back to `ctx.self_ref`.
+pub(crate) fn call_source(
+    g: &mut Game,
+    ctx: &Ctx,
+    receiver: Option<Value>,
+    name: &str,
+    values: &[fnv_script::vm::XVal],
+) -> Option<Result<fnv_script::vm::XVal, String>> {
+    if !name.eq_ignore_ascii_case("skipanim") {
+        return None;
+    }
+    Some((|| {
+        let r = match receiver {
+            Some(value) => value.as_form().map(FormId).ok_or("invalid calling reference")?,
+            None => ctx.self_ref.ok_or("SkipAnim requires a calling reference")?,
+        };
+        if !values.is_empty() {
+            return Err("SkipAnim expects 0 arguments".into());
+        }
+        let call_ctx = Ctx { on: Some(r), ..ctx.clone() };
+        skip_anim(g, &call_ctx, &Args(&[]))?;
+        Ok(fnv_script::vm::XVal::Num(0.0))
+    })())
+}
+
 /// The group code a PlayAnimSequence request carries: a sequence named by text, not an
 /// animation group [design: IsAnimPlaying with a group never matches it].
 pub const SEQUENCE: u16 = u16::MAX;

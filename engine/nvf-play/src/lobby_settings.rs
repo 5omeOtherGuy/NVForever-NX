@@ -182,7 +182,7 @@ lobby_rows! {
     "Social" {
         switch "extra-coop-games" {
             label: "Extra co-op games",
-            note: "On: games NVForever adds that the original lacks (Caravan against a player) appear. Off: none do. The host's choice counts for all.",
+            note: "Not used yet: no extra games are in this build, so nothing reads this. The host's choice will count for all.",
             default: false,
             requires: []
         },
@@ -191,13 +191,13 @@ lobby_rows! {
         // `LobbySettings::on("listen")` and `on("listen-skills")` when it lands.
         switch "listen" {
             label: "Listen to Conversations",
-            note: "On: a player can listen in to another player's conversation. Off: nobody can; others see Wait for the speaker. The host's choice counts for all.",
+            note: "Not used yet: nothing reads this. On: a player can listen in to another player's conversation. Off: nobody can; others see Wait for the speaker. The host's choice counts for all.",
             default: true,
             requires: []
         },
         switch "listen-skills" {
             label: "Listeners' skills count in conversations",
-            note: "On: a listener's higher skills and S.P.E.C.I.A.L. count in the checks of the conversation it listens to. Off: only the speaker's own count.",
+            note: "Not used yet: nothing reads this. On: a listener's higher skills and S.P.E.C.I.A.L. count in the checks of the conversation it listens to. Off: only the speaker's own count.",
             default: true,
             requires: [("listen", "Needs Listen to Conversations.")]
         }
@@ -215,7 +215,8 @@ pub struct LobbySettings {
     host: Option<BTreeMap<String, String>>,
 }
 
-/// Requirements are followed this deep (a table that loops stops being on).
+/// Requirements are followed this deep (a table that loops stops being on) [design: longer
+/// than any chain in the table, so only a loop reaches it].
 const DEPTH: u8 = 8;
 
 impl LobbySettings {

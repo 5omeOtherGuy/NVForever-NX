@@ -90,6 +90,7 @@ const TITLE: &str = "Co-op";
 /// The Questlines menu's rows shown at once; Up and Down scroll the rest [design].
 const LINE_ROWS: usize = 12;
 /// The Emotes menu's rows shown at once, headings included.
+/// [design: ten rows fit the menu's panel under its title and the Back button.]
 const EMOTE_ROWS: usize = 10;
 /// The code box's place among the Code tab's buttons ([`join_acts`]): chosen as the
 /// Join screen opens.

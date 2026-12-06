@@ -1471,6 +1471,12 @@ fn apply_input(
                 info!("menu: picked up reference {id} lying beside the container");
                 changed.write(RefChanged::new(id.0));
             }
+            // A merchant's owned loose item bought in the trade: leaves the world the same
+            // way, but paid for (`crate::crime` does not judge it, #5913).
+            for id in &a.bought {
+                info!("menu: bought reference {id} from the merchant");
+                changed.write(RefChanged { bought: true, ..RefChanged::new(id.0) });
+            }
             if a.close {
                 info!("menu: close");
                 if *state.get() == PlayState::Menu {

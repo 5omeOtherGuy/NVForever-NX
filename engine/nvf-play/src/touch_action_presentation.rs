@@ -45,6 +45,7 @@ pub fn aim_role(
     control: Option<&PlayerControl>,
     anim: Option<&WeaponAnim>,
     playing: bool,
+    game: Option<&fnv_game::Game<'_>>,
 ) -> AimRole {
     if !playing || !control.is_some_and(|c| c.weapon_out) || !anim.is_some_and(|a| a.ready) {
         return AimRole::Aim;
@@ -54,7 +55,7 @@ pub fn aim_role(
     };
     if combat.player_weapon_blocks() {
         AimRole::Block
-    } else if combat.player_weapon_scoped() {
+    } else if combat.player_weapon_scoped(game) {
         AimRole::Scope
     } else {
         AimRole::Aim
@@ -81,6 +82,7 @@ impl Plugin for TouchActionPresentationPlugin {
 }
 fn publish(
     combat: Option<Res<Combat>>,
+    script: Option<Res<crate::script::ScriptState>>,
     control: Option<Res<PlayerControl>>,
     anim: Option<Res<WeaponAnim>>,
     state: Option<Res<State<PlayState>>>,
@@ -92,6 +94,7 @@ fn publish(
         control.as_deref(),
         anim.as_deref(),
         state.is_some_and(|s| *s.get() == PlayState::Playing) && !paused.is_some_and(|p| p.0),
+        script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game),
     );
     if presentation.0 != role {
         presentation.0 = role;
@@ -120,7 +123,8 @@ mod tests {
                     ready: true,
                     ..default()
                 }),
-                true
+                true,
+                None,
             ),
             AimRole::Aim
         );

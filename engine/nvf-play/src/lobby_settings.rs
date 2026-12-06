@@ -191,13 +191,13 @@ lobby_rows! {
         // `LobbySettings::on("listen")` and `on("listen-skills")` when it lands.
         switch "listen" {
             label: "Listen to Conversations",
-            note: "Not used yet: Listen to Conversations is not in this build. On: a player can listen in to another player's conversation. Off: nobody can; others see Wait for the speaker. The host's choice counts for all.",
+            note: "Not used yet: nothing reads this. On: a player can listen in to another player's conversation. Off: nobody can; others see Wait for the speaker. The host's choice counts for all.",
             default: true,
             requires: []
         },
         switch "listen-skills" {
             label: "Listeners' skills count in conversations",
-            note: "Not used yet: Listen to Conversations is not in this build. On: a listener's higher skills and S.P.E.C.I.A.L. count in the checks of the conversation it listens to. Off: only the speaker's own count.",
+            note: "Not used yet: nothing reads this. On: a listener's higher skills and S.P.E.C.I.A.L. count in the checks of the conversation it listens to. Off: only the speaker's own count.",
             default: true,
             requires: [("listen", "Needs Listen to Conversations.")]
         }

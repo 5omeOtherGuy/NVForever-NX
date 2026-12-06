@@ -726,6 +726,7 @@ impl Game<'_> {
 
     /// The host's quest view and ended quests are forgotten: this game is no guest now.
     pub fn coop_forget_host_quests(&mut self) {
+        self.guest_wrote.clear();
         self.coop_host_quest = None;
         self.coop_host_ended.clear();
         self.coop_host_objectives.clear();

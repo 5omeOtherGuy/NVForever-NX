@@ -1852,6 +1852,21 @@ mod tests {
     }
 
     #[test]
+    fn sectional_color_grading_blends_shadows_into_midtones() {
+        // Guards the vendored Bevy tonemapping.wesl fix: the shadow-to-midtone transition must
+        // crossfade into `levels.x` (shadows), not `levels.z` (highlights), or any preset with
+        // distinct shadow/highlight grading shows a hard contour band at level = midtone_range.x - 0.1.
+        let src = include_str!("../../vendor/bevy_core_pipeline/src/tonemapping.wesl");
+        let start = src.find("fn sectional_color_grading").expect("sectional_color_grading present");
+        let body = &src[start..start + 1200];
+        assert!(
+            body.contains("levels.x = 1.0 - levels.y;"),
+            "shadow-midtone blend must assign levels.x (shadows), not levels.z (highlights)"
+        );
+        assert!(!body.contains("levels.z = 1.0 - levels.y;"));
+    }
+
+    #[test]
     fn live_reload_updates_on_save_and_keeps_previous_on_syntax_error() {
         let dir = std::env::temp_dir().join(format!("nvf-tone-reload-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

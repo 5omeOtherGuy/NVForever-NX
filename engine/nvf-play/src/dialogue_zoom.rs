@@ -12,7 +12,11 @@
 //! - **Creatures and robots.** They are framed by how tall they are drawn, not by a human's
 //!   head ([`creature_framing`]): the view grows with it, and the point lands lower so most
 //!   of it shows, as with the original's Marcus, Victor and Mr. House [observed, 2026-11-06].
-//!   Human-style actors (ACHR) keep the numbers above whatever their hit volume
+//!   The framing is worked out when the zoom starts and held for the conversation: the
+//!   hit volume follows the drawn shape, which a hovering Mr. Handy's animation moves every
+//!   frame (123 and 128 units tall at the start of two greetings, about [`HUMAN_HEIGHT`],
+//!   where the view starts to grow), and the view swung from 19.1° to 28.7° with it at a
+//!   steady 139 units [observed: `dialogue-zoom-handy`, #6093]. Human-style actors (ACHR) keep the numbers above whatever their hit volume
 //!   says: a hat or a seat changes that, and not their framing.
 //! - **Framing.** The opening turn (`crate::dialogue_look`) aims [`face_drop`] under the
 //!   face, so the face lands at [`FACE_FROM_TOP`], and the zoom locks the view: it follows
@@ -50,7 +54,9 @@
 //! [`DialogueZoom::face`]).
 //!
 //! Log, starting `dialogue zoom:`: one line as each ease ends, with the distance and the
-//! angle reached; one line per conversation that gets no zoom, and why.
+//! angle reached; one line per conversation that gets no zoom, and why; on the way out,
+//! the range of the view and of the point's distance while fully in, and how often the
+//! view went back and forth (`held while in`, [`SWING`]).
 
 use crate::combat::is_dead;
 use crate::control::PlayerControl;
@@ -217,6 +223,58 @@ pub struct DialogueZoom {
     told_none: Option<FormId>,
     /// The zoom is (or was last) a VATS target's: eased in real time.
     vats: bool,
+    /// While fully in: the narrowest and widest field of view wanted and the nearest and
+    /// farthest the point was, for the log line of the ease out (#6093).
+    held: Option<Held>,
+    /// The speaker's framing and drawn height, worked out when its zoom started and held
+    /// while it is wanted (#6093).
+    framed: Option<(FormId, Framing, Option<f32>)>,
+}
+
+/// A turn of the field of view counts as a swing once it has gone back this far from
+/// where it last turned, radians (0.5°) [design: a speaker walking up or a head's sway
+/// moves the view one way, or less than this; #6093's robot swung 9.6° back and forth].
+pub const SWING: f32 = 0.5 * std::f32::consts::PI / 180.0;
+
+/// What a zoom held while fully in ([`DialogueZoom::held`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Held {
+    pub fov: (f32, f32),
+    pub distance: (f32, f32),
+    /// Turns of the field of view of [`SWING`] or more.
+    pub swings: u32,
+    /// Which way the view last went (1 wider, -1 narrower, 0 not yet) and how far it went.
+    way: i8,
+    extreme: f32,
+}
+
+impl Held {
+    pub(crate) fn add(this: Option<Held>, fov: f32, distance: f32) -> Held {
+        let Some(mut h) = this else {
+            return Held { fov: (fov, fov), distance: (distance, distance), swings: 0, way: 0, extreme: fov };
+        };
+        h.fov = (h.fov.0.min(fov), h.fov.1.max(fov));
+        h.distance = (h.distance.0.min(distance), h.distance.1.max(distance));
+        // A zigzag count: the extreme follows the view while it goes on one way; going back
+        // past SWING from it is a turn.
+        let way = match h.way {
+            1 if fov >= h.extreme => None,
+            -1 if fov <= h.extreme => None,
+            1 if fov < h.extreme - SWING => Some(-1),
+            -1 if fov > h.extreme + SWING => Some(1),
+            0 if fov > h.extreme + SWING => Some(1),
+            0 if fov < h.extreme - SWING => Some(-1),
+            _ => return h,
+        };
+        match way {
+            None => h.extreme = fov,
+            Some(w) => {
+                h.swings += u32::from(h.way != 0);
+                (h.way, h.extreme) = (w, fov);
+            }
+        }
+        h
+    }
 }
 
 impl DialogueZoom {
@@ -386,23 +444,38 @@ pub(crate) fn track(
     zoom.vats = vats_ease && (vats_target.is_some() || zoom.weight > 0.0);
     let dt = if vats_ease { real.delta_secs().min(0.25) * if vats_target.is_some() { IN_SECONDS / VATS_IN_SECONDS } else { OUT_SECONDS / VATS_OUT_SECONDS } } else { time.delta_secs() };
     let mut said = None;
+    let mut seen = None;
     let want = found.ok().map(|(actor, (point, from))| {
         let d = distance(player.eye(), point);
+        seen = Some(d);
         // From the start of a zoom the distance is taken as it is, then followed.
         zoom.distance = if zoom.want.is_none() || instant { d } else { zoom.distance + (d - zoom.distance) * (1.0 - (-dt.max(0.0) / FOLLOW_SECONDS).exp()) };
         zoom.face = Some(point);
         // Human-style actors keep their numbers (the module notes); a reference the placed
         // list does not know was made by a script: as a human without a hit volume.
-        let creature = sim.refs.get(actor).is_some_and(|p| &p.sig == b"ACRE");
-        let drawn = phys.world.actor_volume(actor.0).filter(|_| creature || vats_target.is_some());
-        let framing = match (vats_target, drawn) {
-            (Some(_), v) => vats_framing(v.map_or(HUMAN_HEIGHT, |v| v.height)),
-            (None, v) => v.map_or(HUMAN_FRAMING, |v| creature_framing(v.height, v.feet[2] + v.height - point[2])),
+        // A creature's framing is worked out once, when its zoom starts, and held (#6093):
+        // its hit volume is its drawn shape, which a hovering robot's animation moves every
+        // frame, and the view would breathe with it.
+        let (framing, tall) = match zoom.framed.filter(|f| f.0 == actor) {
+            Some((_, framing, tall)) => (framing, tall),
+            None => {
+                let creature = sim.refs.get(actor).is_some_and(|p| &p.sig == b"ACRE");
+                let drawn = phys.world.actor_volume(actor.0).filter(|_| creature || vats_target.is_some());
+                let framing = match (vats_target, drawn) {
+                    (Some(_), v) => vats_framing(v.map_or(HUMAN_HEIGHT, |v| v.height)),
+                    (None, v) => v.map_or(HUMAN_FRAMING, |v| creature_framing(v.height, v.feet[2] + v.height - point[2])),
+                };
+                zoom.framed = Some((actor, framing, drawn.map(|v| v.height)));
+                (framing, drawn.map(|v| v.height))
+            }
         };
         zoom.from_top = framing.from_top;
-        said = Some((actor, from, framing, drawn.map(|v| v.height)));
+        said = Some((actor, from, framing, tall));
         framed_vfov(zoom.distance, framing.view_height).min(base)
     });
+    if want.is_none() {
+        zoom.framed = None;
+    }
     // The detached camera looks off the player's heading: the close-up looks along it, as
     // `crate::control::detach_camera` does when it stops (it runs only while playing). Here,
     // before the opening turn, so the turn starts from the view the player sees.
@@ -413,6 +486,9 @@ pub(crate) fn track(
         (o.yaw, o.pitch) = (0.0, 0.0);
     }
     zoom.step(want, dt, instant);
+    if let (Some(fov), Some(d), true) = (want, seen, zoom.weight >= 1.0) {
+        zoom.held = Some(Held::add(zoom.held, fov, d));
+    }
     if let (Some(fov), Some((actor, from, framing, tall)), Some(g), true, false) = (want, said, game, zoom.weight >= 1.0, zoom.told_in) {
         zoom.told_in = true;
         let source = match from {
@@ -457,12 +533,39 @@ pub(crate) fn apply(script: Option<Res<ScriptState>>, mut zoom: ResMut<DialogueZ
     if let Some(back) = done.back {
         zoom.told_in = false;
         info!("dialogue zoom: out from {:.0} units: the view is back at vertical {:.1}°, over {OUT_SECONDS:.2} s", zoom.distance, back.to_degrees());
+        if let Some(h) = zoom.held.take() {
+            info!(
+                "dialogue zoom: held while in: vertical {:.2}° to {:.2}° (a spread of {:.2}°), {} swings of {:.1}° or more; the point {:.0} to {:.0} units away",
+                h.fov.0.to_degrees(),
+                h.fov.1.to_degrees(),
+                (h.fov.1 - h.fov.0).to_degrees(),
+                h.swings,
+                SWING.to_degrees(),
+                h.distance.0,
+                h.distance.1
+            );
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #6093: one way, however far, is no swing; back and forth by more than SWING is.
+    #[test]
+    fn a_view_that_settles_does_not_swing_and_one_that_pulses_does() {
+        let deg = |d: f32| d.to_radians();
+        let run = |v: &[f32]| v.iter().fold(None, |h, &f| Some(Held::add(h, deg(f), 100.0))).unwrap();
+        // Settling as the speaker walks up: narrower and narrower.
+        assert_eq!(run(&[21.0, 20.5, 20.0, 19.5, 19.2, 19.1, 19.1]).swings, 0);
+        // A head's sway under the threshold.
+        assert_eq!(run(&[20.0, 20.2, 19.9, 20.1, 19.95, 20.0]).swings, 0);
+        // The robot: 19° to 28° and back, twice.
+        let h = run(&[19.1, 24.0, 28.7, 22.0, 19.2, 25.0, 28.0, 20.0]);
+        assert_eq!(h.swings, 3);
+        assert!((h.fov.1 - h.fov.0 - deg(9.6)).abs() < 0.01);
+    }
 
     /// The share of the view's height a head at `distance` fills in a view `vfov` tall.
     fn share(distance: f32, vfov: f32) -> f32 {

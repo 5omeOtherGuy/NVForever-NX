@@ -507,14 +507,18 @@ pub fn paths(ui: &Ui, page: usize, cut: Option<&str>) -> Result<Paths, String> {
 /// S.P.E.C.I.A.L., the value's AVIF name [observed: private job pipboy_special_a,
 /// `GetActiveUIComponentName` under the pointer], and the row's name on the other lists
 /// [hypothesis: the same]; scripts read that name, this code never looks a row up by it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MadeRow {
     pub key: RowKey,
     pub tile: TileId,
     text: TileId,
     /// The template gives its height (a number or an expression): it is kept.
     explicit: bool,
+    empty_number: f64,
 }
+
+#[cfg(test)]
+mod row_marker_tests;
 
 /// The rows `wanted` under `list`, by key and name, in that order; the ones whole kept. A row
 /// unwanted, renamed or missing its text is unloaded whole, so no root is left without its
@@ -574,7 +578,9 @@ fn ensure_rows(ui: &mut Ui, list: TileId, (template, text_name): (&str, &str), r
         };
         let row = ui.tile(tile);
         let computed = row.trait_index("height").is_some_and(|k| row.traits[k].expr.is_some());
-        new.push(MadeRow { key, tile, text, explicit: computed || num(ui, tile, "height") > 0.0 });
+        let marker = num(ui, tile, "user1");
+        let empty_number = if marker.is_finite() && marker < 0.0 { marker } else { -1.0 };
+        new.push(MadeRow { key, tile, text, explicit: computed || num(ui, tile, "height") > 0.0, empty_number });
     }
     rows.extend(new);
     in_order(rows);
@@ -781,10 +787,9 @@ fn write_rows(ui: &mut Ui, rows: &[MadeRow], data: &[Row]) {
         // [observed: private job pipboy_special_a]
         ui.write_changed(made.tile, "id", Value::Num(-1.0));
         ui.write_changed(made.tile, "string", Value::Str(row_string(row)));
-        // A text value keeps the "--" of a game without scripts (`Value::text`); -1 hides the
-        // number [observed: the template's own value; run07b, on every Perks row].
+        // The row's template decides which value hides the number (pipboy.md §5.1.1).
         let number = row.value.clone().filter(|_| !matches!(row.key, RowKey::Perk(_)));
-        ui.write_changed(made.tile, "user1", number.map_or(Value::Num(-1.0), Value::Str));
+        ui.write_changed(made.tile, "user1", number.map_or(Value::Num(made.empty_number), Value::Str));
         ui.write_changed(made.tile, "user0", flag(row.mark.is_some()));
         ui.write_changed(made.tile, "user2", Value::Str(row.mark.clone().unwrap_or_default()));
     }

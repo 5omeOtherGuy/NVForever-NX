@@ -6,6 +6,9 @@ use fnv_game::game::RunCtx;
 use fnv_script::vm::XVal;
 use fnv_sim::{World, SimConfig};
 
+#[path = "projectile_launch_range_tests.rs"]
+mod range_tests;
+
 const GUN: FormId = FormId(0x900);
 const NEIGHBOR_GUN: FormId = FormId(0x901);
 const AMMO: FormId = FormId(0x902);

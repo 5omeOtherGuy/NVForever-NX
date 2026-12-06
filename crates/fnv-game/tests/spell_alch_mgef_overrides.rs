@@ -99,7 +99,7 @@ fn placed_achr(fid: u32, name: &str, base: u32, x: f32) -> Vec<u8> {
 }
 
 fn blocked_detection() -> Detection {
-    Detection { value: -50.0, band: Band::Hidden, attenuation: 0.0, sound: 0.0, visual: 0.0, detector_skill: 0.0, target_skill: 0.0, seen: false, clear: false }
+    Detection { value: -50.0, band: Band::Hidden, ..Detection::default() }
 }
 
 fn plugin_bytes() -> Vec<u8> {

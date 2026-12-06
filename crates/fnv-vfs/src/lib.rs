@@ -10,6 +10,9 @@
 //! archive overrides the base archives. Still [hypothesis]: `Update.bsa` below the DLC
 //! archives, DLC against DLC by load order, and loose files above every archive.
 
+#[cfg(feature = "contained-fs")]
+pub mod anchored;
+
 use fnv_bsa::Archive;
 use std::collections::HashMap;
 use std::io::{self, Read};
@@ -738,9 +741,45 @@ impl Vfs {
         })
     }
 
+    /// Read a bounded loose member from the layer that supplied the opened package.
+    /// Verify the opened file before reading it. Other VFS layers and archives
+    /// cannot supply members of this package.
+    #[cfg(feature = "contained-fs")]
+    pub fn read_loose_within_at_most(
+        &self,
+        path: &str,
+        backing_root: &Path,
+        package: &anchored::AnchoredDir,
+        most: usize,
+    ) -> io::Result<Vec<u8>> {
+        let physical = std::path::absolute(self.loose_path(path).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, format!("missing loose package member {path}"))
+        })?)?;
+        let relative = physical.strip_prefix(backing_root).map_err(|_| {
+            io::Error::new(io::ErrorKind::PermissionDenied, "component resolves outside its code-mod folder")
+        })?;
+        let start = std::time::Instant::now();
+        let (file, metadata) = package.open_relative_file(relative).map_err(|error| {
+            io::Error::new(error.kind(), format!("{path}: could not open member inside its code-mod folder: {error}"))
+        })?;
+        let bytes = take_at_most(file, metadata.len(), most)?;
+        count_read(bytes.len(), std::time::Duration::ZERO, start.elapsed());
+        Ok(bytes)
+    }
+
     fn read_loose_at_most(&self, key: &str, most: usize) -> std::io::Result<Vec<u8>> {
+        Self::read_physical_at_most(&self.loose[key], key, most)
+    }
+
+    fn read_physical_at_most(physical: &Path, key: &str, most: usize) -> io::Result<Vec<u8>> {
         let t = std::time::Instant::now();
-        let file = std::fs::File::open(&self.loose[key]).and_then(|f| Ok((f.metadata()?.len(), f)));
+        let file = std::fs::File::open(physical).and_then(|f| {
+            let meta = f.metadata()?;
+            if !meta.is_file() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected regular file"));
+            }
+            Ok((meta.len(), f))
+        });
         let bytes = file.and_then(|(len, f)| take_at_most(f, len, most)).map_err(|e| std::io::Error::new(e.kind(), format!("{key}: {e}")))?;
         count_read(bytes.len(), std::time::Duration::ZERO, t.elapsed());
         Ok(bytes)

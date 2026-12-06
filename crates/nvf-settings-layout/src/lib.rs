@@ -176,7 +176,7 @@ pub const SECTIONS: &[Section] = &[
     // a co-op game uses: the name tags (their switch first, its two distances right after),
     // then who may hurt an NPC in a conversation. Those last are greyed while the Co-op switch
     // is off ([`NEEDS`]: the launcher greys them too).
-    section("Gameplay", Some("Co-op"), &["coop", "coop-connection", "coop-router-port", "coop-relay", "coop-ask", "name-tags", "name-tag-near", "name-tag-far", "kill-in-conversation"]),
+    section("Gameplay", Some("Co-op"), &["coop", "coop-connection", "coop-router-port", "coop-relay", "coop-ask", "name-tags", "name-tag-near", "name-tag-far", "kill-in-conversation", "extra-coop-games"]),
     section("Display", Some("Screen"), &["monitor", "resolution", "hdr-output", "borderless", "split-layout"]),
     section("Display", Some("Frame Rate"), &["display-sync", "frame-cap", "physics-rate"]),
     section("Display", Some("Upscaling and Anti-Aliasing"), &["upscaler", "upscaler-quality", "dlss-model", "fsr-library", "anti-aliasing", "sharpen"]),
@@ -296,6 +296,7 @@ pub const SECTIONS: &[Section] = &[
             "controls:bind:Skip Radio Song",
             "controls:bind:Ping",
             "controls:bind:Emote",
+            "controls:bind:Toggle Visual Preset",
             "controls:bind:Console",
             "controls:bind:Screenshot",
         ],
@@ -1081,6 +1082,7 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("name-tag-near", "coop", "Needs Co-op."),
     ("name-tag-far", "coop", "Needs Co-op."),
     ("kill-in-conversation", "coop", "Needs Co-op."),
+    ("extra-coop-games", "coop", "Needs Co-op."),
     ("name-tag-near", "name-tags", "Needs Player name tags."),
     ("name-tag-far", "name-tags", "Needs Player name tags."),
     ("split-layout", "coop", "Needs Co-op."),

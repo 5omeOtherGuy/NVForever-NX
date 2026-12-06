@@ -89,6 +89,10 @@ impl Game<'_> {
     /// List edits update cold inventories; restoration reconstructs every placed
     /// source after saved additions/rolls are available, including generated ones.
     pub(crate) fn refresh_actor_inventory_sources(&mut self, include_generated: bool) {
+        #[cfg(test)]
+        {
+            self.actor_source_walks += 1;
+        }
         let sources: Vec<_> = self.world.placed.refs.iter()
             .filter(|(_, p)| matches!(&p.sig, b"ACHR" | b"ACRE"))
             .filter(|(r, _)| include_generated || self.world.peek(**r).and_then(|s| s.inventory.as_ref()).is_none())
@@ -116,6 +120,31 @@ impl Game<'_> {
             self.other.lev_flags.insert(f, flags);
         } else {
             self.other.lev_actors.insert(f, l);
+            self.actor_lists_changed();
+        }
+    }
+
+    /// An NPC or creature list changed: the placed actors' inventory sources follow it.
+    /// Outside a script run that is done now. Inside one it waits
+    /// ([`Game::actor_sources_stale`]): the refresh walks every placed actor, and a mod
+    /// that edits every list in one loop (Mojave Wildlife's start script takes the
+    /// chanced-spawns entry out of each of a load order's LVLC lists) made one walk per
+    /// list, 25 s of a 27 s start in a 1665-mod load order [observed: 2026-12-05,
+    /// NVF_PLAY_TEST_SCRIPT_TIMES around the start menu's frames]. The walk reads only the
+    /// lists' final state, so one walk after the edits gives what one walk after each
+    /// did, provided nothing reads a source in between: nothing but another command can,
+    /// and every other command settles first ([`Game::settle_actor_sources`]).
+    fn actor_lists_changed(&mut self) {
+        self.actor_sources_stale = true;
+        if self.runs_open() == 0 {
+            self.settle_actor_sources();
+        }
+    }
+
+    /// Bring the placed actors' inventory sources up to date if an NPC or creature list
+    /// changed since they were last worked out ([`Game::actor_sources_stale`]).
+    pub(crate) fn settle_actor_sources(&mut self) {
+        if std::mem::take(&mut self.actor_sources_stale) {
             self.refresh_actor_inventory_sources(false);
         }
     }
@@ -127,6 +156,24 @@ impl Game<'_> {
         }
         self.lev_list(list).is_some_and(|l| l.entries.iter().any(|e| e.1 == target || self.lev_has_deep(e.1, target, depth + 1)))
     }
+}
+
+/// The leveled-list functions of [`call`] past the actor-list additions (`name` lower case).
+fn is_list_function(name: &str) -> bool {
+    matches!(name,
+        "getnumlevitems" | "getnthlevitem" | "getnthlevitemcount" | "getnthlevitemlevel" | "getlevitemindexbylevel"
+        | "getlevitemindexbyform" | "leveledlisthasformdeep" | "getchancenone" | "setchancenone" | "setchancenoneglobal"
+        | "getleveledlistflags" | "setleveledlistflags" | "leveledlistaddform" | "leveledlistremoveform"
+        | "removeformfromleveledlist" | "leveledlistreplaceform" | "leveledlistclear" | "removenthlevitem"
+        | "setnthlevitem" | "setnthlevitemcount" | "setnthlevitemlevel" | "dumplevlist")
+}
+
+/// Whether the command `name` (any case) reads and writes only leveled lists, never a
+/// placed actor's inventory source, so a run of them need not bring those sources up to
+/// date first ([`Game::settle_actor_sources`]). Every function of [`call`].
+pub(crate) fn edits_lists_only(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    matches!(name.as_str(), "addnpctoleveledlist" | "addcreaturetoleveledlist") || is_list_function(&name)
 }
 
 /// The functions of this file; `None` for any other name.
@@ -152,16 +199,10 @@ pub(crate) fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVa
         if let Some(l) = g.other.lev_actors.get_mut(&list) {
             l.entries.push((entry.0, actor, 1, None));
         }
-        g.refresh_actor_inventory_sources(false);
+        g.actor_lists_changed();
         return Some(Ok(zero));
     }
-    let is_lev = matches!(name,
-        "getnumlevitems" | "getnthlevitem" | "getnthlevitemcount" | "getnthlevitemlevel" | "getlevitemindexbylevel"
-        | "getlevitemindexbyform" | "leveledlisthasformdeep" | "getchancenone" | "setchancenone" | "setchancenoneglobal"
-        | "getleveledlistflags" | "setleveledlistflags" | "leveledlistaddform" | "leveledlistremoveform"
-        | "removeformfromleveledlist" | "leveledlistreplaceform" | "leveledlistclear" | "removenthlevitem"
-        | "setnthlevitem" | "setnthlevitemcount" | "setnthlevitemlevel" | "dumplevlist");
-    if !is_lev {
+    if !is_list_function(name) {
         return None;
     }
     let Some(f) = form(args, 0) else { return Some(Ok(zero)) };
@@ -175,6 +216,9 @@ pub(crate) fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVa
     };
     let idx = |k: usize| usize::try_from(num(args, k, -1.0) as i64).ok();
     let n = l.entries.len();
+    // The list as it was, for the setters only: the getters return below without it.
+    let getter = name.starts_with("get") || matches!(name, "leveledlisthasformdeep" | "dumplevlist");
+    let before = (!getter).then(|| l.clone());
     let v = match name {
         "getnumlevitems" => return Some(Ok(XVal::Num(n as f64))),
         // Past the end: 0 [observed].
@@ -282,7 +326,13 @@ pub(crate) fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVa
         }
         _ => return None,
     };
-    g.set_lev_list(f, l);
+    // A setter that changed nothing (a remove of a form the list does not hold, a
+    // clear of an empty list) stores nothing: the list reads the same either way, and
+    // storing it would copy the list and, for an actor list, mark every placed actor's
+    // inventory source for a refresh.
+    if before.as_ref() != Some(&l) {
+        g.set_lev_list(f, l);
+    }
     Some(Ok(v))
 }
 
@@ -419,6 +469,60 @@ mod actor_addition_tests {
         let mut back = Game::restore(&f.data, world, g.cfg, &saved).unwrap();
         assert_eq!(back.world.item_count(FormId(0xA11), FormId(0x901)).unwrap(), 1);
         assert_eq!(back.world.item_count(FormId(0xA13), FormId(0x902)).unwrap(), 1);
+    }
+
+    /// A script that edits actor lists over and over (Mojave Wildlife's start script edits
+    /// every LVLC of the load order) walks the placed actors once, when its run ends, and
+    /// the cold inventories still follow every edit.
+    #[test]
+    fn a_run_of_actor_list_edits_walks_the_placed_actors_once() {
+        let f = fixture(); let mut g = game(&f);
+        g.player.level = Some(5);
+        let walks = g.actor_source_walks;
+        source(&mut g, &"AddCreatureToLeveledList CreatureTiers AddedCreature 5\nLeveledListAddForm NPCTiers NestedNPC 5 1 0\n".repeat(20));
+        assert_eq!(g.actor_source_walks - walks, 1, "one walk for the whole run");
+        assert!(!g.actor_sources_stale);
+        assert_eq!(g.world.item_count(FormId(0xA12), FormId(0x902)).unwrap(), 1);
+        assert_eq!(g.world.item_count(FormId(0xA12), FormId(0x901)).unwrap(), 0);
+    }
+
+    /// Any other command in the same run sees the sources brought up to date first: it
+    /// may read a cold actor's inventory. The list functions themselves never do.
+    #[test]
+    fn another_command_after_list_edits_settles_the_sources_first() {
+        let f = fixture(); let mut g = game(&f);
+        let walks = g.actor_source_walks;
+        source(&mut g, "AddCreatureToLeveledList CreatureTiers AddedCreature 5\nGetNumLevItems CreatureTiers\nGetRandomPercent\nAddCreatureToLeveledList CreatureTiers AddedCreature 6\n");
+        assert_eq!(g.actor_source_walks - walks, 2, "before GetRandomPercent, and at the end; not before GetNumLevItems");
+        assert!(edits_lists_only("GetNumLevItems") && edits_lists_only("addcreaturetoleveledlist"));
+        assert!(!edits_lists_only("getrandompercent") && !edits_lists_only("additem"));
+    }
+
+    /// Outside a script (the console, a direct call) an edit takes effect at once, as before.
+    #[test]
+    fn an_edit_outside_a_script_refreshes_at_once() {
+        let f = fixture(); let mut g = game(&f);
+        let walks = g.actor_source_walks;
+        call(&mut g, "addcreaturetoleveledlist", &[XVal::Ref(0x831), XVal::Ref(0x812), XVal::Num(5.0)]).unwrap().unwrap();
+        assert_eq!(g.actor_source_walks - walks, 1);
+        assert!(!g.actor_sources_stale);
+    }
+
+    /// A setter that changes nothing stores no copy of the list and walks no actors.
+    #[test]
+    fn a_setter_that_changes_nothing_stores_nothing() {
+        let f = fixture(); let mut g = game(&f);
+        let walks = g.actor_source_walks;
+        let removed = call(&mut g, "leveledlistremoveform", &[XVal::Ref(0x831), XVal::Ref(0x812)]).unwrap().unwrap();
+        assert!(matches!(removed, XVal::Num(n) if n == 0.0));
+        call(&mut g, "setchancenone", &[XVal::Ref(0x821), XVal::Num(0.0)]).unwrap().unwrap();
+        assert!(g.other.lev_actors.is_empty());
+        assert_eq!(g.actor_source_walks, walks);
+        // A remove that takes something out still stores and refreshes.
+        let removed = call(&mut g, "leveledlistremoveform", &[XVal::Ref(0x831), XVal::Ref(0x811)]).unwrap().unwrap();
+        assert!(matches!(removed, XVal::Num(n) if n == 1.0));
+        assert_eq!(g.lev_list(FormId(0x831)).unwrap().entries.len(), 0);
+        assert_eq!(g.actor_source_walks - walks, 1);
     }
 
     #[test]

@@ -59,7 +59,10 @@ total = 5690
 # (+4) and Mobius's (+3) lines, and NVDLC03MobiusIntercomSCRIPT runs one more block.
 # 1647 -> 1649: #2687's new chain there-stands-the-grass-spore-purge (Keely's line 0x000F43F8 said,
 # V22TrapGasSCRIPT 0x000EF405's OnHitWith and OnDestructionStageChange run on the purge gas).
-run = 1662
+# 1662 -> 1665 (#5948): main dbe5def64 runs more since 3c64e25a9, merged through dialogue,
+# runner and walkthrough changes (#5761 the Hoover Dam panel's dead actor, #5479 Crocker's
+# force greet, #5482 Edwards's escort, #5494, #5472 and others); not traced line by line.
+run = 1665
 
 [summary.lines]
 total = 28896
@@ -86,7 +89,10 @@ total = 28896
 # companion-ede chain now plays ED-E's audio logs of "ED-E My Love" (vDialogueEDE) through
 # EDEDialoguePackage02/03, and lines 0x00157F17 and 0x00158829 are said; both are in that
 # chain's coverage log on main [measured 2026-12-01, fnvtool script cover --log-dir] (#5129).
-said = 2510
+# 2510 -> 2515 (#5948): main dbe5def64 runs more since 3c64e25a9, merged through dialogue,
+# runner and walkthrough changes (#5761 the Hoover Dam panel's dead actor, #5479 Crocker's
+# force greet, #5482 Edwards's escort, #5494, #5472 and others); not traced line by line.
+said = 2515
 
 [summary.actors]
 with_lines = 704
@@ -100,7 +106,10 @@ total = 8639
 # 1662 -> 1663: the begin script of ED-E's first greeting (EnablePlayerControls, #2378).
 # 1663 -> 1666: #2687's new chain there-stands-the-grass-spore-purge (Keely's line 0x000F43F8 said,
 # V22TrapGasSCRIPT 0x000EF405's OnHitWith and OnDestructionStageChange run on the purge gas).
-run = 1675
+# 1675 -> 1681 (#5948): main dbe5def64 runs more since 3c64e25a9, merged through dialogue,
+# runner and walkthrough changes (#5761 the Hoover Dam panel's dead actor, #5479 Crocker's
+# force greet, #5482 Edwards's escort, #5494, #5472 and others); not traced line by line.
+run = 1681
 
 [summary.results.package]
 total = 558

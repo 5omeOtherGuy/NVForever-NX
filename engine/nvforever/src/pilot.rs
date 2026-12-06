@@ -775,6 +775,8 @@ struct Pilot {
     /// A `say_info` with no known way to its line: the step and the topics already tried
     /// in that conversation, as a player tries what is on offer.
     explored: (usize, Vec<FormId>),
+    /// The conversation opened by this step's attempt to talk to a silent speaker.
+    say_info_opened: Option<SayInfoConversation>,
     /// A talk target whose own spot no walk reaches: the step's points round it tried so
     /// far (`across_point`), as a player talks to someone across a counter.
     across: Option<(FormId, usize)>,
@@ -911,6 +913,7 @@ impl Pilot {
             talk_picks: 0,
             talk_serial: 0,
             explored: (usize::MAX, Vec::new()),
+            say_info_opened: None,
             across: None,
             trigger_rewalks: 0,
             near_since: None,
@@ -1108,12 +1111,12 @@ fn by_hand(b: &ByHand) -> &'static str {
     match b {
         ByHand::Script => "its script ran",
         ByHand::Default(_) => "its default action",
-        ByHand::Talk => "a conversation",
+        ByHand::Talk(_) => "a conversation",
         ByHand::Greeted => "a greeting",
         ByHand::Choices => "a choice of actions",
         ByHand::Wheel => "the companion wheel",
         ByHand::Refused => "refused",
-        ByHand::Woken => "woken",
+        ByHand::Woken(_) => "woken",
     }
 }
 
@@ -1127,7 +1130,7 @@ fn finish_talk_activation(
         return Ok(by);
     }
     match choose_talk()? {
-        fnv_game::companion_wheel::Outcome::Talk { .. } => Ok(ByHand::Talk),
+        fnv_game::companion_wheel::Outcome::Talk { .. } => Ok(ByHand::Talk(None)),
         outcome => Err(format!("Talk on the companion wheel did not start a conversation ({outcome:?})")),
     }
 }
@@ -1145,8 +1148,8 @@ fn talk_activation(by: ByHand, actor: &str) -> Result<bool, String> {
     match by {
         ByHand::Greeted => Ok(true),
         // A script or default action may open the conversation a moment later.
-        ByHand::Talk | ByHand::Choices | ByHand::Script | ByHand::Default(_) => Ok(false),
-        ByHand::Woken => Err("woken".to_string()),
+        ByHand::Talk(_) | ByHand::Choices | ByHand::Script | ByHand::Default(_) => Ok(false),
+        ByHand::Woken(_) => Err("woken".to_string()),
         ByHand::Wheel => Err("wheel".to_string()),
         other => Err(format!("activating {actor} did not start a conversation: {}", by_hand(&other))),
     }
@@ -1181,7 +1184,7 @@ mod talk_tests {
     fn normal_talk_completes_when_the_menu_opens() {
         let mut p = Pilot::new(Vec::new(), None, false);
         p.phase = Phase::Wait { until: 5.0 };
-        let greeted = talk_activation(ByHand::Talk, "speaker").unwrap();
+        let greeted = talk_activation(ByHand::Talk(None), "speaker").unwrap();
         assert_eq!(finish_talk(&mut p, "speaker", Some("greeting"), greeted, false), None);
         assert!(p.observations.is_empty());
         assert_eq!(finish_talk(&mut p, "speaker", Some("greeting"), greeted, true), Some(None));
@@ -4178,6 +4181,256 @@ fn choice_toward(g: &Game, wanted: FormId) -> Option<(usize, usize)> {
     best
 }
 
+#[derive(Clone, Copy)]
+enum SayInfoConversation {
+    Opened(u32),
+    Waking(nvf_play::script::WakeTalkId),
+}
+
+impl SayInfoConversation {
+    fn serial(self, script: &ScriptState) -> Option<u32> {
+        match self {
+            Self::Opened(serial) => Some(serial),
+            Self::Waking(request) => script.rt.as_ref()?.wake_talk_conversation(request),
+        }
+    }
+}
+
+enum SayInfoTalk {
+    Toward(String, usize),
+    Explore(FormId, String),
+    Closed,
+}
+
+fn say_info_dialogue(g: &mut Game, speaker: FormId, wanted: Option<FormId>, tried: &[FormId], opened: Option<u32>) -> Option<SayInfoTalk> {
+    let conversation = g.dialogue.as_ref()?;
+    if conversation.actor != speaker || conversation.line.is_some() || conversation.ending {
+        return None;
+    }
+    if let Some((i, away)) = wanted.and_then(|info| choice_toward(g, info)) {
+        let text = g.choice_text(&g.dialogue_choices()[i]).to_string();
+        return g.choose(i).ok().map(|_| SayInfoTalk::Toward(text, away));
+    }
+    if tried.len() < usize::from(TALK_PICKS) {
+        let offered = g.dialogue_choices();
+        if let Some(i) = offered.iter().position(|c| !c.goodbye && !c.darkened && !tried.contains(&c.topic) && !choice_to_avoid(g, c)) {
+            let (topic, text) = (offered[i].topic, g.choice_text(&offered[i]).to_string());
+            return g.choose(i).ok().map(|_| SayInfoTalk::Explore(topic, text));
+        }
+    }
+    // Resume GameMode without choosing an unrelated Goodbye or repeating a tried topic.
+    if opened == Some(g.dialogue_serial) && g.end_dialogue() {
+        return Some(SayInfoTalk::Closed);
+    }
+    None
+}
+
+#[cfg(test)]
+mod say_info_dialogue_tests {
+    use super::{ByHand, FormId, Game, SayInfoConversation, SayInfoTalk, ScriptState, say_info_dialogue};
+    use fnv_game::{GameData, data::InfoDef, dialogue::{Choice, Conversation, Line}};
+
+    const SPEAKER: FormId = FormId(1);
+    const WANTED: FormId = FormId(2);
+    const OTHER: FormId = FormId(3);
+    const TOPIC: FormId = FormId(4);
+    const TARGET_TOPIC: FormId = FormId(5);
+    const SERIAL: u32 = 9;
+
+    fn with_dialogue(test: impl FnOnce(&mut Game)) {
+        let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = fnv_esm::Schema::load_dir(schemas.join("fnv")).unwrap();
+        let functions = schemas.join("script/functions.json");
+        let catalogue = serde_json::from_slice(&std::fs::read(&functions).unwrap()).unwrap();
+        let order = fnv_esm::LoadOrder::new(&[]).unwrap();
+        let forms = fnv_sim::FormStore::default();
+        let refs = fnv_sim::RefTable::default();
+        let mut data = GameData::build(&order, &schema, fnv_script::FunctionTable::load(&functions).unwrap(), &catalogue, &refs);
+        data.infos.insert(OTHER, InfoDef { topic: Some(TOPIC), add_topics: vec![TARGET_TOPIC], response_chars: vec![12], ..Default::default() });
+        data.infos.insert(WANTED, InfoDef { topic: Some(TARGET_TOPIC), response_chars: vec![12], ..Default::default() });
+        let mut g = Game::new(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
+        g.dialogue_serial = SERIAL;
+        g.dialogue = Some(Conversation {
+            actor: SPEAKER, through: None, line: None, topic_list: true, lines: 1, then: None, ending: false,
+            choices: vec![Choice { topic: TOPIC, info: OTHER, chars: 0, prompt: false, goodbye: true, darkened: false, challenge: None, dumb: false }],
+        });
+        test(&mut g);
+    }
+
+    #[test]
+    fn closes_pilot_owned_goodbye_only_menu() {
+        with_dialogue(|g| {
+            assert!(matches!(say_info_dialogue(g, SPEAKER, Some(WANTED), &[], Some(SERIAL)), Some(SayInfoTalk::Closed)));
+            assert!(g.dialogue.is_none());
+        });
+    }
+
+    #[test]
+    fn follows_a_non_goodbye_topic_toward_the_line() {
+        with_dialogue(|g| {
+            g.dialogue.as_mut().unwrap().choices[0].goodbye = false;
+            assert!(matches!(say_info_dialogue(g, SPEAKER, Some(WANTED), &[], Some(SERIAL)), Some(SayInfoTalk::Toward(_, 1))));
+            assert_eq!(g.dialogue.as_ref().and_then(|c| c.line.as_ref()).map(|l| l.info), Some(OTHER));
+        });
+    }
+
+    fn wake_talk_fixture(scripted_goodbye: bool) -> (ScriptState, FormId) {
+        use fnv_esm::raw::{Group, GroupHeader, Node, Record, RecordHeader, Subrecord, group_type, write_nodes, write_subrecords};
+        use fnv_game::game::FurnitureUse;
+
+        let sub = |sig: &[u8; 4], data: &[u8]| Subrecord { sig: *sig, data: data.to_vec(), extended: false };
+        let record = |sig: &[u8; 4], form_id, subs: &[Subrecord]| Node::Record(Record {
+            header: RecordHeader { sig: *sig, form_id, data_size: 0, flags: 0, vc_info: 0, form_version: 15, vc_info2: 0 },
+            raw: write_subrecords(subs).into(), offset: 0,
+        });
+        let group = |label, group_type, children| Node::Group(Group {
+            header: GroupHeader { label, group_type, size: 0, stamp: 0, unknown1: 0, version: 0, unknown2: 0 },
+            children, offset: 0,
+        });
+        let npc = 0x800;
+        let topic = 0x801u32;
+        let header = [1.34f32.to_le_bytes(), 3u32.to_le_bytes(), 0x1000u32.to_le_bytes()].concat();
+        let mut response = [0; 24];
+        response[12] = 1;
+        let mut bytes = Vec::new();
+        write_nodes(&[
+            record(b"TES4", 0, &[sub(b"HEDR", &header)]),
+            group(*b"NPC_", group_type::TOP, vec![record(b"NPC_", npc, &[sub(b"EDID", b"Sleeper\0"), sub(b"ACBS", &[0; 24])])]),
+            group(*b"DIAL", group_type::TOP, vec![
+                record(b"DIAL", topic, &[sub(b"EDID", b"GREETING\0"), sub(b"DATA", &[0, 0])]),
+                group(topic.to_le_bytes(), group_type::TOPIC_CHILDREN, vec![record(b"INFO", 0x802, &[
+                    sub(b"DATA", &[0; 4]), sub(b"ANAM", &npc.to_le_bytes()), sub(b"TRDT", &response), sub(b"NAM1", b"Hello.\0"),
+                ])]),
+                record(b"DIAL", 0x803, &[sub(b"EDID", b"WakeTopic\0"), sub(b"DATA", &[0, 0])]),
+                group(0x803u32.to_le_bytes(), group_type::TOPIC_CHILDREN, vec![record(b"INFO", 0x804, &[
+                    sub(b"DATA", &[0; 4]), sub(b"ANAM", &npc.to_le_bytes()), sub(b"TRDT", &response), sub(b"NAM1", b"Let's talk.\0"),
+                ])]),
+            ]),
+        ], &mut bytes);
+        let plugin = fnv_esm::Plugin::parse(&bytes, "WakeFixture.esm".into()).unwrap();
+        let plugins = [plugin];
+        let mut script = nvf_play::script::fixtures::over_plugins(&plugins);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        if scripted_goodbye {
+            use fnv_game::{GameData, data::{Compiled, info_flag}, game::GameEnv};
+            use fnv_script::{ScriptKind, ScriptUnit, UnitOwner};
+
+            let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+            let schema = fnv_esm::Schema::load_dir(schemas.join("fnv")).unwrap();
+            let catalogue = serde_json::from_slice(&std::fs::read(schemas.join("script/functions.json")).unwrap()).unwrap();
+            let order = fnv_esm::LoadOrder::new(&plugins).unwrap();
+            let mut data = GameData::build(&order, &schema, game.data.table.clone(), &catalogue, game.world.placed);
+            let source = "StartConversation PlayerRef WakeTopic";
+            let compiled = fnv_script::compile::compile_runtime(source, &data.table, &GameEnv { g: game });
+            assert!(compiled.errors().next().is_none(), "{:?}", compiled.diags);
+            let decoded = fnv_script::decode(&compiled.bytes, &data.table);
+            let unit = ScriptUnit {
+                plugin: "WakeFixture.esm".into(),
+                owner: UnitOwner::Other { sig: "INFO".into(), form: 0x802, ordinal: 0 },
+                kind: ScriptKind::Object, header: Default::default(), variables: compiled.variables,
+                refs: compiled.refs, has_scda: true, bytes: compiled.bytes, source: Some(source.into()),
+            };
+            let begin = data.units.len();
+            data.units.push(Compiled::new(unit, decoded.program, 0));
+            let greeting = data.infos.get_mut(&FormId(0x802)).unwrap();
+            greeting.flags |= info_flag::GOODBYE;
+            greeting.goodbye = true;
+            greeting.begin = Some(begin);
+            game.data = Box::leak(Box::new(data));
+        }
+        game.world.get(FormId::PLAYER_REF).unwrap();
+        let actor = game.world.place(FormId(npc), None, [0.0; 3], [0.0; 3], 1).unwrap();
+        game.set_furniture_use(actor, Some(FurnitureUse { reference: FormId(0x900), marker_id: 1, state: 3 }));
+        (script, actor)
+    }
+
+    #[test]
+    fn a_same_speaker_conversation_during_wake_is_not_pilot_owned() {
+        let (mut script, actor) = wake_talk_fixture(false);
+        let ByHand::Woken(request) = script.rt.as_mut().unwrap().activate_as_player(actor).unwrap() else {
+            panic!("activating the sleeper should queue a wake request");
+        };
+        let opened = SayInfoConversation::Waking(request);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        game.force_greet(actor, None).unwrap();
+        game.dialogue.as_mut().unwrap().line = None;
+
+        nvf_play::script::fixtures::poll_wake_talk(&mut script);
+        let serial_during_wake = opened.serial(&script);
+        assert_eq!(serial_during_wake, None);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        assert!(say_info_dialogue(game, actor, Some(WANTED), &[], serial_during_wake).is_none());
+        assert!(game.dialogue.is_some());
+        assert!(game.end_dialogue());
+        game.set_furniture_use(actor, None);
+
+        // A successful same-speaker interaction fulfills the pending wake on main.
+        nvf_play::script::fixtures::poll_wake_talk(&mut script);
+        assert_eq!(opened.serial(&script), None);
+        assert!(script.rt.as_ref().unwrap().game.dialogue.is_none());
+    }
+
+    #[test]
+    fn a_wake_request_owns_the_conversation_it_opens() {
+        let (mut script, actor) = wake_talk_fixture(false);
+        let rt = script.rt.as_mut().unwrap();
+        let ByHand::Woken(request) = rt.activate_as_player(actor).unwrap() else {
+            panic!("activating the sleeper should queue a wake request");
+        };
+        let opened = SayInfoConversation::Waking(request);
+        rt.game.set_furniture_use(actor, None);
+
+        nvf_play::script::fixtures::poll_wake_talk(&mut script);
+        let serial = opened.serial(&script).expect("the wake request opened its own dialogue");
+        let game = &mut script.rt.as_mut().unwrap().game;
+        assert_eq!(serial, game.dialogue_serial);
+        game.dialogue.as_mut().unwrap().line = None;
+        assert!(matches!(say_info_dialogue(game, actor, Some(WANTED), &[], Some(serial)), Some(SayInfoTalk::Closed)));
+    }
+
+    #[test]
+    fn a_goodbye_begin_script_owns_its_same_speaker_conversation() {
+        for wake in [false, true] {
+            let (mut script, actor) = wake_talk_fixture(true);
+            let rt = script.rt.as_mut().unwrap();
+            let before = rt.game.dialogue_serial;
+            if !wake {
+                rt.game.set_furniture_use(actor, None);
+            }
+            let opened = rt.activate_as_player(actor).unwrap();
+            if wake {
+                let ByHand::Woken(request) = opened else { panic!("expected a wake request") };
+                rt.game.set_furniture_use(actor, None);
+                nvf_play::script::fixtures::poll_wake_talk(&mut script);
+                assert_eq!(SayInfoConversation::Waking(request).serial(&script), None);
+            } else {
+                assert!(matches!(opened, ByHand::Talk(None)));
+            }
+            let game = &mut script.rt.as_mut().unwrap().game;
+            assert_eq!(game.dialogue_serial, before.wrapping_add(1));
+            let dialogue = game.dialogue.as_mut().expect("the Begin Result Script opened dialogue");
+            assert_eq!(dialogue.actor, actor);
+            assert_eq!(dialogue.line.take().unwrap().info, FormId(0x804));
+            assert!(say_info_dialogue(game, actor, Some(WANTED), &[], None).is_none());
+            assert!(game.dialogue.is_some());
+        }
+    }
+
+    #[test]
+    fn leaves_an_active_line_and_a_replacement_menu_alone() {
+        with_dialogue(|g| {
+            g.dialogue.as_mut().unwrap().line = Some(Line { topic: TOPIC, info: OTHER, response: 0, remaining: 1.0 });
+            assert!(say_info_dialogue(g, SPEAKER, Some(WANTED), &[], Some(SERIAL)).is_none());
+            assert!(g.dialogue.as_ref().unwrap().line.is_some());
+
+            g.dialogue.as_mut().unwrap().line = None;
+            g.dialogue_serial += 1;
+            assert!(say_info_dialogue(g, SPEAKER, Some(WANTED), &[], Some(SERIAL)).is_none());
+            assert!(g.dialogue.is_some());
+        });
+    }
+}
+
 /// Unlock's opcode [observed: schemas/script/command_opcodes.json].
 const UNLOCK: u16 = 4211;
 
@@ -5236,6 +5489,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 };
                 p.still = (p.now, place.pos);
                 p.part = 0;
+                p.say_info_opened = None;
                 // A conversation with the speaker ends the walk (the walk's target is
                 // talking); one with anyone else is left as a player leaves it: the
                 // Fort weather station guard's talk ended the walk to House's monitor
@@ -5276,41 +5530,30 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             let talking = saying || h.game(|g| g.dialogue.is_some()) == Some(true);
             // In a conversation with it, choosing: the pick that brings the line.
             if talking && !saying {
-                let picked = h.game(|g| {
-                    let wanted = runner::resolve(g, info).ok()?;
-                    let with_it = runner::resolve(g, speaker).is_ok_and(|r| g.dialogue.as_ref().is_some_and(|c| c.actor == r));
-                    if !with_it || g.dialogue_choices().is_empty() {
-                        return None;
-                    }
-                    let (i, away) = choice_toward(g, wanted)?;
-                    let text = g.choice_text(&g.dialogue_choices()[i]).to_string();
-                    g.choose(i).ok().map(|_| (text, away))
-                });
-                if let Some(Some((text, away))) = picked {
-                    info!("pilot: step {}: picks {text:?} for the line {info} ({})", p.i, if away == 0 { "its own choice".to_string() } else { format!("{away} pick(s) from its topic") });
-                    return None;
-                }
-                // No known way to the line (a result script's AddTopic, a way longer than
-                // the search): what is on offer is tried, one topic at a time, as a player
-                // asks around. Jessup's bribe line was never reached in 120 s otherwise.
                 if p.explored.0 != p.i {
                     p.explored = (p.i, Vec::new());
                 }
-                let tried = p.explored.1.clone();
-                let explore = h.game(|g| {
-                    let with_it = runner::resolve(g, speaker).is_ok_and(|r| g.dialogue.as_ref().is_some_and(|c| c.actor == r));
-                    if !with_it || tried.len() >= usize::from(TALK_PICKS) {
+                let opened = p.say_info_opened.and_then(|conversation| conversation.serial(h.script));
+                let result = h.game(|g| {
+                    let speaker = runner::resolve(g, speaker).ok()?;
+                    let wanted = runner::resolve(g, info).ok();
+                    say_info_dialogue(g, speaker, wanted, &p.explored.1, opened)
+                }).flatten();
+                match result {
+                    Some(SayInfoTalk::Toward(text, away)) => {
+                        info!("pilot: step {}: picks {text:?} for the line {info} ({})", p.i, if away == 0 { "its own choice".to_string() } else { format!("{away} pick(s) from its topic") });
                         return None;
                     }
-                    let offered = g.dialogue_choices();
-                    let i = offered.iter().position(|c| !c.goodbye && !c.darkened && !tried.contains(&c.topic) && !choice_to_avoid(g, c))?;
-                    let (topic, text) = (offered[i].topic, g.choice_text(&offered[i]).to_string());
-                    g.choose(i).ok().map(|_| (topic, text))
-                });
-                if let Some(Some((topic, text))) = explore {
-                    p.explored.1.push(topic);
-                    info!("pilot: step {}: no known way to the line {info}: tries {text:?} ({} of {TALK_PICKS})", p.i, p.explored.1.len());
-                    return None;
+                    Some(SayInfoTalk::Explore(topic, text)) => {
+                        p.explored.1.push(topic);
+                        info!("pilot: step {}: no known way to the line {info}: tries {text:?} ({} of {TALK_PICKS})", p.i, p.explored.1.len());
+                        return None;
+                    }
+                    Some(SayInfoTalk::Closed) => {
+                        info!("pilot: step {}: no topic left for the line {info}: leaves the conversation and waits for the speaker", p.i);
+                        return None;
+                    }
+                    None => {}
                 }
             }
             let mut phase = std::mem::replace(&mut p.phase, Phase::Begin);
@@ -5328,6 +5571,11 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                     let target = w.target.expect("walks to the speaker");
                     let activated = h.activate(target);
                     let r = h.finish_talk(activated);
+                    p.say_info_opened = match r.as_ref() {
+                        Some(Ok(ByHand::Woken(request))) => Some(SayInfoConversation::Waking(*request)),
+                        Some(Ok(ByHand::Talk(Some(serial)))) => Some(SayInfoConversation::Opened(*serial)),
+                        _ => None,
+                    };
                     info!("pilot: step {}: {speaker} stands silent: the player talks to it for the line {info}: {}", p.i, outcome(r.as_ref()));
                 }
                 // A walk that ended is begun again: the speaker may go on.
@@ -8110,7 +8358,7 @@ mod tests {
         assert_eq!(rt.game.wheel_companion(), Some(speaker));
         assert!(rt.game.dialogue.is_none());
         let result = finish_talk_activation(activated, || rt.game.wheel_command(Command::Talk)).unwrap();
-        assert!(matches!(result, ByHand::Talk));
+        assert!(matches!(result, ByHand::Talk(_)));
         assert_eq!(rt.game.wheel_companion(), None);
         assert_eq!(rt.game.dialogue.as_ref().map(|c| c.actor), Some(speaker));
     }
@@ -8120,10 +8368,10 @@ mod tests {
         let (mut script, speaker) = prompt_speaker_fixture(false);
         let rt = script.rt.as_mut().unwrap();
         let activated = rt.activate_as_player(speaker);
-        assert!(matches!(activated, Ok(ByHand::Talk)));
+        assert!(matches!(activated, Ok(ByHand::Talk(_))));
         let serial = rt.game.dialogue_serial;
         let result = finish_talk_activation(activated, || panic!("direct conversation needs no wheel action")).unwrap();
-        assert!(matches!(result, ByHand::Talk));
+        assert!(matches!(result, ByHand::Talk(_)));
         assert_eq!(rt.game.dialogue_serial, serial);
         assert_eq!(rt.game.dialogue.as_ref().map(|c| c.actor), Some(speaker));
     }

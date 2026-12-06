@@ -32,6 +32,8 @@
 //! steps wait for the next barter menu a script opens (a dialogue choice's
 //! `ShowBarterMenu`, e.g. with `NVF_PLAY_TEST_TALK`). `NVF_PLAY_TEST_BARTER_DELAY`, when
 //! set, is the barter check's delay instead, so it can run beside the container check.
+//! `NVF_PLAY_TEST_BARTER_BUY=<item FormID, hex>` puts up the merchant's row of that item
+//! instead of its first (a merchant's owned loose item, #5913).
 
 use super::model::{Command, MenuModel, Mode, Side};
 use super::{ActiveMenu, MenuInput, OpenBarter, OpenInventory, OpenNearestContainer};
@@ -66,6 +68,8 @@ pub(super) struct BarterScript {
     delay: f32,
     step: usize,
     next_at: Option<f32>,
+    /// The merchant's row to buy (`NVF_PLAY_TEST_BARTER_BUY`); `None`: its first.
+    buy: Option<FormId>,
 }
 
 fn setup_barter(app: &mut App) {
@@ -82,7 +86,14 @@ fn setup_barter(app: &mut App) {
     // Its own delay, so that it can run beside the container check.
     let delay = ["NVF_PLAY_TEST_BARTER_DELAY", "NVF_PLAY_TEST_DELAY"].iter().find_map(|k| std::env::var(k).ok().and_then(|d| d.parse().ok())).unwrap_or(6.0);
     let shot = std::env::var_os("NVF_PLAY_TEST_SHOT").map(PathBuf::from);
-    app.insert_resource(BarterScript { merchant, discount, shot, delay, step: 0, next_at: None });
+    let buy = std::env::var("NVF_PLAY_TEST_BARTER_BUY").ok().and_then(|b| match b.trim().parse::<FormId>() {
+        Ok(f) => Some(f),
+        Err(_) => {
+            warn!("NVF_PLAY_TEST_BARTER_BUY: expected an item FormID, got {b:?}");
+            None
+        }
+    });
+    app.insert_resource(BarterScript { merchant, discount, shot, delay, step: 0, next_at: None, buy });
 }
 
 fn shot_named(p: &std::path::Path, suffix: &str) -> PathBuf {
@@ -145,8 +156,9 @@ pub(super) fn run_barter(
         }
         3 => {
             log_trade("player's first row put up", m);
-            // The merchant's own first row (the row put up is listed above it).
-            let own = m.and_then(|m| m.list(Side::Container).rows.iter().position(|r| !r.bartered)).unwrap_or(0);
+            // The merchant's own first row (the row put up is listed above it), or its row of
+            // the item asked for.
+            let own = m.and_then(|m| m.list(Side::Container).rows.iter().position(|r| !r.bartered && s.buy.is_none_or(|b| r.item == b))).unwrap_or(0);
             send(Command::Hover(Side::Container, own));
             send(Command::One);
             send(Command::Amount(1));

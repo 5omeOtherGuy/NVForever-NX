@@ -362,9 +362,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         "sethardcorestagethreshold" => {
             let Some(f) = form(args, 0) else { return Some(Ok(zero)) };
-            if g.data.need_stages.values().flatten().any(|s| s.stage == f) {
-                // The player's next need-stage evaluation reads this override.
+            if let Some((&code, _)) = g.data.need_stages.iter().find(|(_, stages)| stages.iter().any(|s| s.stage == f)) {
                 g.jip2.stage_thresholds.insert(f, num(args, 1, 0.0).max(0.0) as u32);
+                g.update_need_stage(code);
             }
             zero
         }

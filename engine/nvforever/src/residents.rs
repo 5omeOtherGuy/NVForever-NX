@@ -1092,8 +1092,6 @@ enum SeatOrder {
     GetUp,
     /// It never got on: the order to sit is taken back.
     Cancel,
-    /// Off the furniture: its walk goes on from where the furniture left it.
-    Stood,
 }
 
 /// One frame of a resident's seat: the next state and what to tell the furniture.
@@ -1138,7 +1136,8 @@ fn next_seat(seat: Seat, drawn: bool, on: bool, frame: &retry::Now, restart: boo
         }
         (Seat::Ordered(f, _), _) if on => (Seat::Ordered(f, true), None),
         (Seat::Ordered(..) | Seat::GettingUp(_), false) => (Seat::None, None),
-        (Seat::GettingUp(_), true) if !on => (Seat::None, Some(SeatOrder::Stood)),
+        // The furniture driver hands over the exit pose when the actor gets off.
+        (Seat::GettingUp(_), true) if !on => (Seat::None, None),
         (s, _) => (s, None),
     }
 }
@@ -2054,6 +2053,10 @@ impl Residents {
         self.own.as_deref_mut()
     }
 
+    pub(crate) fn own_game_ref(&self) -> Option<&Game<'static>> {
+        self.own.as_deref()
+    }
+
     /// Use the same simulation as `drive` for resident prefetch, including a resident
     /// also listed among its cell's placed references [design: `read_ahead`].
     pub fn prefetch_world<'a>(&'a self, reference: u32, shared: Option<&'a World<'static>>) -> Option<&'a World<'static>> {
@@ -2110,6 +2113,66 @@ fn hand_off_body(commands: &mut Commands, (spawned, root): (&mut bool, &mut Opti
 /// A conversation or a greeting holds `actor` where it stands (`Core::think`).
 fn held_by_talk(game: &Game, ai: &Ai, actor: FormId) -> bool {
     (game.in_actor_conversation(actor) && !game.conversation_moves(actor)) || ai.holds_for_chat(actor) || game.greets_player(actor)
+}
+
+/// The places around the player tried for an actor brought along through a door whose
+/// place beside the player is off the navmesh: across the player's right and forward
+/// axes (the left first, as `fnv_game::followers` puts the first one), then the
+/// distances of [`BROUGHT_REACH`] [design, #5860].
+const BROUGHT_AROUND: [[f32; 2]; 8] = [[-1.0, 0.0], [1.0, 0.0], [-0.71, -0.71], [0.71, -0.71], [0.0, -1.0], [-0.71, 0.71], [0.71, 0.71], [0.0, 1.0]];
+const BROUGHT_REACH: [f32; 3] = [fnv_game::followers::BESIDE, 112.0, 64.0];
+/// What a place for one actor keeps from the walkable area's edge on the straight way
+/// from the player, and from another actor's place found this frame, game units [design:
+/// about a body's radius; two bodies' width].
+const BROUGHT_CLEAR: f32 = 18.0;
+const BROUGHT_APART: f32 = 64.0;
+
+/// The actors the player's change of cells brought along (`Game::brought_along`), put
+/// beside the player at a fixed distance whatever stands there, are moved where they can
+/// stand when that place is not on the navmesh within a straight walk of the player: to
+/// the first place of [`BROUGHT_AROUND`] that is. Done before the AI takes up their move.
+/// Boone, brought out of the Freeside gate's door, was put 160 units to the player's left,
+/// inside a building's wall, 44 units off the navmesh [observed: player report
+/// R-U46HUZHD and `fnvtool nav near`, #5860]. An actor with no such place is left where
+/// it was put, and a player off the navmesh changes nothing.
+fn brought_onto_navmesh(game: &mut Game, nav: &NavGraph) {
+    if game.brought_along.is_empty() {
+        return;
+    }
+    let Some(player) = fnv_ai::goal::place_of_ref(game, FormId::PLAYER_REF) else { return };
+    let Some(from) = nav.locate(player.space, player.pos, 64.0) else { return };
+    let heading = game.world.peek(FormId::PLAYER_REF).map_or(0.0, |s| s.rot[2]);
+    let (right, ahead) = ([heading.cos(), -heading.sin()], [heading.sin(), heading.cos()]);
+    let params = fnv_nav::PathParams::default();
+    let mut taken: Vec<[f32; 3]> = Vec::new();
+    let who: Vec<FormId> = game.brought_along.iter().copied().collect();
+    for id in who {
+        let Some(at) = fnv_ai::goal::place_of_ref(game, id).filter(|p| p.space == player.space).map(|p| p.pos) else { continue };
+        let stands = |p: [f32; 3], taken: &[[f32; 3]]| -> Option<[f32; 3]> {
+            let t = nav.locate(player.space, p, 96.0)?;
+            let q = [p[0], p[1], nav.height_on(t, p[0], p[1])];
+            nav.walkable_line(player.space, from, player.pos, q, BROUGHT_CLEAR, &params)?;
+            (!taken.iter().any(|o| (o[0] - q[0]).hypot(o[1] - q[1]) < BROUGHT_APART)).then_some(q)
+        };
+        if stands(at, &taken).is_some() {
+            taken.push(at);
+            continue;
+        }
+        let around = BROUGHT_REACH.iter().flat_map(|&r| BROUGHT_AROUND.iter().map(move |d| [(right[0] * d[0] + ahead[0] * d[1]) * r, (right[1] * d[0] + ahead[1] * d[1]) * r]));
+        let found = around.map(|d| [player.pos[0] + d[0], player.pos[1] + d[1], player.pos[2]]).find_map(|p| stands(p, &taken));
+        let name = game.world.placed.get(id).and_then(|p| p.edid.clone()).unwrap_or_default();
+        let Some(q) = found else {
+            info!("followers: {name} {id} brought along to ({:.0}, {:.0}, {:.0}), off the navmesh beside the player, and no place around the player on it: left there", at[0], at[1], at[2]);
+            continue;
+        };
+        taken.push(q);
+        let cell = game.world.peek(id).and_then(|s| s.cell);
+        let cell = cell.map(|c| game.world.placed.exterior_cell_at(c, q).unwrap_or(c));
+        if let Ok(s) = game.world.get(id) {
+            (s.cell, s.pos) = (cell, q);
+        }
+        info!("followers: {name} {id} brought along to ({:.0}, {:.0}, {:.0}), off the navmesh beside the player: put at ({:.0}, {:.0}, {:.0}) instead", at[0], at[1], at[2], q[0], q[1], q[2]);
+    }
 }
 
 impl Core {
@@ -2336,7 +2399,8 @@ impl Core {
     /// where it was put (an actor placed in a cell that is not loaded, moved into one
     /// that is or will be: Sunny Smiles to the gas station). [Until 2026-10-11 the AI
     /// kept such an actor where it had stood: owner playtest.]
-    fn take_moved(&mut self, game: &mut Game, all: bool, mut phys: Option<&mut PhysState>) {
+    fn take_moved(&mut self, game: &mut Game, all: bool, nav: &NavGraph, mut phys: Option<&mut PhysState>) {
+        brought_onto_navmesh(game, nav);
         let refs = game.world.placed;
         for (id, ours) in self.ai.moved_by_scripts(game) {
             // An actor a script made (PlaceAtMe) is in no plugin's table of placed
@@ -4200,7 +4264,7 @@ pub fn drive(
                 res.core.take_cells(&world, &streamer, game.world.placed);
             }
             res.core.check_rooted(&world, &models.data, actor_world.as_deref());
-            res.core.take_moved(game, all, None);
+            res.core.take_moved(game, all, &nav.graph, None);
             if all {
                 res.core.take_placed_elsewhere(game);
                 res.core.take_bound_here(game);
@@ -4236,7 +4300,7 @@ pub fn drive(
             nvf_play::script::with_world(rt, sim, |rt| {
                 let mut phys = phys;
                 let span = info_span!("ai::take_moved").entered();
-                core.take_moved(&mut rt.game, all, phys.as_deref_mut());
+                core.take_moved(&mut rt.game, all, &nav.graph, phys.as_deref_mut());
                 drop(span);
                 if all {
                     core.take_placed_elsewhere(&rt.game);
@@ -4364,16 +4428,6 @@ pub fn drive(
                 }
                 SeatOrder::Cancel => {
                     commands.entity(e).remove::<SitOn>();
-                }
-                SeatOrder::Stood => {
-                    // Up: the walk goes on from where the furniture left the actor, turned
-                    // as it left it (its back to the furniture): the walker's heading was
-                    // the one it sat down with, and the body snapped half about to it.
-                    if let (Ok((t, _)), Some(a)) = (actors.get(e), core.ai.agents.get_mut(&r.actor)) {
-                        a.walker.feet = t.translation.to_array();
-                        a.walker.heading = nav::tr_heading(t);
-                        a.walker.tri = fnv_nav::graph::NONE;
-                    }
                 }
             }
         }
@@ -4805,7 +4859,14 @@ fn drawn_twice<K: Copy>(bodies: impl IntoIterator<Item = (u32, K, [f32; 3])>) ->
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    pub(crate) fn with_test_walker(world: &crate::world::WorldData, game: &fnv_game::Game<'_>, actor: fnv_sim::FormId) -> super::Residents {
+        use super::{Clock, Residents};
+        let mut residents = Residents::build(world, &[], Clock { hour: 12.0, days_passed: 1.0, rate: 0.0 }, 100.0, true).unwrap();
+        residents.core.ai.add(game, actor).unwrap();
+        residents
+    }
+
     use super::{carries_cell, drawn_twice, level_for, newly_loaded, package_cells, recently_loaded, RunEnd, StopRun, RECENTLY_LOADED_HOURS};
     use crate::world::CellKey;
     use fnv_ai::ProcessLevel;
@@ -4972,7 +5033,7 @@ mod tests {
         assert_eq!(next_seat(seat, true, true, &now, false), (Seat::GettingUp(7), None));
         // Off: the walk goes on from where it stands; then it is told to sit again.
         let (seat, order) = next_seat(seat, true, false, &now, false);
-        assert_eq!((seat, order), (Seat::None, Some(SeatOrder::Stood)));
+        assert_eq!((seat, order), (Seat::None, None));
         let (seat, order) = next_seat(seat, true, false, &now, false);
         assert_eq!((seat, order), (Seat::Wanted(7, false), None));
         assert_eq!(next_seat(seat, true, false, &now, false), (Seat::Ordered(7, false), Some(SeatOrder::Sit(7, false))));

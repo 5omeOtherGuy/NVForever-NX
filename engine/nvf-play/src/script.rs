@@ -1117,6 +1117,12 @@ impl Runtime {
             info!("activate: {} offers the perks' choices {labels:?} and its default action", self.game.data.name(target));
             return Ok(ByHand::Choices);
         }
+        // A drink from water someone else owns is a crime, judged before the script runs:
+        // the Kings' valve's own script gives the valve back to them after a paid drink
+        // (`Game::player_drinks_owned_water`, docs/spec-notes/crime-karma.md §3.8, #5911).
+        if let Some(o) = self.game.player_drinks_owned_water(target) {
+            info!("crime: the player drank from {} ({target}), owned by {}", self.game.data.name(target), self.game.data.name(o.owner));
+        }
         self.observe_inventory();
         let player = FormId::PLAYER_REF;
         let from = self.game.events.len();
@@ -2843,7 +2849,7 @@ pub(crate) fn run_scripts(
     // Effects of everything since the last frame (this frame's tick and any activation
     // by hand earlier in the frame).
     let events = std::mem::take(&mut rt.game.events);
-    if let Some(active) = active.as_deref_mut() {
+    if let Some(active) = active.as_mut() {
         sync_closed_pipboy(&rt.game, &events, active);
     }
     let skip = std::mem::take(&mut rt.skip);
@@ -3081,8 +3087,10 @@ type EngineMenus<'w> = (
 );
 
 /// An explicit script close also lowers the rendered Pip-Boy. The script's
-/// remaining menu, if any, still holds play in `hold_player`.
-fn sync_closed_pipboy(game: &fnv_game::Game<'_>, events: &[Event], active: &mut ActiveMenu) {
+/// remaining menu, if any, still holds play in `hold_player`. `active` is written only
+/// when the Pip-Boy closes: a mutable look at a `ResMut` every frame marks the menu
+/// changed, and the ITEMS page then drew again every frame and lost its clicks (#6117).
+fn sync_closed_pipboy(game: &fnv_game::Game<'_>, events: &[Event], active: &mut impl std::ops::DerefMut<Target = ActiveMenu>) {
     if active.0.as_ref().is_some_and(|menu| menu.mode == Mode::Inventory)
         && !game.menu_open(menus::PIPBOY)
         && events.iter().any(|event| matches!(event.kind, EventKind::MenuClosed { menu } if menus::is_pipboy(menu)))

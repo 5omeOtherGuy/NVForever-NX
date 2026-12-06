@@ -1633,7 +1633,10 @@ impl PhysState {
     pub fn add_created(&mut self, ctx: &LoadCtx, id: u32) -> bool {
         let Some(s) = ctx.sim.world.peek(FormId(id)).filter(|s| dropped::present(s)) else { return false };
         let counts = &mut self.stats.counts;
-        let Some(path) = dropped::created_model_path(ctx.d, &ctx.sim.world, s.base, s.extra.mods) else {
+        // The model it is drawn with: a missing mod-combination model leaves the plain one (#6087).
+        let original = ctx.sim.world.temporary_scene_base(s.base).map_or(s.base, |b| b.original);
+        let mods = ctx.data.map_or(s.extra.mods, |data| dropped::drawn_mods(ctx.d, original, s.extra.mods, |p| data.vfs.exists(p)));
+        let Some(path) = dropped::created_model_path(ctx.d, &ctx.sim.world, s.base, mods) else {
             *counts.entry("created_no_model").or_default() += 1;
             return false;
         };

@@ -372,19 +372,35 @@ pub fn detected_word(names: &[String], max: usize) -> String {
 /// `[CAUTION]` nor `[DETECTED]` (#1159); one in Combat with the player still means
 /// `[DANGER]` [design: a fight is a fight].
 pub(crate) fn sneak_now(g: &fnv_game::Game) -> Sneak {
+    sneak_why(g).0
+}
+
+/// [`sneak_now`] and an actor behind the word: one fighting the player for `[DANGER]`,
+/// searching for the player for `[CAUTION]`, the most sure detector for `[DETECTED]`; none
+/// for `[HIDDEN]` (the HUD's log names it, #6106: a report's `[DANGER]` (then `[COMBAT]`)
+/// with no enemy about, which the log could not explain).
+pub(crate) fn sneak_why(g: &fnv_game::Game) -> (Sneak, Option<FormId>) {
     let me = FormId::PLAYER_REF;
-    let (mut fighting, mut searching) = (false, false);
+    let (mut fighting, mut searching) = (None, None);
     for (id, a) in &g.awareness.actors {
         if g.is_dead(*id) {
             continue;
         }
         match a.state {
-            Awake::Combat => fighting |= a.combat_target().is_some_and(|(t, _)| t == me),
-            Awake::Alert | Awake::Lost => searching |= !g.with_player(*id) && (a.targets.contains_key(&me) || a.alarms.iter().any(|x| x.owner == me)),
-            Awake::Normal => {}
+            Awake::Combat if a.combat_target().is_some_and(|(t, _)| t == me) => fighting = fighting.min(Some(*id)).or(Some(*id)),
+            Awake::Alert | Awake::Lost if !g.with_player(*id) && (a.targets.contains_key(&me) || a.alarms.iter().any(|x| x.owner == me)) => searching = searching.min(Some(*id)).or(Some(*id)),
+            _ => {}
         }
     }
-    Sneak::of(fighting, searching, g.player_detected_for_sneak())
+    let detector = g.player_detectors_for_sneak().first().copied();
+    let word = Sneak::of(fighting.is_some(), searching.is_some(), detector.is_some());
+    let who = match word {
+        Sneak::Danger => fighting,
+        Sneak::Caution => searching,
+        Sneak::Detected => detector,
+        Sneak::Hidden => None,
+    };
+    (word, who)
 }
 
 // ---- layout --------------------------------------------------------------------------
@@ -601,6 +617,7 @@ fn gather(
         None
     };
     let mut now = HudView { shown: hidden.is_none(), kill_cam: killcam, hidden, ..view.clone() };
+    let mut sneak_who: Option<String> = None;
     // [design, #2659] Only the classic enemy piece survives playback, including its
     // attack camera. All other HUD visibility rules keep using `shown`.
     now.enemy_shown = *state.get() == PlayState::Playing && !held && !creating && !posed && !wheel_open
@@ -630,7 +647,18 @@ fn gather(
     let standing = tweaks.as_ref().is_some_and(|t| t.sneak_label_standing);
     let sneaking = (control.is_some_and(|c| c.sneak) || standing) && !tweaks.as_ref().is_some_and(|t| t.no_sneak_label);
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-        now.sneak = sneaking.then(|| sneak_now(&rt.game));
+        let why = sneaking.then(|| sneak_why(&rt.game));
+        now.sneak = why.map(|w| w.0);
+        // Who is behind the word, for its log line.
+        sneak_who = why.and_then(|w| w.1).map(|who| {
+            let name = sim.ref_name(Some(&rt.game), who.0).map_or_else(String::new, |n| format!("{n} "));
+            let place = match rt.game.world.peek(who).and_then(|s| s.cell) {
+                Some(c) if rt.game.loaded_cells.contains(&c) => "in a loaded cell".to_string(),
+                Some(c) => format!("in cell {c}, not loaded"),
+                None => "in no cell".to_string(),
+            };
+            format!(" ({name}{who}, {place})")
+        });
         // The player's tweak names who detects the player [design: docs/design/tweaks.md].
         now.detected_by = tweaks.as_ref().filter(|t| t.detected_by_whom && now.sneak == Some(Sneak::Detected)).map(|t| {
             let names: Vec<String> = rt.game.player_detectors_for_sneak().into_iter().filter_map(|d| sim.ref_name(Some(&rt.game), d.0).map(str::to_string)).collect();
@@ -677,7 +705,7 @@ fn gather(
     }
     if now.sneak != view.sneak && now.shown {
         match now.sneak {
-            Some(s) => info!("hud: sneak {}", s.word()),
+            Some(s) => info!("hud: sneak {}{}", s.word(), sneak_who.as_deref().unwrap_or("")),
             None => info!("hud: sneak off"),
         }
     }
@@ -1070,6 +1098,15 @@ fn spawn_hud(commands: &mut Commands, art: &mut Art, images: &mut Assets<Image>,
     commands.spawn((HudRoot, screen.clone(), Visibility::Hidden, Pickable::IGNORE)).with_children(|root| {
         // Health and compass, bottom left.
         let piece = Node { position_type: PositionType::Absolute, left: u(MARGIN_X), bottom: u(MARGIN_Y), width: u(HP_PANEL.x), height: u(HP_PANEL.y), ..default() };
+        let mut marks = at(COMPASS_AT.x, COMPASS_AT.y, COMPASS.x, COMPASS.y);
+        marks.overflow = Overflow::clip_x();
+        // The actors' ticks first, under the bracket's top rail and the strip (#5591):
+        // a layer of their own at the compass's size, before the health piece.
+        root.spawn((screen.clone(), Pickable::IGNORE, crate::hud_readability::HudSize(crate::hud_readability::Part::Compass))).with_children(|wrapper| {
+          wrapper.spawn((HpPiece, piece.clone(), DrawnByTiles)).with_children(|p| {
+            p.spawn((CompassTicks, marks.clone()));
+          });
+        });
         root.spawn((screen.clone(), Pickable::IGNORE, crate::hud_readability::HudSize(crate::hud_readability::Part::Health))).with_children(|wrapper| {
           wrapper.spawn((HpPiece, piece.clone(), DrawnByTiles)).with_children(|p| {
             spawn_bracket(p, &art.left_bracket, 0.0, &[LEFT_UPRIGHT], color);
@@ -1080,9 +1117,6 @@ fn spawn_hud(commands: &mut Commands, art: &mut Art, images: &mut Assets<Image>,
         // The compass is a sibling so changing health size cannot resize its marks.
         root.spawn((screen.clone(), Pickable::IGNORE, crate::hud_readability::HudSize(crate::hud_readability::Part::Compass))).with_children(|wrapper| {
           wrapper.spawn((HpPiece, piece, DrawnByTiles)).with_children(|p| {
-            let mut marks = at(COMPASS_AT.x, COMPASS_AT.y, COMPASS.x, COMPASS.y);
-            marks.overflow = Overflow::clip_x();
-            p.spawn((CompassTicks, marks.clone()));
             info!("compass: heading at x {x} of {w}, the strip's N at {n}, fading from {f}", x = COMPASS_HEADING, w = COMPASS.x, n = STRIP_HEADING, f = STRIP_FADE.0);
             let mut window_node = at(COMPASS_AT.x, COMPASS_AT.y, COMPASS.x, COMPASS.y);
             window_node.overflow = Overflow::clip();

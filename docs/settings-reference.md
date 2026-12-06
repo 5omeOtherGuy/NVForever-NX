@@ -608,7 +608,7 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 - On the page: On: the final picture is sharpened where it has little contrast
   (contrast-adaptive sharpening).
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1192,6 +1192,7 @@ below cover them all.
   TAA).
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice.
+- Command-line switches: `--graphics-only` (`shadow-filter-hardware`, `shadow-filter-temporal`)
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `shadow-resolution`: Shadow resolution
@@ -1224,7 +1225,7 @@ below cover them all.
 
 - On the page: On: the sun's shadows reach half as far again as the shadow distance. Costs a
   little frame rate.
-- Command-line switches: `--shadow-distance`, `--graphics`
+- Command-line switches: `--shadow-distance`, `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1318,7 +1319,7 @@ below cover them all.
   enhanced look.
 - Shown as a list since 2026-11-19; an INI written while it was an on/off switch (`1`/`0`,
   true/false, on/off, yes/no) still loads as Quality or Off.
-- Command-line switches: `--graphics`, `--ambient-occlusion`
+- Command-line switches: `--graphics`, `--ambient-occlusion`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1349,7 +1350,7 @@ below cover them all.
 
 - On the page: On: sunlight streams past what stands in front of the sun, stronger the
   hazier the weather's fog. Not in the original.
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1483,7 +1484,7 @@ below cover them all.
 
 - On the page: On: light brighter than a sunlit white wall (the sun, lamps, windows) glows
   into its surroundings, on top of the game's own image space.
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1534,7 +1535,7 @@ below cover them all.
 
 - On the page: On: water the mirrored reflection does not reach (another height, interiors)
   reflects what is on the screen instead of only the sky.
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1616,7 +1617,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 - On the page: On: textures seen at a slant stay sharp further (16x instead of 8x). For
   textures loaded from now on (the cells loaded next).
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 

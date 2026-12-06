@@ -99,6 +99,13 @@ at the left, three buttons one under the other about 50 apart, centred.
 
 ## 4. What NVForever does
 
+- [design] A script's modal message can cover the open Pip-Boy. The message
+  gets the input, and both its menu and the covered Pip-Boy page match
+  `MenuMode` queries and explicitly numbered blocks. Unqualified `Begin
+  MenuMode` blocks run once per scheduled tick. Answering the last queued
+  message returns input to the same page without firing a Pip-Boy close or
+  open event. A tutorial requested during the message waits for the queue.
+
 - Draws the box by §2 and §3 with the game's two fonts and three textures, read from
   the owner's archives at run time. Without them (no archives) the same layout is drawn
   with Bevy's font and plain lines.
@@ -185,6 +192,15 @@ default, §4 stands. The panels of the other script menus (§4's placeholder) st
   here; the background's alpha is 193.8 there (237 here); the scroll bar's counts read 1
   and 1 for one button (2 and 2 here); the corner lines are the shared atlas's pieces.
 
+[design] The answer frame still belongs to the box, including when the scripts
+finish the answer before the hand-built Items page reads its keys. A tutorial
+opened immediately by a message-close handler keeps the restored page beneath
+it. If more message boxes are pending, the tutorial waits for them to finish.
+TogglePipBoy closes the covered Pip-Boy page without answering the box. The
+page's close event lowers the rendered Pip-Boy while the box still holds play.
+CloseAllMenus answers the front box as OK and also closes the Pip-Boy,
+including when another box is waiting.
+
 ## 5. Looking at one
 
 `NVF_PLAY_TEST_SCRIPT=<seconds>:message:<MESG Editor ID or FormID>` shows a message as
@@ -195,3 +211,8 @@ Checked this way on 2026-10-11: the "Vance's Gun" message drawn in a 1680 x 1050
 has the screenshot's line breaks, and its box, title, top line, text lines, button frame
 and bottom line are each within 2 pixels of the screenshot's when both are measured from
 the box's top left corner [observed].
+
+[design, #5265] A stack quantity prompt under a scripted box follows the
+Pip-Boy input gate for keys and pointer input, including the wheel, through
+the frame that finishes the box's answer. Wheel input during the gate is
+discarded. Fresh input can act on the uncovered prompt.

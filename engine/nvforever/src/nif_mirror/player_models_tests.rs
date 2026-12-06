@@ -6,6 +6,9 @@ use fnv_game::game::{Game, RunCtx};
 use fnv_script::vm::XVal;
 use std::sync::Arc;
 
+#[path = "weapon_node_names_tests.rs"]
+mod weapon_node_names_tests;
+
 #[derive(Resource)]
 struct TestGame(Game<'static>);
 #[derive(Resource, Default)]

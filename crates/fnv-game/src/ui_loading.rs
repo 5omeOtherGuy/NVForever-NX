@@ -92,7 +92,7 @@ fn always_loaded(name: &str) -> bool {
 }
 
 /// A nonpersistent menu can still have tiles during its synchronous close callback.
-/// In that interval existing traits remain writable, but the numeric setters create none.
+/// In that interval existing traits remain writable, but single-trait setters create none.
 pub(crate) fn accepts_new_user_traits(game: &Game<'_>, root: fnv_ui::TileId) -> bool {
     let tile = game.ui_tree.tile(root);
     if !tile.kind.eq_ignore_ascii_case("menu") {

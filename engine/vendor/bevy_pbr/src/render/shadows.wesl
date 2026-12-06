@@ -282,7 +282,7 @@ fn sample_directional_cascade(
     let texel_size = (*cascade).texel_size;
 
     // Physical lighting contact-hardening PCSS on Cascades 0 & 1 (world-unit orthographic
-    // blocker search + Vogel-disk PCF); Cascades 2+ keep the standard filter.
+    // blocker search + Vogel-disk PCF); Cascades 2+ keep the standard filter [design: cost].
     if ((*light).soft_shadow_size > 0.0 && cascade_index < 2u) {
         let m = (*cascade).clip_from_world;
         let z_per_unit = length(vec3<f32>(m[0].z, m[1].z, m[2].z));

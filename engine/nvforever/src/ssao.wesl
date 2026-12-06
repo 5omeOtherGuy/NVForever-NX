@@ -457,7 +457,8 @@ fn occlusion_bent(in: FullscreenVertexOutput) -> OcclusionBentOut {
     let sky_safe = select(1.0, clamp(sky_vis, 0.0, 1.0), sky_vis >= 0.0);
     let contact_safe = select(1.0, clamp(contact, 0.0, 1.0), contact >= 0.0);
     // Under overhangs/porches (low macro sky visibility), bias the bent normal subtly away
-    // from the occluded overhead ceiling toward the open horizon / warm ground bounce.
+    // from the occluded overhead ceiling toward the open horizon / warm ground bounce. The
+    // 0.35 is a look choice of ours [design].
     if ao.up_view.w > 0.001 {
         let tilt = bent_v - ao.up_view.xyz * ((1.0 - sky_safe) * 0.35);
         let t_len2 = dot(tilt, tilt);
@@ -555,7 +556,9 @@ fn gtao_visibility_and_bent(half: vec2<i32>, c: vec2<f32>, p: vec3<f32>, n: vec3
         // The same with nothing in the way (h = gamma -/+ pi/2): cos g + g sin g.
         unblocked += np_len * (cos_g + gamma * sin_g);
         // Slice bent direction: midpoint between the two horizons in the slice plane,
-        // recombined with the out-of-slice normal component (identically `n` when unoccluded).
+        // recombined with the out-of-slice normal component (identically `n` when unoccluded),
+        // the slices weighted by their visible arc (at least 0.02). Our own construction on
+        // the paper's horizon angles, not its bent-normal formula [design].
         let h_mid = 0.5 * (h_neg + h_pos);
         let n_perp = n - (nt * tangent + nv * v);
         let slice_bent = n_perp + np_len * (sin(h_mid) * tangent + cos(h_mid) * v);

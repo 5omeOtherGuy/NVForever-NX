@@ -3200,8 +3200,10 @@ pub(crate) fn aim_sun(light: &mut Mut<DirectionalLight>, t: &mut Mut<Transform>,
 
 /// Physical lighting contact-hardening PCSS penumbra slope (`tan(angular_radius)`) for the
 /// outdoor sun/moon directional light: crisp at high noon (`0.018`), softer and more velvety
-/// at low golden-hour elevations (`0.032`). Returns `None` outside Physical lighting so
-/// Default/Enhanced shadow filtering stays bit-identical.
+/// at low golden-hour elevations (`0.032`), a smoothstep of the elevation's sine from 0.18 to
+/// 0.70 [design: look choices of ours, fitted by picture; docs/design/graphics-enhanced.md
+/// §3.25]. Returns `None` outside Physical lighting so Default/Enhanced shadow filtering
+/// stays bit-identical.
 pub(crate) fn physical_sun_pcss_size(sun_y: f32, physical: bool) -> Option<f32> {
     if !physical {
         return None;

@@ -317,6 +317,8 @@ fn nvf_physical_bent_normal(frag: vec2<f32>, dist: f32, shading_n: vec3<f32>) ->
     let conf = clamp(chosen.w, 0.0, 1.0) * edge_conf;
     // Reject inverted normals (e.g. silhouette depth mismatch); steer 65% toward bent normal
     // so normal-map fine relief remains visible while macro sky/ground IBL bends away from walls.
+    // The 0.65, the alignment smoothstep (-0.15, 0.35) and the confidence ramp (to a summed
+    // weight of 0.12) are look choices of ours [design].
     let align = smoothstep(-0.15, 0.35, dot(bent_dir, shading_n));
     let blended = mix(shading_n, bent_dir, 0.65 * conf * align);
     let b_len2 = dot(blended, blended);

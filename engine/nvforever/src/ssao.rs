@@ -939,7 +939,8 @@ pub(crate) struct AoPhysicalBent {
     denoised: CachedTexture,
 }
 
-/// World-space bent normal (xyz in [-1, 1], w confidence in [0, 1]) texture format.
+/// World-space bent normal (xyz in [-1, 1], w confidence in [0, 1]) texture format, at the
+/// occlusion texture's half resolution [design: cost].
 const BENT_NORMAL_FORMAT: TextureFormat = TextureFormat::Rgba8Snorm;
 /// Fallback bent normal clear color (confidence 0: keep shading normal).
 const ZERO_BENT: wgpu::Color = wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };

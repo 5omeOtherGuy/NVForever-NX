@@ -313,6 +313,10 @@ fn sample_shadow_map_pcss(
 // NVForever Physical lighting directional PCSS (sky.rs `physical_sun_pcss_size`, Cascades 0 & 1):
 // orthographic world-unit blocker distance (exact `Δz / z_per_unit`, never dividing by ortho Z)
 // with an early-out on open sunlit pixels and an IGN-rotated Vogel-disk variable-penumbra PCF.
+// The 8 search taps, the search radius (2.5 texels plus a blocker 180 units away), the
+// penumbra limits (0.75 to 9.5 texels on cascade 0, 6 on cascade 1) and the 16 filter taps
+// (12 under the temporal filter) are engineering choices of ours [design;
+// docs/design/graphics-enhanced.md §3.25].
 fn nvf_sample_directional_pcss(
     light_local: vec2<f32>,
     depth: f32,

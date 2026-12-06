@@ -691,7 +691,11 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                         },
                         pos: s.pos,
                     };
-                    let (stranded, far): (Vec<u8>, Vec<u8>) = far.into_iter().partition(|id| {
+                    // Only a guest the host left behind in its own place can be stranded by
+                    // this move: one elsewhere in the world was never with the host, and a
+                    // locked door on the way to the new spot is no reason to pull it.
+                    let (with_host, mut elsewhere) = left_with_host(r.host_was, far, &guests);
+                    let (stranded, far): (Vec<u8>, Vec<u8>) = with_host.into_iter().partition(|id| {
                         nav.zip(guests.iter().find(|g| g.0 == *id)).is_some_and(|(graph, g)| no_way(graph, &sim.world, nav_place(g.1, g.2), to))
                     });
                     let names = |ids: &[u8]| ids.iter().map(|i| format!("player {}", i + 1)).collect::<Vec<_>>().join(", ");
@@ -702,6 +706,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                         if stranded.is_empty() { String::new() } else { format!("; {} out of sight with no walkable way there, taken along too", names(&stranded)) },
                         if far.is_empty() { String::new() } else { format!("; {} too far, left where they are", names(&far)) }
                     );
+                    let mut far = far;
+                    far.append(&mut elsewhere);
                     near.extend(stranded);
                     r.left_behind = near.is_empty().then(|| (now, summon.clone()));
                     if !near.is_empty() {
@@ -1799,6 +1805,13 @@ fn near_guests(host: Option<(Place, [f32; 3])>, guests: &[(u8, Place, [f32; 3], 
     (n.iter().map(|g| g.0).collect(), f.iter().map(|g| g.0).collect())
 }
 
+/// Of the guests out of sight of the host's old spot (`far`), those in the place the host
+/// stood in (the ones it can have left behind, the only ones a move can strand) and those
+/// in another place (never with it). No place known for the host: all are with it.
+fn left_with_host(host: Option<(Place, [f32; 3])>, far: Vec<u8>, guests: &[GuestAt]) -> (Vec<u8>, Vec<u8>) {
+    far.into_iter().partition(|id| host.is_none_or(|(hp, _)| guests.iter().find(|g| g.0 == *id).is_some_and(|g| g.1 == hp)))
+}
+
 /// A player's place as the nav graph names it.
 fn nav_place(place: Place, feet: [f32; 3]) -> fnv_nav::Place {
     let space = match place {
@@ -1958,6 +1971,20 @@ mod tests {
         let guests = [(0u8, here, [500.0, 0.0, 0.0], 0.0), (1, here, [3000.0, 0.0, 0.0], 0.0), (2, Place::Exterior(0xDA726), [0.0; 3], 0.0)];
         assert_eq!(near_guests(Some((here, [0.0; 3])), &guests), (vec![0], vec![1, 2]));
         assert_eq!(near_guests(None, &guests).0, vec![0, 1, 2]);
+    }
+
+    /// A host's scripted move into a locked interior (the Lucky 38 elevators to the
+    /// penthouse) strands only a guest the host left in its own place; a far guest in
+    /// another worldspace or cell (5000+ units off) was never with it and is left alone.
+    #[test]
+    fn a_scripted_move_strands_only_guests_left_in_the_hosts_place() {
+        let (strip, wasteland, casino) = (Place::Exterior(0xDA726), Place::Exterior(0x0000_0B2D), Place::Interior(0x0001_2345));
+        let guests: Vec<GuestAt> = vec![(0, strip, [4000.0, 0.0, 0.0], 0.0), (1, wasteland, [9000.0, 0.0, 0.0], 0.0), (2, casino, [6000.0, 0.0, 0.0], 0.0)];
+        let host = Some((strip, [0.0; 3]));
+        let (near, far) = near_guests(host, &guests);
+        assert!(near.is_empty());
+        assert_eq!(left_with_host(host, far, &guests), (vec![0], vec![1, 2]), "only the one left in the host's own place can be stranded (#5364 kept)");
+        assert_eq!(left_with_host(None, vec![0, 1, 2], &guests).0, vec![0, 1, 2], "no place known: as before");
     }
 
     fn open_values(_: FormId) -> Option<Vec<Value>> {

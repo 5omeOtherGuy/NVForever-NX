@@ -61,7 +61,28 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
 
 /// Look up a built-in engine-default GMST by Editor ID (ASCII case-insensitive).
 pub fn builtin_default(edid: &str) -> Option<&'static Setting> {
-    BUILTIN_DEFAULTS.iter().find(|(name, _)| name.eq_ignore_ascii_case(edid)).map(|(_, value)| value)
+    static STRING_DEFAULTS: std::sync::LazyLock<[(&'static str, Setting); 4]> =
+        std::sync::LazyLock::new(|| [
+            // Vanilla sneak-state string GMSTs omitted from FalloutNV.esm
+            // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+            // "sSneakCaution, [CAUTION]", "sSneakDanger, [DANGER]",
+            // "sSneakDetected, [DETECTED]", "sSneakHidden, [HIDDEN]"].
+            ("sSneakCaution", Setting::Str("[CAUTION]".into())),
+            ("sSneakDanger", Setting::Str("[DANGER]".into())),
+            ("sSneakDetected", Setting::Str("[DETECTED]".into())),
+            ("sSneakHidden", Setting::Str("[HIDDEN]".into())),
+        ]);
+
+    BUILTIN_DEFAULTS
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(edid))
+        .map(|(_, value)| value)
+        .or_else(|| {
+            STRING_DEFAULTS
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(edid))
+                .map(|(_, value)| value)
+        })
 }
 
 impl Setting {
@@ -134,7 +155,30 @@ mod tests {
         assert_eq!(builtin_default("fCharacterDefaultTurningSpeed"), Some(&Setting::Float(90.0)));
         assert_eq!(builtin_default("iAntiCheatDuration"), Some(&Setting::Int(60)));
         assert_eq!(builtin_default("fSeenDataUpdateRadius"), Some(&Setting::Float(1024.0)));
+        assert_eq!(builtin_default("sSneakCaution"), Some(&Setting::Str("[CAUTION]".into())));
+        assert_eq!(builtin_default("ssneakdanger"), Some(&Setting::Str("[DANGER]".into())));
+        assert_eq!(builtin_default("SSNEAKDETECTED"), Some(&Setting::Str("[DETECTED]".into())));
+        assert_eq!(builtin_default("sSneakHidden"), Some(&Setting::Str("[HIDDEN]".into())));
         assert_eq!(builtin_default("uSyntheticUnknownSetting"), None);
         assert_eq!(builtin_default("fOwnedUnknownSetting"), None);
+    }
+
+    #[test]
+    fn sneak_string_gmst_override_enforces_string_kind() {
+        let mut forms = crate::FormStore::default();
+        assert!(!forms.apply_setting_override("sSneakHidden", Setting::Int(1)));
+        assert!(!forms.apply_setting_override("sSneakHidden", Setting::Float(1.0)));
+        assert!(forms.apply_setting_override("sSneakHidden", Setting::Str("[UNSEEN]".into())));
+        assert_eq!(forms.settings.get("ssneakhidden"), Some(&Setting::Str("[UNSEEN]".into())));
+    }
+
+    #[test]
+    fn plugin_gmst_record_overrides_builtin_sneak_default() {
+        let mut forms = crate::FormStore::default();
+        forms.settings.insert("ssneakhidden".into(), Setting::Str("[CUSTOM]".into()));
+        let refs = crate::RefTable::default();
+        let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(world.setting_value("sSneakHidden"), Some(&Setting::Str("[CUSTOM]".into())));
+        assert_eq!(world.setting_value("sSneakCaution"), Some(&Setting::Str("[CAUTION]".into())));
     }
 }

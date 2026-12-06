@@ -335,3 +335,80 @@ fn in_memory_mod_files_session_writes_apply_modular_inis_and_game_settings() {
     assert_eq!(g.world.setting_value("sOwnedStringSetting"), Some(&Setting::Str("FromMemory".into())));
     assert_eq!(eval_expr(&mut g, r#"StewVal "bPowerArmorNeedsNoTraining:Tweaks""#), XVal::Num(1.0));
 }
+
+#[test]
+fn sneak_string_gmst_defaults_con_setgamesetting_and_stewie_modular_override() {
+    let roots = TempDataRoots::new("sneak_gmsts");
+    let mut f = fixture();
+
+    // 1. Defaults without any modular INI or plugin GMST records.
+    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    for (name, expected) in [
+        ("sSneakCaution", "[CAUTION]"),
+        ("sSneakDanger", "[DANGER]"),
+        ("sSneakDetected", "[DETECTED]"),
+        ("sSneakHidden", "[HIDDEN]"),
+    ] {
+        assert_eq!(
+            eval_expr(&mut g, &format!(r#"GetStringSetting "{name}""#)),
+            XVal::Str(expected.into()),
+            "default {name}"
+        );
+    }
+
+    // 1b. A loaded plugin GMST record overrides the built-in default while other
+    //     unauthored sSneak* keys keep their built-in defaults.
+    let mut f_esm = fixture();
+    f_esm.forms.settings.insert("ssneakhidden".into(), Setting::Str("[ESM_HIDDEN]".into()));
+    let mut g_esm = Game::new(&f_esm.data, World::new(&f_esm.forms, &f_esm.refs, SimConfig::default()), GameConfig::default());
+    assert_eq!(eval_expr(&mut g_esm, r#"GetStringSetting "sSneakHidden""#), XVal::Str("[ESM_HIDDEN]".into()));
+    assert_eq!(eval_expr(&mut g_esm, r#"GetStringSetting "sSneakCaution""#), XVal::Str("[CAUTION]".into()));
+
+    // 2. Runtime `con_SetGameSetting` mutates all 4 without error.
+    g.run_source(
+        "con_SetGameSetting \"sSneakCaution\" \"ALERT\"\n\
+         con_SetGameSetting \"sSneakDanger\" \"HOSTILE\"\n\
+         con_SetGameSetting \"sSneakDetected\" \"SPOTTED\"\n\
+         con_SetGameSetting \"sSneakHidden\" \"UNSEEN\"\n",
+        RunCtx::default(),
+    )
+    .expect("con_SetGameSetting on sSneak* GMSTs must succeed");
+    for (name, expected) in [
+        ("sSneakCaution", "ALERT"),
+        ("sSneakDanger", "HOSTILE"),
+        ("sSneakDetected", "SPOTTED"),
+        ("sSneakHidden", "UNSEEN"),
+    ] {
+        assert_eq!(
+            g.world.setting_value(name),
+            Some(&Setting::Str(expected.into())),
+            "con_SetGameSetting updated {name}"
+        );
+    }
+
+    // 3. Strict kind-mismatch rejection on `FormStore::apply_setting_override`.
+    assert!(!f.forms.apply_setting_override("sSneakHidden", Setting::Float(1.0)));
+    assert!(!f.forms.apply_setting_override("sSneakHidden", Setting::Int(1)));
+
+    // 4. Stewie modular `[GameSettings]` INI overrides all 4 string GMSTs cleanly.
+    roots.write(
+        "NVSE/Plugins/Tweaks/GameSettings/SneakLabels.ini",
+        "[GameSettings]\nsSneakCaution=Careful\nsSneakDanger=Combat\nsSneakDetected=Seen\nsSneakHidden=Stealth\n",
+    );
+    let (files, applied) =
+        fnv_game::stewie_inis::apply_modular_game_settings_to_forms_from_roots(&mut f.forms, std::slice::from_ref(&roots.data));
+    assert_eq!((files, applied), (1, 4), "SneakLabels.ini must apply all 4 sSneak* overrides");
+    let mut g_mod = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    for (name, expected) in [
+        ("sSneakCaution", "Careful"),
+        ("sSneakDanger", "Combat"),
+        ("sSneakDetected", "Seen"),
+        ("sSneakHidden", "Stealth"),
+    ] {
+        assert_eq!(
+            eval_expr(&mut g_mod, &format!(r#"GetStringSetting "{name}""#)),
+            XVal::Str(expected.into()),
+            "modular INI override {name}"
+        );
+    }
+}

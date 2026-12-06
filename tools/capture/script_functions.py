@@ -291,6 +291,9 @@ PARAM_FIXES = {
     # the same].
     "OnAttachItemMod": _item_mod_handler("runOnReconstruct"),
     "OnDetachItemMod": _item_mod_handler("runOnDeconstruct"),
+    # [design] Source compatibility with the call shape reported in #3580.
+    "GetReticleRange": [{"name": "filter", "type": "int", "kind": "int", "optional": True},
+                        {"name": "maxRange", "type": "float", "kind": "float", "optional": True}],
     # [documented: the casino pages' examples, "GetCasinoChip GomorrahCasinoData",
     # "SetCasinoChip GomorrahCasinoData TheTopsChip", "GetCasinoWinnings TheTopsCasinoData",
     # "SetCasinoWinnings TheTopsCasinoData 5000"; the tables name the casino only or no type].
@@ -310,6 +313,8 @@ PARAM_FIXES = {
     # [documented: DisableAlt's example "TerminalRef.DisableAlt" passes nothing; the table
     # writes the optional mark as "Optional = Optional", which the parser does not read].
     "DisableAlt": [{"name": "FadeOut", "type": "Int", "kind": "int", "optional": True}],
+    # [design] Source compatibility with the call shape reported in #3580.
+    "StopIdle": [{"name": "idleForm", "type": "form", "kind": "form", "optional": True}],
     "AddConditionFormTwo": [{"name": "FormTwoEntity", "type": "ref", "kind": "reference"},
                             {"name": "First", "type": "int", "kind": "int"},
                             {"name": "Condition", "type": "int", "kind": "int",

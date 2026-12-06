@@ -406,6 +406,34 @@ with JIP on a footlocker; interface units; parts a to g, with their shots in the
   setting `sInventoryWeight`'s word there and in the heading ("Weight   52/200" without a
   plugin's text), and `sInventoryCaps`'s for the caps [design, #4495].
 
+### Vanilla UI Plus equipped marker (#5931)
+
+- [documented] Vanilla UI Plus (New Vegas) 9.48 uses a rect wrapper for the equipped marker.
+  The local Vortex deployment manifest attributes the menu XML and square prefab to
+  `Vanilla_UI_Plus_New_Vegas_948.1`, matching the ModDB release archive name.
+  `Data/menus/globals.xml` also declares `<_VUI+> 948 </_VUI+>`. The excerpt below is from
+  `Data/menus/container_menu.xml`. Only deployment metadata and loose XML were consulted
+  for the marker. No DLL or third-party implementation source was inspected.
+  [Vanilla UI Plus (New Vegas) 9.48 on ModDB](https://www.moddb.com/mods/vanilla-ui-plus/downloads/vanilla-ui-plus-nv)
+
+  ~~~xml
+  <rect name="CM_list_template_ItemMarker">
+      <include src="VUI+\square.xml" />
+      <visible> 0 </visible> <!-- Set in code -->
+  </rect>
+  ~~~
+
+  `Data/menus/prefabs/VUI+/square.xml` defines `_SquarePadding` and starts the nested image with
+  `<image name="square">` and `<_filename_0> square_filled.dds </_filename_0>`.
+  `ListItemText/x` adds `<add src="sibling(CM_list_template_ItemMarker)" trait="_SquarePadding" />`.
+- [design] The tiled ContainerMenu requires the first direct live tile child named
+  `CM_list_template_ItemMarker` to be an `image` or `rect`, and the first direct live tile
+  child named `ListItemText` to be `text`. This matches the writer's case-insensitive lookup.
+  Non-tile elements such as nested templates are skipped. The existing
+  writer sets the marker's `visible` trait for equipped items and loaded ammo. A rect's
+  nested image follows that visibility and the row text uses the authored padding. BarterMenu
+  requires an `image` because it sets the marker's `filename` directly.
+
 What the tile path does with these, and where it differs:
 
 - **Follows the file and the capture**: places, rows, counts, scroll, highlight and its fill,
@@ -479,6 +507,34 @@ What the tile path does with these, and where it differs:
     condition's part, arrows x 140.5 or 114.33, y 15, 16 x 20) and are not yet compared by eye:
     `tiles-container`'s `card_*` shots hold them (a weapon, armour, an aid item).
 
+
+### Optional ContainerMenu filter arrows (#5938)
+
+[documented] The Nexus release page describes Barter Categories Icons 0.1.8 as
+“Replaces vanilla text barter and container categories with icons.”
+[Barter Categories Icons 0.1.8](https://www.nexusmods.com/newvegas/mods/87508)
+
+[documented] The deployed plain-text NVSE startup script `gr_BarterCategories.txt` reports
+version 0.1.8. Its menu-open handler calls `BarterCategories/UnloadDefaultComponents.txt`,
+the deployed plain-text NVSE script containing the following verbatim ContainerMenu calls
+in script order.
+
+~~~text
+UnloadUIComponent "ContainerMenu/NOGLOW_BRANCH/CM_ItemsRect/CM_Items_LeftFilterArrow"
+UnloadUIComponent "ContainerMenu/NOGLOW_BRANCH/CM_ItemsRect/CM_Items_RightFilterArrow"
+UnloadUIComponent "ContainerMenu/NOGLOW_BRANCH/CM_ContainerRect/CM_Container_LeftFilterArrow"
+UnloadUIComponent "ContainerMenu/NOGLOW_BRANCH/CM_ContainerRect/CM_Container_RightFilterArrow"
+~~~
+
+The handler then calls `BarterCategories/InjectCategories.txt` to inject a
+category icon strip under each pane. The implementation details come from the deployed
+loose scripts and XML. No DLL or third-party C++ implementation source was consulted.
+
+[design] Tiled ContainerMenu treats these four filter arrows as optional. An
+arrow present in the tree keeps its existing click, hover and wheel behavior.
+The normal required paths and row template still control fallback. This
+change applies to ContainerMenu, while BarterMenu retains its own required
+filter arrows.
 
 ## 9. The barter menu from its file (issue #1468)
 

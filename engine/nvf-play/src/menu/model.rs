@@ -950,6 +950,10 @@ pub struct MenuModel {
     /// Respects Companion Carry Cap tweak, set by `crate::menu` before a store): the
     /// quantity asked stops at what it can still carry.
     pub companion_carry: Option<f32>,
+    /// Items went between the two lists since the menu opened (set by `crate::menu`):
+    /// closing a container menu on a living actor then has him review his equipment
+    /// (`fnv_game::functions::review_after_trade`, #6092).
+    pub moved_items: bool,
     /// The player's menu tweaks, set by `crate::tweaks`: Take All leaves the menu open;
     /// equipped items are left out of the player's side in barter and containers;
     /// category titles in title case.
@@ -1382,6 +1386,7 @@ impl MenuModel {
             hide_misc_quest: false,
             sort: SortBy::Name,
             companion_carry: None,
+            moved_items: false,
             take_all_stays: false,
             take_all_confirm: None,
             confirming_take_all: false,

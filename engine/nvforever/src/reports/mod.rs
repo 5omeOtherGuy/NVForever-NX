@@ -541,6 +541,8 @@ impl Plugin for ReportsPlugin {
                 slider: None,
             },
         );
+        // Read when the run starts: the choice holds from the next start, as the note says.
+        nvf_play::settings::set_applies_at_start(app, SETTING_KEY);
         delete::add_row(app);
         hide_folders(&self.data, &self.mo2_folders);
         // A hand report needs no opt-in (§3.3): the form and the snapshot it sends are

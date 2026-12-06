@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
-use wasmtime::component::types::ComponentItem;
+use wasmtime::component::types::{ComponentItem, Type};
 use wasmtime::component::{Component, HasSelf, Linker, TypedFunc};
 use wasmtime::{Config, Engine, ResourceLimiter, Store, Strategy};
 
@@ -31,6 +31,11 @@ mod persistence;
 use bridge::{Bridge, GuestCall};
 pub use bridge::{ErrorCode, GuestError};
 pub use persistence::MAX_STORAGE_BYTES;
+mod visual;
+pub use visual::{
+    BoneRotation, BoneTransform, NifDataHost, RaycastHit, VisualBonesHost, VisualHost,
+    VisualSkeletonView, VisualVec3, WorldQueryHost,
+};
 mod visual_log;
 mod wasi;
 
@@ -52,6 +57,9 @@ wasmtime::component::bindgen!({
         "nvforever:api/storage": trappable,
         "nvforever:api/ui": async | trappable,
         "nvforever:api/config": trappable,
+        "nvforever:api/visual-bones": trappable,
+        "nvforever:api/nif-data": trappable,
+        "nvforever:api/world-query": trappable,
     },
     exports: { default: async },
 });
@@ -194,6 +202,7 @@ struct Data {
     limits: Limits,
     wasi: wasi::State,
     visual_log: Option<SharedLog>,
+    visual_state: Option<visual::State>,
     bridge: Bridge,
     permissions: std::collections::BTreeSet<String>,
     prefix: String,
@@ -349,6 +358,7 @@ pub struct Host {
     saved: BTreeMap<String, CodeModSaveState>,
     visual_start: usize,
     ticker: Option<TickerLease<'static>>,
+    visual_host: Option<Arc<dyn VisualHost>>,
 }
 
 /// Owns the host borrow while a store runs. The active frame always ends
@@ -481,7 +491,18 @@ impl Host {
             saved: BTreeMap::new(),
             visual_start: 0,
             ticker: None,
+            visual_host: None,
         })
+    }
+
+    /// Install the render adapter before loading any guest instances.
+    pub fn set_visual_host(&mut self, adapter: Arc<dyn VisualHost>) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "attach the visual host before loading code mods"
+        );
+        self.visual_host = Some(adapter);
+        Ok(())
     }
 
     fn prepare(
@@ -564,14 +585,26 @@ impl Host {
                         | "hooks"
                         | "config"
                         | "ui"
+                        | "visual-bones"
+                        | "nif-data"
+                        | "world-query"
                 ),
                 "interface {interface} is unavailable in code-mod API {API_VERSION}"
             );
         }
-        let exports = ty
-            .exports(self.engine)
-            .map(|(name, _)| name.to_owned())
-            .collect();
+        let mut exports = Vec::new();
+        for (name, item) in ty.exports(self.engine) {
+            if name == "on-visual-tick" {
+                ensure!(
+                    matches!(item.ty, ComponentItem::ComponentFunc(func)
+                        if func.params().len() == 1
+                            && matches!(func.params().next(), Some((_, Type::Float32)))
+                            && func.results().len() == 0),
+                    "invalid on-visual-tick export signature"
+                );
+            }
+            exports.push(name.to_owned());
+        }
         let pre = if legacy_remove {
             // M2a guests imported remove without a result. Keep that ABI for
             // those guests and enforce the same permission and stage checks.
@@ -588,8 +621,8 @@ impl Host {
             self.linker.instantiate_pre(&component)
         }
         .map_err(|e| e.context("link component imports"))?;
-        // Bindgen checks all declared lifecycle export signatures without executing
-        // the component or its core start functions during `fnvtool codemod check`.
+        // Check required lifecycle signatures without executing the component
+        // or its core start functions during `fnvtool codemod check`.
         let pre = CodeModHostPre::new(pre)
             .map_err(|e| e.context("validate code-mod lifecycle exports"))?;
         Ok((
@@ -727,7 +760,7 @@ impl Host {
             manifest.version.to_string().len() <= fnv_save::MAX_CODE_MOD_VERSION_BYTES,
             "code-mod version exceeds the save length limit"
         );
-        let (pre, _) = self.prepare(manifest, bytes)?;
+        let (pre, info) = self.prepare(manifest, bytes)?;
         let instance_id = next_instance_id()?;
         let total = Arc::new(MemoryBudget {
             used: AtomicUsize::new(0),
@@ -763,7 +796,9 @@ impl Host {
                 return Err(e).with_context(|| format!("codemod[{id}]: init failed"));
             }
         };
-        if manifest.permissions.contains("visual.bones") {
+        if manifest.permissions.contains("visual.bones")
+            && info.exports.iter().any(|name| name == "on-visual-tick")
+        {
             let start = || -> Result<Tier> {
                 if self.ticker.is_none() {
                     self.ticker = Some(acquire(self.engine)?);
@@ -777,7 +812,7 @@ impl Host {
                         reclaim: None,
                     },
                     None,
-                    Default::default(),
+                    gameplay.store.data().extensions.visual_config(),
                     next_instance_id()?,
                 )
             };
@@ -833,6 +868,8 @@ impl Host {
                 time: self.time,
                 wasi,
                 visual_log,
+                visual_state: visual
+                    .then(|| visual::State::new(self.visual_host.clone(), id.clone())),
                 rng,
                 loaded: Arc::clone(&self.loaded),
                 bridge: bridge.clone(),
@@ -865,6 +902,10 @@ impl Host {
             .get_func(&mut store, "call-function")
             .map(|f| f.typed::<_, _>(&store))
             .transpose()?;
+        let on_visual_tick = instance
+            .get_func(&mut store, "on-visual-tick")
+            .map(|f| f.typed(&store))
+            .transpose()?;
         let on_event = instance
             .get_func(&mut store, "on-event")
             .map(|f| f.typed(&store))
@@ -884,6 +925,9 @@ impl Host {
             bridge.drive(frame.host, game, bindings.call_init(&mut store))
         };
         store.data_mut().init = false;
+        if let Some(state) = &mut store.data_mut().visual_state {
+            state.end_call();
+        }
         if let Err(message) = outcome? {
             bail!("guest init: {message}");
         }
@@ -898,6 +942,7 @@ impl Host {
         Ok(Tier {
             store,
             bindings,
+            on_visual_tick,
             call_function,
             on_event,
             on_hook,
@@ -1170,7 +1215,7 @@ impl Host {
             tier.set_time(self.time);
             let result = {
                 let _epoch = ticker.enter();
-                tier.call_visual(dt, VISUAL_EPOCHS)
+                contain_host_panic(|| Ok(tier.call_visual(dt, VISUAL_EPOCHS)?))
             };
             if let Err(e) = result {
                 tracing::error!("codemod[{}]: visual tier stopped: {e:?}", module.id);
@@ -1183,6 +1228,7 @@ impl Host {
 struct Tier {
     store: Store<Data>,
     bindings: CodeModHost,
+    on_visual_tick: Option<TypedFunc<(f32,), ()>>,
     on_event: Option<TypedFunc<(nvforever::api::events::Event,), ()>>,
     on_hook: Option<extensions::HookFunc>,
     on_config: Option<TypedFunc<(String,), ()>>,
@@ -1197,7 +1243,18 @@ impl Tier {
         }
         self.store.set_fuel(u64::MAX)?;
         self.store.set_epoch_deadline(epochs);
-        Bridge::without_game(self.bindings.call_on_visual_tick(&mut self.store, dt))
+        let tick = self
+            .on_visual_tick
+            .as_ref()
+            .expect("visual tier requires a tick export");
+        if let Some(state) = &mut self.store.data_mut().visual_state {
+            state.in_tick = true;
+        }
+        let result = Bridge::without_game(tick.call_async(&mut self.store, (dt,)));
+        if let Some(state) = &mut self.store.data_mut().visual_state {
+            state.end_call();
+        }
+        result
     }
     fn set_time(&mut self, time: GameTime) {
         self.store.data_mut().time = time;
@@ -1224,3 +1281,6 @@ mod reentry_tests;
 
 #[cfg(test)]
 mod m3a_tests;
+
+#[cfg(test)]
+mod visual_tests;

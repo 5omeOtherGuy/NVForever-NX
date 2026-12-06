@@ -26,6 +26,13 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn visual_config(&self) -> Self {
+        Self {
+            values: self.values.clone(),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn from_package(package: &Package, ini: &str) -> anyhow::Result<Self> {
         if !package.manifest.permissions.contains("config") {
             return Ok(Self::default());
@@ -57,7 +64,7 @@ impl Data {
     }
 
     fn config_value(&self, key: &str) -> wasmtime::Result<Option<&ConfigValue>> {
-        self.permit("config").map_err(trap)?;
+        self.check_permission("config").map_err(trap)?;
         Ok(self.extensions.values.get(key))
     }
 }
@@ -277,6 +284,16 @@ impl Host {
                 }
             }
             state.values = values;
+            if !changed.is_empty() {
+                if let Some(visual) = module.visual.lock().unwrap().as_mut() {
+                    visual
+                        .store
+                        .data_mut()
+                        .extensions
+                        .values
+                        .clone_from(&state.values);
+                }
+            }
             if tier.on_config.is_some() {
                 for key in changed {
                     if self

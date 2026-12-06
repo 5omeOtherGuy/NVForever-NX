@@ -53,15 +53,23 @@ pub(super) fn trap(e: types::Error) -> wasmtime::Error {
 }
 
 impl Data {
-    pub(super) fn permit(&self, permission: &str) -> GuestResult<()> {
+    pub(super) fn check_permission(&self, permission: &str) -> GuestResult<()> {
         if !self.permissions.contains(permission) {
             return Err(error(
                 ErrorCode::Denied,
                 format!("permission {permission} is required"),
             ));
         }
+        Ok(())
+    }
+
+    pub(super) fn permit(&self, permission: &str) -> GuestResult<()> {
+        self.check_permission(permission)?;
         if permission == "game.write" && self.in_hook {
-            return Err(error(ErrorCode::WrongStage, "gameplay writes cannot run in a hook"));
+            return Err(error(
+                ErrorCode::WrongStage,
+                "gameplay writes cannot run in a hook",
+            ));
         }
         if self.visual_log.is_some() {
             return Err(error(

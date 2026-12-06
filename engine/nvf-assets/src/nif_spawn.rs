@@ -3335,12 +3335,12 @@ mod tests {
                     driven = driven.or(Driven::of(target));
                 }
             }
-            pose_actor_material(&mut material, &look, driven, driven, |path| sink.texture(path, true));
+            pose_actor_material(&mut material, &look, shape.stored_look().0.mult, driven, driven, |path| sink.texture(path, true));
             if shape.name.as_deref() == Some("Lamp") {
                 assert!(!material.base.unlit);
                 assert_eq!(sink.glow_requests, ["lamp_g.dds"]);
                 assert_eq!(material.extension.actor_clip_glow_image, Some(mask.id()));
-                pose_actor_material(&mut material, &look, driven, driven, |_| panic!("reload on a lit frame"));
+                pose_actor_material(&mut material, &look, shape.stored_look().0.mult, driven, driven, |_| panic!("reload on a lit frame"));
                 assert_eq!(material.base.emissive_texture.as_ref(), Some(&mask));
                 let gpu: StandardMaterialUniform = material.base.as_bind_group_shader_type(&default());
                 assert_ne!(gpu.flags & StandardMaterialFlags::EMISSIVE_TEXTURE.bits(), 0);
@@ -3350,7 +3350,7 @@ mod tests {
                 let emission = |offset| gpu.emissive.truncate() * (f32::from(pixels[offset]) / 255.0);
                 assert_eq!(emission(0), Vec3::ZERO);
                 assert_eq!(emission(4), Vec3::new(0.75, 0.5, 0.25));
-                pose_actor_material(&mut material, &shape.stored_look().0, driven, Driven::default(), |_| panic!("load while restoring"));
+                pose_actor_material(&mut material, &shape.stored_look().0, shape.stored_look().0.mult, driven, Driven::default(), |_| panic!("load while restoring"));
             }
             assert_eq!(material.base.emissive, LinearRgba::BLACK);
             assert!(material.base.emissive_texture.is_none());

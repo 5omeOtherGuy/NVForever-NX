@@ -907,9 +907,14 @@ impl Game<'_> {
             return;
         }
         // A page standing in for a menu (the pause menu's Mods page) is menu mode, as
-        // the original's start menu is.
-        let menu = self.menu.is_some() || self.page_menu.is_some() || self.dialogue.is_some();
-        let want = if menu { 2 } else { 1 };
+        // the original's start menu is. Behind a menu while the world runs (co-op), both
+        // passes are due.
+        let menu = self.in_menu() || self.page_menu.is_some();
+        let want = match (menu, self.world_runs_in_menu) {
+            (false, _) => 1,
+            (true, false) => 2,
+            (true, true) => 3,
+        };
         let frame = self.frame;
         let due: Vec<(MainLoop, Option<Arc<Registrar>>)> = self
             .jip

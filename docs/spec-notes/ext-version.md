@@ -198,6 +198,15 @@ low.
     replaced by the numbers read in the original (observer check 118). UIO has no script
     functions; the engine reads its `uio\public` lists itself (menu-xml.md), which is
     what a mod asking for it needs.
+  - [documented: [GECK wiki GetPluginVersion](https://geckwiki.com/index.php/GetPluginVersion),
+    §2a] The table pairs “Climate Control NVSE” with “ClimateControl” and
+    gives no version for that row. The [public Nexus release](https://www.nexusmods.com/newvegas/mods/77205)
+    is 1.0. The number returned by `GetPluginVersion` still needs a capture.
+    No DLL or implementation source was consulted. [design, #5483] NVForever
+    reports `"ClimateControl"` as installed because it implements
+    `GetOutgoingWeather`, the catalogued command. It uses `UNOBSERVED_VERSION`
+    pending an observed registration value or documented script version floor.
+    See observer check `5483-climate-control-weather`.
   - `"Improved Console"` at `3` [documented: §2a registered name `"Improved Console"`;
     observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + Improved Console v3 (10
     official masters), `nvse.log` registered name `"Improved Console"` version `3`,

@@ -958,6 +958,23 @@ impl PhysWorld {
         n
     }
 
+    /// Wake reference `form_id`'s dynamic bodies, added asleep ([`PreparedRef::asleep`]):
+    /// they fall, or settle, from where they are. For a reference a script enables
+    /// (nvf-play `PhysState::sync_ref`, #5331). Returns how many bodies were woken.
+    pub fn wake_ref(&mut self, form_id: u32) -> usize {
+        let bodies = self.refs.get(&form_id).cloned().unwrap_or_default();
+        let mut woken = 0;
+        for b in bodies {
+            if let Some(body) = self.w.bodies.get_mut(b).filter(|x| x.is_dynamic()) {
+                body.wake_up(true);
+                // A query before the next step must not lose the wake-up (`update_queries`).
+                self.struck.push(b);
+                woken += 1;
+            }
+        }
+        woken
+    }
+
     /// Strike a reference's dynamic body at `at` with `impulse` (mass × game units per
     /// second), as a shot that hits loose clutter does (combat) [design]: the body nearest
     /// to `at` gains `impulse ÷ mass` of speed, at most `max_dv`, and is turned as a blow
@@ -1387,10 +1404,7 @@ impl PhysWorld {
     /// Scene queries for a ray that needs actor capsules only when they could be hit [design].
     /// Ragdolls and character controllers remain visible in either case.
     pub fn queries_for_ray(&mut self, origin: [f32; 3], direction: [f32; 3], reach: f32, filter: &Filter) -> Queries<'_> {
-        if filter.no_actors
-            || (filter.exclude_layers.contains(crate::layers::BIPED)
-                && filter.exclude_layers.contains(crate::layers::DEAD_BIP))
-        {
+        if filter.skips_actor_volumes() {
             return self.queries_no_hitvol();
         }
         if self.dirty_by & (1 << DirtyBy::HitVolume as u8) == 0 {
@@ -1675,6 +1689,13 @@ pub struct Filter {
 impl Filter {
     pub fn excluding(key: Key) -> Filter {
         Filter { exclude: vec![key], ..Default::default() }
+    }
+
+    /// Whether a query with this filter leaves every actor hit volume out (`no_actors`, or
+    /// both the alive and the dead volume layers excluded): such a query skips a refresh
+    /// whose only cause is hit volumes (`PhysWorld::queries_no_hitvol`).
+    pub fn skips_actor_volumes(&self) -> bool {
+        self.no_actors || (self.exclude_layers.contains(crate::layers::BIPED) && self.exclude_layers.contains(crate::layers::DEAD_BIP))
     }
 
     fn accepts(&self, c: &Collider, bodies: &RigidBodySet) -> bool {

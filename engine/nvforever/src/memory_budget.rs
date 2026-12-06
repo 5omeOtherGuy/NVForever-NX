@@ -663,6 +663,7 @@ fn watch_use(
         if share > TELL_SHARE && !budget.told {
             budget.told = true;
             warn!("memory budget: the GPU memory is almost full (this process holds {used} of {b} MB); the player is told once");
+            commands.queue(|world: &mut World| say_held(world, "almost full"));
             if let Some(c) = corner.as_mut() {
                 c.push(TELL_TEXT.to_string().into());
             }
@@ -704,6 +705,29 @@ fn watch_use(
         limits.secs,
         limits.max
     );
+    if now_pressed {
+        commands.queue(|world: &mut World| say_held(world, "caches pressed"));
+    }
+}
+
+/// `memory budget: held when <why>: ...`: what is resident as a budget is neared, so a
+/// crash report tells what a travel left behind (#5439): the main world's images and their
+/// GPU bytes, its meshes, the cells drawn (and dying or still spawning) and the distant
+/// land.
+fn say_held(world: &mut World, why: &str) {
+    let (images, image_bytes) = world.get_resource::<Assets<Image>>().map_or((0, 0), |a| (a.len(), a.iter().map(|(_, i)| nvf_assets::release::image_bytes(i)).sum::<u64>()));
+    let meshes = world.get_resource::<Assets<Mesh>>().map_or(0, |a| a.len());
+    let cells = world.get_resource::<crate::world::Streamer>().map_or("no cells".to_string(), |s| {
+        format!(
+            "{} cells drawn ({} dying, {} spawning, {})",
+            s.loaded.len(),
+            s.dying.len(),
+            s.spawning.len(),
+            s.interior.map_or("outdoors".to_string(), |c| format!("interior 0x{c:08X}"))
+        )
+    });
+    let land = world.get_resource::<crate::lod::LodState>().map_or("no distant land".to_string(), crate::lod::LodState::held_text);
+    info!("memory budget: held when {why}: {images} images ({:.0} MB), {meshes} meshes; {cells}; {land}", image_bytes as f64 / (1024.0 * 1024.0));
 }
 
 /// At the exit: the most of the GPU budget the run held.

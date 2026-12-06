@@ -153,9 +153,9 @@ fn finish(
         if let Some(pov) = pip.saved_pov.take() {
             control.pov = pov;
         }
-        if let Some(mut orbit) = orbit {
+        if let Some(orbit) = orbit {
             // Restore camera orientation, never an old held-input flag.
-            orbit.held = false;
+            let mut orbit = orbit.released();
             orbit.moved = false;
             control.orbit = orbit;
         }

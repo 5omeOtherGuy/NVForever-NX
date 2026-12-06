@@ -126,6 +126,14 @@ libloading = "0.8.9"
 # (MIT/Apache-2.0).
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The performance overlay's CPU/GPU/RAM readings on macOS (perf_overlay/usage.rs `macos`):
+# Mach host CPU ticks, getrusage and proc_pid_rusage (libc), and the GPU's IORegistry
+# PerformanceStatistics (IOKit through CoreFoundation). Both are already in the build
+# (MIT/Apache-2.0).
+libc = "0.2"
+core-foundation-sys = "0.8"
+
 [target.'cfg(target_os = "android")'.dependencies]
 bevy = { workspace = true, features = ["android-native-activity"] }
 jni = "0.21"

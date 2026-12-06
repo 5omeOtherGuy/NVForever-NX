@@ -646,10 +646,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
     let guests: Vec<(u8, Place, [f32; 3], f32)> = coop.peers.iter().filter(|(_, p)| !p.lost).filter_map(|(&id, p)| p.samples.back().map(|(_, s)| (id, s.place, s.feet, s.yaw))).collect();
     // For a script's move of the host: where each guest is, or is going.
     for g in &guests {
-        if let Some((_, Effect::Summon { interior, world, .. })) = r.summoned.get(&g.0) {
-            if g.1 == summon_place(*interior, *world) {
-                r.summon_arrived.insert(g.0);
-            }
+        if r.summoned.get(&g.0).is_some_and(|(_, summon)| has_arrived(summon, g.1, g.2)) {
+            r.summon_arrived.insert(g.0);
         }
     }
     let settled = settled_guests(&guests, &r.summoned, &r.summon_arrived, now);
@@ -1828,6 +1826,19 @@ fn left_with_host(host: Option<(Place, [f32; 3])>, far: Vec<u8>, guests: &[Guest
     far.into_iter().partition(|id| host.is_none_or(|(hp, _)| guests.iter().find(|g| g.0 == *id).is_some_and(|g| g.1 == hp)))
 }
 
+/// Whether a guest reporting `place` and `feet` is at the summon's spot: in its place and
+/// within [`fnv_game::coop::STORY_NEAR`] units of it. The place alone is not enough: a
+/// worldspace is the whole outdoors, so a guest summoned within it still reports its old
+/// feet on the next frame.
+fn has_arrived(summon: &Effect, place: Place, feet: [f32; 3]) -> bool {
+    match summon {
+        Effect::Summon { interior, world, pos, .. } => {
+            place == summon_place(*interior, *world) && (0..3).map(|i| (feet[i] - pos[i]).powi(2)).sum::<f32>() <= fnv_game::coop::STORY_NEAR * fnv_game::coop::STORY_NEAR
+        }
+        _ => false,
+    }
+}
+
 /// The place a summon names.
 fn summon_place(interior: u32, world: u32) -> Place {
     if interior != 0 { Place::Interior(interior) } else { Place::Exterior(world) }
@@ -2046,6 +2057,23 @@ mod tests {
         let arrived: BTreeSet<u8> = [0u8].into();
         assert_eq!(settled_guests(&walked_on, &summoned, &arrived, 14.0), walked_on, "arrived: its own place, not the summon's");
         assert_eq!(settled_guests(&walked_on, &summoned, &BTreeSet::new(), 14.0)[0].1, b, "not yet seen there: still the summon's");
+    }
+
+    /// Within one worldspace the place is the same before and after a summon, so only the
+    /// feet say the guest has arrived: a guest summoned across the Mojave still reports
+    /// its old spot on the next frame and must not count as arrived.
+    #[test]
+    fn a_guest_summoned_within_a_worldspace_has_arrived_only_at_the_spot() {
+        let world = Place::Exterior(0x0000_0B2D);
+        let summon = Effect::Summon { interior: 0, world: 0x0000_0B2D, pos: [50000.0, 0.0, 0.0], yaw: 0.0 };
+        assert!(!has_arrived(&summon, world, [0.0, 0.0, 0.0]), "same worldspace, still at the old spot");
+        assert!(has_arrived(&summon, world, [50100.0, 50.0, 0.0]), "beside the spot");
+        assert!(!has_arrived(&summon, Place::Interior(0x0001_2345), [50000.0, 0.0, 0.0]), "another place");
+        let guests: Vec<GuestAt> = vec![(0, world, [0.0; 3], 0.0)];
+        let mut summoned = HashMap::new();
+        summoned.insert(0u8, (10.0f32, summon));
+        let now = settled_guests(&guests, &summoned, &BTreeSet::new(), 11.0);
+        assert_eq!(now[0].2, [50000.0, 0.0, 0.0], "not arrived: placed at the spot, so a second move finds it there");
     }
 
     fn open_values(_: FormId) -> Option<Vec<Value>> {

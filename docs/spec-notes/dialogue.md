@@ -803,7 +803,19 @@ All of it is in `GameSnapshot`.
   without a topic flagged Goodbye "the dialog will end with one of those GOODBYEs";
   Conversation Tab: NPCs use the topic when the player exits the dialogue menu;
   hypothesis: that this holds for its lines without the flag, observer check 283]. Such
-  an entry counts as a Goodbye (`Choice::goodbye`): Tab picks it. The data [observed:
+  an entry counts as a Goodbye (`Choice::goodbye`): Tab picks it. **Tab picks only a
+  Goodbye that does nothing but leave** (`Game::choice_only_leaves`, #6090): its line
+  offers no choices, follow-ups or Add Topics and has no result script with a statement,
+  or it is a line of the GOODBYE topic itself, whose scripts Tab still runs [documented:
+  Conversation Tab, NPCs use the topic when the player exits the menu].
+  A companion's orders carry the Goodbye flag too and give the order in a script
+  [observed: FalloutNV.esm, quest VNPCFollowers: FollowersWait (Boone's 0x000B16BD, ED-E's
+  0x001579BC) sets the companion's Waiting and calls EvaluatePackage in its begin script,
+  FollowersFiredYes runs SetPlayerTeammate 0 and more], so the first Goodbye offered can
+  be an order. When every Goodbye offered does something, Tab leaves without choosing
+  one: a topic list is left as #1595's, a line's own choices are broken off (no line is
+  said, no script runs) [design: Tab is the way out, never an order; how the original's
+  Tab chooses among several Goodbyes is not checked]. The data [observed:
   `fnvtool dialogue lines --topic GOODBYE`, 2026-11-23, FalloutNV.esm with its add-ons
   and Fallout 3's six masters]: 2 of FalloutNV.esm's 274 lines have no flag (Keith's
   0x0014E019, Jerry the Punk's 0x0014C483), 31 of Fallout3.esm's 861 (17 of quest

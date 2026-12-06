@@ -162,6 +162,9 @@ impl WeaponWheel {
     pub(crate) fn cancel_input_hold(&mut self) {
         self.press = None;
         self.closed_now = self.open.take().is_some();
+        if self.closed_now {
+            info!("weapon wheel: closed: the input holds were cancelled (a device or binding change)");
+        }
     }
 
     /// Feed one frame; returns what happened.
@@ -376,10 +379,11 @@ fn run_aid(time: AidTime, mut aid: ResMut<WheelAid>, mut hotkeys: ResMut<Hotkeys
                     continue;
                 };
                 let kind = sim.forms.item(id).map(|i| i.kind);
-                let mods = sim.world.inventory_mut(FormId::PLAYER_REF).ok().and_then(|inv| inv.groups().find(|g| g.0 == id).map(|g| g.1.mods)).unwrap_or(0);
+                let (mods, condition) = sim.world.inventory_mut(FormId::PLAYER_REF).ok().and_then(|inv| inv.groups().find(|g| g.0 == id).map(|g| (g.1.mods, g.1.condition))).unwrap_or((0, None));
                 let name = sim.name(id).unwrap_or("?").to_string();
-                match hotkeys.assign(n, Slot { item: id.0, mods }, kind) {
-                    Ok(_) => info!("hotkeys: slot {} holds {name} ({id})", n + 1),
+                let slot = Slot { item: id.0, mods, condition };
+                match hotkeys.assign(n, slot, kind) {
+                    Ok(_) => info!("hotkeys: slot {} holds {name} ({id}){}", n + 1, slot.condition_note()),
                     Err(e) => warn!("test aid NVF_PLAY_TEST_HOTKEYS: {name} not assigned: {e:?}"),
                 }
             }
@@ -882,7 +886,7 @@ mod tests {
 
     #[test]
     fn a_used_slot_sounds_as_the_items_page() {
-        let slot = Some(Slot { item: 0x1234, mods: 0 });
+        let slot = Some(Slot::new(0x1234, 0));
         let item = FormId(0x1234);
         assert_eq!(sound_of(slot, &Used::Equipped), Some(UiEvent::Equipped { item, on: true }));
         assert_eq!(sound_of(slot, &Used::TookOff), Some(UiEvent::Equipped { item, on: false }));

@@ -8,6 +8,11 @@
 
 pub mod words;
 
+/// Deserialize NVForever metadata with the same TOML parser as the language files.
+pub fn parse_toml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
+    toml::from_str(text).map_err(|error| error.to_string())
+}
+
 pub mod cp1252 {
     use encoding_rs::WINDOWS_1252;
 

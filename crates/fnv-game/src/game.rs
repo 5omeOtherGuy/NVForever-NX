@@ -2116,6 +2116,15 @@ pub struct Game<'a> {
     pub coop_replay_depth: u8,
     /// Which characters were there for each stage the host set (`crate::coop_joint`).
     pub coop_presence: crate::coop_joint::SessionPresence,
+    /// The companions co-op guests lead, with each leader's own copy of the party's limit
+    /// variables (`crate::coop_companions`): the host's; saved with its game.
+    pub coop_party: crate::coop_companions::Roster,
+    /// A co-op guest's view of its companions and what it asks the host for
+    /// (`crate::coop_companions::View`). Not saved.
+    pub coop_view: crate::coop_companions::View,
+    /// The companions' lines of this load order, found on first use
+    /// (`Game::coop_companion_lines`). Not part of the saved state.
+    pub(crate) coop_companion_cache: std::sync::OnceLock<crate::coop_companions::Lines>,
     /// This load order's unique quest rewards, computed on first use
     /// (`Game::coop_uniques`). Not part of the saved state.
     pub coop_uniques_cache: std::sync::OnceLock<crate::coop_uniques::Uniques>,
@@ -2796,6 +2805,13 @@ pub struct GameSnapshot {
     /// a solo save and older saves.
     #[serde(default, skip_serializing_if = "crate::coop_joint::SessionPresence::is_empty")]
     pub coop_presence: crate::coop_joint::SessionPresence,
+    /// The companions co-op guests lead (`crate::coop_companions::Roster`); absent in a solo
+    /// save and older saves.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::coop_companions::Roster::is_empty"
+    )]
+    pub coop_party: crate::coop_companions::Roster,
     /// The checkpoints' gear the guest was handed ([`Game::coop_checkpoint_gear`]), saved
     /// with the above so it still leaves at the way out after a load.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -3430,6 +3446,9 @@ impl<'a> Game<'a> {
             coop_replaying: false,
             coop_replay_depth: 0,
             coop_presence: Default::default(),
+            coop_party: Default::default(),
+            coop_view: Default::default(),
+            coop_companion_cache: std::sync::OnceLock::new(),
             coop_uniques_cache: std::sync::OnceLock::new(),
             coop_joint_on: false,
             coop_prereqs_cache: std::sync::OnceLock::new(),
@@ -6896,6 +6915,20 @@ impl<'a> Game<'a> {
         self.jip_dialog_topic(speaker, topic, info);
     }
 
+    /// A line `speaker` says to `target` that is only heard and read: its result scripts
+    /// have run already (`Game::run_info`), so none runs again. The co-op host says a
+    /// guest's companion line this way for the guest to hear (`crate::coop_companions`).
+    pub(crate) fn say_line_heard(&mut self, speaker: FormId, target: Option<FormId>, topic: FormId, info: FormId) {
+        if self.dialogue_view().info(&info).is_none() {
+            return;
+        }
+        self.cut_line(speaker);
+        self.mark_said(speaker, info, false);
+        let seconds = self.line_seconds(speaker, info);
+        self.emit(EventKind::LineStarted { speaker, target, topic, info, seconds });
+        self.speech.push(Speech { speaker, target, topic, info, remaining: seconds, say_to: true, greeting: false, farewell: false, conversation: None, earlier_topics: Vec::new(), hello: false, look: LineLook::Both, response: 0, force_subtitles: false, two_d: false, end_ran: true, remote: false, leads_on: false, through: None });
+    }
+
     fn run_speech_result(&mut self, unit: UnitId, speaker: FormId, quest: Option<FormId>, conversation_line: Option<[FormId; 3]>) {
         self.emit(EventKind::ResultScript { unit: self.data.unit(unit).key(), on: Some(speaker) });
         let outer = std::mem::replace(&mut self.conversation_result_line, conversation_line);
@@ -8778,6 +8811,7 @@ impl<'a> Game<'a> {
             script_worn: self.script_worn.clone(),
             coop_checked: self.coop_checked.clone(),
             coop_presence: self.coop_presence.clone(),
+            coop_party: self.coop_party.clone(),
             coop_checkpoint_gear: self.coop_checkpoint_gear.clone(),
         }
     }
@@ -8858,6 +8892,8 @@ impl<'a> Game<'a> {
         g.script_worn = s.script_worn.clone();
         g.coop_checked = s.coop_checked.clone();
         g.coop_presence = s.coop_presence.clone();
+        g.coop_party = s.coop_party.clone();
+        g.coop_party.session_ended();
         g.coop_checkpoint_gear = s.coop_checkpoint_gear.clone();
         if s.said_day_days_clock {
             g.said_day = s.said_day.clone();

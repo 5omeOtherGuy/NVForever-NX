@@ -1675,7 +1675,9 @@ impl<'a> World<'a> {
         if count <= 0 {
             return Err(SimError::BadCount(count));
         }
-        Ok(self.inventory(from)?.remove(item, count))
+        let n = self.inventory(from)?.remove(item, count);
+        self.prune_equip_locks(from);
+        Ok(n)
     }
 
     /// Move up to `count` from one inventory to another; returns how many moved. Quest
@@ -1693,6 +1695,7 @@ impl<'a> World<'a> {
         }
         self.inventory(to)?;
         let groups = unequipped(self.inventory(from)?.take_at(item, count, at));
+        self.prune_equip_locks(from);
         let dest = self.inventory(to)?;
         let mut n = 0;
         for (e, c) in groups {
@@ -1736,6 +1739,7 @@ impl<'a> World<'a> {
                 dest.add_extra(item, c, e);
             }
         }
+        self.prune_equip_locks(from);
         Ok(stacks)
     }
 
@@ -1756,6 +1760,7 @@ impl<'a> World<'a> {
         }
         let stacks: Vec<_> = inv.iter().map(|(i, n)| (i, n - kept.count(i))).filter(|&(_, n)| n > 0).collect();
         *inv = kept;
+        self.prune_equip_locks(from);
         Ok(stacks)
     }
 
@@ -1857,6 +1862,7 @@ impl<'a> World<'a> {
             return Err(SimError::BadCount(count));
         }
         let groups = unequipped(self.inventory(from)?.take_at(item, count, Pick::ANY));
+        self.prune_equip_locks(from);
         let groups = groups.into_iter().map(|(e, n)| (Extra { owner: e.owner, ..Extra::default() }, n)).collect();
         self.drop_groups(from, item, groups, Placing::Ahead)
     }
@@ -1867,6 +1873,7 @@ impl<'a> World<'a> {
             return Err(SimError::BadCount(count));
         }
         let groups = unequipped(self.inventory(from)?.take_at(item, count, at));
+        self.prune_equip_locks(from);
         self.drop_groups(from, item, groups, Placing::Ahead)
     }
 
@@ -1875,6 +1882,7 @@ impl<'a> World<'a> {
     /// when none is equipped.
     pub fn drop_equipped(&mut self, from: FormId, item: FormId) -> Result<Vec<FormId>, SimError> {
         let groups = unequipped(self.inventory(from)?.take_equipped(item));
+        self.prune_equip_locks(from);
         self.drop_groups(from, item, groups, Placing::Ahead)
     }
 
@@ -1952,6 +1960,7 @@ impl<'a> World<'a> {
         }
         let from = FormId::PLAYER_REF;
         let groups = unequipped(self.inventory(from)?.take_at(item, count, at));
+        self.prune_equip_locks(from);
         self.drop_groups(from, item, groups, Placing::Ring)
     }
 
@@ -2136,6 +2145,25 @@ impl<'a> World<'a> {
             None => locks.remove(&item),
         };
         Ok(())
+    }
+
+    /// Take away the script locks `actor` no longer has the item for: a NoUnequip lock
+    /// once no unit of the item is worn, a NoEquip lock once none is carried. The
+    /// original keeps the flag on the inventory entry (the `.fos` 0x3E extra,
+    /// `fnv_save::fos`), so it goes with the unit [hypothesis: drawn from where the save
+    /// keeps it, not captured]; keyed by base form here, a lock would otherwise outlive
+    /// the item and lock the next one picked up for good (#6184). Called by every method
+    /// that takes items out of an inventory, and on load.
+    pub fn prune_equip_locks(&mut self, actor: FormId) {
+        let Some(r) = self.refs.get_mut(&actor) else { return };
+        if r.equip_locks.is_empty() {
+            return;
+        }
+        let inv = r.inventory.as_ref();
+        r.equip_locks.retain(|&item, lock| match lock {
+            EquipLock::NoUnequip => inv.is_some_and(|i| i.is_equipped(item)),
+            EquipLock::NoEquip => inv.is_some_and(|i| i.count(item) > 0),
+        });
     }
 
     /// An actor value: S.P.E.C.I.A.L. from the base NPC_ record unless changed at run
@@ -3257,6 +3285,11 @@ impl<'a> World<'a> {
         w.weight_rules = s.weight_rules.clone();
         w.default_open = s.default_open.clone();
         w.made_at_from_saved_place();
+        // A save may carry a lock on an item its actor has since lost (#6184).
+        let locked: Vec<FormId> = w.refs.iter().filter(|(_, r)| !r.equip_locks.is_empty()).map(|(&k, _)| k).collect();
+        for a in locked {
+            w.prune_equip_locks(a);
+        }
         Ok(w)
     }
 

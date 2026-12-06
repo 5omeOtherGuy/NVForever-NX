@@ -37,3 +37,19 @@
 
 - [hypothesis] `NotAnItem` and `NotEquippable` are also silent refusals that let the script continue.
 - [design, #6145] Of several carried units of the base, scripted `EquipItem` takes one with the mod flags of the unit the actor last took off (`World::unequip` records them per base, `RefState::last_worn_mods`, saved), so `UnequipItem <base>` then `EquipItem <base>` (a handheld Pip-Boy mod holstering the weapon) puts the scoped copy back rather than a plain one; with no such unit carried it takes any, plain units first. What the original picks is open: docs/handoff/observer-checks/6145-equip-same-unit.md.
+
+### EquipMe / UnequipMe and a lock that outlives its item (#6184)
+
+- [documented: GECK wiki EquipMe, UnequipMe; `schemas/script/functions.json`] Both take
+  no parameters, so they set no NoUnequip / NoEquip lock. NVForever ran them as
+  `EquipItem <base> 1` / `UnequipItem <base> 1` until #6184, which locked a mod's
+  holstered-and-redrawn weapon on for good; they now pass no flag.
+- [hypothesis: drawn from where the save keeps it, the `.fos` inventory entry's 0x3E
+  extra, `crates/fnv-save/src/fos.rs`; not captured] The original's lock lives on the
+  inventory entry, so it goes with the unit. [design] `World::equip_locks` is keyed by
+  base form, so `World::prune_equip_locks` drops a NoUnequip lock once no unit of the
+  item is worn and a NoEquip lock once none is carried. Every `World` method that takes
+  items out of an inventory (remove, transfer, drop, RemoveAllItems) calls it, and
+  `World::restore` runs it over every actor, so a save carrying a lock on an item its
+  actor no longer has loads without it. A lock on a worn item stays; the player's own
+  drop takes it off and frees it, the way out of a lock no loaded script releases.

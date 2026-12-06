@@ -256,7 +256,9 @@ menus from their files: §8.
   `NVF_PLAY_TEST_SHOT=<path.png>` it saves `<stem>-barter.png` and
   `<stem>-barter-trade.png`. With `*` it waits for a script to open one.
   `NVF_PLAY_TEST_BARTER_DELAY` gives it a delay of its own (else `NVF_PLAY_TEST_DELAY`),
-  so that it can run beside the container check. Its sounds: audio.md §12.
+  so that it can run beside the container check. `NVF_PLAY_TEST_BARTER_BUY=<item>` buys
+  the merchant's row of that item instead of its first (an owned loose item, #5913).
+  Its sounds: audio.md §12.
 - The dialogue path, Chet in the Goodsprings General Store:
   `NVF_PLAY_TEST_TALK="10:GSChetRef=for sale|leave" NVF_PLAY_TEST_BARTER="*"
   NVF_PLAY_TEST_SCRIPT_MENUS=0.3 nvforever --data <Data> --cell GSGeneralStore --play

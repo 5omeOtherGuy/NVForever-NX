@@ -252,7 +252,7 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 ### `dialogue-look`: Turn to Each Other
 
 - On the page: On: at the start of a conversation the actor turns to the player and the view
-  turns to the actor. Off: the actor does not turn; the close-up still aims at the speaker.
+  turns to the actor.
 - In full: On: at the start of a conversation the actor turns its head (and, standing, its
   body) to the player, and the view turns to the actor's face. Off: the actor does not
   turn, and without "Close In on the Speaker" neither does the view. With the close-up on

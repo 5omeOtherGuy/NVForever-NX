@@ -309,7 +309,7 @@ impl Plugin for DialogueLookPlugin {
                 key: "dialogue-look",
                 group: crate::pause::GROUP_MENUS,
                 label: "Turn to Each Other",
-                note: "On: at the start of a conversation the actor turns to the player and the view turns to the actor. Off: the actor does not turn; the close-up still aims at the speaker.",
+                note: "On: at the start of a conversation the actor turns to the player and the view turns to the actor.",
                 switches: "--no-dialogue-look",
                 get: |w| w.resource::<LookSettings>().enabled,
                 set: |w, on| w.resource_mut::<LookSettings>().enabled = on,

@@ -6328,8 +6328,10 @@ mod tests {
         lying_frame(&mut last, &mut settled, on_back, &mut heading, &mut pitch, [0.0; 2], false, dt);
         assert!(last.is_some());
         // The conversation aims north and a little down, past the neck's reach (about
-        // 107° to the left in the body's frame): its heading and pitch are left as they are.
-        let aim = (0.0, -0.3);
+        // 97° to the left in the body's frame): its heading and pitch are left as they are.
+        // It stays above the lowest a lying view may look ([`LYING_DOWN`]): that limit is
+        // applied at once, not at the return rate, and is not what this test is about.
+        let aim = (0.0, -7.0_f32.to_radians());
         (heading, pitch) = aim;
         let (v, [forward, _], _) = lying_frame(&mut last, &mut settled, on_back, &mut heading, &mut pitch, [0.0; 2], true, dt);
         assert!((heading, pitch) == aim && last.is_none() && !settled);

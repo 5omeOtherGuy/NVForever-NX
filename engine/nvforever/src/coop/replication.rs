@@ -151,6 +151,9 @@ pub(super) struct Repl {
     sync_asked: Vec<(u8, u32)>,
     /// The host's: the last summon each guest was sent, and when ([`same_summon`]).
     summoned: HashMap<u8, (f32, Effect)>,
+    /// The host's: guests seen at the place of their last summon; they report their own
+    /// place from then on ([`settled_guests`]).
+    summon_arrived: BTreeSet<u8>,
     /// A guest's: the serial of the host's last answer to its `Effect::Sync`.
     pub sync_done: Option<u32>,
     /// A guest's: when the stream last set each reference's enabled flag. The host's
@@ -642,7 +645,14 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
     let host_checks = &mut coop.checks;
     let guests: Vec<(u8, Place, [f32; 3], f32)> = coop.peers.iter().filter(|(_, p)| !p.lost).filter_map(|(&id, p)| p.samples.back().map(|(_, s)| (id, s.place, s.feet, s.yaw))).collect();
     // For a script's move of the host: where each guest is, or is going.
-    let settled = settled_guests(&guests, &r.summoned, now);
+    for g in &guests {
+        if let Some((_, Effect::Summon { interior, world, .. })) = r.summoned.get(&g.0) {
+            if g.1 == summon_place(*interior, *world) {
+                r.summon_arrived.insert(g.0);
+            }
+        }
+    }
+    let settled = settled_guests(&guests, &r.summoned, &r.summon_arrived, now);
     let game = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game);
     if guests.is_empty() {
         sim.world.set_tracking(false);
@@ -760,6 +770,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             r.effects_sent += 1;
             for &id in &to {
                 r.summoned.insert(id, (now, summon.clone()));
+                r.summon_arrived.remove(&id);
             }
             for id in to {
                 for item in repl::pack_effects(std::slice::from_ref(&summon), ITEM) {
@@ -1817,16 +1828,22 @@ fn left_with_host(host: Option<(Place, [f32; 3])>, far: Vec<u8>, guests: &[Guest
     far.into_iter().partition(|id| host.is_none_or(|(hp, _)| guests.iter().find(|g| g.0 == *id).is_some_and(|g| g.1 == hp)))
 }
 
+/// The place a summon names.
+fn summon_place(interior: u32, world: u32) -> Place {
+    if interior != 0 { Place::Interior(interior) } else { Place::Exterior(world) }
+}
+
 /// The guests as the host should place them: one summoned within [`SUMMON_SETTLE`] seconds
-/// is at the summon's place, not the place it still reports while it loads, so a second
+/// that has not yet been seen at the summon's place (`arrived`) is at the summon's place,
+/// not the place it still reports while it loads (once there, it reports its own), so a second
 /// scripted move in that time takes it along from where it is going, not leaves it behind
 /// (the host at C, the guest alone at B).
-fn settled_guests(guests: &[GuestAt], summoned: &HashMap<u8, (f32, Effect)>, now: f32) -> Vec<GuestAt> {
+fn settled_guests(guests: &[GuestAt], summoned: &HashMap<u8, (f32, Effect)>, arrived: &BTreeSet<u8>, now: f32) -> Vec<GuestAt> {
     guests
         .iter()
         .map(|&(id, place, feet, yaw)| match summoned.get(&id) {
-            Some((at, Effect::Summon { interior, world, pos, yaw })) if now - at < SUMMON_SETTLE => {
-                (id, if *interior != 0 { Place::Interior(*interior) } else { Place::Exterior(*world) }, *pos, *yaw)
+            Some((at, Effect::Summon { interior, world, pos, yaw })) if now - at < SUMMON_SETTLE && !arrived.contains(&id) => {
+                (id, summon_place(*interior, *world), *pos, *yaw)
             }
             _ => (id, place, feet, yaw),
         })
@@ -2018,12 +2035,17 @@ mod tests {
         let mut summoned = HashMap::new();
         summoned.insert(0u8, (10.0f32, Effect::Summon { interior: 0x0001_2345, world: 0, pos: [100.0, 0.0, 0.0], yaw: 0.0 }));
         let host_at_b = Some((b, [100.0, 0.0, 0.0]));
-        let now = settled_guests(&guests, &summoned, 12.0);
+        let now = settled_guests(&guests, &summoned, &BTreeSet::new(), 12.0);
         assert_eq!(now[0].1, b, "loading: at the summon's place");
         assert_eq!(near_guests(host_at_b, &now).0, vec![0], "so near the host at B, and taken along");
-        let late = settled_guests(&guests, &summoned, 10.0 + SUMMON_SETTLE + 1.0);
+        let late = settled_guests(&guests, &summoned, &BTreeSet::new(), 10.0 + SUMMON_SETTLE + 1.0);
         assert_eq!(late[0].1, old, "after the settle time: as it reports");
-        assert_eq!(settled_guests(&guests, &HashMap::new(), 12.0), guests, "never summoned: as reported");
+        assert_eq!(settled_guests(&guests, &HashMap::new(), &BTreeSet::new(), 12.0), guests, "never summoned: as reported");
+        // Arrived at B at 13 s and walked on into another cell: it reports where it is.
+        let walked_on: Vec<GuestAt> = vec![(0, Place::Interior(0x0001_9999), [5.0, 0.0, 0.0], 0.0)];
+        let arrived: BTreeSet<u8> = [0u8].into();
+        assert_eq!(settled_guests(&walked_on, &summoned, &arrived, 14.0), walked_on, "arrived: its own place, not the summon's");
+        assert_eq!(settled_guests(&walked_on, &summoned, &BTreeSet::new(), 14.0)[0].1, b, "not yet seen there: still the summon's");
     }
 
     fn open_values(_: FormId) -> Option<Vec<Value>> {

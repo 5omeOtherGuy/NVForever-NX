@@ -512,7 +512,7 @@ impl<'t, 'h> Vm<'t, 'h> {
         };
         let Some((b, is_else)) = body else { return Ok(Flow::Normal) };
         match self.list_resume(b, is_else, &at[1..])? {
-            Flow::GoTo(n) => match label_at(stmts, n) {
+            Flow::GoTo(n) => match resolve_label(stmts, &[], i, n) {
                 Some(to) => return self.list_from(stmts, in_else, to),
                 None => return Ok(Flow::GoTo(n)),
             },
@@ -658,6 +658,7 @@ impl<'t, 'h> Vm<'t, 'h> {
     /// [`Vm::list`] from the statement at `start`.
     fn list_from(&mut self, stmts: &[Stmt], in_else: bool, start: usize) -> Result<Flow, VmError> {
         let mut i = start;
+        let mut seen_labels: Vec<(i32, usize)> = Vec::new();
         while i < stmts.len() {
             self.step()?;
             let mark = self.skips;
@@ -690,7 +691,7 @@ impl<'t, 'h> Vm<'t, 'h> {
                     let body = taken.or(otherwise.as_ref().map(|o| (o, true, arms.len())));
                     if let Some((b, is_else, k)) = body {
                         match self.list(b, is_else)? {
-                            Flow::GoTo(n) => match label_at(stmts, n) {
+                            Flow::GoTo(n) => match resolve_label(stmts, &seen_labels, i, n) {
                                 Some(at) => {
                                     i = at;
                                     continue;
@@ -737,42 +738,63 @@ impl<'t, 'h> Vm<'t, 'h> {
                 // Each round counts against the step budget, so a loop that never ends
                 // stops the script there [decision: what the original does is to be
                 // observed, extender-core-tasks.md B4].
-                Stmt::While { cond, body } => loop {
-                    self.step()?;
-                    let go = match self.xeval_truthy(cond) {
-                        Ok((_, truthy)) => truthy,
-                        Err(err @ (VmError::Type(_) | VmError::MissingElement(_) | VmError::NotBuilt(_) | VmError::Expression(_) | VmError::Host(_))) if !self.opts.strict => {
-                            self.skip(&err);
-                            false
+                Stmt::While { cond, body } => {
+                    let mut goto_target = None;
+                    loop {
+                        self.step()?;
+                        let go = match self.xeval_truthy(cond) {
+                            Ok((_, truthy)) => truthy,
+                            Err(err @ (VmError::Type(_) | VmError::MissingElement(_) | VmError::NotBuilt(_) | VmError::Expression(_) | VmError::Host(_))) if !self.opts.strict => {
+                                self.skip(&err);
+                                false
+                            }
+                            Err(err) => return Err(err),
+                        };
+                        if self.host.take_return() {
+                            return Ok(Flow::Return);
                         }
-                        Err(err) => return Err(err),
-                    };
-                    if self.host.take_return() {
-                        return Ok(Flow::Return);
+                        if !go {
+                            break;
+                        }
+                        self.no_wait += 1;
+                        let f = self.list(body, false);
+                        self.no_wait -= 1;
+                        match f? {
+                            Flow::Return => return Ok(Flow::Return),
+                            Flow::Break => break,
+                            Flow::GoTo(n) => match resolve_label(stmts, &seen_labels, i, n) {
+                                Some(at) => {
+                                    goto_target = Some(at);
+                                    break;
+                                }
+                                None => return Ok(Flow::GoTo(n)),
+                            },
+                            Flow::Normal | Flow::Leave | Flow::Continue | Flow::Wait => {}
+                        }
                     }
-                    if !go {
-                        break;
+                    if let Some(at) = goto_target {
+                        i = at;
+                        continue;
                     }
-                    self.no_wait += 1;
-                    let f = self.list(body, false);
-                    self.no_wait -= 1;
-                    match f? {
-                        Flow::Return => return Ok(Flow::Return),
-                        Flow::Break => break,
-                        f @ Flow::GoTo(_) => return Ok(f),
-                        Flow::Normal | Flow::Leave | Flow::Continue | Flow::Wait => {}
-                    }
-                },
+                }
                 Stmt::ForEach { head, body } => {
                     self.no_wait += 1;
                     let f = self.foreach(head, body);
                     self.no_wait -= 1;
-                    if let f @ (Flow::Return | Flow::GoTo(_)) = f? {
-                        return Ok(f);
+                    match f? {
+                        Flow::Return => return Ok(Flow::Return),
+                        Flow::GoTo(n) => match resolve_label(stmts, &seen_labels, i, n) {
+                            Some(at) => {
+                                i = at;
+                                continue;
+                            }
+                            None => return Ok(Flow::GoTo(n)),
+                        },
+                        _ => {}
                     }
                 }
-                Stmt::Label { .. } => {}
-                Stmt::GoTo { n } => match label_at(stmts, *n) {
+                Stmt::Label { n } => record_label(&mut seen_labels, *n, i),
+                Stmt::GoTo { n } => match resolve_label(stmts, &seen_labels, i, *n) {
                     Some(at) => {
                         i = at;
                         continue;
@@ -3973,9 +3995,35 @@ fn out_params(lname: &str) -> Option<&'static [usize]> {
     })
 }
 
-/// Where `Label n` stands in a statement list.
-fn label_at(stmts: &[Stmt], n: i32) -> Option<usize> {
-    stmts.iter().position(|s| matches!(s, Stmt::Label { n: m } if *m == n))
+/// Record the statement index where `Label n` just executed in the current statement list,
+/// overwriting any earlier occurrence of the same label number.
+fn record_label(seen: &mut Vec<(i32, usize)>, n: i32, at: usize) {
+    if let Some(entry) = seen.iter_mut().find(|(m, _)| *m == n) {
+        entry.1 = at;
+    } else {
+        seen.push((n, at));
+    }
+}
+
+/// Resolve `GoTo n` from statement index `ip` in `stmts`:
+/// 1. If `Label n` has already executed in this statement list, jump to its most recently
+///    executed index (so consecutive loops reusing the same label number each jump to their
+///    own `Label`).
+/// 2. Otherwise search backward (`stmts[..ip]`) for the nearest preceding `Label n` (e.g.
+///    when resuming after `ScriptWait`, where `seen` starts empty).
+/// 3. Finally fall back to searching forward (`stmts[ip + 1..]`) for a not-yet-executed
+///    `Label n` when no preceding `Label n` exists.
+fn resolve_label(stmts: &[Stmt], seen: &[(i32, usize)], ip: usize, n: i32) -> Option<usize> {
+    if let Some(&(_, at)) = seen.iter().find(|(m, _)| *m == n) {
+        return Some(at);
+    }
+    if let Some(at) = stmts.get(..ip).and_then(|head| head.iter().rposition(|s| matches!(s, Stmt::Label { n: m } if *m == n))) {
+        return Some(at);
+    }
+    stmts
+        .get(ip + 1..)
+        .and_then(|tail| tail.iter().position(|s| matches!(s, Stmt::Label { n: m } if *m == n)))
+        .map(|k| ip + 1 + k)
 }
 
 /// The binary operator of a compound assignment.

@@ -246,6 +246,17 @@ no DLL or source consulted].
 pages call it outdated next to while/foreach [documented: Label; Goto]. GoTo to a label
 in a different block, or forwards: open.
 
+- `[design]` / `[hypothesis]` **VM resolution for reused labels, `ScriptWait` resume,
+  and loop escape:** Each statement-list execution frame records the most recently
+  executed index for each `Label n`, so consecutive loops reusing the same label number
+  each jump to their own latest `Label n` and nested UDF calls cannot clobber the
+  caller's labels. On `GoTo n`, the VM checks the frame's seen labels first, then falls
+  back to the nearest preceding `Label n` in `stmts[..ip]` (preserving backward loop
+  jumps after `ScriptWait` resume when the seen table starts empty), and finally falls
+  back to a forward search in `stmts[ip + 1..]` when no preceding `Label n` exists. A
+  `GoTo n` inside `While` or `ForEach` escapes the loop and resolves against the
+  enclosing statement list.
+
 ## 7. Blocks
 
 - **Begin Function {params}** declares a user-defined function; lambdas are

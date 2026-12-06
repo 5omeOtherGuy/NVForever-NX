@@ -151,18 +151,18 @@ with three tabs; Back closes it to the pause menu. The Co-op screen has no Lobby
   home: `crate::emotes::EmoteSlots`; the list scrolls with the cursor (Up/Down, Page Up/Down, Home/End,
   the mouse wheel), marks the emote now in the slot "(this slot)" and any other slot that has an emote
   (choosing it swaps the two); one press assigns and returns to the slots, Back/Esc steps out one level),
-  and the host's games options (extra co-op games). Future settings go here.
+  and the host's games options (extra co-op games, listen and listen-skills; nothing reads these yet). Future settings go here.
 
 Who changes what: the host edits Gameplay, Progression and Social's games options; they are kept in
 `coop-lobby.ini` beside `NVForever.ini` so they stay as they are after a lobby closes, and new lobbies start
 from them (`nvf_play::lobby_settings`). A guest sees the host's values there, read-only and greyed with "Set by
 the host." (sent in `Effect::Lobby`). A guest changes exactly two things, both saved in its own home the same
 way: its progression switch (`coop-lobby.ini`) and its emotes (`emote-slots.txt`). Voice chat and the name
-tags stay where they are (the Settings page). The rows that used to be Settings rows (killing in
-conversation, extra games, asking before joining) start from their old `[Settings]` line, once.
+tags stay where they are (the Settings page). The rows that were Settings rows on main (killing in
+conversation, asking before joining) start from their old `[Settings]` line, once.
 - **Extra co-op games** (`extra-coop-games`, off by default): the host's switch for every game NVForever
-  adds that the original does not have (today, player against player
-  Caravan; later table and wheel games). The host's choice counts for the party: the host sends it
+  adds that the original does not have. **Nothing reads it yet**: no added game is in this build (a player
+  against player Caravan is planned), so the row has no effect today. The host's choice will count for the party: the host sends it
   (`Effect::Games`, when it changes and when a guest's stream starts), a guest sees it greyed and its
   own game follows it, and it is back to its own row when the session ends. Each added game gates on
   `nvf_play::extra_games::enabled` or `on`: with it off, its wheel entry, table props and prompts do not

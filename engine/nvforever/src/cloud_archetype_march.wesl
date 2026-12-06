@@ -107,8 +107,26 @@ fn nvf_archetype_active() -> bool {
     return vc_arch.sky_upper.w > 0.5 && vc_arch.map_xform.w > 0.002;
 }
 
-fn nvf_archetype_horizon_colour() -> vec3<f32> {
-    return vc_arch.sky_horizon.rgb;
+// The sky's light from above on the clouds (zenith and horizon colours), graded by a visual
+// preset's sky brightness and saturation (`sky_preset`: x brightness, y saturation, both 1
+// unchanged) once at the start of `nvf_trace_archetype_clouds`, as volumetric_clouds.rs `inputs`
+// grades the light from above for the plain volume and sky.rs `apply_sky_color_preset` the dome.
+// The ground's bounce, the sun and moon on the clouds and the clouds' own colour are not graded.
+// The cloud IBL (cloud_ibl.wesl) reads the ungraded uniform: physical_ibl.rs scales the whole
+// environment map by the preset instead (`ibl_preset_scale`). [design, #5593]
+var<private> arch_sky_upper: vec3<f32>;
+var<private> arch_sky_horizon: vec3<f32>;
+
+fn arch_sky_grade(rgb: vec3<f32>, sky_preset: vec2<f32>) -> vec3<f32> {
+    if sky_preset.x == 1.0 && sky_preset.y == 1.0 {
+        return rgb;
+    }
+    let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return max(vec3<f32>(luma) + (rgb - vec3<f32>(luma)) * sky_preset.y, vec3<f32>(0.0)) * sky_preset.x;
+}
+
+fn nvf_archetype_horizon_colour(sky_preset: vec2<f32>) -> vec3<f32> {
+    return arch_sky_grade(vc_arch.sky_horizon.rgb, sky_preset);
 }
 
 // Bent spherical shell height above the cloud base (`y_above`), matching NVForever's horizon bend.
@@ -694,12 +712,12 @@ fn arch_eval_light(
     // the very base so overhead undersides pop with true 3D volume instead of flat beige!
     let overcast_w = clamp(vc_arch.weights.z + vc_arch.weights.w * 0.35, 0.0, 1.0);
     let fair_w = clamp(vc_arch.weights.x, 0.0, 1.0);
-    let sky_top = mix(vc_arch.sky_horizon.rgb, vc_arch.sky_upper.rgb, 0.56);
+    let sky_top = mix(arch_sky_horizon, arch_sky_upper, 0.56);
     let thin_break = smoothstep(3.0, 0.35, tau_sun) * overcast_w;
     let upper_amb = sky_top * mix(mix(0.06, 0.32, overcast_w), mix(0.80, 0.96, overcast_w), amb_h) * (0.52 + 0.85 * thin_break);
     // By day the ground's bounce; as the sun sets the horizon's glow takes its place under the
     // clouds (the sky colours the uniform already carries) [design].
-    let dusk_glow = vc_arch.sky_horizon.rgb * (1.0 - smoothstep(0.25, 0.85, vc_arch.light_dir.w)) * mix(0.9, 0.25, amb_h);
+    let dusk_glow = arch_sky_horizon * (1.0 - smoothstep(0.25, 0.85, vc_arch.light_dir.w)) * mix(0.9, 0.25, amb_h);
     let lower_amb = dusk_glow + vc_arch.ground_bounce.rgb * mix(mix(0.46, 0.10, fair_w), 0.10, amb_h);
     let occ_floor = mix(mix(0.44, 0.18, fair_w), 0.20, overcast_w);
     let occ_k = mix(0.45, 0.44, overcast_w);
@@ -711,8 +729,8 @@ fn arch_eval_light(
     // Fair cells [design]: three lobes of the sky the uniform carries. The zenith on what the
     // cloud above leaves open; the horizon's ring under the crowns, more as the sun gets low
     // (after sunset it is the brightest light there is); a little of the ground's bounce.
-    let zenith_amb = vc_arch.sky_upper.rgb * (0.35 + 0.65 * amb_h) * sky_ao * 0.80;
-    let ring_amb = vc_arch.sky_horizon.rgb * (1.0 - 0.55 * amb_h) * mix(0.35, 1.0, exp(-0.35 * tau_sun)) * mix(0.50, 0.08 + 0.10 * low_sun, smoothstep(0.25, 0.85, vc_arch.light_dir.w));
+    let zenith_amb = arch_sky_upper * (0.35 + 0.65 * amb_h) * sky_ao * 0.80;
+    let ring_amb = arch_sky_horizon * (1.0 - 0.55 * amb_h) * mix(0.35, 1.0, exp(-0.35 * tau_sun)) * mix(0.50, 0.08 + 0.10 * low_sun, smoothstep(0.25, 0.85, vc_arch.light_dir.w));
     let ground_amb = vc_arch.ground_bounce.rgb * (0.05 * (1.0 - amb_h));
     let fair_ambient = zenith_amb + ring_amb + ground_amb + vc_arch.sun_color.rgb * (0.20 * sun_veil);
     let ambient = mix(fair_ambient, deck_ambient, overcast_w);
@@ -739,8 +757,8 @@ fn arch_eval_light(
         let w_up = (0.14 * (tau_col - tau_up) + 0.6667) / (0.14 * tau_col + 1.3333);
         let t_gc = vec3<f32>(0.80, 0.72, 0.58);
         let ground_l = dot(vc_arch.ground_bounce.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let amb_lower = mix(vc_arch.ground_bounce.rgb, vec3<f32>(ground_l), 0.4) * t_gc * (0.42 * 0.55) + vc_arch.sky_horizon.rgb * (vec3<f32>(1.0) - t_gc);
-        let amb_upper = 0.5 * (vc_arch.sky_upper.rgb + vc_arch.sky_horizon.rgb);
+        let amb_lower = mix(vc_arch.ground_bounce.rgb, vec3<f32>(ground_l), 0.4) * t_gc * (0.42 * 0.55) + arch_sky_horizon * (vec3<f32>(1.0) - t_gc);
+        let amb_upper = 0.5 * (arch_sky_upper + arch_sky_horizon);
         let deep = sun_s * (0.22 * max(vc_arch.light_dir.y, 0.0) * (1.0 - exp(-a2 * tau_sun)));
         cells_out = 0.42 * (sun_s * cell_direct + w_up * (amb_upper + deep) + (1.0 - w_up) * amb_lower);
     } else if vc_arch.lab0.x < 1.5 {
@@ -795,7 +813,7 @@ fn arch_eval_light(
         // sky fill balanced so shadowed cloud cores stay readable without flattening lunar rims.
         let sunup_amb = max(sunup, clamp(sunset_graze * 0.78, 0.0, 1.0));
         let amb_gain = mix(2.2 * pow(0.13, sunup_amb), 1.35, night_w) * vc_arch.lab1.y;
-        let ring_cells = vc_arch.sky_horizon.rgb * (1.0 - 0.55 * amb_h) * mix(0.35, 1.0, exp(-0.35 * tau_eff))
+        let ring_cells = arch_sky_horizon * (1.0 - 0.55 * amb_h) * mix(0.35, 1.0, exp(-0.35 * tau_eff))
             * mix(mix(0.62, 0.14, smoothstep(0.55, 1.0, sunup)), 0.42, night_w);
         let cell_amb = (zenith_amb * (mix(1.5, 1.12, max(sunup_amb, night_w)) * vc_arch.lab4.x)
             + ring_cells * vc_arch.lab4.y
@@ -815,7 +833,7 @@ fn arch_eval_light(
             + vc_arch.lab3.z * max(p1, back * 0.85) * exp(-b2_eff * tau_ov)
             + wisp_trans * 1.15
             + ov_break * 0.55 * ov_k) * night_soft + lunar_glow * 0.65 + deep_ms * 1.35;
-        let ov_sky = mix(vc_arch.sky_horizon.rgb, vc_arch.sky_upper.rgb, 0.45 + 0.30 * amb_h);
+        let ov_sky = mix(arch_sky_horizon, arch_sky_upper, 0.45 + 0.30 * amb_h);
         let ov_puff = mix(0.68, 1.32, 1.0 - smoothstep(0.06, 0.86, dens_norm));
         let ov_occ = mix(0.24, 1.0, exp(-0.44 * tau_ov)) * mix(0.42, 1.0, sky_ao) * ov_puff;
         let ov_amb = ov_sky * (0.50 + 0.55 * amb_h + 0.65 * ov_break) * ov_occ
@@ -891,7 +909,7 @@ fn arch_eval_cirrus(
     let night_c = 1.0 - smoothstep(0.02, 0.25, vc_arch.light_dir.w);
     let moon_cirrus = 0.20 + 4.0 * pow(max(cos_t, 0.0), 3.0) + 7.5 * pow(max(cos_t, 0.0), 12.0);
     let ph_c = mix(min(ph_cirrus, 2.8), moon_cirrus, night_c);
-    var col = vc_arch.sun_color.rgb * (0.58 * ph_c) + mix(vc_arch.sky_horizon.rgb, vc_arch.sky_upper.rgb, 0.45) * 0.42;
+    var col = vc_arch.sun_color.rgb * (0.58 * ph_c) + mix(arch_sky_horizon, arch_sky_upper, 0.45) * 0.42;
     let flash_peak = max(vc_arch.flash.r, max(vc_arch.flash.g, vc_arch.flash.b));
     if flash_peak > 1e-4 {
         let d_f = length(vc_arch.flash_pos.xyz - hit_pos);
@@ -907,7 +925,10 @@ fn nvf_trace_archetype_clouds(
     noise_base: texture_3d<f32>,
     noise_sampler: sampler,
     noise_erosion: texture_3d<f32>,
+    sky_preset: vec2<f32>,
 ) -> ArchCloudSample {
+    arch_sky_upper = arch_sky_grade(vc_arch.sky_upper.rgb, sky_preset);
+    arch_sky_horizon = arch_sky_grade(vc_arch.sky_horizon.rgb, sky_preset);
     let domain_h = max(vc_arch.domain.y, 1.0);
     let max_dist = min(vc_arch.domain.w, 650000.0);
     let cos_t = clamp(dot(dir, vc_arch.light_dir.xyz), -1.0, 1.0);
@@ -1032,7 +1053,7 @@ fn nvf_trace_archetype_clouds(
     if vc_arch.lab8.w > 0.001 && out_hit > 0.0 && out_trans < 0.999 {
         // Optional distant horizon haze lift (farhaze) toward horizon sky colour on far clouds.
         let far_t = smoothstep(160000.0, 460000.0, out_hit) * clamp(vc_arch.lab8.w, 0.0, 0.85);
-        let haze_col = vc_arch.sky_horizon.rgb * (1.0 - out_trans);
+        let haze_col = arch_sky_horizon * (1.0 - out_trans);
         out_col = mix(out_col, haze_col, far_t);
     }
 

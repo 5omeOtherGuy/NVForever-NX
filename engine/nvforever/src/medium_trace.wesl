@@ -161,7 +161,7 @@ fn medium_apply_aerial(s: MediumSample, uv: vec2<f32>, view: u32, is_mirror: boo
         // Mirror rays do not share the main camera's frustum aerial LUT; blend distant reflected
         // clouds smoothly into the physical horizon sky colour instead.
         let far_t = smoothstep(100000.0, 440000.0, s.hit_distance) * 0.45;
-        let haze_col = nvf_archetype_horizon_colour() * (1.0 - s.transmittance);
+        let haze_col = nvf_archetype_horizon_colour(nvf_aerial.preset.xy) * (1.0 - s.transmittance);
         return MediumSample(mix(s.colour, haze_col, far_t), s.transmittance, s.hit_distance);
     }
     let d_max = max(nvf_aerial.params.x, 1.0);
@@ -199,7 +199,7 @@ fn medium_trace_refined(in: FullscreenVertexOutput) -> TraceOutput {
         if nvf_aerial.weather_range.w > 0.5 {
             vol.air_low.w = 0.0;
             if nvf_archetype_active() {
-                let a_s = nvf_trace_archetype_clouds(ray.origin, ray.dir, dither, noise_base, noise_sampler, noise_erosion);
+                let a_s = nvf_trace_archetype_clouds(ray.origin, ray.dir, dither, noise_base, noise_sampler, noise_erosion, nvf_aerial.preset.xy);
                 s = MediumSample(a_s.colour, a_s.transmittance, a_s.hit_distance);
                 used_arch = true;
             }
@@ -243,7 +243,7 @@ fn medium_trace_tiles_refined(in: FullscreenVertexOutput) -> TraceOutput {
         if nvf_aerial.weather_range.w > 0.5 {
             vol.air_low.w = 0.0;
             if nvf_archetype_active() {
-                let a_s = nvf_trace_archetype_clouds(ray.origin, ray.dir, tile_dither, noise_base, noise_sampler, noise_erosion);
+                let a_s = nvf_trace_archetype_clouds(ray.origin, ray.dir, tile_dither, noise_base, noise_sampler, noise_erosion, nvf_aerial.preset.xy);
                 s = MediumSample(a_s.colour, a_s.transmittance, a_s.hit_distance);
                 used_arch = true;
             }

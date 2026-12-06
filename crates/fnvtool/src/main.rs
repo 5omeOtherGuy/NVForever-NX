@@ -24,6 +24,7 @@ mod actor_creator;
 mod actor_weapons;
 mod actor_cmd;
 mod bsa_cmd;
+mod codemod_cmd;
 mod collide_cmd;
 mod crash_report;
 mod combat_cmd;
@@ -161,6 +162,9 @@ enum Cmd {
     /// Offline `.fos` save inspection and conversion to NVForever `.nvfsave` files.
     #[command(subcommand)]
     Save(save_cmd::SaveCmd),
+    /// WebAssembly code-mod authoring and load order.
+    #[command(subcommand)]
+    Codemod(codemod_cmd::Cmd),
 }
 
 #[derive(Subcommand)]
@@ -1266,6 +1270,7 @@ fn main() -> ExitCode {
         Cmd::Ext(c) => ext_cmd::run(c),
         Cmd::Ui(c) => ui_cmd::run(c),
         Cmd::Save(c) => save_cmd::run(c),
+        Cmd::Codemod(c) => codemod_cmd::run(c),
     };
     match res {
         Ok(v) => {

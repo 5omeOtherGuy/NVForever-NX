@@ -415,10 +415,12 @@ fn alloc_failed(size: usize) {
         let s = t % 86_400;
         let _ = writeln!(
             f,
-            "{y:04}{m:02}{d:02}-{:02}{:02}{:02} ERROR nvforever::crash: out of memory: an allocation of {size} bytes failed (the process aborts when its caller cannot go on without it)",
+            "{y:04}{m:02}{d:02}-{:02}{:02}{:02} ERROR nvforever::crash: out of memory: an allocation of {size} bytes failed (the process aborts when its caller cannot go on without it); {}",
             s / 3600,
             s / 60 % 60,
-            s % 60
+            s % 60,
+            // Read and written without allocating (#5687).
+            nvf_play::mem_status::MemNow::read()
         );
         let _ = f.flush();
     });

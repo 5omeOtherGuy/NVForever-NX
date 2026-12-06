@@ -150,6 +150,9 @@ pub struct PlayerControl {
     pub sneak: bool,
     /// Wants the weapon out (fists without one).
     pub weapon_out: bool,
+    /// Ready Item or Holster Weapon accepted a holster this frame. Script and lock
+    /// changes to weapon_out do not create this action.
+    pub holstered_by_input: bool,
     /// Block held: aiming down the sights, or blocking.
     pub aiming: bool,
     /// Running is the default (Always Run).
@@ -204,6 +207,7 @@ impl Default for PlayerControl {
         PlayerControl {
             sneak: false,
             weapon_out: false,
+            holstered_by_input: false,
             aiming: false,
             always_run: crate::bindings::ALWAYS_RUN_BY_DEFAULT,
             auto_move: false,
@@ -234,6 +238,7 @@ impl PlayerControl {
         self.orbit = self.orbit.released();
         self.orbit.moved = false;
         self.ready_held = None;
+        self.holstered_by_input = false;
         self.reload_wait = None;
         self.aiming = false;
         self.trigger = false;
@@ -417,6 +422,7 @@ impl ControlLocks {
             let before = *control;
             // Blocking and aiming go with the weapon [hypothesis].
             control.weapon_out = false;
+            control.holstered_by_input = false;
             control.ready_held = None;
             (control.trigger, control.aiming, control.reload, control.ammo_swap) = (false, false, false, false);
             struck[group::FIGHTING] = *control != before;
@@ -671,6 +677,7 @@ pub fn read_controls(
     campfire: Option<Res<crate::campfire::SecondAction>>,
     weapon_wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
 ) {
+    control.holstered_by_input = false;
     if let Some(held) = held_sneak.as_deref_mut() {
         control.sneak = held.base(control.sneak);
     }
@@ -749,6 +756,7 @@ pub fn read_controls(
         // `crate::bindings::SPLITS`), Ready Item's hold holsters nothing
         // [design: the split holds].
         if *t >= HOLSTER_HOLD && !input.bindings.split_moved(Control::HolsterWeapon) {
+            c.holstered_by_input = c.weapon_out;
             c.weapon_out = false;
             c.ready_held = None;
             info!("Ready Item held: the weapon holstered");
@@ -778,6 +786,7 @@ pub fn read_controls(
     }
     // The Tweaks tab's Holster Weapon key [design: docs/design/tweaks.md].
     if input.just_pressed(Control::HolsterWeapon) && c.weapon_out {
+        c.holstered_by_input = true;
         c.weapon_out = false;
         c.ready_held = None;
         info!("Holster Weapon pressed: the weapon holstered");
@@ -859,6 +868,8 @@ pub fn read_controls(
         c.distance = zoom(c.distance, scroll.delta.y);
     }
     // The player's tweak: drawing goes to first person, holstering to third [design: docs/design/tweaks.md].
+    // Another accepted action can draw the weapon again on the same input frame.
+    c.holstered_by_input &= !c.weapon_out;
     if c.weapon_out != was_out && tweaks.as_ref().is_some_and(|t| t.pov_follows_weapon) {
         c.pov = if c.weapon_out { Pov::First } else { Pov::Third };
         info!("view: {:?} with the weapon {} (tweak)", c.pov, if c.weapon_out { "drawn" } else { "holstered" });

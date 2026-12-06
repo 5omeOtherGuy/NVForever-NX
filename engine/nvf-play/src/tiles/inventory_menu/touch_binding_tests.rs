@@ -18,7 +18,7 @@ fn armed_native_item_tap_proposes_without_using_then_confirms_saved_identity() {
     let expected = {
         let menu = app.world().resource::<ActiveMenu>().0.as_ref().unwrap();
         let item = &menu.list(Side::Player).rows[0];
-        crate::hotkeys::Slot { item: item.item.0, mods: item.mods }
+        crate::hotkeys::Slot::new(item.item.0, item.mods)
     };
     assert!(app.world_mut().resource_mut::<TouchItems>().arm_binding(0));
     native_guard_event(&mut app, 150, TouchPhase::Started, row);
@@ -91,7 +91,7 @@ fn binding_confirm_rechecks_actual_carried_identity_after_removal_and_different_
         for _ in 0..5{app.update();}
         assert!(app.world().resource::<TouchItems>().binding_ready());
         let candidate={let menu=app.world().resource::<ActiveMenu>().0.as_ref().unwrap();let row=&menu.list(Side::Player).rows[0];
-            crate::hotkeys::Slot{item:row.item.0,mods:row.mods}};
+            crate::hotkeys::Slot { item: row.item.0, mods: row.mods, condition: row.condition }};
         {let mut sim=app.world_mut().resource_mut::<crate::sim::SimState>();
             assert_eq!(sim.world.remove_item(FormId::PLAYER_REF,FormId(candidate.item),3).unwrap(),3);
             if replacement!="removed" {
@@ -126,7 +126,7 @@ fn native_drag_assignment_rechecks_exact_carried_group_at_release_without_using_
         let candidate = {
             let menu = app.world().resource::<ActiveMenu>().0.as_ref().unwrap();
             let item = &menu.list(Side::Player).rows[0];
-            crate::hotkeys::Slot { item: item.item.0, mods: item.mods }
+            crate::hotkeys::Slot::new(item.item.0, item.mods)
         };
         native_guard_event(&mut app, 159, TouchPhase::Started, row);
         app.update(); app.update();

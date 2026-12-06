@@ -144,7 +144,13 @@ pub(crate) fn shafts_skip(composed: &mut crate::medium_air_compose::AirComposedV
 }
 
 /// The sun's place on the screen and the strength and tint of its shafts this frame.
-fn follow_sun(sky: Res<SkyState>, submerged: Option<Res<crate::underwater::CameraSubmerged>>, mut cams: Query<(&GlobalTransform, &Projection, &mut LightShafts), With<FlyCam>>) {
+fn follow_sun(
+    sky: Res<SkyState>,
+    submerged: Option<Res<crate::underwater::CameraSubmerged>>,
+    presets: Option<Res<crate::tone_presets::TonePresets>>,
+    creator: Option<Res<nvf_play::creator::CreatorMenu>>,
+    mut cams: Query<(&GlobalTransform, &Projection, &mut LightShafts), With<FlyCam>>,
+) {
     let Ok((gt, proj, mut shafts)) = cams.single_mut() else { return };
     let Projection::Perspective(p) = proj else { return };
     let mut strength = 0.0;
@@ -164,7 +170,12 @@ fn follow_sun(sky: Res<SkyState>, submerged: Option<Res<crate::underwater::Camer
             let up = smoothstep(-2.0, 3.0, sky.sun_elevation());
             let range = sky.fog_override.map(|(n, f)| (n, f, 1.0)).or_else(|| sky.fog());
             let haze = range.map_or(0.0, |(_, far, s)| haze(far, s));
+            let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+            let preset_shafts = presets.as_deref().map_or(1.0, |t| t.effective_values(in_studio).atmosphere.shafts);
             strength = (STRENGTH_CLEAR + STRENGTH_HAZE * haze) * on_screen * up;
+            if preset_shafts != 1.0 {
+                strength *= preset_shafts;
+            }
             if !strength.is_finite() {
                 strength = 0.0;
             }

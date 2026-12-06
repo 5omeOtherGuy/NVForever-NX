@@ -315,6 +315,12 @@ pub struct RefExtra {
     /// S.P.E.C.I.A.L. included.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub av_permanent: BTreeMap<u16, f64>,
+    /// What the script effects of its perk abilities added with ModActorValue, by the
+    /// ability (SPEL) and actor value code: Skilled's script effect adds +5 to each skill
+    /// in ScriptEffectStart and has no ScriptEffectFinish, so the character revision takes
+    /// a removed trait's back (`crate::revision::take_back_trait_mods`, #6142).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
+    pub ability_mods: BTreeMap<FormId, BTreeMap<u16, f64>>,
     /// Damage taken per actor value code (DamageActorValue; RestoreActorValue heals it),
     /// S.P.E.C.I.A.L. included. The current value is the permanent value minus this.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
@@ -1693,10 +1699,10 @@ pub struct Game<'a> {
     handler_seq: u64,
     /// JIP LN's SetOn…EventHandler and main-loop registrations (task J6); not saved.
     pub(crate) jip: crate::jip_events::JipEvents,
-    /// The temporary inventory references foreach made this frame (task B5): container
-    /// and item, id [`TEMP_REF_BASE`] + index; gone at the next frame [observed: probe
+    /// Temporary inventory references in ascending handle order, with the container
+    /// and item for each. Handles expire at the next frame [observed: probe
     /// loops/02, valid after the loop, invalid a frame later].
-    pub(crate) temp_refs: Vec<(FormId, FormId)>,
+    temp_refs: Vec<(FormId, (FormId, FormId))>,
     /// Form lists as ListAddForm and the ListRemove… functions left them, for the
     /// session only [documented: ListAddForm, its changes are not saved]: a load keeps
     /// them ([`Game::take_session`]), as the original keeps the edited form in memory
@@ -1830,6 +1836,8 @@ pub struct Game<'a> {
     debug_plugins: BTreeSet<String>,
     /// The events being handled, innermost last (GetCurrentEventName).
     event_names: Vec<String>,
+    /// Actors whose ITR frenzy callbacks are running. Fresh on save reload.
+    pub(crate) frenzy_handlers_running: BTreeSet<FormId>,
     /// The scripts that saw GetGameLoaded / GetGameRestarted true (by unit key).
     loaded_seen: BTreeSet<String>,
     restarted_seen: BTreeSet<String>,
@@ -2312,6 +2320,12 @@ pub struct Game<'a> {
     pub face_from_base: std::collections::BTreeMap<FormId, FormId>,
     /// Inside [`Game::came_through_start_menu`]: MenuMode blocks for any menu run too.
     pub(crate) start_frames: bool,
+    /// While [`Game::came_through_start_menu_within`] runs: where its frames are, for a
+    /// watchdog thread, and the time each script took (#6102).
+    start_progress: Option<std::sync::Arc<crate::start_frames::StartFramesProgress>>,
+    start_frame: u32,
+    start_depth: u32,
+    start_times: Option<crate::start_frames::ScriptTimes>,
     /// The perks' choice list open for an activation (`crate::activate_choices`). Not
     /// saved.
     pub activate_menu: Option<crate::activate_choices::ActivateMenu>,
@@ -2491,6 +2505,16 @@ pub struct Game<'a> {
     /// Deaths during a script run (KillActor, a script's damage) whose OnDeath blocks wait
     /// for the outermost script to finish, with their killers ([`Game::kill`]).
     deferred_deaths: Vec<(FormId, Option<FormId>)>,
+    /// An NPC or creature leveled list changed during a script run, and the placed actors'
+    /// inventory sources have not been worked out again since
+    /// ([`Game::refresh_actor_inventory_sources`]). The refresh walks every placed actor,
+    /// so it runs once: when the outermost run ends, or before the next command that is
+    /// not a leveled-list function ([`Game::settle_actor_sources`]) [design: a mod that
+    /// edits every list in one loop took 25 s with a walk per edit].
+    pub(crate) actor_sources_stale: bool,
+    /// Tests: how many times every placed actor's inventory source was worked out again.
+    #[cfg(test)]
+    pub(crate) actor_source_walks: u32,
     /// The actors a hit is being applied to, from its effects until it has read their
     /// Health back after its script events ([`Game::health_lowered`]). Not part of the
     /// saved state.
@@ -2528,6 +2552,8 @@ pub struct Game<'a> {
     pub(crate) syncing_effects: bool,
     /// When the abilities' and worn enchantments' conditions are checked next. Not saved.
     pub(crate) condition_check_due: f64,
+    /// Game time of the next idle NPC radiation-stage check. Session-local.
+    pub(crate) idle_rad_stage_check_due: f64,
     /// Image space modifiers on the screen, in the order they were applied
     /// (ApplyImageSpaceModifier). An animatable one ends by itself when its duration has
     /// passed; the others stay until removed. Their time passes with the frames outside
@@ -2631,6 +2657,9 @@ pub struct GameSnapshot {
     /// persistent across game sessions"].
     #[serde(default, skip_serializing_if = "crate::nvse_nx::NxVars::is_empty")]
     pub nx: crate::nvse_nx::NxVars,
+    /// Explicit SetPersistent overrides, including clears of authored persistence.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub persistent_overrides: BTreeMap<FormId, bool>,
     pub sim: Snapshot,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub retired_scene_bases: BTreeMap<FormId, RetiredSceneBase>,
@@ -2854,6 +2883,9 @@ impl GameSnapshot {
         let dropped: BTreeSet<FormId> = self.sim.refs.iter().filter(|(_, r)| gone(r.base) || r.cell.is_some_and(&gone)).map(|(&id, _)| id).collect();
         self.sim.refs.retain(|id, _| !dropped.contains(id));
         n += dropped.len();
+        let before = self.persistent_overrides.len();
+        self.persistent_overrides.retain(|id, _| !gone(*id) && !dropped.contains(id));
+        n += before - self.persistent_overrides.len();
         let before = self.planted.len();
         self.planted.retain(|p| !gone(p.victim) && !dropped.contains(&p.victim) && !gone(p.item) && !p.blast.enchantment.is_some_and(&gone));
         n += before - self.planted.len();
@@ -3329,6 +3361,7 @@ impl<'a> Game<'a> {
             scene: crate::nif_blocks::SceneMirror::for_load_order(data.scripts_use_nif_blocks()),
             input: Default::default(),
             event_names: Vec::new(),
+            frenzy_handlers_running: BTreeSet::new(),
             loaded_seen: BTreeSet::new(),
             restarted_seen: BTreeSet::new(),
             toggles: Default::default(),
@@ -3482,6 +3515,10 @@ impl<'a> Game<'a> {
             appearance_changes: Vec::new(),
             face_from_base: std::collections::BTreeMap::new(),
             start_frames: false,
+            start_progress: None,
+            start_frame: 0,
+            start_depth: 0,
+            start_times: None,
             activate_menu: None,
             perk_acts: Vec::new(),
             story_guards: Default::default(),
@@ -3532,6 +3569,9 @@ impl<'a> Game<'a> {
             queued_ref_events: Vec::new(),
             action_refs: Default::default(),
             deferred_deaths: Vec::new(),
+            actor_sources_stale: false,
+            #[cfg(test)]
+            actor_source_walks: 0,
             hits_running: Vec::new(),
             door_open_seen: BTreeMap::new(),
             events: Vec::new(),
@@ -3549,6 +3589,7 @@ impl<'a> Game<'a> {
             next_effect: 1,
             syncing_effects: false,
             condition_check_due: 0.0,
+            idle_rad_stage_check_due: 0.0,
             image_modifiers: Vec::new(),
             effect_elapsed: 0.0,
             depth: 0,
@@ -4060,8 +4101,16 @@ impl<'a> Game<'a> {
         self.runs_open += 1;
     }
 
+    /// Script runs open now ([`Game::open_run`]); 0 outside any script.
+    pub(crate) fn runs_open(&self) -> u32 {
+        self.runs_open
+    }
+
     fn close_run(&mut self) {
         self.runs_open = self.runs_open.saturating_sub(1);
+        if self.runs_open == 0 {
+            self.settle_actor_sources();
+        }
     }
 
     /// Tests: the stack the nesting may use before a nested run moves to a thread of its
@@ -4798,7 +4847,18 @@ impl<'a> Game<'a> {
     /// own clocks and result scripts continue to read zero.
     pub(crate) fn run_function_with_seconds(&mut self, f: &fnv_script::vm::XVal, on: Option<Value>, args: Vec<fnv_script::vm::XVal>, caller: Option<FormId>, (ctx, seconds): (RunCtx, Option<f64>)) -> Result<fnv_script::vm::XVal, String> {
         let seconds = seconds.or_else(|| Some(self.stateless_udf_seconds()));
-        self.nested(move |g| g.run_function_here(f, on, args, caller, (ctx, seconds)))
+        // A callback, key handler or delayed call the start menu's frames run (#6102).
+        let id = match f {
+            fnv_script::vm::XVal::Ref(id) => Some(FormId(*id)),
+            fnv_script::vm::XVal::Num(x) => Some(FormId(*x as u32)),
+            _ => None,
+        };
+        let began = id.and_then(|id| self.start_script_begins(id));
+        let result = self.nested(move |g| g.run_function_here(f, on, args, caller, (ctx, seconds)));
+        if let Some(id) = id {
+            self.start_script_ends(id, began);
+        }
+        result
     }
 
     fn run_function_here(&mut self, f: &fnv_script::vm::XVal, on: Option<Value>, args: Vec<fnv_script::vm::XVal>, caller: Option<FormId>, (ctx, seconds): (RunCtx, Option<f64>)) -> Result<fnv_script::vm::XVal, String> {
@@ -5098,19 +5158,46 @@ impl<'a> Game<'a> {
     /// [`CAMERA_OVERLAY_BASE`]) so temporary inventory references can never collide with
     /// reserved audio-only BulletSnap `SOUN` IDs or camera overlay references.
     pub(crate) fn temp_ref(&mut self, container: FormId, item: FormId) -> FormId {
-        if let Some(i) = self.temp_refs.iter().position(|&(c, x)| c == container && x == item) {
-            return FormId(TEMP_REF_BASE + i as u32);
+        if let Some(&(id, _)) = self.temp_refs.iter().find(|(_, pair)| *pair == (container, item)) {
+            return id;
         }
-        let max = (BULLET_SNAP_SOUND_BASE - TEMP_REF_BASE) as usize;
-        assert!(self.temp_refs.len() < max, "temporary inventory references exhausted");
-        self.temp_refs.push((container, item));
-        FormId(TEMP_REF_BASE + self.temp_refs.len() as u32 - 1)
+        let start = self.temp_refs.last().map_or(TEMP_REF_BASE, |(id, _)| id.0 + 1);
+        let id = (start..BULLET_SNAP_SOUND_BASE)
+            .map(FormId)
+            .find(|&id| !self.inventory_handle_id_is_occupied(id))
+            .expect("temporary inventory references exhausted");
+        self.clear_reference_flag_overrides(id);
+        self.temp_refs.push((id, (container, item)));
+        id
+    }
+
+    /// Expire inventory handles and discard reference flags before their slots can be reused.
+    fn expire_temp_refs(&mut self) {
+        for index in 0..self.temp_refs.len() {
+            self.clear_reference_flag_overrides(self.temp_refs[index].0);
+        }
+        self.temp_refs.clear();
+    }
+
+    fn inventory_handle_id_is_occupied(&self, id: FormId) -> bool {
+        self.data.sig(id).is_some()
+            || self.world.placed.get(id).is_some()
+            || self.world.peek(id).is_some()
+    }
+
+    pub(crate) fn is_inactive_inventory_handle(&self, id: FormId) -> bool {
+        (TEMP_REF_BASE..BULLET_SNAP_SOUND_BASE).contains(&id.0)
+            && self.temp_item(id).is_none()
+            && !self.inventory_handle_id_is_occupied(id)
     }
 
     /// The container and item of a live temporary inventory reference.
     pub fn temp_item(&self, r: FormId) -> Option<(FormId, FormId)> {
-        let i = r.0.checked_sub(TEMP_REF_BASE).filter(|_| r.0 < BULLET_SNAP_SOUND_BASE)?;
-        self.temp_refs.get(i as usize).copied()
+        if !(TEMP_REF_BASE..BULLET_SNAP_SOUND_BASE).contains(&r.0) {
+            return None;
+        }
+        let index = self.temp_refs.binary_search_by_key(&r, |&(id, _)| id).ok()?;
+        Some(self.temp_refs[index].1)
     }
 
     /// How many parameters a function script's Function block or a lambda declares;
@@ -5635,7 +5722,7 @@ impl<'a> Game<'a> {
     pub fn tick(&mut self) {
         self.frame += 1;
         self.sync_knvse_ini();
-        self.temp_refs.clear();
+        self.expire_temp_refs();
         self.sync_player_level();
         // JIP's SetGameMainLoopCallback functions due this frame (task J6), then xNVSE's
         // delayed calls.
@@ -5964,7 +6051,9 @@ impl<'a> Game<'a> {
             if page {
                 self.mark_page_run(InstKey::Quest { quest: q }, Some(script));
             }
+            let began = self.start_script_begins(script);
             self.run_blocks(InstKey::Quest { quest: q }, script, event::MENU_MODE, subject, RunCtx { quest: Some(q), ..Default::default() }, !any);
+            self.start_script_ends(script, began);
         }
         for r in self.active_refs() {
             let Some(script) = self.ref_script(r).filter(|s| wants(*s)) else { continue };
@@ -5974,7 +6063,9 @@ impl<'a> Game<'a> {
             if page {
                 self.mark_page_run(InstKey::Ref { reference: r }, Some(script));
             }
+            let began = self.start_script_begins(script);
             self.run_blocks(InstKey::Ref { reference: r }, script, event::MENU_MODE, subject, RunCtx { self_ref: Some(r), ..Default::default() }, !any);
+            self.start_script_ends(script, began);
         }
     }
 
@@ -6019,14 +6110,78 @@ impl<'a> Game<'a> {
     /// These frames also admit the title-screen group 4, preserving the existing
     /// 1013/no-argument blocks. Ordinary held pause pages gain no title context.
     pub fn came_through_start_menu(&mut self, frames: u32, dt: f64) {
+        self.came_through_start_menu_within(frames, dt, std::time::Duration::MAX, None);
+    }
+
+    /// [`Game::came_through_start_menu`] that stops after the frame in which `limit` ran
+    /// out, the rest of its frames not run, and counts the time each script took. Those
+    /// frames run inside one engine frame before a save is read, and a mod list's script
+    /// there froze a load with nothing in the log to say which (#6102) [observed: a
+    /// player's 0.9.1 log, 2026-12-06]. `progress` tells a watchdog on another thread which
+    /// script is running ([`crate::start_frames`]). A limit that cuts the frames short can
+    /// leave a mod's MenuMode 1013 timer unfinished (an MCM mod not in MCM's list): the
+    /// caller says so in its warning [design].
+    pub fn came_through_start_menu_within(
+        &mut self,
+        frames: u32,
+        dt: f64,
+        limit: std::time::Duration,
+        progress: Option<std::sync::Arc<crate::start_frames::StartFramesProgress>>,
+    ) -> crate::start_frames::StartFramesReport {
+        let began = std::time::Instant::now();
         let keep = self.cfg.frame_seconds;
         self.cfg.frame_seconds = dt;
         self.start_frames = true;
-        for _ in 0..frames {
+        self.start_progress = progress;
+        self.start_times = Some(crate::start_frames::ScriptTimes::default());
+        let mut ran = 0;
+        for frame in 1..=frames {
+            self.start_frame = frame;
             self.page_tick(menus::START);
+            ran = frame;
+            if frame < frames && began.elapsed() >= limit {
+                break;
+            }
         }
         self.start_frames = false;
         self.cfg.frame_seconds = keep;
+        if let Some(p) = self.start_progress.take() {
+            p.set(None);
+        }
+        self.start_frame = 0;
+        let slowest = self.start_times.take().map(crate::start_frames::ScriptTimes::slowest).unwrap_or_default();
+        crate::start_frames::StartFramesReport { ran, asked: frames, elapsed: began.elapsed(), cut_short: ran < frames, slowest }
+    }
+
+    /// A script is about to run in a start-menu frame (a MenuMode block, a main-loop
+    /// callback, a key handler, a delayed call): the watchdog sees it and its time is
+    /// counted (#6102). Only the outermost run counts: a function it calls is part of
+    /// it. The time it started, none outside those frames or inside another run.
+    fn start_script_begins(&mut self, script: FormId) -> Option<(std::time::Instant, std::sync::Arc<str>)> {
+        if self.start_times.is_none() || self.start_depth > 0 {
+            return None;
+        }
+        self.start_depth += 1;
+        let plugin = self.data.script(script).map(|c| c.unit.plugin.clone()).unwrap_or_default();
+        let label: std::sync::Arc<str> = std::sync::Arc::from(format!("{} ({script}) in {}", self.data.name(script), if plugin.is_empty() { "no plugin" } else { &plugin }));
+        let now = std::time::Instant::now();
+        if let Some(p) = &self.start_progress {
+            p.set(Some(crate::start_frames::Running { frame: self.start_frame, script, label: label.clone(), since: now }));
+        }
+        Some((now, label))
+    }
+
+    /// The run [`Game::start_script_begins`] began returned.
+    fn start_script_ends(&mut self, script: FormId, began: Option<(std::time::Instant, std::sync::Arc<str>)>) {
+        let Some((began, label)) = began else { return };
+        self.start_depth -= 1;
+        let took = began.elapsed();
+        if let Some(p) = &self.start_progress {
+            p.set(None);
+        }
+        if let Some(t) = self.start_times.as_mut() {
+            t.add(script, &label, took);
+        }
     }
 
     /// A trigger is about to run its OnTrigger block for the actors inside it this frame:
@@ -6169,7 +6324,7 @@ impl<'a> Game<'a> {
     /// issue #976 T11].
     pub fn page_tick(&mut self, code: u16) {
         self.frame += 1;
-        self.temp_refs.clear();
+        self.expire_temp_refs();
         self.page_time += self.cfg.frame_seconds;
         let before = self.page_menu.replace(code);
         self.run_main_loop();
@@ -8536,9 +8691,9 @@ impl<'a> Game<'a> {
 
     // ---- snapshots -----------------------------------------------------------------
 
-    /// Actual save boundaries must refuse unsupported temporary scene references
-    /// before serializing/enqueueing, rather than dropping their reference closure.
-    /// Native placed-clone save semantics are not established by this preview guard.
+    /// Build the save copy and refuse unsupported temporary scene references
+    /// before serializing or enqueueing it. Temporary MISC clones are omitted
+    /// from the save copy by the policy in docs/spec-notes/temporary-scene-bases.md.
     pub fn checked_snapshot(&self) -> Result<GameSnapshot, String> {
         let snapshot = self.snapshot();
         let unsupported = snapshot
@@ -8580,6 +8735,7 @@ impl<'a> Game<'a> {
                 };
             }
         }
+        let omitted_misc = self.omit_temporary_misc(&mut sim);
         let retired_scene_bases = self.retired_scene_snapshot(&sim);
         let clone_sequence_floor = (!retired_scene_bases.is_empty()).then_some(self.clone_seq);
         GameSnapshot {
@@ -8596,14 +8752,20 @@ impl<'a> Game<'a> {
             // A created reference deleted since keeps no variables: its FormID is not
             // used again, so they could never be read.
             nx: crate::nvse_nx::NxVars(self.nx.0.iter().filter(|(id, _)| !sim.deleted_created.contains_key(id)).map(|(k, v)| (*k, v.clone())).collect()),
+            // Inventory handles are live-only. Save authored refs, the player, and
+            // created refs that the simulation snapshot will restore.
+            persistent_overrides: self.other.persistent_overrides.iter()
+                .filter(|&(&id, _)| id == FormId::PLAYER_REF
+                    || self.world.placed.get(id).is_some() || sim.refs.contains_key(&id))
+                .map(|(&id, &on)| (id, on)).collect(),
             sim,
             quests: self.quests.clone(),
             instances: self.instances.iter().map(|(k, v)| (*k, v.clone())).collect(),
-            extra: self.extra.refs.clone(),
+            extra: self.extra.refs.iter().filter(|(id, _)| !omitted_misc.contains(*id)).map(|(&id, e)| (id, e.clone())).collect(),
             player: self.player.clone(),
             form_lists: self.form_lists.clone(),
             loaded_cells: self.loaded_cells.clone(),
-            moved: self.moved.clone(),
+            moved: self.moved.difference(&omitted_misc).copied().collect(),
             menu: self.menu,
             loading: self.loading,
             message_box: self.message_box.clone(),
@@ -8696,6 +8858,7 @@ impl<'a> Game<'a> {
             g.lambdas.push(LambdaDef { handle, unit, key: l.unit.clone(), lambda: std::sync::Arc::new(l.lambda.clone()), inst: l.inst, captured: None });
         }
         g.nx = s.nx.clone();
+        g.other.persistent_overrides = s.persistent_overrides.iter().map(|(&id, &on)| (id, on)).collect();
         g.quests = s.quests.clone();
         g.instances = s.instances.iter().cloned().collect();
         // A start-game-enabled quest the save has no entry for came with a plugin added
@@ -9264,6 +9427,13 @@ impl Host for Exec<'_, '_> {
             },
             None => None,
         };
+        if self.game.actor_sources_stale {
+            let game = &mut *self.game;
+            let lists_only = game.data.table.get(opcode).is_some_and(|f| crate::nvse_leveled::edits_lists_only(&f.name));
+            if !lists_only {
+                game.settle_actor_sources();
+            }
+        }
         let ctx = Ctx {
             // The unit's key, built once for the unit (#1389).
             unit: std::sync::Arc::clone(self.unit.shared_key()),
@@ -9620,6 +9790,9 @@ impl Host for Exec<'_, '_> {
     }
 
     fn ext_call(&mut self, name: &str, on: Option<Value>, args: &[fnv_script::vm::XVal]) -> Option<Result<fnv_script::vm::XVal, String>> {
+        if self.game.actor_sources_stale && !crate::nvse_leveled::edits_lists_only(name) {
+            self.game.settle_actor_sources();
+        }
         // JGLegacyWorldToScreen writes into locals of the calling script named by its
         // first three arguments. The extender chain sees only the game, so this runs
         // here where the running instance is known (#5151).

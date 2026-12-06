@@ -171,6 +171,9 @@ pub enum Control {
     /// Open the emote wheel (`crate::emotes`), NVForever's own, unbound until the player
     /// binds it [design].
     Emote,
+    /// Toggle the active visual preset on/off (A/B comparison against Default;
+    /// `nvforever::tone_presets`), unbound until the player binds it [design].
+    ToggleVisualPreset,
     /// Open and close the console (the original's ` key; Stewie's Tweaks iConsoleKey), a
     /// binding like any other [design: owner 2026-11-16: "make the console hotkey and
     /// screenshot hotkey a normal rebindable key"].
@@ -198,7 +201,7 @@ pub enum Control {
 /// maintainer's decision on #3002]; Photo Mode unbound, no key and no controller button,
 /// until the player binds it under Controls, Actions (the pause menu's Photo Mode entry
 /// opens it meanwhile) [design, #3634: the maintainer's decision].
-pub const GAME_CONTROLS: [(Control, &str, u32); 69] = [
+pub const GAME_CONTROLS: [(Control, &str, u32); 70] = [
 
     (Control::Forward, "Forward", 0x0011FF13),
     (Control::Back, "Back", 0x001FFF14),
@@ -267,6 +270,7 @@ pub const GAME_CONTROLS: [(Control, &str, u32); 69] = [
     (Control::ActivateGrab, "Activate Grab", 0xFFFFFFFF),
     (Control::Ping, "Ping", 0xFFFFFFFF),
     (Control::Emote, "Emote", 0xFFFFFFFF),
+    (Control::ToggleVisualPreset, "Toggle Visual Preset", 0xFFFFFFFF),
     // Bound by default, as before they were bindings (the keys as the INI codes them).
     (Control::Console, "Console", 0x0029FFFF),
     (Control::Screenshot, "Screenshot", 0x0058FFFF),
@@ -917,6 +921,7 @@ pub fn label(c: Control) -> &'static str {
         ActivateGrab => "Grab (Hold)",
         Ping => "Ping",
         Emote => "Emote",
+        ToggleVisualPreset => "Toggle Visual Preset",
         Console => "Console",
         Screenshot => "Screenshot",
         Accept => "Accept",
@@ -1938,7 +1943,7 @@ impl ControlHold {
     /// or save a picture [design]. The glance's own controls are read only by the glance.
     pub fn glance_keeps(c: Control) -> bool {
         use Control::*;
-        c.in_glance() || matches!(c, Forward | Back | SlideLeft | SlideRight | Run | AlwaysRun | CrouchSneak | Sprint | Jump | PipBoyGlance | MenuMode | Console | Screenshot | ExitToMainMenu | ExitGame | QuickSave | QuickLoad | ToggleMenus | HideHud)
+        c.in_glance() || matches!(c, Forward | Back | SlideLeft | SlideRight | Run | AlwaysRun | CrouchSneak | Sprint | Jump | PipBoyGlance | MenuMode | Console | Screenshot | ExitToMainMenu | ExitGame | QuickSave | QuickLoad | ToggleMenus | HideHud | ToggleVisualPreset)
     }
 }
 
@@ -2636,6 +2641,10 @@ mod tests {
         assert_eq!(b.pad(Control::PhotoMode), None);
         assert_eq!(Bindings::by_name("Photo Mode"), Some(Control::PhotoMode));
         assert!(with_controls("", &b).contains("Photo Mode="));
+        assert_eq!(b.get(Control::ToggleVisualPreset), Binding::default());
+        assert_eq!(b.pad(Control::ToggleVisualPreset), None);
+        assert_eq!(Bindings::by_name("Toggle Visual Preset"), Some(Control::ToggleVisualPreset));
+        assert!(with_controls("", &b).contains("Toggle Visual Preset="));
     }
 
     /// Sprint (#3000, the maintainer's decision on #3002): no key and no button by default, and

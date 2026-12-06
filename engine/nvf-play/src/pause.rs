@@ -2008,7 +2008,7 @@ impl Plugin for PausePlugin {
             // text is taken after (and after the controller's menu keys), before the game's
             // input reads the keys; the aid's pointer before the UI looks under it.
             .add_systems(PreUpdate, type_aid.before(bevy::input::InputSystems))
-            .add_systems(PreUpdate, collect_search_keys.after(bevy::input::InputSystems).after(crate::pad::menu_keys))
+            .add_systems(PreUpdate, collect_search_keys.in_set(CaptureText).after(bevy::input::InputSystems).after(crate::pad::menu_keys))
             .add_systems(PreUpdate, pointer_aid.after(bevy::input::InputSystems).before(bevy::ui::UiSystems::Focus))
             .add_systems(Update, freeze_picture.after(PlaySet::Ui).before(PlaySet::Sync))
             .add_systems(
@@ -3924,6 +3924,9 @@ fn search_keys(events: &[KeyboardInput], modifiers: bool) -> Vec<SearchKey> {
         })
         .collect()
 }
+
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct CaptureText;
 
 /// Every frame, open or not, so nothing typed before the search opened comes in later:
 /// the keyboard's messages read, the search's keys kept for the pause menu while the

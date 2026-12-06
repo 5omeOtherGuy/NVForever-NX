@@ -98,6 +98,7 @@ mod ysi_predicates;
 pub mod source_compile;
 pub mod softlock;
 pub mod split_premade;
+pub mod start_frames;
 pub mod plugin_questions;
 pub mod sweep;
 pub mod death_items;

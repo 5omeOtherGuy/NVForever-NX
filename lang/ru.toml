@@ -684,10 +684,10 @@ name = "Русский"
 "Two cherries" = "Две вишни"
 
 # Quest, discovery, item and map marker notices (#3399)
-"New quest" = "Новое задание"
+"Quest added" = "Задание добавлено"
 "Quest done" = "Задание сделано"
 "Quest failed" = "Задание провалено"
-"Place found" = "Место найдено"
+"You have discovered" = "Вы обнаружили"
 "COMPLETED: {text}" = "ВЫПОЛНЕНО: {text}"
 "Discovered: {name}" = "Обнаружено: {name}"
 "{name} added" = "{name}: получено"

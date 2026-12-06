@@ -663,10 +663,10 @@ name = "Español"
 "Two cherries" = "Dos cerezas"
 
 # Quest, discovery, item and map marker notices (#3399)
-"New quest" = "Nueva misión"
+"Quest added" = "Misión añadida"
 "Quest done" = "Misión cumplida"
 "Quest failed" = "Misión fallida"
-"Place found" = "Lugar encontrado"
+"You have discovered" = "Has descubierto"
 "COMPLETED: {text}" = "COMPLETADO: {text}"
 "Discovered: {name}" = "Descubierto: {name}"
 "{name} added" = "{name} añadido"

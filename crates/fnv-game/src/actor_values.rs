@@ -58,6 +58,7 @@ pub const SPEED_MULTIPLIER: u16 = 21;
 pub const FATIGUE: u16 = 22;
 pub const KARMA: u16 = 23;
 pub const BARTER: u16 = 32;
+pub const BRAIN_CONDITION: u16 = 31;
 pub const BIG_GUNS: u16 = 33;
 pub const ENERGY_WEAPONS: u16 = 34;
 pub const EXPLOSIVES: u16 = 35;
@@ -82,7 +83,7 @@ pub const SPECIALS: std::ops::RangeInclusive<u16> = STRENGTH..=LUCK;
 /// The skill codes, Barter to Unarmed.
 pub const SKILLS: std::ops::RangeInclusive<u16> = BARTER..=UNARMED;
 /// The limb-condition codes, Perception Condition to Brain Condition.
-pub const LIMB_CONDITIONS: std::ops::RangeInclusive<u16> = 25..=31;
+pub const LIMB_CONDITIONS: std::ops::RangeInclusive<u16> = 25..=BRAIN_CONDITION;
 
 /// The skills' field names in NPC_ DNAM, in code order (schema `gameplay.json`).
 pub const SKILL_FIELDS: [&str; 14] = [

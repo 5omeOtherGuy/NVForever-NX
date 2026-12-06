@@ -4839,17 +4839,28 @@ Code: `medium_air_compose.rs` and `.wesl` (shader def `AIR_PHYSICAL_HDR`),
   no haze the pass is skipped and a 1 x 1 x 1 clear-air texture (0, 0, 0, 1) is bound.
   Lamps alone can open the composite at night and indoors, when the sun's gate is closed.
   - *Which lights* (`collect_air_local_lights`, main world, `PostUpdate`): visible
-    `PointLight` and `SpotLight` entities within 4,500 units plus their range of the camera
-    (`LOCAL_LIGHT_MAX_DIST`), not wholly behind it, inside a wide cone (radius 1.85 x the
-    distance along the view plus the range), and with a decoded linear radiance of at least
-    0.015 luminance. Their radiance is the inverse of `lights.rs::lumens` and the HDR sRGB
-    decode of `lights/display_shader.rs`, times 1.10 (`PHYSICAL_LOCAL_GAIN`). They are
-    ranked by luminance x halo radius / (distance + half the halo radius) and the first 32
-    kept (`MAX_AIR_LOCAL_LIGHTS`, the width of the shader's per-column bit mask). The halo
-    radius is the range held to 650 units (`MAX_VOLUMETRIC_RADIUS`); lights of a range past
-    750 are dimmed by 1 / (1 + (range − 750) / 450), so large fill lights do not haze the
-    night sky. On the GPU each column keeps the lights its ray passes within the halo radius
-    of (plus max(0.018 x distance, 4) units).
+    `PointLight` and `SpotLight` entities, except the player's flashlight (`PlayerFlashlight`)
+    and lights whose `RenderLayers` leave out the world's layer 0 (`light_on_world_layer`;
+    no `RenderLayers` counts as layer 0), so the lights of 3D menus and minigames on their
+    own layers stay out [design, #6079]. The halo radius is the light's range held to 650
+    units outdoors (`MAX_VOLUMETRIC_RADIUS`) and to 320 units indoors
+    (`INDOOR_VOLUMETRIC_RADIUS`), so lamp halos do not bleed through thin walls
+    [design, #6079]. Indoors is when the camera's `AirCamera::outdoors` is false or
+    `SkyState::interior` is set. The culling uses that held halo radius, not the raw range
+    (`consider_light`) [design, #6079]: a light is kept within 4,500 units
+    (`LOCAL_LIGHT_MAX_DIST`) plus its halo radius of the camera, when its centre is less
+    than its halo radius behind the camera's plane, and, unless the camera is inside the
+    halo radius, inside a wide cone (radius 1.85 x the distance along the view plus the halo
+    radius); and with a decoded linear radiance of at least 0.015 luminance. Their radiance
+    is the inverse of `lights.rs::lumens` and the HDR sRGB decode of
+    `lights/display_shader.rs`, times 1.10 (`PHYSICAL_LOCAL_GAIN`). Lights of a range past
+    750 (the raw range, indoors too) are dimmed by 1 / (1 + (range − 750) / 450), so large
+    fill lights do not haze the night sky. Indoors the radiance is also times 0.55
+    (`INDOOR_VOLUMETRIC_GAIN`, 1 outdoors) [design, #6079]. They are ranked by luminance x
+    that dimming x the indoor gain x halo radius / (distance + half the halo radius) and the
+    first 32 kept (`MAX_AIR_LOCAL_LIGHTS`, the width of the shader's per-column bit mask).
+    On the GPU each column keeps the lights its ray passes within the halo radius of (plus
+    max(0.018 x distance, 4) units).
   - *The halo*: two dithered samples a slice; a windowed falloff (1 − u)² x 0.14 /
     (max(u, 0.012) + 0.045), u the squared distance over the squared halo radius; the spot
     cone; a phase of 0.20 + 0.80 x min(HG(g = 0.68), 4.5) (`AIR_LOCAL_MIE_G`); the step

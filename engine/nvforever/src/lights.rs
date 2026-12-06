@@ -85,7 +85,12 @@ pub fn display_clip() -> bool {
 
 /// The main view's tonemapper curve, which everything that writes display values into the
 /// HDR picture (the sky, the volumetric clouds) maps them for (nvf_assets tone_input.wesl
-/// `to_tonemap_input`). One place to ask, so a choice of curves (#4690) changes it here.
+/// `to_tonemap_input`). One place to ask. A visual preset's curve override (tone_presets.rs:
+/// AgX or Blender Filmic on the camera's `Tonemapping`, under linear-light tonemapping only)
+/// does not change it: there is no code for those curves, so those inputs keep Tony
+/// McMapface's inverse and the sky's colours shift with the override's curve
+/// (docs/design/tonemapping-presets.md). An inverse for another curve would add a code here
+/// and in tone_input.wesl.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToneCurve {
     /// Display values clipped ([`GAME_CLIP`], [`GAME_HDR`]): the value is the input.
@@ -115,6 +120,16 @@ pub fn tone_curve() -> ToneCurve {
 /// a choice of tonemapper for every view is #4690's.
 pub fn physical_tony() -> bool {
     nvf_assets::authored::physical_pbr()
+}
+
+/// Whether the main view runs a linear-light tonemapper curve (Physical lighting or
+/// `NVF_TONEMAP=tony`) rather than the display-value clip (`GAME_CLIP` / `GAME_HDR`).
+/// Visual preset curve overrides (`tone_presets.rs`) only swap Bevy's `Tonemapping` LUT
+/// when this is true, so display-value scenes are never double-curved and HDR output's
+/// unclipped `GAME_HDR` headroom is preserved.
+pub fn linear_tonemap_active() -> bool {
+    static FORCE_TONY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    physical_tony() || *FORCE_TONY.get_or_init(|| std::env::var("NVF_TONEMAP").is_ok_and(|v| v.eq_ignore_ascii_case("tony")))
 }
 
 pub struct LightsPlugin;

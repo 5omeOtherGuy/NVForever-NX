@@ -4603,7 +4603,9 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
   the screen-space Sun shafts skip their pass on a view in any frame in which the light's
   composite drew there (decided in the render world), and are greyed on the page. Code: `medium_air.rs`,
   `medium_air_demand.rs`, `medium_air_light.rs`, `medium_air_grid.rs` and `.wesl`,
-  `medium_air_filter.wesl`, `medium_air_compose.rs` and `.wesl`.
+  `medium_air_filter.wesl`, `medium_air_compose.rs` and `.wesl`; under Physical lighting
+  also `medium_air_local.rs` and `.wesl` (the linear HDR shafts, lamps and ground haze:
+  §3.25, "Volumetric light in linear light", #6079).
   - *Technique*: the talk's near representation [documented: Bauer 2019, slides 42 and 47; Wronski
     2014]: a froxel grid of 160 x 88 x 64 at 16:9 to 48,000 units of view depth (exponential slices
     from a first of 50 units), marched front to back per column (on discrete NVIDIA cards in four
@@ -4808,9 +4810,82 @@ the dome mesh's rings are read at (sky.rs `physical_dome`, volumetric_clouds_air
 fade into the sky drawn behind them (LootJunkieAzza/NVForever#5080) [design]. Volumetric
 light's sunlit share is taken of the display lighting's sun and ambient terms, not the
 physical sun light's, since the air was fitted to them (sky.rs `DisplayLights`, #5080)
-[design]. Volumetric light's air composite still reads the
-picture as display values (medium_air_compose.wesl); how it meets linear light is open with
-its author.
+[design]. Without #6079 (below) Volumetric light's air composite reads the picture as
+display values (medium_air_compose.wesl).
+
+**Volumetric light in linear light** (#6079) [design, #6079: an addition of NVForever's own,
+never a parity item]. With Physical lighting on (and the view not clipped to display values,
+`lights::display_clip`) and the Volumetric light row on, the air goes in as linear HDR light
+and gains a second froxel volume for lamps and ground haze. With Physical lighting off
+nothing of this runs: no texture is made, no pass is dispatched, no bind group is added.
+Code: `medium_air_compose.rs` and `.wesl` (shader def `AIR_PHYSICAL_HDR`),
+`medium_air_local.rs` and `.wesl`, `medium_air_grid.rs`.
+
+- *The shafts in linear HDR* (`air_pixel_physical_hdr`). The display-gamma re-shading of the
+  fog and its clamp give way to light added to the linear picture before bloom and
+  tonemapping: the picture times a shadowed air attenuation (at most 15 % taken, scale
+  0.16), plus a scatter colour times a shaft gain of 0.28 x strength x optical share (the
+  near share, at least 0.30 of the depth fraction) x a sky taper (1 to 0.34) x the lit
+  fraction to the power 1.35 x the phase. The phase is a dual-lobe Mie: 0.68 of a
+  Henyey-Greenstein lobe of g = 0.82 (held to 16) plus 0.32 of one of g = 0.30. The scatter
+  colour is the weather's fog colour (at least 0.015) tinted towards the sun, (1.15, 1.04,
+  0.90) with a high sun to (1.75, 1.02, 0.48) as it sets (sun height 0.52 to 0.04), 80 % of
+  the tint by day (fog luminance 0.025 to 0.14). All [design, #6079].
+- *The local-light volume* (`medium_air_local.rs`). A second `Rgba16Float` 3D texture of the
+  air grid's own size and slice curve; per froxel, RGB the linear HDR light scattered so far
+  along the ray and A the transmittance (1 in clear air). A compute pass
+  (`air_local_pass`, 8 x 8 columns a workgroup) marches each column front to back after
+  the air grid's passes, and the composite adds it (`picture x A + RGB`). With no lamp and
+  no haze the pass is skipped and a 1 x 1 x 1 clear-air texture (0, 0, 0, 1) is bound.
+  Lamps alone can open the composite at night and indoors, when the sun's gate is closed.
+  - *Which lights* (`collect_air_local_lights`, main world, `PostUpdate`): visible
+    `PointLight` and `SpotLight` entities within 4,500 units plus their range of the camera
+    (`LOCAL_LIGHT_MAX_DIST`), not wholly behind it, inside a wide cone (radius 1.85 x the
+    distance along the view plus the range), and with a decoded linear radiance of at least
+    0.015 luminance. Their radiance is the inverse of `lights.rs::lumens` and the HDR sRGB
+    decode of `lights/display_shader.rs`, times 1.10 (`PHYSICAL_LOCAL_GAIN`). They are
+    ranked by luminance x halo radius / (distance + half the halo radius) and the first 32
+    kept (`MAX_AIR_LOCAL_LIGHTS`, the width of the shader's per-column bit mask). The halo
+    radius is the range held to 650 units (`MAX_VOLUMETRIC_RADIUS`); lights of a range past
+    750 are dimmed by 1 / (1 + (range − 750) / 450), so large fill lights do not haze the
+    night sky. On the GPU each column keeps the lights its ray passes within the halo radius
+    of (plus max(0.018 x distance, 4) units).
+  - *The halo*: two dithered samples a slice; a windowed falloff (1 − u)² x 0.14 /
+    (max(u, 0.012) + 0.045), u the squared distance over the squared halo radius; the spot
+    cone; a phase of 0.20 + 0.80 x min(HG(g = 0.68), 4.5) (`AIR_LOCAL_MIE_G`); the step
+    over max(halo radius, 120); a scattering of 0.032 (`BASE_LOCAL_SIGMA`) x the strength x
+    a fog factor of 0.75 to 1.45 (0.85 without fog). The sum is held to 60,000
+    (`AIR_LOCAL_HDR_MAX`).
+- *Ground dust* (outdoors only; `compute_ground_haze_densities`): an extinction of 1.6e-5 a
+  unit (`HAZE_BASE_DUST_SIGMA`) x the strength x the weather's wind (0.55 + 0.90 x the WTHR
+  wind speed / 128, that ratio held to 0..1.6) x dryness (1 clear, 0.72 cloudy, 0.15 rainy,
+  from the weather's classification) x the day (0.22 + 0.78 x the sun's climb from −4° to
+  18°, up to 35 % more near the horizon). It falls off above the ground with a scale height
+  of 140 units (`HAZE_DUST_SCALE_H`), ending between 260 and 540 units. Dusty air brightens
+  the lamp halos by up to 85 % (1 + min(0.55 x wind x dryness, 0.85)).
+- *Dawn and dusk mist*: 2.4e-5 a unit (`HAZE_BASE_MIST_SIGMA`) x the strength x (0.18 +
+  0.82 x a low sun (below 6° to 26°) x a night keep) x humidity (1.45 rainy, 1.15 cloudy,
+  0.85 clear). Over the cell's water (or the worldspace's default water height) with a scale
+  height of 170 units (`HAZE_MIST_SCALE_H`), ending between 240 and 500 units, fading out
+  where the ground rises 45 to 240 units above the water; over flat ground (relief under 35
+  to 110 units) 0.32 of it, with 0.85 of the scale height, ending between 190 and 420.
+- *Both hazes*: placed by the terrain map's ground height (`terrain_map.a`,
+  terrain-shadows.md), shaded by its shadow height (−45 to +75 units) and by the cloud
+  shadow map; broken into drifting patches (value noise of 1,850 and 680 units, 0.28 to
+  1.38) that move with the script's wind direction, else 235°, at 22 + 1.15 x the wind
+  speed units a second; from 320 units of the camera (`HAZE_NEAR_FADE`, full at 3.4 times
+  that) to 22,000 (`HAZE_MAX_DIST`, fading from 72 % of it); lit by the physical sun (x
+  1.45 by day, x 0.22 by night) and the horizon and fog colours (x 0.48 by day, 0.24 by
+  night) with a dual-lobe phase (0.55 of HG(g = 0.62) held to 5.5, 0.45 of HG(g = −0.15));
+  never taking the transmittance below 0.45 (`HAZE_MIN_TRANS`).
+
+Every value in these bullets is [design, #6079], tuned by eye in NVForever, none a fact
+about the original. Frame time: `--log-frame-times` times the local pass as
+`nvf_medium_air_local` beside `nvf_medium_air` (grid), `nvf_medium_air_filter` and
+`nvf_medium_air_compose`; not measured yet. Tests: `medium_air_local.rs` (the shader's
+validity, the radiance decode, the culling, the haze's answer to wind, rain and sun) and
+`medium_air_compose.rs` `the_composite_is_valid_wgsl_with_either_depth` (both lighting
+modes).
 
 **With authored reflections** (#2981; a material pack and its Reflections row on) [design:
 spooknik's review of #3828, which switched them off]: Bevy gives a view one environment map,

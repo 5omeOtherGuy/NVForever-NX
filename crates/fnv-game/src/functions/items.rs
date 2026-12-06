@@ -83,12 +83,29 @@ fn mark_item_menu_refresh(g: &mut Game) {
 /// OnUnequip run for what changed (owner's playtest list 7 item 12: Trudy is given a
 /// shotgun by VMS16 stage 70 and fought unarmed).
 pub fn review_equipment(g: &mut Game, actor: FormId) {
+    review_equipment_for(g, actor, "given an item");
+}
+
+/// A living actor whose inventory the player changed in the container menu (a
+/// companion's trade screen: his outfit taken, armour given) reviews it as AddItem makes
+/// him, once the menu closes: he wears the best armour and holds the best weapon he
+/// carries (#6092: Boone, his Merc Grunt outfit taken, stayed unarmoured with armour in his
+/// pack until a cell change). Whether the original reviews on every trade or only when
+/// items are added is observer check 6092-companion-trade-rearm [hypothesis]; the review itself is AddItem's.
+pub fn review_after_trade(g: &mut Game, actor: FormId) {
+    if actor == FormId::PLAYER_REF || g.is_dead(actor) {
+        return;
+    }
+    review_equipment_for(g, actor, "his inventory changed in the container menu");
+}
+
+fn review_equipment_for(g: &mut Game, actor: FormId, why: &str) {
     let changed = g.world.review_equipment(actor);
     if changed.is_empty() {
         return;
     }
     for (item, off) in changed {
-        tracing::info!("equipment review: {} {actor} equips {} {item} (given an item){}", g.data.name(actor), g.data.name(item), if off.is_empty() { String::new() } else { format!(" in place of {}", off.iter().map(|o| g.data.name(*o)).collect::<Vec<_>>().join(", ")) });
+        tracing::info!("equipment review: {} {actor} equips {} {item} ({why}){}", g.data.name(actor), g.data.name(item), if off.is_empty() { String::new() } else { format!(" in place of {}", off.iter().map(|o| g.data.name(*o)).collect::<Vec<_>>().join(", ")) });
         for u in off {
             g.item_event(actor, u, event::ON_UNEQUIP, Some(Value::Ref(actor.0)));
         }

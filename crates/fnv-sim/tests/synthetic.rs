@@ -2250,6 +2250,28 @@ fn an_npc_given_an_item_equips_its_best_weapon_and_armour() {
 }
 
 #[test]
+fn an_npc_whose_armour_is_taken_puts_on_the_next_best_it_carries() {
+    // #6092: the player takes a companion's armour in his trade screen; once it closes he
+    // reviews his inventory as AddItem makes him (fnv_game review_after_trade) and wears
+    // what is left, not nothing. The guard wears the helmet (Head|Hair) over the hat (Hair).
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let g = w.place(id(GUARD), None, [0.0; 3], [0.0; 3], 1).unwrap();
+    assert!(w.inventory_mut(g).unwrap().is_equipped(id(HELMET)));
+    assert!(!w.inventory_mut(g).unwrap().is_equipped(id(HAT)));
+    assert_eq!(w.transfer(g, FormId::PLAYER_REF, id(HELMET), 1).unwrap(), 1);
+    let changed = w.review_equipment(g);
+    assert_eq!(changed, vec![(id(HAT), vec![])]);
+    assert!(w.inventory_mut(g).unwrap().is_equipped(id(HAT)));
+    // Given the helmet back, he wears it again, the hat coming off under it.
+    w.transfer(FormId::PLAYER_REF, g, id(HELMET), 1).unwrap();
+    let changed = w.review_equipment(g);
+    assert_eq!(changed, vec![(id(HELMET), vec![id(HAT)])]);
+    let inv = w.inventory_mut(g).unwrap();
+    assert!(inv.is_equipped(id(HELMET)) && !inv.is_equipped(id(HAT)) && inv.is_equipped(id(SUIT)));
+}
+
+#[test]
 fn an_npc_starts_with_its_outfit_and_weapon_equipped() {
     // The engine's wearing and arming rules (World::equip_default): the helmet (first
     // carried, no DT anywhere) takes Head|Hair, so the hat (Hair) stays in the pack; the

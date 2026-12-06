@@ -118,8 +118,11 @@ look): their driven glows' stored values spread from 0 to over 3 with no value t
 cluster at [observed: the survey's "Driven glows" table], so the rule is not settled.
 Owner review: docs/owner-review.md "Securitron screen".
 
-A multiplier of 0 is left out of the rule: the shape keeps its texture as it is
-[hypothesis]. The lip-sync Securitron screen meshes that mods ship (the ones Nuclear
+A shape whose model stores multiplier 0 is left out of the rule: it keeps its texture
+as it is, whatever a track keys [hypothesis]. [design] The exception reads the stored
+multiplier, not the posed one: a shape stored above 0 whose keyed multiplier falls to 0
+follows the product down to black, as before, rather than keeping the colour of its
+last lit frame (the actor path poses the same material in place every frame). The lip-sync Securitron screen meshes that mods ship (the ones Nuclear
 Sunset packs in its creature archive) store multiplier 0 on both face shapes,
 `Screen01:0` and the talking shape, while `mtidle.kf` still keys the glow
 [observed: `nvsecuritronvictorscreen01.nif`, emissive 0.051, multiplier 0]; they are

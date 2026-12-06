@@ -271,12 +271,17 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
     let physical = nvf_assets::authored::physical_pbr();
     // Display-value lighting gates the environment map behind `NVF_PBR_REFLECT` so only authored
     // materials read the reflection cube. Under Physical lighting (#5367), `PhysicalIblPlugin`
-    // always provides directional sky+ground diffuse IBL on `EnvironmentMapLight.diffuse_map`
-    // while pairing `ReflectionCube.specular` onto `EnvironmentMapLight.specular_map` when
-    // authored reflections are active — so the shader keeps `ENVIRONMENT_MAP` ungated and
-    // reports `GateState::Installed` to unblock the reflection cube producer.
+    // always puts the sky's diffuse light on `EnvironmentMapLight.diffuse_map`, and in a run
+    // whose world camera gets the reflection cube (main.rs fixes `reflection_cube::enabled`
+    // under Physical lighting only where the mount has authored sets) it pairs the cube's
+    // specular onto `specular_map`. Then the pairing goes in (reflection_gate.rs
+    // `PHYSICAL_PAIR_EDITS`): every surface keeps the sky's diffuse light, authored materials
+    // alone read the cube's specular, and every other surface takes the sky's linear diffuse
+    // cube along its reflection. Without the cube the sky's light reaches every surface as it
+    // is (graphics-enhanced.md §3.25).
     let gate_shader = !physical;
-    let report_gate = !physical || nvf_assets::reflection_cube::enabled();
+    let pairing = physical && nvf_assets::reflection_cube::enabled();
+    let report_gate = !physical || pairing;
     let bevy::shader::Source::Wesl(source) = &shader.source else {
         error!("{PBR_FUNCTIONS}: not WESL; surfaces keep Bevy's linear lighting sum");
         crate::ssao_lighting::set_hook_state(crate::ssao_lighting::HookState::Failed);
@@ -353,9 +358,14 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
     };
     // The reflection gate last (lights/reflection_gate.rs): in display-value mode, the view's
     // environment map light reaches only fragments that opt in. Under physical PBR (#5367),
-    // PhysicalIblPlugin provides full-scene diffuse IBL directly and pairs authored specular
-    // reflections onto `specular_map`, so the shader stays ungated.
-    let (patched, gated) = if !gate_shader {
+    // the diffuse light stays ungated and the pairing keeps the cube's specular to the
+    // fragments that opt in; without a cube in the run nothing is edited.
+    let (patched, gated) = if pairing {
+        match reflection_gate::physical_pair_patched(&patched) {
+            Some(paired) => (paired, true),
+            None => (patched, false),
+        }
+    } else if !gate_shader {
         (patched, true)
     } else {
         match reflection_gate::gate_patched(&patched) {
@@ -394,7 +404,7 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
             if gate_shader {
                 info!("lights: reflection gate installed (the environment map light reaches opted-in fragments only)");
             } else {
-                info!("lights: physical PBR reflection pairing ready (diffuse IBL active on all surfaces; authored reflection cube pairs specular)");
+                info!("lights: physical PBR reflection pairing installed (the sky's diffuse light on every surface; the cube's specular on opted-in fragments only, the sky's diffuse cube along the reflection on the rest)");
             }
         } else {
             reflection_gate_failed();
@@ -988,25 +998,52 @@ mod tests {
         // multi-bounce fit, never the display-value sum's decoded one (#5169).
         assert_eq!(ao.matches("nvf_ao_multibounce_linear(").count(), 3, "the lamps, nvf_ibl_diff_ao, nvf_ambient_lin");
         assert!(!ao.contains("nvf_ao_multibounce_display"), "no display-value fit under Physical lighting");
-        // Under physical lighting (#5367), diffuse IBL stays active on every surface while
-        // authored reflections pair onto `specular_map`, so the display-mode gate never rewrites it.
+        // Under physical lighting (#5367) the display-value gate never applies; the pairing
+        // does, after the physical hooks.
         assert!(reflection_gate::gate_patched(&ao).is_none(), "display-mode reflection gate does not rewrite physical hooks");
+        assert!(reflection_gate::physical_pair_patched(&ao).is_some(), "the reflection pairing applies after the physical hooks");
     }
 
-    /// Physical lighting with decoupled diffuse IBL + authored specular reflections (#5367):
-    /// `physical_patched` keeps `ENVIRONMENT_MAP` ungated on every surface (preserving directional
-    /// sky+ground diffuse IBL and specular AO), while display-mode `gate_patched` is never applied
-    /// to the physical light loop.
+    /// Physical lighting with the reflection cube on the world camera (#5367): the pairing
+    /// after the physical light loop and its hooks (the sun's, the ambient occlusion's, with
+    /// and without the subsurface scattering hook, lights.rs's order) leaves the sky's diffuse
+    /// light on every fragment, reads the cube's specular only in an opted-in fragment with a
+    /// weight above 0, and gives every other fragment the sky's diffuse cube along its
+    /// reflection. The display-value gate never applies to the physical loop.
     #[test]
-    fn physical_loop_keeps_environment_map_ungated_for_decoupled_ibl() {
-        use reflection_gate::{gate_patched, ungated_blocks};
+    fn physical_pairing_keeps_the_cube_to_authored_fragments() {
+        use reflection_gate::{gate_patched, physical_pair_patched, ungated_blocks, PHYSICAL_PAIR_EDITS};
         let functions_src = unix_lines(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../vendor/bevy_pbr/src/render/pbr_functions.wesl")).expect("vendored pbr_functions.wesl"));
         let physical = crate::sun_visibility::hook_patched(&physical_patched(&functions_src).expect("physical_patched succeeds")).expect("sun hook");
-        let with_sss = crate::sss::hook_patched(&physical, true).expect("the physical sss hook applies");
-        for input in [physical, with_sss] {
+        let ao = crate::ssao_lighting::physical_hook_patched(&physical).expect("the physical ambient occlusion hook applies");
+        let with_sss = crate::sss::hook_patched(&ao, true).expect("the physical sss hook applies");
+        for input in [physical, ao, with_sss] {
             assert!(crate::sun_visibility::tests::balanced(&input));
             assert!(!ungated_blocks(&input).is_empty(), "physical loop retains full ENVIRONMENT_MAP IBL");
             assert!(gate_patched(&input).is_none(), "display-mode reflection gate does not rewrite physical loop");
+            let paired = physical_pair_patched(&input).expect("the pairing's anchor matches");
+            assert!(crate::sun_visibility::tests::balanced(&paired));
+            let body = &paired[paired.find("fn nvf_apply_pbr_lighting(").expect("the physical light loop")..];
+            let body = &body[..body.find("\nfn ").unwrap_or(body.len())];
+            // The sky's diffuse light: once, outside any opt-in.
+            assert_eq!(body.matches("    indirect_light += environment_light.diffuse * nvf_ibl_diff_ao;\n    if (!use_ssr) {\n").count(), 1);
+            // The cube's specular: once, behind the reader test, which only the opt-in sets.
+            assert_eq!(body.matches("+= environment_light.specular").count(), 1, "the cube's specular is added once");
+            assert_eq!(body.matches("        if nvf_reads_cube {\n            indirect_light += environment_light.specular * nvf_ibl_spec_ao;\n").count(), 1);
+            assert_eq!(body.matches("        var nvf_reads_cube = false;\n        @if(NVF_PBR_REFLECT)\n        nvf_reads_cube = specular_occlusion > 0.0;\n").count(), 1);
+            // Every other fragment: the sky's diffuse cube along the reflection, once.
+            assert_eq!(body.matches("// nvf_physical_sky_specular").count(), 1);
+            assert_eq!(body.matches("nvf_sky_layer.N = R;").count(), 1);
+            assert_eq!(body.matches("environment_map::compute_radiances(").count(), 1);
+            // Applied twice it refuses: never doubled.
+            assert!(physical_pair_patched(&paired).is_none());
+            // Undo: the replacement back to its anchor gives the input.
+            let mut undone = paired.clone();
+            for (anchor, text) in PHYSICAL_PAIR_EDITS {
+                let at = undone.find(text).expect("the replacement present");
+                undone.replace_range(at..at + text.len(), anchor);
+            }
+            assert_eq!(undone, input);
         }
     }
 

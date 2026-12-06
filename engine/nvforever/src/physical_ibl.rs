@@ -646,13 +646,17 @@ fn write_physical_ibl(mut upload: ResMut<PhysicalIblUpload>, images: Res<RenderA
 }
 
 /// Choose the specular cubemap handle for a world camera under Physical lighting: when the
-/// camera carries a ready authored `ReflectionCube` (#5367), pair its specular cube with the
-/// sky's physical diffuse irradiance cube; otherwise keep the sky's own specular cube.
+/// camera carries a ready authored `ReflectionCube` (#5367) and the reflection pairing is in
+/// the light loop (`gate_installed`, nvforever lights.rs, lights/reflection_gate.rs
+/// `PHYSICAL_PAIR_EDITS`), pair its specular cube with the sky's physical diffuse irradiance
+/// cube; otherwise keep the sky's own specular cube. Without the pairing every fragment would
+/// read the cube's specular, so the cube stays off then.
 fn select_specular_map<'a>(
     physical_specular: &'a Handle<Image>,
     cube: Option<&'a nvf_assets::reflection_cube::ReflectionCube>,
+    gate_installed: bool,
 ) -> &'a Handle<Image> {
-    cube.filter(|c| c.ready()).map_or(physical_specular, |c| &c.specular)
+    cube.filter(|c| gate_installed && c.ready()).map_or(physical_specular, |c| &c.specular)
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -701,9 +705,10 @@ fn update_physical_ibl(
     };
     let intensity = light_unit();
 
+    let gate_installed = nvf_assets::reflection_cube::gate_state() == nvf_assets::reflection_cube::GateState::Installed;
     let mut attached = false;
     for (entity, existing, cube) in &mut cameras {
-        let want_spec = select_specular_map(specular_map, cube);
+        let want_spec = select_specular_map(specular_map, cube, gate_installed);
         if let Some(mut env) = existing {
             if env.diffuse_map != *diffuse_map {
                 env.diffuse_map = diffuse_map.clone();
@@ -1023,9 +1028,15 @@ mod tests {
     fn select_specular_map_falls_back_until_reflection_cube_is_ready() {
         let mut images = Assets::<Image>::default();
         let phys_spec = images.add(Image::default());
-        let cube = nvf_assets::reflection_cube::ReflectionCube::new(&mut images);
-        assert_eq!(select_specular_map(&phys_spec, None), &phys_spec);
+        let mut cube = nvf_assets::reflection_cube::ReflectionCube::new(&mut images);
+        for gate_installed in [false, true] {
+            assert_eq!(select_specular_map(&phys_spec, None, gate_installed), &phys_spec);
+            assert!(!cube.ready());
+            assert_eq!(select_specular_map(&phys_spec, Some(&cube), gate_installed), &phys_spec);
+        }
+        // Filled but not yet written to the GPU: still the sky's specular.
+        cube.fill(|_, _| Vec3::splat(0.5));
         assert!(!cube.ready());
-        assert_eq!(select_specular_map(&phys_spec, Some(&cube)), &phys_spec);
+        assert_eq!(select_specular_map(&phys_spec, Some(&cube), true), &phys_spec);
     }
 }

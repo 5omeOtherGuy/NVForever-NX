@@ -407,25 +407,28 @@ fn write_cubes(mut uploads: ResMut<CubeUploads>, images: Res<RenderAssets<GpuIma
 /// is in the texture and the reflection gate is installed (module notes). With the gate
 /// failed, never (one log line). Under Physical lighting (#5367), when `PhysicalIblPlugin`
 /// already placed an `EnvironmentMapLight` on the camera, pair this cube's specular map with
-/// the existing physical diffuse irradiance map instead of overwriting `diffuse_map`.
+/// the existing physical diffuse irradiance map instead of overwriting `diffuse_map`. The
+/// camera's light is taken mutably only when it is written, so it is not marked changed on
+/// the frames that leave it as it is.
 pub fn attach_lights(
     mut commands: Commands,
-    mut cubes: Query<(Entity, &ReflectionCube, Option<&mut EnvironmentMapLight>)>,
+    mut cubes: Query<(Entity, &ReflectionCube, Option<Mut<EnvironmentMapLight>>)>,
     mut told: Local<bool>,
 ) {
     let gate = gate_state();
     let physical = crate::authored::physical_pbr();
-    for (entity, cube, mut existing) in &mut cubes {
-        if !attach_one(entity, cube, existing.as_deref_mut(), gate, physical, &mut commands, &mut told) {
+    for (entity, cube, existing) in &mut cubes {
+        if !attach_one(entity, cube, existing, gate, physical, &mut commands, &mut told) {
             return;
         }
     }
 }
 
+/// [`attach_lights`] for one cube; false when the gate is not installed (stop for this frame).
 pub(crate) fn attach_one(
     entity: Entity,
     cube: &ReflectionCube,
-    existing: Option<&mut EnvironmentMapLight>,
+    existing: Option<Mut<EnvironmentMapLight>>,
     gate: GateState,
     physical: bool,
     commands: &mut Commands,
@@ -445,7 +448,9 @@ pub(crate) fn attach_one(
     if !cube.ready() {
         return true;
     }
-    if let Some(env) = existing {
+    if let Some(mut env) = existing {
+        // The test reads through `Mut`'s shared deref; the writes below (`DerefMut`, which marks
+        // the light changed) happen only when the specular map differs.
         if physical && env.specular_map != cube.specular {
             env.specular_map = cube.specular.clone();
             env.intensity = light_unit();

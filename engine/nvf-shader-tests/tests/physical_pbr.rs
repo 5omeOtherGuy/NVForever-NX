@@ -180,39 +180,52 @@ fn blend_multiply_decals_attenuate_with_fog_transmittance() {
     }
 }
 
-/// #5367: Physical lighting with authored reflections keeps full physical diffuse+specular IBL
-/// ungated (`ENVIRONMENT_MAP`) while `NVF_PBR_REFLECT` + `NVF_PBR_METAL` compile cleanly for
-/// authored NIFs, non-authored NIFs, and terrain alike.
+/// #5367: Physical lighting keeps the sky's diffuse light ungated (`ENVIRONMENT_MAP`) on every
+/// surface, in a run without the reflection cube (the physical loop as it is) and in one with
+/// it (the reflection pairing after the loop, nvforever lights/reflection_gate.rs
+/// `PHYSICAL_PAIR_EDITS`: the cube's specular for an opted-in fragment with a weight, the
+/// sky's diffuse cube along the reflection for every other). Both compile for a NIF with the
+/// opt-in (authored or not; authoredness is a uniform), one without it, and terrain, with
+/// and without the ambient occlusion's def.
 #[test]
 fn physical_lighting_with_authored_reflections_keeps_decoupled_ibl() {
-    let mut compiler = Compiler::with_physical_pbr();
-    for (shader, extra) in [
-        ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT"][..]),
-        ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT", "NVF_PBR_METAL"][..]),
-        ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR"][..]),
-        ("nvforever/terrain.wesl", &["NVF_PHYSICAL_PBR"][..]),
-    ] {
-        for env_map in [false, true] {
-            let mut defs = extra.to_vec();
-            defs.extend(["DISTANCE_FOG", "NVF_AMBIENT_OCCLUSION"]);
-            if env_map {
-                defs.push("ENVIRONMENT_MAP");
+    for (pairing, mut compiler) in [(false, Compiler::with_physical_pbr()), (true, Compiler::with_physical_pbr_and_pairing())] {
+        for (shader, extra) in [
+            ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT"][..]),
+            ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT", "NVF_PBR_METAL"][..]),
+            ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR"][..]),
+            ("nvforever/terrain.wesl", &["NVF_PHYSICAL_PBR"][..]),
+        ] {
+            for env_map in [false, true] {
+                let mut defs = extra.to_vec();
+                defs.extend(["DISTANCE_FOG", "NVF_AMBIENT_OCCLUSION"]);
+                if env_map {
+                    defs.push("ENVIRONMENT_MAP");
+                }
+                let compiled = compiler.compile(shader, &defs);
+                assert!(
+                    compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
+                    "pairing={pairing} {shader} {defs:?}: a fragment entry point"
+                );
+                assert_eq!(
+                    has_fn(&compiled, "nvf_specular_ao"),
+                    env_map,
+                    "pairing={pairing} {shader} {defs:?}: physical IBL specular AO active iff ENVIRONMENT_MAP"
+                );
+                assert_eq!(
+                    has_fn(&compiled, "nvf_ambient_ratio"),
+                    !env_map,
+                    "pairing={pairing} {shader} {defs:?}: flat ambient fallback compiled only without ENVIRONMENT_MAP"
+                );
+                // Without the ambient occlusion's def the pairing's stand-in takes the plain
+                // occlusion: it compiles as well.
+                defs.retain(|d| *d != "NVF_AMBIENT_OCCLUSION");
+                let compiled = compiler.compile(shader, &defs);
+                assert!(
+                    compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
+                    "pairing={pairing} {shader} {defs:?}: a fragment entry point"
+                );
             }
-            let compiled = compiler.compile(shader, &defs);
-            assert!(
-                compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
-                "{shader} {defs:?}: a fragment entry point"
-            );
-            assert_eq!(
-                has_fn(&compiled, "nvf_specular_ao"),
-                env_map,
-                "{shader} {defs:?}: physical IBL specular AO active iff ENVIRONMENT_MAP"
-            );
-            assert_eq!(
-                has_fn(&compiled, "nvf_ambient_ratio"),
-                !env_map,
-                "{shader} {defs:?}: flat ambient fallback compiled only without ENVIRONMENT_MAP"
-            );
         }
     }
 }

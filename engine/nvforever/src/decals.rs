@@ -94,6 +94,42 @@ pub const DECAL_FADE: f32 = 1.0;
 /// Distance; note <= 200 chars, settings-page.md §0 rule 7) [design, #3776].
 pub const KEY: &str = "decal-limit";
 pub const LABEL: &str = "World decal limit";
+/// The median and brightest grey of a greyscale blood texture where it is opaque (alpha
+/// above 200) [observed: `FXBloodSplatterDecals01.dds` from `Fallout - Textures.bsa`,
+/// 2026-12-03: grey 38 to 74, median 49, every blood IPCT's splatter but the robot's uses
+/// it]. The 2026-12-03 measurement did not record its command; re-measured 2026-12-05 by
+/// `fnvtool bsa extract "<Data>/Fallout - Textures.bsa" textures\decals\fxbloodsplatterdecals01.dds
+/// blood.dds`, then decoding it to RGBA with Python's Pillow (`Image.open(..).convert("RGBA")`)
+/// and taking the min, max and median of the red channel over the texels with alpha > 200:
+/// 38, 74, 49 (green 37, 73, 49; blue 38, 74, 49), 4864 opaque texels of 256 x 256.
+const GREY_BLOOD_TEXTURES: &[(&str, u8, u8)] = &[("decals\\fxbloodsplatterdecals01.dds", 49, 74)];
+
+/// The decal's base colour: its DODT colour ("Multiplies the texture by the selected
+/// color", impact-decals.md §2). A blood splatter on a greyscale texture
+/// ([`GREY_BLOOD_TEXTURES`]) reads the texture as shading about its median grey, which
+/// shows the DODT colour itself: multiplied plainly, `BloodSpoutRedData`'s (170, 0, 4)
+/// over grey 49 came out near black, and the insects' near-white colours as grey dust
+/// [design, #5447: the owner's playtest saw the blood on walls as soot; the original's
+/// look is observer check 5447-blood-decal-colour]. The gain is capped per channel so the
+/// brightest opaque texel times the colour stays at 1 or below: the PBR base colour is not
+/// clamped, and the insects' near-white colours would otherwise come out about twice as
+/// bright as white [design, PR #5658 review].
+fn decal_tint(color: [u8; 3], diffuse: &str, splatter: bool) -> Color {
+    let [r, g, b] = color;
+    let tint = Color::srgb_u8(r, g, b);
+    let key = diffuse.replace('/', "\\").to_ascii_lowercase();
+    match GREY_BLOOD_TEXTURES.iter().find(|(path, _, _)| key.ends_with(path)).filter(|_| splatter) {
+        Some(&(_, median, brightest)) => {
+            let linear = |grey: u8| Color::srgb_u8(grey, grey, grey).to_linear().red;
+            let (gain, top) = (1.0 / linear(median), linear(brightest));
+            let scale = |c: f32| if c > 0.0 { c * gain.min(1.0 / (top * c)) } else { 0.0 };
+            let l = tint.to_linear();
+            Color::LinearRgba(LinearRgba::new(scale(l.red), scale(l.green), scale(l.blue), 1.0))
+        }
+        None => tint,
+    }
+}
+
 pub const NOTE: &str = "Bullet holes, scorch marks and blood splatters kept on the world before the oldest fade out over 10 seconds. Higher limits cost GPU time.";
 
 /// Hard ceiling on total live world decals (non-fading plus currently fading) for a given
@@ -448,10 +484,9 @@ fn place(
             (Some(_), false) => (2.0, true),
             _ => (0.0, false),
         };
-        let [r, g, b] = data.color;
         let material = materials.add(ForwardDecalMaterial {
             base: StandardMaterial {
-                base_color: Color::srgb_u8(r, g, b),
+                base_color: decal_tint(data.color, diffuse, hit.splatter),
                 base_color_texture: Some(base),
                 specular_texture: normal.clone().filter(|_| masked),
                 normal_map_texture: normal,
@@ -1172,5 +1207,30 @@ mod tests {
         }
         assert_eq!(world.resource::<Decals>().live.len(), ceiling);
         assert!(!world.resource::<Decals>().live.iter().any(|l| l.entity == dead));
+    }
+    #[test]
+    fn blood_on_a_grey_texture_shows_the_records_colour() {
+        // #5447: BloodSpoutRedData's (170, 0, 4) over FXBloodSplatterDecals01 (median 49).
+        let red = decal_tint([170, 0, 4], r"Decals\FXBloodSplatterDecals01.dds", true).to_linear();
+        let grey49 = Color::srgb_u8(49, 49, 49).to_linear().red;
+        let want = Color::srgb_u8(170, 0, 4).to_linear();
+        assert!((red.red * grey49 - want.red).abs() < 1e-4, "the median texel shows the colour: {red:?}");
+        assert!(red.green.abs() < 1e-6 && red.blue * grey49 < 0.01);
+        // The human red is under the cap, so it keeps the full gain.
+        let grey74 = Color::srgb_u8(74, 74, 74).to_linear().red;
+        assert!(red.red * grey74 < 1.0, "{red:?}");
+        // Insect blood (255, 245, 176) and (241, 255, 193): the brightest opaque texel (74)
+        // times the colour stays at 1 or below in every channel (PR #5658 review), and the
+        // capped channels reach it.
+        for colour in [[255, 245, 176], [241, 255, 193]] {
+            let t = decal_tint(colour, r"Decals\FXBloodSplatterDecals01.dds", true).to_linear();
+            for c in [t.red, t.green, t.blue] {
+                assert!(c * grey74 <= 1.0 + 1e-5, "{colour:?} gives {t:?}, brighter than white");
+            }
+            assert!(t.red * grey74 > 0.99 && t.green * grey74 > 0.99, "{colour:?} gives {t:?}");
+        }
+        // Not a splatter, or another texture: the plain multiply.
+        assert_eq!(decal_tint([170, 0, 4], r"Decals\FXBloodSplatterDecals01.dds", false), Color::srgb_u8(170, 0, 4));
+        assert_eq!(decal_tint([255, 255, 255], r"Decals\ImpactDecalBallistic01.dds", true), Color::srgb_u8(255, 255, 255));
     }
 }

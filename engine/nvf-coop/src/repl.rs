@@ -554,8 +554,8 @@ pub enum Effect {
     /// guest its whole area again and then answers (`done` true) with the same
     /// `serial`, after those changes on the same ordered stream.
     Sync { serial: u32, done: bool },
-    /// The host's "Extra Co-op Games" choice for the whole party (the Lobby page): whether
-    /// the games NVForever adds (arm wrestling, drinking, player against player Caravan, ...)
+    /// The host's "Extra co-op games" choice for the whole party (the Lobby page): whether
+    /// the games NVForever adds (today, player against player Caravan)
     /// are on. Sent when it changes and when a guest's stream starts.
     Games { extra: bool },
 }
@@ -625,7 +625,7 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                 rec.push(u8::from(*done));
             }
             Effect::Games { extra } => {
-                rec.push(9);
+                rec.push(12);
                 rec.push(u8::from(*extra));
             }
         }
@@ -642,7 +642,7 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
 
 /// The effects of a [`kind::EFFECTS`] item (None: it does not parse, or a float is not
 /// finite). Codes 9 and 10 are kept for the grass fire's effects, which this build does
-/// not read.
+/// not read. The extra-games choice is code 12.
 pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
     let (&k, rest) = item.split_first()?;
     if k != kind::EFFECTS {
@@ -661,7 +661,7 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
             6 => Effect::Checkpoint { container: r.u32()?, code: r.i32()?, except: r.u32()?, back: r.u8()? != 0 },
             7 => Effect::Dismember { actor: r.u32()?, data: r.u32()?, part: r.u16()?, location: r.i32()?, exploded: r.u8()? != 0, point: r.finite3()?, dir: r.finite3()? },
             8 => Effect::Sync { serial: r.u32()?, done: r.u8()? != 0 },
-            9 => Effect::Games { extra: r.u8()? != 0 },
+            12 => Effect::Games { extra: r.u8()? != 0 },
             _ => return None,
         });
     }
@@ -1051,6 +1051,8 @@ mod tests {
         // fire's codes), does not parse.
         let bad = pack_effects(&[Effect::Summon { interior: 0, world: 1, pos: [0.0; 3], yaw: f32::NAN }], 1100).remove(0);
         assert!(unpack_effects(&bad).is_none());
+        assert!(unpack_effects(&[kind::EFFECTS, 9, 0, 0, 0, 0]).is_none());
+        assert!(unpack_effects(&[kind::EFFECTS, 10, 0, 0, 0, 0]).is_none());
         assert!(unpack_effects(&[kind::EFFECTS, 11, 0, 0, 0, 0]).is_none());
     }
 

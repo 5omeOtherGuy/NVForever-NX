@@ -1057,13 +1057,13 @@ pub(crate) fn activate(
                     Ok(crate::script::ByHand::Refused) => {
                         info!("activate 0x{:08X} {}: destroyed or prevented, it cannot be activated", t.form_id, t.name);
                     }
-                    Ok(crate::script::ByHand::Talk) => {
+                    Ok(crate::script::ByHand::Talk(_)) => {
                         info!("activate 0x{:08X} {} ({}): a conversation started", t.form_id, t.name, t.action.label());
                     }
                     Ok(crate::script::ByHand::Greeted) => {
                         info!("activate 0x{:08X} {} ({}): it said its greeting, no conversation", t.form_id, t.name, t.action.label());
                     }
-                    Ok(crate::script::ByHand::Woken) => {
+                    Ok(crate::script::ByHand::Woken(_)) => {
                         info!("activate 0x{:08X} {} ({}): asleep, it wakes and gets up before talking", t.form_id, t.name, t.action.label());
                     }
                     Ok(crate::script::ByHand::Wheel) => {
@@ -1160,7 +1160,7 @@ pub(crate) fn activate(
     // conversation; no OnActivate block, perks' choices, companion wheel or waking.
     if let Some(bars) = t.through {
         match crate::script::talk_by_hand(script.map(|s| s.into_inner()), &mut sim, t.form_id) {
-            Ok(crate::script::ByHand::Talk) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): a conversation started", t.form_id, t.name),
+            Ok(crate::script::ByHand::Talk(_)) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): a conversation started", t.form_id, t.name),
             Ok(crate::script::ByHand::Greeted) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): it said its greeting, no conversation", t.form_id, t.name),
             Ok(_) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): no conversation", t.form_id, t.name),
             Err(e) => {
@@ -1184,12 +1184,12 @@ pub(crate) fn activate(
             info!("activate 0x{:08X} {} ({}): its script's OnActivate ran", t.form_id, t.name, t.action.label());
             return;
         }
-        Ok(crate::script::ByHand::Talk) => {
+        Ok(crate::script::ByHand::Talk(_)) => {
             // The dialogue screen opens (`crate::dialogue`).
             info!("activate 0x{:08X} {} ({}): a conversation started", t.form_id, t.name, t.action.label());
             return;
         }
-        Ok(crate::script::ByHand::Woken) => {
+        Ok(crate::script::ByHand::Woken(_)) => {
             info!("activate 0x{:08X} {} ({}): asleep, it wakes and gets up before talking", t.form_id, t.name, t.action.label());
             return;
         }
@@ -1227,7 +1227,7 @@ pub(crate) fn activate(
                 None => true,
             };
             if allowed {
-                let r = crate::hotkeys::use_slot(&mut sim.world, Some(crate::hotkeys::Slot { item: item.0, mods: 0 }));
+                let r = crate::hotkeys::use_slot(&mut sim.world, Some(crate::hotkeys::Slot::new(item.0, 0)));
                 if let crate::hotkeys::Used::UsedUp(u) = r {
                     if let Some(m) = used.as_mut() {
                         m.write(crate::ItemUsed { item: u.0, limb: None });

@@ -367,7 +367,7 @@ forbid = ["Caught rendering error", "Mismatched pop_error_scope", "lowered to 10
 name = "memory-budget-capped"
 source = "#1170: the asset caches' keep limits follow the machine's RAM and the GPU's memory budget (VK_EXT_memory_budget); with the test aids capping the GPU budget at 512 MB, the limits go to their least (30 s, 128 per cache) and the flight over Goodsprings uses over 85 % of it (this process's use of the device-local heaps, VK_EXT_memory_budget), which presses the caches (they keep the least, 30 s and 128)"
 areas = ["renderer"]
-paths = ["engine/nvforever/src/memory_budget.rs", "engine/nvf-assets/src/release.rs"]
+paths = ["engine/nvforever/src/memory_budget.rs", "engine/nvf-assets/src/release.rs", "engine/nvforever/src/lod.rs"]
 env = { NVF_PLAY_TEST_VRAM_MB = "512" }
 args = ["--cell", "Goodsprings", "--auto-fly", "4000"]
 run_seconds = 40
@@ -375,6 +375,7 @@ expect = [
   { re = 'memory budget: RAM \d+ MB .*GPU budget 512 MB \(test aid; the device.s \d+ MB, VK_EXT_memory_budget, device-local heaps; this process uses \d+ MB', label = "the GPU budget read, then capped by the test aid", known_failing = { linux = "Linux 2026-11-10: wgpu-hal 30 leaves VK_EXT_memory_budget off on Mesa's RADV, so the line names amdgpu sysfs and this process's use from fdinfo instead of the extension" } },
   "caches keep unused models and textures 30 s, at most 128 per cache",
   { re = 'memory budget: near a budget, caches pressed \(GPU: this process uses \d+ of 512 MB', label = "the flight's use of the device-local heaps near the 512 MB budget presses the caches" },
+  { re = 'memory budget: held when caches pressed: \d+ images \(\d+ MB\), \d+ meshes; \d+ cells drawn \(\d+ dying, \d+ spawning, outdoors\); land of wastelandnv: \d+ terrain chunks', label = "with it, what is held: images, meshes, cells and the distant land (#5439)" },
 ]
 
 [[scenario]]
@@ -16532,7 +16533,7 @@ name = "blackjack-coop-table-hosted"
 source = "docs/spec-notes/coop-shared-tables.md: in a co-op session the blackjack menu is at a table the host's game keeps; with no guest the host is the only player, so the table's whole path runs in one game: walk up (watching), a hand started by this player, the host's cards followed by this player's menu, a natural paid at once, a hand where the choice goes to the host and back (a hit that busts), then the player leaves"
 areas = ["coop", "blackjack", "menus"]
 paths = ["crates/fnv-game/src/blackjack.rs", "crates/fnv-game/src/blackjack/**", "engine/nvf-play/src/blackjack.rs", "engine/nvf-play/src/blackjack/**", "engine/nvf-play/src/coop_tables.rs", "engine/nvf-play/src/coop_tables/**", "engine/nvforever/src/coop/tables.rs"]
-note = "Written 2026-12-01 beside the code; no game was started when it was written (tests only), so its first run is the check of its expectations. One game, the host alone at the table; a guest at the table needs two games and is not covered here."
+note = "Written 2026-12-01 beside the code; first run 2026-12-03: PASS in 52 s on a release build of #5356's branch, which holds this PR's commits. One game, the host alone at the table; a guest at the table needs two games and is not covered here."
 env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27991", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_BLACKJACK = "1:seed:7,12:chips:140521:500,14:open:140521,17:help,18:stack:Ah-9c-Kd-7s,19:bet:25,20:deal,28:stack:10h-6c-5d-9s-7c,29:deal,33:hit,38:exit" }
 args = ["--cell", "GSHouseInterior02", "--play", "--no-voice"]
 run_seconds = 46
@@ -17181,7 +17182,7 @@ name = "fast-travel-primm"
 source = "owner request 2026-10-17: fast travel from the Pip-Boy's World Map (docs/spec-notes/fast-travel.md): a script block refuses, then Yes takes the player to Primm's arrival marker behind a loading screen and moves the clock on"
 note = "Primm 0x000CDF46 made a travel target by ShowMap's canTravel; EnableFastTravel 0 at 6 s refuses the first ask (sNoFastTravelScriptBlock), EnableFastTravel 1 at 18 s lets the second through; the marker's linked reference 0x00169225 (-56411, -53185) is where the player arrives"
 areas = ["pipboy", "fast-travel", "loading"]
-paths = ["engine/nvf-play/src/pipboy/data/travel.rs", "engine/nvf-play/src/pipboy/data.rs", "engine/nvf-play/src/pipboy/test_aid.rs", "engine/nvf-play/src/loading.rs"]
+paths = ["engine/nvf-play/src/pipboy/data/travel.rs", "engine/nvf-play/src/pipboy/data.rs", "engine/nvf-play/src/pipboy/test_aid.rs", "engine/nvf-play/src/loading.rs", "engine/nvf-play/src/mem_status.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "6:call:-:ShowMap:0x000CDF46:1,6.5:call:-:EnableFastTravel:0,18:call:-:EnableFastTravel:1", NVF_PLAY_TEST_PIPBOY = "12:open,14:page=data,15:tab=1,16:travel=000CDF46,17:key=use,20:travel=000CDF46,22:key=use" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
 run_seconds = 45
@@ -17193,6 +17194,7 @@ order = [[
   { re = 'fast travel: to Primm \(0x000CDF46\): arrive at its linked reference 0x00169225', label = "the destination is the marker's linked reference" },
   "pipboy: down",
   { re = 'fast travel: \d+\.\d\d hours passed', label = "the clock moved on by the travel time" },
+  { re = 'travel: memory before it: process private (\d+ MB|unknown), system commit (\d+ of \d+ MB|unknown), RAM (\d+ of \d+ MB free|unknown)', label = "the memory before the travel is in the log, its figures or 'unknown' where the platform has none (#5687)" },
   { re = 'travel to worldspace 000DA726 \(WastelandNV\): feet \(-564\d\d, -531\d\d', label = "the player stands at Primm's arrival marker" },
 ]]
 
@@ -38603,6 +38605,61 @@ order = [[
 forbid = [{ text = "Caught rendering error", label = "a rendering (validation) error" }]
 
 [[scenario]]
+name = "visual-preset-stage2-env"
+source = "docs/design/tonemapping-presets.md stage 2: a user preset carrying [lighting], [adaptation], and [atmosphere] sections loads, applies live under Physical lighting with AO/haze/aerial/shafts/eye-adaptation enabled, and restores cleanly to Default"
+areas = ["graphics", "ui"]
+paths = ["engine/nvforever/src/tone_presets.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/sky.wesl", "engine/nvforever/src/aerial.rs", "engine/nvforever/src/underwater.rs", "engine/nvforever/src/physical_ibl.rs", "engine/nvforever/src/ssao.rs", "engine/nvforever/src/ssao.wesl", "engine/nvforever/src/eye_adapt.rs", "engine/nvforever/src/haze.rs", "engine/nvforever/src/shafts.rs", "engine/nvforever/src/medium_air_light.rs"]
+env = { NVFOREVER_HOME = "visual-preset-stage2-home", NVF_PLAY_TEST_TONE_PRESET = "2", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "8:14", NVF_PLAY_TEST_SETTINGS = "9:page,10:tonemap-preset=Default,11:tonemap-preset=Smoke Stage 2,12.5:tonemap-preset=Default" }
+args = ["--cell", "Goodsprings", "--play", "--size", "1280x720", "--hour", "17.5", "--graphics-only", "physical-pbr,glow,bloom,ambient-occlusion,eye-adaptation,desert-haze,aerial-perspective,light-shafts", "--no-voice", "--no-lodgen", "--no-messages"]
+run_seconds = 17
+order = [
+  [
+    { text = "NVF_PLAY_TEST_TONE_PRESET: wrote", label = "stage 2 test preset is written into explicit home" },
+    { text = "settings: tonemap-preset Smoke Stage 2", label = "settings row selects Smoke Stage 2" },
+    { text = "tonemapping presets: Smoke Stage 2 (curve agx, exposure +0.00 EV, contrast 1.00, highlights 0.00, bloom x1.15 halation 0.20, post sharp x0.90 warmth +0.08 vig 0.10 grain 0.02, lighting overrides, adapt -0.15 EV x1.25, atmo fog x1.10 haze x1.25 sky-sat x1.10 shafts x1.20)", label = "stage 2 preset applies all sections live" },
+    { text = "settings: tonemap-preset Default", label = "settings row selects Default" },
+    { text = "tonemapping presets: Default (exposure +0.00 EV, contrast 1.00, highlights 0.00)", label = "Default restores all neutral values" },
+  ],
+  [
+    { text = "settings: tonemap-preset Smoke Stage 2", label = "settings row selects Smoke Stage 2" },
+    { text = "preset -0.15 EV", label = "eye adaptation consumer applies the preset EV bias" },
+    { text = "eye adaptation: speed 3.75 EV/s", label = "eye adaptation consumer scales speed by the preset multiplier" },
+    { text = "settings: tonemap-preset Default", label = "settings row selects Default" },
+    { text = "eye adaptation: speed 3.00 EV/s", label = "eye adaptation speed returns to neutral on Default" },
+  ],
+]
+forbid = [
+  { re = 'tonemapping presets: .* left out: ', label = "stage 2 preset file refused" },
+  { text = "Caught rendering error", label = "a rendering (validation) error" },
+]
+
+[[scenario]]
+name = "visual-preset-lut"
+source = "docs/design/tonemapping-presets.md stage 3: a user preset whose [lut] names a .cube 3D LUT in the Tonemapping folder is picked on the Graphics row; the .cube parses, is uploaded and the LUT pass runs without a rendering error. The loaded LUT is kept while Default is picked and while Toggle Visual Preset bypasses the preset, so it is read once in the run"
+areas = ["graphics", "ui"]
+paths = ["engine/nvforever/src/tone_presets.rs", "engine/nvforever/src/lut.rs", "engine/nvforever/src/lut.wesl"]
+note = "The test aid overwrites the same two files (smoke-stage3.toml, smoke-warm.cube) each run, so the home does not grow. The home's INI may hold an earlier run's pick (then the LUT loads at the start): Default is picked first, then the test preset, and neither pick nor the A/B toggle reads the .cube again."
+env = { NVFOREVER_HOME = "visual-preset-lut-home", NVF_PLAY_TEST_TONE_PRESET = "3", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "8:12", NVF_PLAY_TEST_SETTINGS = "9:page,10:tonemap-preset=Default,11:tonemap-preset=Smoke Stage 3,11.5:bind:Toggle Visual Preset=F11", NVF_PLAY_TEST_KEYS = "14:f11,16:f11" }
+args = ["--cell", "Goodsprings", "--play", "--size", "1280x720", "--hour", "17.5", "--graphics-only", "physical-pbr,glow,bloom", "--no-voice", "--no-lodgen", "--no-messages"]
+run_seconds = 19
+expect = [
+  { text = "visual preset LUT: the pass draws (first frame of this run)", count = 1, label = "the LUT pass reaches its draw: pipeline ready, format matched, texture on the GPU" },
+  { text = "visual preset LUT: loaded smoke-warm.cube (2x2x2, strength 75%)", count = 1, label = "the 3D .cube LUT parses and is uploaded once: picking Default and back and the A/B toggle keep it loaded" },
+]
+order = [[
+  { text = "NVF_PLAY_TEST_TONE_PRESET: wrote", label = "the stage 3 test preset and its .cube are written into the run's home" },
+  { text = "settings: tonemap-preset Smoke Stage 3", label = "the settings row picks Smoke Stage 3" },
+  { text = "tonemapping presets: Smoke Stage 3 (curve agx, exposure +0.15 EV, contrast 1.00, highlights 0.00, bloom x1.10 halation 0.15, lut smoke-warm.cube 75%)", label = "the preset with its [lut] applies live" },
+  { text = "tonemapping presets: Smoke Stage 3 bypassed (showing Default)", label = "Toggle Visual Preset bypasses to Default (the LUT pass off)" },
+  { text = "tonemapping presets: Smoke Stage 3 restored", label = "the second press restores the preset (the LUT pass on again)" },
+]]
+forbid = [
+  { re = 'tonemapping presets: .* left out: ', label = "the stage 3 preset file refused" },
+  { re = 'visual preset LUT: could not load ', label = "the 3D LUT failed to load" },
+  { text = "Caught rendering error", label = "a rendering (validation) error" },
+]
+
+[[scenario]]
 name = "occlusion-culling-row-pick"
 source = "#3783, docs/settings-reference.md occlusion-culling: the Graphics row Occlusion culling is off by default and is read once at the start; turning it on in the page keeps this run as it was (off) and writes the next start's choice. occlusion-culling-row starts in the same home"
 areas = ["graphics", "ui"]
@@ -39224,6 +39281,39 @@ forbid = [
   { text = "panicked", label = "no panic" },
   { text = "split: no lobby for player 2", label = "the loopback lobby opens" },
   { re = '''split: player 2's game \(pid \d+\) did not quit in''', label = "player 2's game quits when told, not ended" },
+]
+
+[[scenario]]
+name = "split-screen-p2-picks-and-stays"
+source = "[design] docs/design/split-screen.md (player 2's saves, input): with two stand-in controllers, split screen gives player 2 one of its own and relays its buttons to player 2's game; player 2 picks the first save on its Load Game page (a premade), its game restarts into that save and joins the lobby again, and stays in the game (#5497, #5600: picking no longer ends split screen) until player 1's game quits and tells it to"
+note = "Player 1's log only (player 2's console is in the home's split/p2-console.txt). Both pads are pressed: only player 2's is relayed, the other is player 1's. The pick is player 2's own pause-menu aid, passed as NVF_SPLIT_TEST_P2_PAUSE_MENU. Windows only. The look of the halves and a real second controller are checked by hand (docs/handoff/split-screen-release-check.md)"
+areas = ["coop", "split"]
+paths = ["engine/nvforever/src/split.rs", "engine/nvforever/src/split/**", "engine/nvf-play/src/split_screen.rs", "engine/nvf-coop/src/seam.rs", "engine/nvforever/src/handoff.rs", "crates/fnv-game/src/split_premade.rs"]
+platforms = ["windows"]
+env = { NVFOREVER_HOME = "split-screen-pick-home", NVF_PLAY_TEST_SPLIT_PADS = "2,30:0:South,30.5:1:South,32:0:LeftStickY=1:1,32:1:LeftStickY=1:1", NVF_SPLIT_TEST_P2_PAUSE_MENU = "12:pick" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--split"]
+run_seconds = 90
+expect = [
+  { text = "split: split screen on", label = "--split starts split screen" },
+  { re = 'split: controllers assigned \(2 connected, .*player 2 has Test controller [12] ', label = "player 2 gets a stand-in controller of its own (the first when player 1 plays on the keyboard and mouse, the second when player 1 plays on a controller, as the kept home may say)" },
+  { re = '''split: player 2's game started \(pid \d+\) to pick from''', label = "player 2's game starts on its picker with the premades" },
+  { text = "co-op: Player 2 joined", min = 2, label = "player 2 joins, then joins again from the premade it picked" },
+  { re = '''split: player 2's game \(pid \d+\) ended \(exit code: 0\)''', label = "the pick hands player 2's game over to a new run on the save (a clean end)" },
+  { re = '''split: player 2's controller pressed South: relayed to player 2's game''', label = "player 2's button goes to player 2's game, not player 1's" },
+  { text = "split: the game quits: player 2's game is told to quit", label = "the exit tells player 2's game to quit" },
+]
+order = [[
+  { re = '''split: player 2's game \(pid \d+\) ended \(exit code: 0\)''', label = "player 2 picks and its game hands over" },
+  { text = "co-op: Player 2 joined", label = "the new run joins" },
+  { text = "split: the game quits: player 2's game is told to quit", label = "then the exit tells it to quit" },
+]]
+forbid = [
+  { text = "panicked", label = "no panic in player 1's game" },
+  { text = "split: no lobby for player 2", label = "the loopback lobby opens for the pick" },
+  { text = "split: player 2 left", label = "player 2 stays after picking (#5497)" },
+  { text = "split: split screen ended", label = "split screen is not ended before the exit" },
+  { re = '''split: player 2's game \(pid \d+\) ended \((?!exit code: 0\))''', label = "player 2's game does not die (only clean handovers)" },
+  { re = '''split: player 2's game \(pid \d+\) did not quit in''', label = "player 2's game quits when told" },
 ]
 
 [[scenario]]
@@ -39881,11 +39971,11 @@ forbid = [
 
 [[scenario]]
 name = "coop-lobby-page"
-source = "the pause menu's Lobby page between Co-op and Photo Mode [design, 2026-11-30]: the emote loadout, the progression options and who may kill NPCs in conversation, moved here from Settings (engine/nvf-play/src/lobby.rs, pause.rs, coop_talk.rs)"
+source = "the pause menu's Lobby page between Co-op and Photo Mode [design, 2026-11-30]: the emote loadout, the progression options and who may kill NPCs in conversation, moved here from Settings, and the Extra co-op games row (engine/nvf-play/src/lobby.rs, pause.rs, coop_talk.rs)"
 areas = ["coop", "menus"]
-paths = ["engine/nvf-play/src/lobby.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/coop_talk.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvf-play/src/emotes.rs"]
-note = "A hosted co-op session (UDP port 27981, the matchmaking service in the game, no guest): the Lobby page opened as the pause menu's entry opens it (aid: options), the Emotes menu (aid: emotes), slot 3 chosen and given the wave, back to the page, and the host's rule \"Players can kill NPCs in conversation\" turned off (the row is not on the Settings page any more). The page is shot at the end."
-env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27981", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,14:emotes,15:slot=3,16:equip=wave,18:back,20:kill-talk,21:extra-games,23:shot=lobby_page.png" }
+paths = ["engine/nvf-play/src/lobby.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/coop_talk.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvf-play/src/emotes.rs", "tools/smoke/fixtures/coop-lobby-home/"]
+note = "A hosted co-op session (UDP port 27981, the matchmaking service in the game, no guest): the Lobby page opened as the pause menu's entry opens it (aid: options), the Emotes menu (aid: emotes), slot 3 chosen and given the wave, back to the page, and the host's rule \"Players can kill NPCs in conversation\" turned off, then the host's \"Extra co-op games\" turned on (neither row is on the Settings page any more). The page is shot at the end. The run has its own home (tools/smoke/fixtures/coop-lobby-home, empty and not kept), so the two rules it changes never touch a real home; a rerun there reads what the last run kept, so delete the folder's contents first."
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/coop-lobby-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27981", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,14:emotes,15:slot=3,16:equip=wave,18:back,20:kill-talk,21:extra-games,23:shot=lobby_page.png" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
 run_seconds = 26
 expect = [
@@ -39895,7 +39985,7 @@ expect = [
   { re = 'emotes: slot 3 is now wave', label = "slot 3 is given the wave" },
   { text = "lobby: KillTalk", label = "the host's rule is taken" },
   { text = "co-op talk: players cannot kill NPCs in conversation", label = "the rule turned off, kept in the settings" },
-  { text = "lobby: ExtraGames", label = "the host's Extra Co-op Games row is taken" },
+  { text = "lobby: ExtraGames", label = "the host's Extra co-op games row is taken" },
   { text = "co-op: extra games on", label = "off by default, turned on by the host, kept in the settings" },
 ]
 
@@ -39983,7 +40073,7 @@ manual = "pitch_level.png, pitch_up60.png, pitch_down60.png, walk_up60.png, walk
 
 [[scenario]]
 name = "patrol-ends-on-a-bench"
-source = "#5912 (report R-U9X24742): Pvt. Christina Morales (PrivateMoralesRef 0x000E8F64) runs a default patrol (DefaultPatrolCasual in the report, DefaultPatrolWeaponDrawn at noon) to her linked reference, the bench 0x000FC46F (VBench01, no patrol idle time), in the Camp McCarran terminal; a patrol that ends at furniture uses it (fnv_ai::carry::Ai::patrol_on) [hypothesis; observer check 5912-patrol-ending-at-a-bench]"
+source = "#5912 (report R-U9X24742): Pvt. Christina Morales (PrivateMoralesRef 0x000E8F64) runs a default patrol (DefaultPatrolCasual in the report, DefaultPatrolWeaponDrawn at noon) to her linked reference, the bench 0x000FC46F (VBench01, no patrol idle time), in the Camp McCarran terminal; a patrol that ends at furniture uses it (fnv_ai::carry::Ai::patrol_on) [observed in the original: she sits, capture o36d_morales_5912]"
 note = "Before the fix she walked to the bench (`walks to ... (patrol point 0x000FC46F)`) and stood beside it."
 areas = ["ai", "packages"]
 paths = ["crates/fnv-ai/src/carry.rs"]

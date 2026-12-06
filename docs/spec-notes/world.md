@@ -630,9 +630,15 @@ byte, not needed yet) and 8 WATR records whose DATA holds an older 186-byte layo
     transition is at most 30 s) while the game clock runs, and is at once at the start, on
     a worldspace change and without a clock.
   - A script's weather (SetWeather, ForceWeather) shows until the next roll; with the
-    override flag until ReleaseWeatherOverride and then until the next roll [documented:
-    GECK wiki SetWeather/ForceWeather "the weather will change back in the normal fashion
+    override flag until ReleaseWeatherOverride [documented: GECK wiki
+    SetWeather/ForceWeather "the weather will change back in the normal fashion
     according to the weather system"; hypothesis: that is the next roll].
+    ReleaseWeatherOverride ends a script's weather, held or not, and the list's last
+    pick fades in at once ("resume normal dynamic operation") [hypothesis, #6097:
+    Lonesome Road's finale forces NVDLC04WastelandClear without the flag and then
+    releases it, and with volatility 0 no roll would ever end it; observer check
+    6097-weather-release]. A script's weather not held does not go through a door into
+    a worldspace of another climate [hypothesis, #6097].
   - A held script weather survives a door into another worldspace, even when that
     world's lists do not include it [hypothesis, #1997; observer check 209 in
     `docs/handoff/observer-checks.md`]. The lifetime follows the wording of both

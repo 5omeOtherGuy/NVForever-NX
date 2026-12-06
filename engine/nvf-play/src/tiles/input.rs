@@ -900,6 +900,14 @@ pub(crate) struct Others<'w> {
     pip: Option<Res<'w, crate::pipboy::PipBoy>>,
 }
 
+pub(super) fn hud_input_menu(game: &fnv_game::Game<'_>, tiled: bool, mods_page: bool, test_pointer: bool) -> Option<fnv_ui::TileId> {
+    if tiled && !mods_page && (game.other.jip9.hud_cursor || test_pointer) {
+        game.ui_tree.menu(super::draw::HUD_MENU)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn feed(
     mut script: ResMut<ScriptState>,
     menus: Res<super::vanilla::TileMenus>,
@@ -951,13 +959,10 @@ pub(crate) fn feed(
     // The menus that take input, back to front (see the module doc): the HUD only under
     // the test aid, or with a script's HUD cursor (ToggleHUDCursor, `fnv_game::nvse_jip9`).
     let mut taking = Vec::new();
-    let hud_cursor = rt.game.other.jip9.hud_cursor;
     // T11: the pause menu's Mods page takes the pointer and keys for the start menu's
     // tiles (`super::mods`); the test aid's pointer is then the page's, not the HUD's.
     let mods_page = menus.start && paused.as_ref().zip(page.as_ref()).is_some_and(|(p, pg)| crate::pause::mods_open(p, pg));
-    if (aid_at.is_some() || hud_cursor) && menus.hud && !mods_page {
-        taking.extend(rt.game.ui_tree.menu(super::draw::HUD_MENU));
-    }
+    taking.extend(hud_input_menu(&rt.game, menus.hud, mods_page, aid_at.is_some()));
     // The dialogue menu, under anything over the conversation (it does not take with one up).
     let dialog_menu = inputs.dialog.as_ref().and_then(|d| d.taking(&rt.game, paused.as_ref().is_some_and(|p| p.0)));
     taking.extend(dialog_menu);
@@ -1002,7 +1007,7 @@ pub(crate) fn feed(
     // where its tiles stand.
     let anchor = super::draw::menu_anchor(dialog_menu.is_some() && taking.len() == 1);
     // The HUD alone under a script's cursor is hit where its tiles stand, in no frame.
-    let hud_alone = hud_cursor && aid_at.is_none() && taking.len() == 1 && rt.game.ui_tree.menu(super::draw::HUD_MENU) == taking.first().copied();
+    let hud_alone = rt.game.other.jip9.hud_cursor && aid_at.is_none() && taking.len() == 1 && rt.game.ui_tree.menu(super::draw::HUD_MENU) == taking.first().copied();
     let sleeping = crate::pad::pointer::asleep(devices.pad_pointer.as_deref())
         || devices.touch_owner.as_ref().is_some_and(|owner| owner.pointer_suppressed());
     let cursor = || {

@@ -1,5 +1,8 @@
 //! Startup on files written for these tests, without Bevy or game data [design].
 
+#[path = "ui_loading/modern_minimap.rs"]
+mod modern_minimap;
+
 use crate::common;
 
 use common::*;

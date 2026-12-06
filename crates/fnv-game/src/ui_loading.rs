@@ -320,9 +320,33 @@ impl LoadReport {
     }
 }
 
+/// Temporary NVForever [design] compatibility exception while Depth Resolve is
+/// unavailable. Keep the HUD prefab's layout by skipping the exact override
+/// (menu-xml.md §11).
+fn keep_modern_minimap_on_hud(ui: &mut Ui) {
+    use fnv_ui::uio::Target;
+
+    if fnv_script::vm::plugin_version("Depth Resolve").is_some() {
+        return;
+    }
+
+    for decision in &mut ui.uio.decisions {
+        let entry = &decision.entry;
+        if decision.enabled
+            && entry.include == r"stentorious\realtimepipboymap\modernminimap.xml"
+            && matches!(&entry.target, Target::Prefab(path) if path == r"menus\prefabs\stentorious\modernminimap\main.xml")
+            && entry.tile.as_deref() == Some("modernminimap")
+        {
+            decision.enabled = false;
+            decision.reason = "Depth Resolve unavailable for Realtime Pip-Boy Map".into();
+        }
+    }
+}
+
 pub fn load(game: &mut Game<'_>, files: Box<dyn Source + Send + Sync>, paths: impl IntoIterator<Item = String>) -> LoadReport {
     let mut ui = Ui::new();
     ui.configure_uio(files.as_ref(), |name| game.data.load_order.iter().any(|p| p.eq_ignore_ascii_case(name)));
+    keep_modern_minimap_on_hud(&mut ui);
     if !ui.load_globals(files.as_ref()) {
         ui.warnings.push("menus\\globals.xml: not found".into());
     }

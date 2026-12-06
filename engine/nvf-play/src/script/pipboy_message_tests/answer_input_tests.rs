@@ -168,7 +168,7 @@ fn script_toggle_releases_the_rendered_pipboy_under_the_open_box() {
 
     game.run_query("Begin Function {}\nTogglePipBoy\nEnd", Default::default())
         .unwrap();
-    sync_closed_pipboy(game, &game.events, &mut active);
+    sync_closed_pipboy(game, &game.events, &mut &mut active);
 
     assert!(active.0.is_none());
     assert_eq!(game.menu, Some(menus::MESSAGE));

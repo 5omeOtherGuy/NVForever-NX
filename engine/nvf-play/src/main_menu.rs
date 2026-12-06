@@ -688,6 +688,7 @@ type ChooseParts<'w, 's> = (
     Option<ResMut<'w, crate::split_screen::SplitScreen>>,
     Local<'s, Option<std::path::PathBuf>>,
     Option<Res<'w, crate::split_screen::PlayerTwo>>,
+    Res<'w, bevy::diagnostic::FrameCount>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -707,7 +708,7 @@ fn choose(
     roots: Query<Entity, With<MenuRoot>>,
     mut last_page: Local<Option<Page>>,
     mut sounds: MessageWriter<crate::ui_sounds::UiSound>,
-    (tweaks, mut auto_done, mut lobby, mut split, mut split_load, bare): ChooseParts,
+    (tweaks, mut auto_done, mut lobby, mut split, mut split_load, bare, frame): ChooseParts,
 ) {
     let keys = keys.snapshot();
     use crate::ui_sounds::{UiEvent, UiMenu, UiSound};
@@ -820,7 +821,7 @@ fn choose(
             for r in &roots {
                 commands.entity(r).despawn();
             }
-            intro.write(crate::intro::PlayIntro);
+            intro.write(crate::intro::PlayIntro { asked_frame: frame.0 });
             info!("main menu: closed, the intro film plays");
         }
         Entry::Load => request.0 = Some(Page::Load { selected: 0 }),

@@ -23,6 +23,8 @@ struct PhysicalAerialUniform {
     weather_range: vec4<f32>,
     // x: overcast [0, 1], y: rain [0, 1], z: mist extinction (km^-1), w: mist scale height (km).
     mist: vec4<f32>,
+    // x: a visual preset's sky brightness, y its sky saturation (both 1 unchanged); z, w unused.
+    preset: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> aerial: PhysicalAerialUniform;
@@ -263,7 +265,13 @@ fn aerial_lut_compute(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Layer overcast/rain horizon mist cleanly on top (identity when mist_density == 0).
         let mist_t = exp(-mist_od);
         let out_t = base_t * mist_t;
-        let out_l = base_l * mist_t + weather_fog_rgb * (1.0 - mist_t);
+        var out_l = base_l * mist_t + weather_fog_rgb * (1.0 - mist_t);
+        // A visual preset's sky brightness and saturation on the air's light, as sky.rs grades
+        // the fog colour this replaces (`apply_sky_color_preset`); neutral values skip it.
+        if aerial.preset.x != 1.0 || aerial.preset.y != 1.0 {
+            let luma = dot(out_l, vec3<f32>(0.2126, 0.7152, 0.0722));
+            out_l = max(vec3<f32>(luma) + (out_l - vec3<f32>(luma)) * aerial.preset.y, vec3<f32>(0.0)) * aerial.preset.x;
+        }
 
         textureStore(aerial_lut_out, vec3<i32>(i32(gid.x), i32(gid.y), i32(z)), vec4<f32>(max(out_l, vec3<f32>(0.0)), out_t));
     }

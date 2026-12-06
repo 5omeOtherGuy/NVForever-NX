@@ -112,7 +112,7 @@ bitflags::bitflags! {
         const NVF_RTGI_VOLUME                  = 1 << 20;
         // NVForever skin colour: binding 51 ([`NvfSkinAlbedoBindings`]).
         const NVF_SKIN_ALBEDO                  = 1 << 21;
-        // NVForever physical aerial perspective LUT: bindings 53-55 ([`NvfAerialLutBindings`]).
+        // NVForever patch (#6073), physical aerial perspective LUT: bindings 53-55 ([`NvfAerialLutBindings`]).
         const NVF_AERIAL_LUT                   = 1 << 22;
     }
 }
@@ -210,7 +210,7 @@ pub struct NvfSkinAlbedoBindings {
     pub spec: TextureView,
 }
 
-/// NVForever physical aerial perspective LUT (nvforever `physical_aerial.rs`):
+/// NVForever patch (#6073), physical aerial perspective LUT (nvforever `physical_aerial.rs`):
 /// bindings 53 (uniform), 54 (32×16×32 filterable float 3D LUT) and 55 (filtering sampler).
 #[derive(Component, Clone)]
 pub struct NvfAerialLutBindings {
@@ -318,6 +318,7 @@ impl From<MeshPipelineKey> for MeshPipelineViewLayoutKey {
         if value.contains(MeshPipelineKey::NVF_SKIN_ALBEDO) {
             result |= MeshPipelineViewLayoutKey::NVF_SKIN_ALBEDO;
         }
+        // NVForever patch (#6073), physical aerial perspective LUT.
         if value.contains(MeshPipelineKey::NVF_AERIAL_LUT) {
             result |= MeshPipelineViewLayoutKey::NVF_AERIAL_LUT;
         }
@@ -728,7 +729,7 @@ fn layout_entries(
             ),
         ));
     }
-    // NVForever physical aerial perspective LUT ([`NvfAerialLutBindings`]).
+    // NVForever patch (#6073), physical aerial perspective LUT ([`NvfAerialLutBindings`]).
     if layout_key.contains(MeshPipelineViewLayoutKey::NVF_AERIAL_LUT) {
         entries = entries.extend_with_indices((
             (53, uniform_buffer_sized(false, None)),
@@ -914,7 +915,7 @@ pub fn prepare_mesh_view_bind_groups(
             Option<&NvfRtgiVolumeBindings>,
             // NVForever skin colour.
             Option<&NvfSkinAlbedoBindings>,
-            // NVForever physical aerial perspective LUT.
+            // NVForever patch (#6073), physical aerial perspective LUT.
             Option<&NvfAerialLutBindings>,
         ),
         Has<ExtractedAtmosphere>,
@@ -993,7 +994,7 @@ pub fn prepare_mesh_view_bind_groups(
                 nvf_ambient_occlusion,
                 nvf_rtgi_volume,
                 nvf_skin_albedo,
-                nvf_aerial_lut,
+                nvf_aerial_lut, // NVForever patch (#6073)
             ),
             has_atmosphere,
             (
@@ -1237,7 +1238,7 @@ pub fn prepare_mesh_view_bind_groups(
                 entries = entries.extend_with_indices(((51, &skin.texture), (52, &skin.spec)));
             }
 
-            // NVForever physical aerial perspective LUT: bindings 53-55.
+            // NVForever patch (#6073), physical aerial perspective LUT: bindings 53-55.
             if let Some(aerial) = nvf_aerial_lut {
                 layout_key |= MeshPipelineViewLayoutKey::NVF_AERIAL_LUT;
                 entries = entries.extend_with_indices((

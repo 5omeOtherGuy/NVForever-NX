@@ -70,7 +70,7 @@ pub fn shader_in_place() -> bool {
 }
 
 /// Uniform uploaded for both the compute pass (`physical_aerial_lut.wesl`) and fragment/cloud
-/// readers (`physical_aerial.wesl`, `medium_trace.wesl`). Layout: 208 bytes (std140).
+/// readers (`physical_aerial.wesl`, `medium_trace.wesl`). Layout: 224 bytes (std140).
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
 pub struct PhysicalAerialUniform {
     pub world_from_clip: Mat4,
@@ -85,6 +85,11 @@ pub struct PhysicalAerialUniform {
     pub weather_range: Vec4,
     /// x: overcast [0, 1], y: rain/precip [0, 1], z: mist extinction (km^-1), w: mist scale height (km).
     pub mist: Vec4,
+    /// A visual preset's sky terms (`tone_presets.rs`): x its lighting `sky` multiplier for the
+    /// time of day outdoors, y its atmosphere `sky_saturation` (both 1 unchanged); z and w unused.
+    /// The LUT shader grades the air's light by them as sky.rs grades the fog colour it replaces
+    /// (`apply_sky_color_preset`); the transmittance is left as it is.
+    pub preset: Vec4,
 }
 
 #[derive(Resource, Default, Clone)]
@@ -199,10 +204,13 @@ pub fn mist_params(clearness: f32, mean_cover: f32, classification: u8, rainy: b
     Vec4::new(overcast_amt, rain_amt, density, scale_h)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn update_physical_aerial(
     sky: Option<Res<SkyState>>,
     atmo_lut: Option<Res<AtmoLutState>>,
     cover: Option<Res<crate::cloud_shadows::CloudCoverPublished>>,
+    presets: Option<Res<crate::tone_presets::TonePresets>>,
+    creator: Option<Res<nvf_play::creator::CreatorMenu>>,
     cams: Query<(&GlobalTransform, &Projection, Option<&DistanceFog>), With<FlyCam>>,
     mut out: ResMut<MainPhysicalAerial>,
 ) {
@@ -265,6 +273,13 @@ fn update_physical_aerial(
     } else {
         mist_cur
     };
+    // The visual preset's sky brightness and saturation, as sky.rs `update_sky` takes them
+    // outdoors for the fog colour; `(1, 1)` without a preset and in the creator's studio.
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let preset = presets.as_deref().map_or(Vec4::new(1.0, 1.0, 0.0, 0.0), |t| {
+        let v = t.effective_values(in_studio);
+        Vec4::new(v.lighting.resolve(false, sky.sun_elevation()).sky, v.atmosphere.sky_saturation, 0.0, 0.0)
+    });
 
     out.active = true;
     out.atmo_lut = Some(lut_handle);
@@ -276,6 +291,7 @@ fn update_physical_aerial(
         weather_fog: weather_fog_rgb.extend(fog_near),
         weather_range: Vec4::new(fog_far, fog_power, ATMO_H0, 1.0),
         mist,
+        preset,
     };
 }
 
@@ -502,8 +518,8 @@ mod tests {
     use bevy::render::render_resource::ShaderSize;
 
     #[test]
-    fn uniform_layout_is_208_bytes() {
-        assert_eq!(PhysicalAerialUniform::SHADER_SIZE.get(), 2 * 64 + 5 * 16);
+    fn uniform_layout_is_224_bytes() {
+        assert_eq!(PhysicalAerialUniform::SHADER_SIZE.get(), 2 * 64 + 6 * 16);
     }
 
     #[test]

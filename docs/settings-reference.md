@@ -379,7 +379,7 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 - Off by default; kept in `NVForever.ini` `[Settings]` [design].
 - Greyed while a lobby is open or this game is a guest in one.
 - Registered in `engine/nvf-play/src/lobby.rs`
-The name-tag rows and `kill-in-conversation` are what only a co-op game uses; each is greyed while the
+The name-tag rows, `kill-in-conversation` and `extra-coop-games` are what only a co-op game uses; each is greyed while the
 Co-op switch (the main menu's Co-op entry) is off, its value kept ("Needs Co-op.", the shared `NEEDS`
 table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too).
 
@@ -410,7 +410,23 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 - On the page: On: only players can hurt and kill an NPC another player is talking to. Off: nobody can until the talk ends.
   The host's choice counts for all.
+- Not shown on the game's own Settings page: in a co-op game it is on the pause menu's Lobby page (the host's
+  to change; a guest's Lobby page does not show it). The launcher's page still lists it here: a [design]
+  Lobby-only row (docs/design/settings-page.md §0 item 6).
 - Registered in `engine/nvf-play/src/coop_talk.rs`
+
+### `extra-coop-games`: Extra co-op games
+
+- On the page: On: games NVForever adds that the original lacks (Caravan against a player) appear.
+  Off: none do. The host's choice counts for all.
+- Off by default. It covers every game NVForever adds that the original does not have; the original's own games
+  (single-player Caravan, the casino tables, shared in co-op) are not gated by it. With it off the wheel entry,
+  the table props and the prompts do not appear at all.
+- Not shown on the game's own Settings page: in a co-op game it is on the pause menu's Lobby page (the host's to
+  change; a guest sees it greyed and follows the host's choice). The launcher's page still lists it here: a
+  [design] Lobby-only row (docs/design/settings-page.md §0 item 6).
+- Greyed while Co-op is off.
+- Registered in `engine/nvf-play/src/extra_games.rs`
 
 ### `coop-connection`: Co-op connection
 
@@ -1470,17 +1486,19 @@ below cover them all.
 
 ### `tonemap-preset`: Tonemapping preset
 
-- On the page: Visual look preset: tonemapping, colour grading, bloom and post effects.
-  Default is the shipped look. Presets live in NVForever's Tonemapping folder. Not in the
-  original.
+- On the page: Visual look preset: tonemapping, grading, bloom, post, lighting and
+  atmosphere. Default is the shipped look. Presets live in the Tonemapping folder. Not in
+  the original.
 - In full: Default, built-in opt-in looks (AgX Neutral, Mojave Filmic), and user TOML
   presets found in `<NVForever home>\Tonemapping\` at the start
   (docs/design/tonemapping-presets.md has the format). Applies tonemapping curve (under
-  Physical lighting), colour grading, bloom/halation scaling, and post effects (sharpening,
-  warmth, vignette, film grain) live without a restart. Editing an active preset file on
-  disk reloads it live; Toggle Visual Preset (Controls > Additional Features) compares it
-  against Default. Kept by name in `NVForever.ini`; a missing name falls back to Default.
-  Eye adaptation still applies on top, and HDR calibration stays the display's own.
+  Physical lighting), colour grading, bloom/halation scaling, post effects (sharpening,
+  warmth, vignette, film grain), time-of-day and interior/exterior lighting multipliers,
+  eye-adaptation bias/speed, atmosphere scaling, and an optional `.cube` 3D LUT live
+  without a restart. Editing an
+  active preset file on disk reloads it live; Toggle Visual Preset (Controls > Additional
+  Features) compares it against Default. Kept by name in `NVForever.ini`; a missing name
+  falls back to Default. HDR calibration stays the display's own.
 - Command-line switches: none
 - More: docs/design/tonemapping-presets.md (#4690)
 

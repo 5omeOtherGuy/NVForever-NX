@@ -63,6 +63,58 @@ ran.
   `CombatRequest::Explode { source }` without fabricating a weapon `Cause`), before armour is
   taken off, and deals what the handlers leave, matching the observed pre-armor DT behavior.
 
+## 2a. ShowOff:OnProjectileImpact, ShowOff:OnPreProjectileExplode and ShowOff:OnExplosionHitAnyRef
+
+Forced Entry (a Nuclear Sunset mod) registers all three in its game-mode quest; its gun
+and explosive lock damage runs from them. NVForever accepted the registrations but
+dispatched none of the three, so a lock shot or blown up kept its health (the reason for
+this section).
+
+- **`ShowOff:OnProjectileImpact`** [documented: GECK wiki ShowOff:OnProjectileImpact,
+  ShowOff 1.50]: runs whenever a projectile hits something, the terrain included. The
+  calling reference (`GetSelf`/`GetSelfAlt`) is the projectile; the arguments are the
+  projectile's owner, its source weapon (base form) and the reference it hit (the same as
+  `GetProjectileRefImpactRef`, which may be invalid). Filters go by argument index
+  (`1::SunnyREF 3::Player`). Handlers set with `SetEventHandlerAlt` are flushed on load.
+  - NVForever runs it from `Game::projectile_impact`, right after JIP's
+    projectile-impact event, while the shot's reference is still there (its damage readable
+    with `GetProjectileRefDamage`) [hypothesis: JIP's before ShowOff's]. The impacted
+    reference is `0` for the terrain or anything not placed.
+- **`ShowOff:OnPreProjectileExplode`** [documented: GECK wiki
+  ShowOff:OnPreProjectileExplode, ShowOff 1.70]: runs when a projectile is about to
+  explode. The calling reference is the projectile; the arguments are its owner and
+  `bIsDetonationNotPrevented` (`0` once an earlier handler prevented it). A handler's
+  `SetFunctionValue 0` prevents the explosion, one handler being enough. Filters:
+  `0::` the projectile's type (e.g. `0::GrenadeFragProjectile`), `2::` the flag, and
+  `"priority"::`. The page says a prevented grenade is held a frame and asked again, and a
+  prevented lobbed projectile (e.g. a 40mm grenade) is cleaned up.
+  - NVForever asks it (`Game::pre_projectile_explode`, the shared cancellable
+    `dispatch_pre_event`) for a shot that goes off in flight, before its reference goes,
+    for a shot set off by `DetonatePlacedExplosives`, and for a placed charge set off the
+    same way (a projectile at rest in the original [hypothesis]). A prevented blast is
+    dropped; the shot has already stopped, so it is not held to be asked again [design].
+    A prevented placed charge stays where it is [design]. An impact grenade's step can
+    report its Hit before its Explode; the Hit hands the shot's reference to the pending
+    hit, so the event uses the reference the shot had before that step [design].
+- **`IsWeaponRanged` on an item reference.** Forced Entry's projectile roll calls
+  `rWeaponInvRef.IsWeaponRanged` on `Player.GetEquippedItemRef 5`. NVForever read a calling
+  reference only as an actor (its equipped weapon), so an inventory reference read 0 and
+  the roll gave no damage. It now reads an
+  item reference, given or calling, as its base weapon, as `GetDamage` and
+  `GetWeaponType` do [design].
+- **`ShowOff:OnExplosionHitAnyRef`** [documented: GECK wiki ShowOff:OnExplosionHitAnyRef,
+  ShowOff 1.80]: runs whenever an explosion hits any reference, before the damage is
+  applied. The calling reference (`GetSelf`/`ThisAlt`) is the explosion; the arguments are
+  the reference hit and the source actor. `GetExplosionHitDamage` /
+  `SetExplosionHitDamage` work inside it, and a changed damage carries on to later
+  handlers. The page documents no filters.
+  - NVForever runs it for each actor the blast reaches, after `ShowOff:OnExplosionHit` and
+    with that event's damage [hypothesis: the order], and, only when a handler is
+    registered, for every other reference whose collision overlaps the blast's sphere
+    (`refs_near` in `engine/nvf-play/src/combat.rs`, as destructibles are found), with the
+    blast's damage at that distance. A destructible takes the damage the handlers leave.
+    The emitting destructible and the explosion's own reference are left out [design].
+
 ## 3. SetOnAuxTimerStopHandler
 
 - `SetOnAuxTimerStopHandler 1/0 handler timerName [owner]` adds or removes a handler for an

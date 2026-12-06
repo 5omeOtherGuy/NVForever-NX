@@ -921,6 +921,17 @@ string rule, LEGAL.md: a word NVForever writes, none taken from the original's s
 What the original does with it: not known; capture.
 
 **What the page needs of `screen()`**, the question menu-xml.md §4.2 leaves open for the Pip-Boy.
+[design] Measure Globals text tiles without an authored width through the
+game-font measurement path before menu updates, including when the stock HUD
+defers its writes. Stats XML can use those samples to position signed modifiers.
+For example, [Vanilla UI Plus 9.48](https://www.moddb.com/mods/vanilla-ui-plus/downloads/vanilla-ui-plus-nv)
+copies the `width` of `child(font1)` into `_VUI+FontW_1` in
+`menus/globals.xml:84–99`. The extra-label expression in
+`menus/main/stats_menu.xml:2475–2487` comments that it sets the modifier
+“to the left of the value for better alignment” and subtracts a spacing
+computed from the selected font's sample [documented: the distributed menu XML].
+Only the menu XML was consulted.
+
 Neither `stats_menu.xml` nor any file it includes reads `screen()`; only `globals.xml` does, for
 `_line_thickness`: 2 on a PC, times `resolutionconverter`. The canvas comes from that file's
 `_pipboy_width` and `_pipboy_height` [observed: by fnvtool bsa extract, every include searched].

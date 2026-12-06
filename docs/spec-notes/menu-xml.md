@@ -886,6 +886,18 @@ pages]
 - With `*`, the first child that leads to a full match is taken [hypothesis].
 - GetUIFloat returns -999 when the trait is not found [documented: GetUIFloat];
   SetUIFloatAlt, ModUIFloat return 1 on a change and 0 otherwise [documented].
+- [documented: deployed plain text, [Barter Categories Icons 0.1.8](https://www.nexusmods.com/newvegas/mods/87508)]
+  `BarterCategories/SetVariables.txt` calls `SetUIFloatAlt "ContainerMenu/_BC_CategoryIconSize" iconSize`
+  and `SetUIFloatAlt "ContainerMenu/_ActiveCategoryID" defaultCategory`.
+  In `menus/prefabs/BarterCategories/category_icon.xml`, both dimensions use
+  `<copy src="io" trait="_BC_CategoryIconSize" />`. No DLL or C++ source was consulted.
+- [design: #5951] NVForever's SetUIFloat and SetUIFloatAlt initialize a missing
+  underscore-prefixed user trait when exactly one tile matches the full path, including
+  wildcard paths. A recognized menu must be open or persistent. A closed menu may still
+  have tiles during its close callback. Those tiles accept existing-trait writes only.
+  Explicit child indices retain each setter's counting rules. The new trait uses the
+  ordinary tree write path so expressions that read it can reevaluate. The
+  original-game single-setter creation rule remains open (item 4 below).
 
 ## 6. Updates
 
@@ -1547,6 +1559,19 @@ power of two (`256`, `512`, `1024`, `2048`) [design], driving both the render-ta
 `Image` extent and the size published to `RuntimeImages`. When the INI is absent, omits
 `textureSize`, or specifies a non-finite / `< 1` / invalid value, NVForever defaults to
 `1024` so unmodded vanilla behavior is unchanged [design].
+
+[hypothesis] Realtime Pip-Boy Map's UIO override may change the Modern Minimap HUD
+tile's visibility and move it off-screen for a rendering path that depends on
+`Depth Resolve`. The third-party XML interaction is unverified in the original game.
+
+[design] While `Depth Resolve` is absent from NVForever's `PLUGINS` registry, startup
+temporarily disables only an enabled UIO entry that matches all three identifiers:
+`stentorious\realtimepipboymap\modernminimap.xml` as the include,
+`menus\prefabs\stentorious\modernminimap\main.xml` as a prefab target, and
+`modernminimap` as the tile. The HUD prefab retains its layout and other injections
+still apply. This temporary compatibility exception is NVForever behavior, separate
+from original-game behavior. No mod DLL or source code was consulted. The loader
+tests use synthetic XML and trait values.
 
 [hypothesis] The plugin's camera is orthographic with north up. This has not been observed
 in the original game. Open: the plugin's exact look (classic mode's shading, interiors

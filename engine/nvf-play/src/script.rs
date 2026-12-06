@@ -117,6 +117,9 @@ const NEW_GAME_FILES_WAIT: u32 = 300;
 /// SCPT 0x00105236, the Goodsprings chemistry set] as well as in GameMode (SCPT
 /// 0x0011F291).
 pub const MENU_MESSAGE: u16 = menus::MESSAGE;
+
+#[cfg(test)]
+mod pipboy_message_tests;
 /// The SayTo function's opcode [observed: schemas/script/functions.json].
 const SAY_TO: u16 = 0x1034;
 /// `MoveTo` [observed: schemas/script/functions.json, 0x109E].
@@ -184,6 +187,27 @@ pub struct NoMessages;
 /// the play plugin).
 #[derive(Resource, Clone, Copy, Debug, Default)]
 pub struct NewGame;
+
+/// Launch clock components applied after the New Game quest's opening script.
+#[derive(Resource, Clone, Copy)]
+pub struct NewGameClock {
+    pub hour: Option<f32>,
+    pub days_passed: Option<f32>,
+}
+
+impl NewGameClock {
+    fn apply(self, game: &mut Game<'_>) {
+        let hour = self.hour.map(|hour| hour.rem_euclid(24.0));
+        let calendar = [(fnv_sim::clock::GAME_HOUR, hour), (fnv_sim::clock::GAME_DAYS_PASSED, self.days_passed)];
+        for (name, value) in calendar.into_iter().filter_map(|(name, value)| value.map(|value| (name, value))) {
+            if let Some((id, _)) = game.world.forms.global_by_edid(name) {
+                if let Err(err) = game.set_global_by_script(id, value) {
+                    warn!("new game clock: {name}: {err}");
+                }
+            }
+        }
+    }
+}
 
 /// The interior a new game starts in: VCG00 stage 0 moves the player to
 /// `VCG01PlayerStartMarkerREF` [observed in the masters], which the new-game save `nvfnew`
@@ -788,7 +812,7 @@ impl Runtime {
         let world = World::restore(sim.forms, sim.refs, &s.sim)?;
         // Moves the save caught during their fade are made as the game restores: those
         // references are redrawn too, changed by the save or not.
-        let changed: Vec<FormId> = s.sim.refs.keys().chain(s.fade_moves.keys()).copied().collect::<BTreeSet<_>>().into_iter().collect();
+        let mut changed: Vec<FormId> = s.sim.refs.keys().chain(s.fade_moves.keys()).copied().collect::<BTreeSet<_>>().into_iter().collect();
         let data = self.game.data;
         let cfg = self.game.cfg;
         // The game restores on the played world, so that what it does there stays (the
@@ -804,6 +828,13 @@ impl Runtime {
         // window bounds immediately before the next frame's refresh [design].
         restored.other.jip9.window = self.game.other.jip9.window;
         self.game = restored;
+        // Saves an earlier build left where the game's scripts would hold the player for
+        // good get their one repair (`fnv_game::save_repairs`, #6059).
+        for r in fnv_game::save_repairs::after_restore(&mut self.game) {
+            if !changed.contains(&r) {
+                changed.push(r);
+            }
+        }
         // The engine's seats are not saved, so a load stands the player and every NPC up
         // (docs/design/save-load.md §3.4): `Game::restore` clears each saved furniture use,
         // or GetSitting and its kin go on reading the seat (#1573, #2797).
@@ -1106,6 +1137,12 @@ impl Runtime {
             let labels: Vec<&str> = self.game.activate_menu.iter().flat_map(|m| m.choices.iter().map(|c| c.label.as_str())).collect();
             info!("activate: {} offers the perks' choices {labels:?} and its default action", self.game.data.name(target));
             return Ok(ByHand::Choices);
+        }
+        // A drink from water someone else owns is a crime, judged before the script runs:
+        // the Kings' valve's own script gives the valve back to them after a paid drink
+        // (`Game::player_drinks_owned_water`, docs/spec-notes/crime-karma.md §3.8, #5911).
+        if let Some(o) = self.game.player_drinks_owned_water(target) {
+            info!("crime: the player drank from {} ({target}), owned by {}", self.game.data.name(target), self.game.data.name(o.owner));
         }
         self.observe_inventory();
         let player = FormId::PLAYER_REF;
@@ -2152,10 +2189,20 @@ fn time_multiplier(
     // Sounds follow VATS's own sound scale: while targets are chosen, no slower than firing
     // (`VatsMode::sound_scale`, #3784).
     let vats_sound = kill_scale.unwrap_or_else(|| vats.as_deref().map_or(1.0, |v| v.sound_scale()));
-    let others = scale.map_or(1.0, |s| s.0.max(0.0)) * wheel.map_or(1.0, |w| w.time_scale()) * turbo;
+    let others = scale.as_deref().map_or(1.0, |s| s.0.max(0.0)) * wheel.as_deref().map_or(1.0, |w| w.time_scale()) * turbo;
     let engine = others * vats_scale;
     let want = asked * engine;
     if (clock.relative_speed() - want).abs() > 1e-6 {
+        // A jump back towards full speed in one frame is no ease: say who asked for it (#6015).
+        if want - clock.relative_speed() > 0.3 {
+            info!(
+                "time multiplier: the clock jumps {:.2} -> {want:.2} (script {asked:.2}, clock scale {:.2}, weapon wheel {:.2}, turbo {turbo:.2}, VATS {vats_scale:.2}, kill camera {:?})",
+                clock.relative_speed(),
+                scale.as_deref().map_or(1.0, |s| s.0),
+                wheel.as_deref().map_or(1.0, |w| w.time_scale()),
+                kill_scale,
+            );
+        }
         clock.set_relative_speed(want);
     }
     if let Some(mut sound) = sound {
@@ -2269,6 +2316,7 @@ type UsesAndLoads<'w> = (
     // A co-op guest's join in progress: its triggers are not fired (`crate::save::KeepSolo`).
     Option<Res<'w, crate::save::KeepSolo>>,
     Option<Res<'w, crate::tweaks::TweakSettings>>,
+    Option<Res<'w, NewGameClock>>,
 );
 
 /// [`run_scripts`]'s loading screen, keys, menu files, the pause menu's page and the
@@ -2287,6 +2335,7 @@ type ScreenAndMenus<'w, 's> = (
     Res<'w, crate::pause::Page>,
     ResMut<'w, crate::tiles::mods::ModsPage>,
     Option<Res<'w, crate::main_menu::MainMenuStart>>,
+    Option<ResMut<'w, ActiveMenu>>,
 );
 
 /// Whether the runtime waits, its data ready or not: held, or with the main menu still to
@@ -2312,8 +2361,70 @@ fn start_menu_frames(rt: &mut Runtime) {
         }
         rt.game.ui_tree.update();
     }
-    rt.game.came_through_start_menu(START_MENU_FRAMES, 1.0 / 60.0);
-    info!("scripts: the start menu's MenuMode 1013 blocks ran {START_MENU_FRAMES} frames before the game, as under the original's main menu");
+    let progress = std::sync::Arc::new(fnv_game::start_frames::StartFramesProgress::default());
+    let watchdog = start_menu_watchdog(progress.clone());
+    let report = rt.game.came_through_start_menu_within(START_MENU_FRAMES, 1.0 / 60.0, START_MENU_LIMIT, Some(progress));
+    // Ends the watchdog: its channel closes.
+    drop(watchdog);
+    let slowest = slowest_line(&report.slowest);
+    if report.cut_short {
+        warn!(
+            "scripts: the start menu's MenuMode 1013 blocks stopped after {} of {} frames before the game: they took {:.1} s, over the limit of {} s (a mod's menu timer may not have run out, so an MCM mod can be missing from MCM's list); slowest: {slowest}",
+            report.ran,
+            report.asked,
+            report.elapsed.as_secs_f64(),
+            START_MENU_LIMIT.as_secs()
+        );
+    } else {
+        info!("scripts: the start menu's MenuMode 1013 blocks ran {START_MENU_FRAMES} frames before the game, as under the original's main menu, in {:.2} s; slowest: {slowest}", report.elapsed.as_secs_f64());
+    }
+}
+
+/// How long the start menu's frames may run in all before the rest are skipped (#6102):
+/// a mod list's 60 frames ran far longer than any measured, and froze a load [observed: a
+/// player's 0.9.1 log, 2026-12-06] [design: 10 s, many times what the frames take].
+const START_MENU_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long one script of the start menu's frames runs before the watchdog names it, and
+/// how often it names it again while it still runs [design].
+const START_MENU_STUCK: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A thread that names a script of the start menu's frames that has run longer than
+/// [`START_MENU_STUCK`] (#6102): a script that never returns stops the time limit from
+/// being checked, and the log then still says which it is. It ends when the returned
+/// sender is dropped.
+fn start_menu_watchdog(progress: std::sync::Arc<fnv_game::start_frames::StartFramesProgress>) -> std::sync::mpsc::Sender<()> {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let spawned = std::thread::Builder::new().name("start-menu-watchdog".into()).spawn(move || {
+        let mut told: Option<(fnv_sim::FormId, u32, std::time::Instant)> = None;
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(std::time::Duration::from_millis(500)) {
+            let Some(r) = progress.running() else { continue };
+            let ran = r.since.elapsed();
+            if ran < START_MENU_STUCK {
+                continue;
+            }
+            let again = match told {
+                Some((s, f, at)) if s == r.script && f == r.frame => at.elapsed() >= START_MENU_STUCK * 2,
+                _ => true,
+            };
+            if again {
+                warn!("scripts: the start menu's frames before the game: {} has run for {:.0} s in frame {} and has not returned (a mod's script that never ends freezes the load; issue #6102)", r.label, ran.as_secs_f64(), r.frame);
+                told = Some((r.script, r.frame, std::time::Instant::now()));
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        warn!("scripts: no watchdog for the start menu's frames: {e}");
+    }
+    tx
+}
+
+/// The slowest scripts of the start menu's frames, for the log.
+fn slowest_line(slowest: &[(fnv_sim::FormId, std::sync::Arc<str>, std::time::Duration)]) -> String {
+    if slowest.is_empty() {
+        return "none ran".into();
+    }
+    slowest.iter().map(|(_, label, d)| format!("{label} {:.1} ms", d.as_secs_f64() * 1000.0)).collect::<Vec<_>>().join(", ")
 }
 
 /// One frame of scripts, then their effects.
@@ -2332,13 +2443,18 @@ pub(crate) fn run_scripts(
     mut travel: MessageWriter<TravelRequest>,
     mut open: MessageWriter<OpenContainer>,
     mut used: MessageReader<ItemUsed>,
-    (mut sit, mut terminals, mut doors, mut refused, pending_engine, joining, tweak_settings): UsesAndLoads,
-    paused: Res<crate::pause::Paused>,
-    (mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open): ScreenAndMenus,
+    (mut sit, mut terminals, mut doors, mut refused, pending_engine, joining, tweak_settings, new_game_clock): UsesAndLoads,
+    (paused, hold): (Res<crate::pause::Paused>, Option<Res<crate::coop_hold::CoopHold>>),
+    (mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open, mut active): ScreenAndMenus,
 ) {
     // Items the player used up in the inventory menu (the menu already removed them),
     // kept until the runtime runs.
     let st = &mut *script;
+    // Co-op: another player in play keeps game time and the GameMode blocks going under this
+    // player's menu (`crate::coop_hold`).
+    if let Some(rt) = st.rt.as_mut() {
+        rt.game.world_runs_in_menu = hold.as_deref().is_some_and(|h| h.world_runs());
+    }
     st.used.extend(used.read().map(|u| (FormId(u.item), u.limb)));
     if st.rt.is_none() {
         if runtime_waits(st.held, menu_to_open.is_some()) {
@@ -2517,7 +2633,7 @@ pub(crate) fn run_scripts(
             *mods_ticks = Default::default();
         }
     }
-    if paused.0 || screen.active() {
+    if (paused.0 && !hold.as_deref().is_some_and(|h| h.world_runs())) || screen.active() {
         // Under a loading screen the game is held for everyone, not only for the
         // scripts: the AI (`nvforever` residents: packages, Dialogue packages' force
         // greets, hellos, combat) reads `Game::loading` and does nothing until the
@@ -2678,6 +2794,9 @@ pub(crate) fn run_scripts(
             let n = rt.game.dispatch_event("NewGame", Vec::new(), None);
             info!("scripts: NewGame ({n} handlers ran)");
             rt.start_opening();
+            if let Some(clock) = new_game_clock.as_deref() {
+                clock.apply(&mut rt.game);
+            }
         }
         for a in &due {
             let r = match a {
@@ -2765,6 +2884,9 @@ pub(crate) fn run_scripts(
     // Effects of everything since the last frame (this frame's tick and any activation
     // by hand earlier in the frame).
     let events = std::mem::take(&mut rt.game.events);
+    if let Some(active) = active.as_mut() {
+        sync_closed_pipboy(&rt.game, &events, active);
+    }
     let skip = std::mem::take(&mut rt.skip);
     let corner_clear_at = rt.game.hud.take_corner_clear_event_index();
     let corner_cleared = rt.game.hud.take_corner_clear();
@@ -2998,6 +3120,19 @@ type EngineMenus<'w> = (
     Option<Res<'w, crate::roulette::RouletteScreen>>,
     Option<Res<'w, crate::repair::RepairServices>>,
 );
+
+/// An explicit script close also lowers the rendered Pip-Boy. The script's
+/// remaining menu, if any, still holds play in `hold_player`. `active` is written only
+/// when the Pip-Boy closes: a mutable look at a `ResMut` every frame marks the menu
+/// changed, and the ITEMS page then drew again every frame and lost its clicks (#6117).
+fn sync_closed_pipboy(game: &fnv_game::Game<'_>, events: &[Event], active: &mut impl std::ops::DerefMut<Target = ActiveMenu>) {
+    if active.0.as_ref().is_some_and(|menu| menu.mode == Mode::Inventory)
+        && !game.menu_open(menus::PIPBOY)
+        && events.iter().any(|event| matches!(event.kind, EventKind::MenuClosed { menu } if menus::is_pipboy(menu)))
+    {
+        active.0 = None;
+    }
+}
 
 /// While a script's menu or message box is open the player is in `PlayState::Menu`: no
 /// moving, looking or activating, and the game clock stops (sim.rs) [observed: the pack
@@ -3245,9 +3380,15 @@ impl ScriptState {
 
 // Shared only with the wrapper's dev-dependency: private Runtime fields and the
 // actual authored constructor stay owned by this module.
+#[cfg(all(feature = "test-fixtures", feature = "test-support"))]
+mod opening_clock_fixture;
+
 #[cfg(feature = "test-fixtures")]
 #[doc(hidden)]
 pub mod fixtures {
+    #[cfg(feature = "test-support")]
+    pub use super::opening_clock_fixture::opening_clock_app;
+
     pub fn over_plugins(plugins: &[fnv_esm::Plugin]) -> super::ScriptState {
         super::ScriptState::over_plugins(plugins)
     }
@@ -3611,3 +3752,19 @@ mod clearance_tests;
 
 #[cfg(test)]
 mod window_size_restore_tests;
+
+#[cfg(test)]
+mod start_menu_frames_tests {
+    use super::slowest_line;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[test]
+    fn the_slowest_scripts_read_in_order_with_their_time() {
+        assert_eq!(slowest_line(&[]), "none ran");
+        let a: Arc<str> = Arc::from("McmQuest (01000ADA) in Mod.esp");
+        let b: Arc<str> = Arc::from("Other (02000800) in Other.esp");
+        let line = slowest_line(&[(fnv_sim::FormId(0x0100_0ADA), a, Duration::from_micros(12_500)), (fnv_sim::FormId(0x0200_0800), b, Duration::from_micros(300))]);
+        assert_eq!(line, "McmQuest (01000ADA) in Mod.esp 12.5 ms, Other (02000800) in Other.esp 0.3 ms");
+    }
+}

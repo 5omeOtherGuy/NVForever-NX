@@ -161,6 +161,17 @@ memory-mb = 32
 - Wasm features: SIMD on. Threads, shared memory and relaxed SIMD off: relaxed SIMD's
   results can differ between CPUs [documented: the relaxed-simd proposal].
 
+**M1 accepted differences from the original design (maintainer decision 2026-12-06, #5945):**
+
+1. **Second instance per visual mod (`init` runs twice):** A visual-enabled mod runs separate
+   gameplay and visual `Store`/instances, invoking `init` on both. Tracked for consolidation
+   to a single `Store`/instance in a later milestone ([#6194](https://github.com/LootJunkieAzza/NVForever/issues/6194)).
+2. **Compile cache not reused between starts:** The safe cache API uses a per-process
+   ephemeral key so cached compilations are not reused across restarts. Tracked for safe
+   persistent cross-start reuse in a later milestone ([#6194](https://github.com/LootJunkieAzza/NVForever/issues/6194)).
+3. **Load-order tie-break:** Saved positions in `codemods.txt` override the ID tie-break
+   among dependency-ready mods (unranked mods still fall back to ID order).
+
 ### 6.2 Limits
 
 | Limit | Default | Notes |
@@ -198,34 +209,22 @@ measured but **never enforced**: each mod's real time per frame (gameplay and vi
 into the existing frame telemetry (frame-telemetry.md), and a mod averaging over 1 ms of
 gameplay time gets a log warning. Real time decides nothing in the gameplay tier.
 
-**M1 calibration (Windows x86-64, Rust 1.100.1, Wasmtime 51.0.1).** The
-`measure_fuel_and_host_call_cost` test took a median of nine samples over five
-million iterations of a synthetic component loop. With the development host
-built at opt level 0, the loop took 9.627 ms with fuel off and 9.830 ms with
-fuel on (2.11% overhead). It consumed 65,000,002 fuel (6.61 M fuel/ms). A
-scalar Component Model host call added about 1.36 µs per iteration in this
-profile, including the guest branch and adapter.
+**M1 calibration (Windows x86-64, Rust 1.100.1, Wasmtime 51.0.1, opt level 0).**
+`measure_fuel_and_host_call_cost` ran a median of nine samples over five million iterations
+of a synthetic component loop (65,000,002 fuel metered), plus five visual epoch-interrupt
+trials (two 0.5 ms epochs; gameplay instance remained active after every timeout) and three
+gameplay fuel-exhaustion runs (stopping at exactly 10,000,000 fuel each time):
 
-The 10 M per-call, 20 M per-frame and 200 M init defaults correspond to
-about 1.51 ms, 3.02 ms and 30.25 ms in this loop. They remain the starting
-budgets [hypothesis] pending measurements with gameplay workloads. Visual
-calls use two 0.5 ms epochs. The scheduler begins a tick when the remaining
-frame budget can fit its full slot and rotates the starting index each frame.
-The looping visual guest timed out in 1.127–1.188 ms across five trials, with
-its gameplay instance active after every timeout. The looping gameplay guest
-exhausted exactly 10,000,000 fuel in each of three runs.
+| Run | Unmetered (ms) | Metered (ms) | Fuel overhead | Fuel rate (M/ms) | Scalar host call (µs) | Visual timeout range (ms) |
+|---|---|---|---|---|---|---|
+| M1 | 9.627 | 9.830 | +2.11% | 6.61 | 1.36 | 1.127–1.188 |
+| R2 | 10.118 | 10.087 | −0.31% | 6.44 | 1.31 | 1.166–1.356 |
+| R3 | 9.546 | 9.786 | +2.51% | 6.64 | 1.44 | 1.087–1.155 |
 
-R2 repeated the calibration after the audit fixes. Median unmetered and metered
-times were 10.118 ms and 10.087 ms (a −0.31% measured difference, small enough
-that this run does not resolve metering overhead). The metered loop consumed
-65,000,002 fuel at 6.44 M fuel/ms. A scalar host call added 1.31 µs in the same
-development profile. The visual guest timed out in 1.166–1.356 ms across five
-trials, and gameplay remained active in each trial.
-
-R3 measured 9.546 ms unmetered and 9.786 ms metered (2.51% overhead),
-with 6.64 M fuel/ms and 1.44 µs per scalar host call. All five visual measurements
-were epoch interrupts, ranging from 1.087 to 1.155 ms. The gameplay instance
-remained available after each interrupt.
+At ~6.6 M fuel/ms, the 10 M per-call, 20 M per-frame, and 200 M `init` defaults correspond
+to ~1.5 ms, ~3.0 ms, and ~30 ms in this loop and remain the starting budgets [hypothesis]
+pending measurements with gameplay workloads. The visual scheduler begins a tick only when
+the remaining frame budget can fit its full slot and rotates the starting index each frame.
 
 Why not time for gameplay too: a mod close to a time limit would be stopped on a slow
 machine and not on a fast one, and the traces would then differ (review on #1399).

@@ -582,29 +582,27 @@ impl Game<'_> {
 
     /// Put a modifier in its pool; a negative one on S.P.E.C.I.A.L. or a skill is cut so
     /// the value stays at 0 or more [documented: GECK wiki ActorValue].
-    pub(crate) fn hold_modifier(&mut self, target: FormId, c: &mut ValueChange) {
+    pub(crate) fn hold_modifier(&mut self, target: FormId, c: &mut ValueChange, id: Option<u32>) {
         let mut amount = c.amount;
         if amount < 0.0 && floored(c.code) {
             let now = fa::actor_value(self, target, c.code).unwrap_or(0.0).max(0.0);
             amount = amount.max(-now);
         }
-        if c.permanent_pool {
-            let _ = fa::add_modifier(self, target, c.code, amount);
-        } else {
-            fa::add_temporary(self, target, c.code, amount);
-        }
         c.applied = amount;
+        fa::change_effect_modifier(self, target, *c, amount, |g| {
+            if let Some(id) = id {
+                g.set_change(id, *c);
+            }
+        });
     }
 
-    fn release_modifier(&mut self, target: FormId, c: &mut ValueChange) {
-        if c.applied != 0.0 {
-            if c.permanent_pool {
-                let _ = fa::add_modifier(self, target, c.code, -c.applied);
-            } else {
-                fa::add_temporary(self, target, c.code, -c.applied);
-            }
+    fn release_modifier(&mut self, id: u32, target: FormId, mut c: ValueChange) {
+        let applied = std::mem::take(&mut c.applied);
+        if applied == 0.0 {
+            self.set_change(id, c);
+        } else {
+            fa::change_effect_modifier(self, target, c, -applied, |g| g.set_change(id, c));
         }
-        c.applied = 0.0;
     }
 
     /// An effect started: its value change takes hold.
@@ -623,7 +621,8 @@ impl Game<'_> {
                 c.permanent_pool = ability && target == FormId::PLAYER_REF && unconditional;
                 c.suspended = self.spell_type(source) == Some(SPELL_ADDICTION) && self.sated(target, source);
                 if !c.suspended {
-                    self.hold_modifier(target, &mut c);
+                    self.hold_modifier(target, &mut c, Some(id));
+                    return;
                 }
             }
             ChangeKind::Once => {
@@ -638,10 +637,9 @@ impl Game<'_> {
 
     /// An effect is about to end: a modifier leaves its pool.
     pub(crate) fn end_change(&mut self, id: u32) {
-        let Some((target, mut c)) = self.change_of(id) else { return };
+        let Some((target, c)) = self.change_of(id) else { return };
         if c.kind == ChangeKind::Modifier {
-            self.release_modifier(target, &mut c);
-            self.set_change(id, c);
+            self.release_modifier(id, target, c);
         }
     }
 
@@ -703,13 +701,12 @@ impl Game<'_> {
             if sated == c.suspended {
                 continue;
             }
-            if sated {
-                self.release_modifier(target, &mut c);
-            } else {
-                self.hold_modifier(target, &mut c);
-            }
             c.suspended = sated;
-            self.set_change(id, c);
+            if sated {
+                self.release_modifier(id, target, c);
+            } else {
+                self.hold_modifier(target, &mut c, Some(id));
+            }
         }
     }
 

@@ -477,8 +477,9 @@ impl Game<'_> {
         if fighting && self.awareness.crouching.contains(&actor) {
             return true;
         }
-        // A person hiding at its flee spot, in any combat state (§12.2.1).
-        if self.at_flee_spot(actor) && self.world.placed.get(actor).is_some_and(|p| &p.sig == b"ACHR") {
+        // A person hiding at its flee spot, in any combat state (§12.2.1). A person by its
+        // base record, so a PlaceAtMe spawn counts as well as a placed ACHR (#5541).
+        if self.at_flee_spot(actor) && self.is_human_npc(actor) {
             return true;
         }
         // A teammate following the player imitates the player's sneak state
@@ -753,3 +754,7 @@ mod player_grab_event_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "spawned_person_tests.rs"]
+mod spawned_person_tests;

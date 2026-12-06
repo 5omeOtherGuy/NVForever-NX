@@ -235,6 +235,8 @@ pub fn register_hud_scale(app: &mut App, group: &'static str) {
         let (legacy, choices) = ui_scale_row(group);
         crate::settings::add_choice_list(app, legacy, choices);
         crate::settings::set_older_split(app, "ui-scale", crate::menu_scale::legacy_menu);
+        // Takes effect at the next start, as its note says.
+        crate::settings::set_applies_at_start(app, "ui-scale");
     }
 }
 
@@ -252,6 +254,9 @@ pub(crate) fn register_android_hud_scale(app: &mut App, group: &'static str) {
             |part| format!("{:.0}%", hud_scale_of_part(part) * 100.0))));
     settings::set_older_key(app, HUD_SCALE_KEY, "ui-scale");
     settings::set_older_split(app, "ui-scale", crate::menu_scale::legacy_menu);
+    // Both take effect at the next start, as their notes say.
+    settings::set_applies_at_start(app, "ui-scale");
+    settings::set_applies_at_start(app, HUD_SCALE_KEY);
 }
 
 pub(crate) fn legacy_hud_scale(value: f32) -> String {

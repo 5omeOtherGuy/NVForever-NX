@@ -296,6 +296,16 @@ pub fn picture_held(mode: MenuPause, paused: bool, state: PlayState) -> bool {
     paused || state == PlayState::Loading || (mode == MenuPause::Original && state != PlayState::Playing)
 }
 
+/// [`picture_held`] in co-op: while another player is in play (`runs`, [`crate::coop_hold`]) a
+/// menu of this player holds nothing; only a loading screen still does.
+pub fn picture_held_in_coop(mode: MenuPause, paused: bool, state: PlayState, runs: bool) -> bool {
+    if runs {
+        state == PlayState::Loading
+    } else {
+        picture_held(mode, paused, state)
+    }
+}
+
 /// Real time spent while the virtual clock stood still, and this frame's share of it.
 #[derive(Resource, Default, Debug)]
 pub struct PlayClock {
@@ -456,11 +466,13 @@ fn freeze_picture(
     state: Res<State<PlayState>>,
     free_cam: Option<Res<crate::free_cam::FreeCam>>,
     photo: Option<Res<crate::photo_mode::PhotoMode>>,
+    hold: Res<crate::coop_hold::CoopHold>,
     mut clock: ResMut<Time<Virtual>>,
 ) {
     let held_by_photo = photo.is_some_and(|p| p.holds_world());
-    let held_by_cam = free_cam.is_some_and(|f| f.holds_world()) || held_by_photo;
-    let stop = picture_held(*mode, paused.0, *state.get()) || held_by_cam;
+    // In co-op the console's free camera cannot stop the shared world either.
+    let held_by_cam = (free_cam.is_some_and(|f| f.holds_world()) && !hold.active) || held_by_photo;
+    let stop = picture_held_in_coop(*mode, paused.0, *state.get(), hold.world_runs()) || held_by_cam;
     if clock.is_paused() != stop {
         let why = if paused.0 {
             "the pause menu"
@@ -1982,6 +1994,7 @@ impl Plugin for PausePlugin {
             .init_resource::<crate::tiles::mods::ModsPage>()
             .add_message::<MainMenuRequest>()
             .init_resource::<MenuPause>()
+            .init_resource::<crate::coop_hold::CoopHold>()
             .init_resource::<PlayClock>()
             .init_resource::<crate::graphics_resume::GraphicsResume>()
             .insert_resource(aid)
@@ -3378,6 +3391,16 @@ fn open(
     *status = PauseStatus::default();
     next.set(PlayState::Menu);
 }
+
+/// Inserted when the player pressed Back on the Load Game page (not when the page went to
+/// the column for any other reason, as a world load under it does): player 2's picker in
+/// split screen ends split screen on this only (`nvforever::split`).
+/// A flag, not a resource, so a system reading it the same frame sees it with the page
+/// change (a resource inserted by a command would arrive a sync point later).
+pub static LOAD_PAGE_PICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Back on the Load Game page (see [`LOAD_PAGE_PICKED`] for a pick).
+pub static LOAD_PAGE_BACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A page another menu asks the pause menu to show (the main menu's Load Game and
 /// Settings, `crate::main_menu`); taken on the next frame.
@@ -5326,6 +5349,9 @@ fn choose(
                 }
                 _ => {}
             }
+            if leave {
+                info!("pause menu: settings left, back to the column");
+            }
             *page = if leave { Page::Main } else { Page::Settings { selected: sel } };
         }
         // The mod's page takes the pointer and the keys through its tiles
@@ -5430,6 +5456,8 @@ fn choose(
             } else if keys.any_just_pressed([KeyCode::Escape, KeyCode::Backspace]) || tab_back || clicked == Some(PauseButton::Back) || act("back") {
                 info!("pause menu: load page left, back to the column");
                 *page = Page::Main;
+                LOAD_PAGE_PICKED.store(false, std::sync::atomic::Ordering::Relaxed);
+                LOAD_PAGE_BACK.store(true, std::sync::atomic::Ordering::Relaxed);
             } else if let Some(PauseButton::LoadRow(i)) = clicked {
                 *selected = i;
                 pick = Some(i);
@@ -5443,6 +5471,8 @@ fn choose(
             if let Some((path, _)) = pick.and_then(|i| menu.list.saves.get(i)) {
                 info!("pause menu: load {}", path.display());
                 commands.queue(reset_resume);
+                LOAD_PAGE_BACK.store(false, std::sync::atomic::Ordering::Relaxed);
+                LOAD_PAGE_PICKED.store(true, std::sync::atomic::Ordering::Relaxed);
                 menu.loads.write(crate::save::LoadRequest { path: path.clone() });
             }
         }

@@ -75,6 +75,18 @@ pub fn present(s: &RefState) -> bool {
     !s.deleted() && s.enabled() && !s.shot
 }
 
+/// Whether a created reference of base `edid` is an ash or goo pile (`DefaultAshPile1`,
+/// `DefaultAshPile2`, `fnv_game::ash_piles`; any `DefaultAshPile*` or `DefaultGooPile*`):
+/// static once made, no physics and no collision, whatever its model says (owner
+/// decision 2026-12-04, #5909; ash-piles.md §3). It lies where the body was, is drawn,
+/// targeted by its bounds and searched.
+pub fn is_static_pile(edid: Option<&str>) -> bool {
+    edid.is_some_and(|e| {
+        let e = e.to_ascii_lowercase();
+        e.starts_with("defaultashpile") || e.starts_with("defaultgoopile")
+    })
+}
+
 /// Where a created reference is drawn (or should be).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placed {

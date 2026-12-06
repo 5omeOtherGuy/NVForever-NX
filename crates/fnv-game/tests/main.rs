@@ -123,6 +123,7 @@ mod radiation;
 mod radio_data;
 mod respawn;
 mod save_pairs;
+mod save_repairs;
 mod script_events;
 mod script_stack;
 mod short_hex_receivers;

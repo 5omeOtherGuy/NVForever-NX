@@ -894,6 +894,11 @@ pub struct CloudArchetypeUniform {
 /// `reach`, `upreach`, `wispamp`, `zen`, `ring`, `ground` and `veil` multiply what is built
 /// in; `thr` is added to the map's threshold; the rest replace a value (`edge` and `aofloor`
 /// only when set: `edge` under 0 is the height LUT's softness, `light` 0 the slab model).
+///
+/// A developer aid, gated by `crate::dev_aids`: the variable is read only through
+/// `dev_aids::var`, which looks at the environment only in tests, debug builds and a build with
+/// the `dev-aids` feature. A release build never reads `NVF_CLOUD_LAB`, so [`cloud_lab`] keeps
+/// the defaults below and the clouds draw with the shipped values.
 #[derive(Clone, Copy, Debug)]
 pub struct CloudLab {
     pub dens: f32,
@@ -921,8 +926,6 @@ pub struct CloudLab {
     pub night: f32,
     /// Overcast/storm deck billow relief & sun-break contrast gain (default 1.0).
     pub overcast: f32,
-    /// Optional clear-sky mood pin (0..3: 0 cumulus, 1 wispy humilis, 2 congestus, 3 altocumulus).
-    pub mood: Option<f32>,
     /// LAB: synthetic lightning flash strength (`0.0` = disabled; uses live `SkyState::flash` only).
     pub flash: f32,
 }
@@ -950,9 +953,9 @@ pub fn cloud_lab() -> &'static CloudLab {
             sunset: 1.0,
             night: 1.0,
             overcast: 1.0,
-            mood: None,
             flash: 0.0,
         };
+        // Developer aid: `dev_aids::var` is `None` without a look in a release build (see above).
         if let Some(text) = crate::dev_aids::var("NVF_CLOUD_LAB") {
             for part in text.split(',') {
                 let Some((key, value)) = part.split_once('=') else { continue };
@@ -1004,7 +1007,6 @@ pub fn cloud_lab() -> &'static CloudLab {
                     "sunset" => lab.sunset = v,
                     "night" => lab.night = v,
                     "overcast" => lab.overcast = v,
-                    "mood" => lab.mood = Some(v),
                     "flash" => lab.flash = v.clamp(0.0, 4.0),
                     _ => {}
                 }
@@ -1081,7 +1083,7 @@ pub fn shape_params(weights: [f32; 4], amount: f32) -> ShapeParams {
     ShapeParams {
         t: 1.0 - n_base,
         // Wide: about a third of the map's range above the threshold is ramp, the part the
-        // detail noise tears into tufts [observed: lab t4, w1].
+        // detail noise tears into tufts [design: tuned by eye, lab t4, w1].
         window: mix(0.30, 0.32),
         top: [mix(0.18, 0.24), mix(0.92, 0.96)],
         row: [mix(0.30, 0.45), mix(0.60, 0.70)],
@@ -1468,125 +1470,6 @@ pub(crate) fn cloud_altitude_sun_transmittance(sun_y: f32, clearness: f32) -> Ve
     )
 }
 
-/// A clear-sky cloud personality (honoring WTHR cloud `amount` strictly; never turns clear
-/// weather into overcast or vice versa). Nothing picks one over time: the sky is neutral unless
-/// a mood is asked for (`AtmosphereInput::mood_override`). The four Mojave desert regimes:
-/// 0 = classic New Austin cumulus, 1 = high-desert wispy humilis + mares'-tail cirrus,
-/// 2 = towering convective congestus, 3 = lifted translucent altocumulus sheets.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SkyMood {
-    pub top_scale: f32,
-    pub tower_mult: f32,
-    pub yshape_mult: f32,
-    pub stops_delta: f32,
-    pub edge_soft: f32,
-    pub cirrus_mult: f32,
-    pub lift_delta: f32,
-    pub window_mult: f32,
-    pub row_bias: f32,
-}
-
-impl SkyMood {
-    const NEUTRAL: Self = Self {
-        top_scale: 1.0,
-        tower_mult: 1.0,
-        yshape_mult: 1.0,
-        stops_delta: 0.0,
-        edge_soft: 0.0,
-        cirrus_mult: 1.0,
-        lift_delta: 0.0,
-        window_mult: 1.0,
-        row_bias: 0.0,
-    };
-
-    const PRESETS: [Self; 4] = [
-        // 0: Classic New Austin cumulus (default at cloud_secs == 100.0).
-        Self::NEUTRAL,
-        // 1: High-desert fair-weather humilis & feathery cirrus.
-        Self {
-            top_scale: 0.72,
-            tower_mult: 1.45,
-            yshape_mult: 1.25,
-            stops_delta: 0.65,
-            edge_soft: 0.14,
-            cirrus_mult: 1.55,
-            lift_delta: 2_200.0,
-            window_mult: 1.32,
-            row_bias: -0.28,
-        },
-        // 2: Towering convective Mojave congestus.
-        Self {
-            top_scale: 1.20,
-            tower_mult: 0.68,
-            yshape_mult: 0.74,
-            stops_delta: -0.45,
-            edge_soft: -0.05,
-            cirrus_mult: 0.65,
-            lift_delta: -1_200.0,
-            window_mult: 0.86,
-            row_bias: 0.34,
-        },
-        // 3: Lifted translucent altocumulus & broken desert sheets.
-        Self {
-            top_scale: 0.62,
-            tower_mult: 1.15,
-            yshape_mult: 1.36,
-            stops_delta: 0.80,
-            edge_soft: 0.20,
-            cirrus_mult: 1.35,
-            lift_delta: 4_000.0,
-            window_mult: 1.42,
-            row_bias: -0.36,
-        },
-    ];
-
-    fn lerp(self, other: Self, t: f32) -> Self {
-        let l = |a: f32, b: f32| a + (b - a) * t;
-        Self {
-            top_scale: l(self.top_scale, other.top_scale),
-            tower_mult: l(self.tower_mult, other.tower_mult),
-            yshape_mult: l(self.yshape_mult, other.yshape_mult),
-            stops_delta: l(self.stops_delta, other.stops_delta),
-            edge_soft: l(self.edge_soft, other.edge_soft),
-            cirrus_mult: l(self.cirrus_mult, other.cirrus_mult),
-            lift_delta: l(self.lift_delta, other.lift_delta),
-            window_mult: l(self.window_mult, other.window_mult),
-            row_bias: l(self.row_bias, other.row_bias),
-        }
-    }
-}
-
-/// The clear-sky mood asked for (`mood`: 0..4 through the four presets, blended between
-/// neighbours); none asked for is the neutral sky. Gated by `fair_weight` so overcast and storm
-/// skies stay unaffected, and Mood 2's convective boost is tapered on ultra-sparse clear
-/// weathers (`amount < 0.24`) so minimalist weather mods aren't bloated.
-pub(crate) fn sky_mood_at(fair_weight: f32, amount: f32, mood: Option<f32>) -> SkyMood {
-    let gate = smoothstep(0.20, 0.80, fair_weight.clamp(0.0, 1.0));
-    if gate <= 1e-4 {
-        return SkyMood::NEUTRAL;
-    }
-    let Some(phase) = mood.filter(|m| m.is_finite()).map(|m| m.rem_euclid(4.0)) else {
-        return SkyMood::NEUTRAL;
-    };
-    let i0 = (phase.floor() as usize) % 4;
-    let i1 = (i0 + 1) % 4;
-    let frac = smoothstep(0.0, 1.0, phase - phase.floor());
-    let mut active = SkyMood::PRESETS[i0].lerp(SkyMood::PRESETS[i1], frac);
-    // Mod-contract guard: on ultra-sparse "almost cloudless" clear weathers (amount < 0.24),
-    // taper Mood 2's convective tower/core boost so sparse stray puffs stay delicate.
-    let sparse_guard = smoothstep(0.08, 0.24, amount.clamp(0.0, 1.0));
-    if active.top_scale > 1.0 {
-        active.top_scale = 1.0 + (active.top_scale - 1.0) * sparse_guard;
-    }
-    if active.stops_delta < 0.0 {
-        active.stops_delta *= sparse_guard;
-    }
-    if active.lift_delta < 0.0 {
-        active.lift_delta *= sparse_guard;
-    }
-    SkyMood::NEUTRAL.lerp(active, gate)
-}
-
 /// Real cloud-clock seconds added per skipped in-game hour during Wait, Sleep, or Fast Travel
 /// (matches default TimeScale 30: 1 game hour = 120 real seconds of cloud drift).
 pub(crate) const GAME_HOUR_TO_CLOUD_SECS: f64 = 120.0;
@@ -1622,7 +1505,6 @@ pub(crate) struct CloudAtmosphereState {
     pub weights: [f32; 4],
     pub amount: f32,
     pub total_lift: f32,
-    pub mood: SkyMood,
     pub cloud_secs: f64,
     jump_offset_secs: f64,
     last_game_hours: Option<f64>,
@@ -1638,7 +1520,6 @@ impl Default for CloudAtmosphereState {
             weights: [1.0, 0.0, 0.0, 0.0],
             amount: 0.30,
             total_lift: FAIR_ALTITUDE_LIFT,
-            mood: SkyMood::NEUTRAL,
             cloud_secs: 0.0,
             jump_offset_secs: 0.0,
             last_game_hours: None,
@@ -1663,7 +1544,6 @@ pub(crate) struct AtmosphereInput {
     pub cur_classification: u8,
     pub prev_classification: Option<u8>,
     pub target_amount: f32,
-    pub mood_override: Option<f32>,
 }
 
 impl CloudAtmosphereState {
@@ -1757,15 +1637,10 @@ impl CloudAtmosphereState {
             .clamp(0.0, 1.0);
         }
 
-        let fair_gate = self.weights[0] + self.weights[1] * 0.45;
-        let mood_target = sky_mood_at(fair_gate, self.amount, inp.mood_override);
-        let lift_target = fair_altitude_lift(self.weights[0]) + mood_target.lift_delta;
+        let lift_target = fair_altitude_lift(self.weights[0]);
         if snap {
-            self.mood = mood_target;
             self.total_lift = lift_target;
         } else if dt > 0.0 {
-            let mood_t = (1.0 - (-dt / WEATHER_SLEW_TAU_SECS).exp()).clamp(0.0, 1.0);
-            self.mood = self.mood.lerp(mood_target, mood_t);
             self.total_lift = slew_toward(
                 self.total_lift,
                 lift_target,
@@ -1806,7 +1681,6 @@ fn advance_cloud_atmosphere(
         cur_classification: sky.weather.classification,
         prev_classification: sky.prev.as_ref().map(|p| p.classification),
         target_amount,
-        mood_override: cloud_lab().mood,
     });
 }
 
@@ -1906,8 +1780,8 @@ fn update_cloud_archetype_uniform(
     };
 
     // Use the shared smoothly slewed atmosphere state (1:1 with `cloud_shadows.rs`).
-    let (weights, amount, cloud_secs, mood, lift) = if let Some(s) = atmo.as_deref().filter(|s| s.initialized) {
-        (Vec4::from_array(s.weights), s.amount, s.cloud_secs, s.mood, s.total_lift)
+    let (weights, amount, cloud_secs, lift) = if let Some(s) = atmo.as_deref().filter(|s| s.initialized) {
+        (Vec4::from_array(s.weights), s.amount, s.cloud_secs, s.total_lift)
     } else {
         let mc = c.mean_cover.clamp(0.0, 1.0);
         let w_cur = archetype_weights(mc, sky.weather.classification);
@@ -1924,8 +1798,7 @@ fn update_cloud_archetype_uniform(
             Vec4::from_array(w_cur)
         };
         let cs = crate::cloud_shadows::cloud_seconds(&time);
-        let m = sky_mood_at(w.x + w.y * 0.45, mc, cloud_lab().mood);
-        (w, mc, cs, m, fair_altitude_lift(w.x) + m.lift_delta)
+        (w, mc, cs, fair_altitude_lift(w.x))
     };
 
     let clearness = sky.physical_sky_clearness();
@@ -2010,31 +1883,33 @@ fn update_cloud_archetype_uniform(
     let horizon = 620_000.0f32;
     let shell_radius = (horizon_bend * horizon_bend) / (2.0 * above_ground);
     let domain_h = 28_000.0 - 2_000.0 * fair_share;
-    // The core's extinction, per unit. Fair and broken cells [observed: lab t1, b5]:
+    // The core's extinction, per unit. Fair and broken cells [design: tuned by eye, lab t1, b5]:
     // mean free path ~525 units at the peak core, falling smoothly across 4.8 stops to ~14,700 u
     // in gossamer outer wisps for true varying translucency without losing thick dark bellies.
     let density_mult = (0.00190 * weights.x + 0.00178 * weights.y + 0.00225 * weights.z + 0.0034 * weights.w)
         .clamp(0.0008, 0.0100);
-    let cirrus_strength = ((0.52 + 0.42 * (1.0 - clearness)) * mood.cirrus_mult)
+    let cirrus_strength = (0.52 + 0.42 * (1.0 - clearness))
         .clamp(0.24, 0.98)
         * (0.55 + 0.45 * twilight_vis);
     let boil_clock = ((c.drift[0] * 420.0) + cloud_secs * 0.04) as f32;
     // The same function the ground shadow map is cut with (`compose_shadow_map`).
     let shape = shape_params(weights.to_array(), amount);
-    let mood_top0 = (shape.top[0] * mood.top_scale).clamp(0.10, 0.70);
-    let mood_top1 = (shape.top[1] * mood.top_scale).clamp(mood_top0 + 0.10, 1.0);
-    let mood_row0 = (shape.row[0] + mood.row_bias).clamp(0.0, 1.0);
-    let mood_row1 = (shape.row[1] + mood.row_bias).clamp(mood_row0, 1.0);
-    let mood_window = (shape.window * mood.window_mult).clamp(0.14, 0.65);
-    let mood_stops = (shape.stops + mood.stops_delta).clamp(3.2, 6.2);
+    // The column tops, cloud-type rows, coverage window and stops the march is given, held to
+    // the ranges the march was tuned for [design].
+    let top0 = shape.top[0].clamp(0.10, 0.70);
+    let top1 = shape.top[1].clamp(top0 + 0.10, 1.0);
+    let row0 = shape.row[0].clamp(0.0, 1.0);
+    let row1 = shape.row[1].clamp(row0, 1.0);
+    let window = shape.window.clamp(0.14, 0.65);
+    let stops = shape.stops.clamp(3.2, 6.2);
     let mut lab7 = cloud_lab().lab7;
     if lab7[2] > 0.0 && lab7[3] > 0.0 {
-        lab7[2] = (lab7[2] + mood.edge_soft).clamp(0.16, 0.85);
-        lab7[3] = (lab7[3] + mood.edge_soft).clamp(lab7[2] + 0.08, 0.98);
+        lab7[2] = lab7[2].clamp(0.16, 0.85);
+        lab7[3] = lab7[3].clamp(lab7[2] + 0.08, 0.98);
     }
     let mut lab8 = cloud_lab().lab8;
-    lab8[0] = (lab8[0] * mood.tower_mult).clamp(0.55, 2.6);
-    lab8[1] = (lab8[1] * mood.yshape_mult).clamp(0.45, 1.6);
+    lab8[0] = lab8[0].clamp(0.55, 2.6);
+    lab8[1] = lab8[1].clamp(0.45, 1.6);
     // One line when the clouds first draw and whenever the amount has moved by more than 0.05:
     // what the weather asks for and where the map is cut for it.
     if logged_amount.is_none_or(|last| (last - amount).abs() > 0.05) {
@@ -2101,15 +1976,15 @@ fn update_cloud_archetype_uniform(
         shape: Vec4::new(
             1.0,
             (shape.t + cloud_lab().thr).clamp(0.02, 0.98),
-            cloud_lab().window.unwrap_or(mood_window),
+            cloud_lab().window.unwrap_or(window),
             cloud_lab().bodywarp,
         ),
-        shape2: Vec4::new(mood_top0, mood_top1, mood_row0, mood_row1),
+        shape2: Vec4::new(top0, top1, row0, row1),
         carve: Vec4::new(
             cloud_lab().carve.unwrap_or(shape.carve),
             assets.detail_means[0],
             assets.detail_means[1],
-            cloud_lab().stops.unwrap_or(mood_stops),
+            cloud_lab().stops.unwrap_or(stops),
         ),
         lab0: Vec4::from_array(cloud_lab().lab0),
         lab1: Vec4::from_array(cloud_lab().lab1),
@@ -2764,24 +2639,6 @@ mod tests {
     }
 
     #[test]
-    fn sky_mood_is_neutral_unless_asked_for_and_fair_gated() {
-        let m0 = sky_mood_at(1.0, 0.30, None);
-        assert_eq!(m0, SkyMood::NEUTRAL, "no mood asked for is the neutral sky");
-        assert_eq!(sky_mood_at(1.0, 0.30, Some(0.0)), m0, "mood 0 is the neutral preset");
-        assert_eq!(sky_mood_at(1.0, 0.30, Some(4.0)), m0, "the presets wrap at 4");
-        assert_eq!(sky_mood_at(1.0, 0.30, Some(f32::NAN)), m0);
-        // Overcast / storm skies stay completely unaffected even when a mood is asked for.
-        assert_eq!(sky_mood_at(0.0, 0.30, Some(2.0)), SkyMood::NEUTRAL);
-        // Each mood preset produces a distinct cloud personality.
-        let m1 = sky_mood_at(1.0, 0.30, Some(1.0));
-        let m2 = sky_mood_at(1.0, 0.30, Some(2.0));
-        let m3 = sky_mood_at(1.0, 0.30, Some(3.0));
-        assert!(m1.cirrus_mult > m0.cirrus_mult && m1.top_scale < m0.top_scale);
-        assert!(m2.top_scale > m0.top_scale && m2.yshape_mult < m0.yshape_mult);
-        assert!(m3.lift_delta > m1.lift_delta && m3.stops_delta > 0.0);
-    }
-
-    #[test]
     fn cell_layers_channel_b_spatial_regime_spans_range_and_tiles() {
         let baked = bake_all();
         let stride = layer_mip0_stride();
@@ -2814,7 +2671,7 @@ mod tests {
     }
 
     #[test]
-    fn wait_and_fast_travel_advance_cloud_drift_and_leave_the_mood_alone() {
+    fn wait_and_fast_travel_advance_cloud_drift() {
         let mut s = CloudAtmosphereState::default();
         let base = AtmosphereInput {
             real_secs: 10.0,
@@ -2828,13 +2685,10 @@ mod tests {
             cur_classification: 1,
             prev_classification: None,
             target_amount: 0.29,
-            mood_override: None,
         };
         s.step(base);
         let secs0 = s.cloud_secs;
         let uv0 = archetype_drift_uv([0.0, 0.0], secs0);
-        let mood0 = s.mood;
-        assert_eq!(mood0, SkyMood::NEUTRAL, "no mood asked for");
 
         // Simulate Wait / Fast Travel forward by 4 in-game hours (15:00 -> 19:00) in 1 frame.
         s.step(AtmosphereInput {
@@ -2853,20 +2707,13 @@ mod tests {
             (uv1 - uv0).length() > 0.05,
             "clouds must visibly move across sky after Wait/Fast Travel: {uv0:?} -> {uv1:?}"
         );
-        assert_eq!(s.mood, mood0, "skipped time moves the clouds, it picks no mood");
-        // A mood asked for from outside is taken.
-        let mut asked = CloudAtmosphereState::default();
-        asked.step(AtmosphereInput { mood_override: Some(1.0), ..base });
-        assert!(asked.mood.cirrus_mult > mood0.cirrus_mult, "Mood 1 (Humilis + Cirrus) when asked for");
 
         // Frozen debug phase must stay completely immune to game-hour jumps.
         let mut frozen = CloudAtmosphereState::default();
         frozen.step(AtmosphereInput { frozen_phase: Some(100.0), ..base });
         let f_secs = frozen.cloud_secs;
-        let f_mood = frozen.mood;
         frozen.step(AtmosphereInput { frozen_phase: Some(100.0), game_hours: 23.0, ..base });
         assert_eq!(frozen.cloud_secs, f_secs);
-        assert_eq!(frozen.mood, f_mood);
     }
 
     #[test]
@@ -2884,7 +2731,6 @@ mod tests {
             cur_classification: 1, // Pleasant clear
             prev_classification: None,
             target_amount: 0.28,
-            mood_override: None,
         };
         s.step(clear);
         assert!(s.weights[0] > 0.85, "starts clear: {:?}", s.weights);
@@ -2962,24 +2808,13 @@ mod tests {
 
     #[test]
     fn mod_wthr_contract_handles_cloudless_sparse_stylized_and_storm_inputs() {
-        // 1. Cloudless / Clarity-style mod weather (amount == 0.0): valid weights, neutral mood boost.
+        // 1. Cloudless / Clarity-style mod weather (amount == 0.0): valid weights.
         let w_clear0 = archetype_weights(0.0, 1);
         assert!((w_clear0.iter().sum::<f32>() - 1.0).abs() < 1e-5);
-        let sparse_m2 = sky_mood_at(1.0, 0.05, Some(2.0));
-        let normal_m2 = sky_mood_at(1.0, 0.30, Some(2.0));
-        assert!(
-            sparse_m2.top_scale < normal_m2.top_scale && sparse_m2.top_scale <= 1.01,
-            "ultra-sparse clear mod weather must not bloat into tall congestus: sparse={} normal={}",
-            sparse_m2.top_scale,
-            normal_m2.top_scale
-        );
 
-        // 2. Rainy / Storm / DLC Divide or Zion storm (classification = 4): Storm Anvil active,
-        // clear-sky moods completely disabled.
+        // 2. Rainy / Storm / DLC Divide or Zion storm (classification = 4): Storm Anvil active.
         let w_storm = archetype_weights(0.82, 4);
         assert!(w_storm[3] > 0.45 && w_storm[0] < 0.10, "storm weights: {w_storm:?}");
-        let storm_mood = sky_mood_at(w_storm[0] + w_storm[1] * 0.45, 0.82, Some(2.0));
-        assert_eq!(storm_mood, SkyMood::NEUTRAL, "storm/rainy weathers must keep neutral mood");
 
         // 3. Forced instant weather (console fw / teleport) snaps immediately with zero lag.
         let mut s = CloudAtmosphereState::default();
@@ -2995,7 +2830,6 @@ mod tests {
             cur_classification: 1,
             prev_classification: None,
             target_amount: 0.25,
-            mood_override: None,
         });
         s.step(AtmosphereInput {
             real_secs: 0.016,
@@ -3009,7 +2843,6 @@ mod tests {
             cur_classification: 4,
             prev_classification: None,
             target_amount: 0.88,
-            mood_override: None,
         });
         assert!(
             (s.amount - 0.88).abs() < 1e-4 && s.weights[3] > 0.45,

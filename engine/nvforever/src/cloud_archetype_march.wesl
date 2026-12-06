@@ -365,11 +365,11 @@ const ARCH_FOOT_PER_UNIT: f32 = 0.0032;
 // a quarter of it on firm crowns [design; doubled with the thin medium, lab w1].
 const ARCH_WISP_AMP: f32 = 1700.0;
 // The share of the ramp from a cloud's edge to its core over which a tuft reaches the core's
-// extinction [observed: lab f1 and f2, 0.3 to 0.5 gives tufted margins and deep middles,
+// extinction [design: tuned by eye, lab f1 and f2, 0.3 to 0.5 gives tufted margins and deep middles,
 // 1.0 a soft blur]. With the thin medium this does not make a surface: the core's mean
 // free path is about 800 units.
 const ARCH_EDGE: f32 = 0.45;
-// The detail carve's gain [observed: lab t4, w1]: with it the detail tears thin density
+// The detail carve's gain [design: tuned by eye, lab t4, w1]: with it the detail tears thin density
 // into tufts; in the body the rescale leaves most of the density.
 const ARCH_DETAIL_GAIN: f32 = 1.6;
 // The share of the detail's G in its wisp value and of A in its billow value; the means in
@@ -655,11 +655,11 @@ fn arch_eval_light(
     let night_w = (1.0 - day) * (1.0 - smoothstep(0.02, 0.25, vc_arch.light_dir.w));
     // How high the sun stands, for the cells' sky light: 1 from about 24 degrees up, 0 at the
     // horizon and all night. A low sun crosses a cloud lengthwise and lights little of it,
-    // so the sky's share has to grow well before sunset [observed: lab g2, g4 at 13 degrees].
+    // so the sky's share has to grow well before sunset [design: tuned by eye, lab g2, g4 at 13 degrees].
     let sunup = day * smoothstep(0.0, 0.40, vc_arch.light_dir.y);
     // What is left of the sky's light under the thickest cloud. Cells: little with a high sun
     // (dark middles), ~0.40 at night so thick cloud bellies read as velvety cool midnight slate
-    // instead of pitch-black cutouts, half at dusk [observed: lab c1, k3, d2, n1].
+    // instead of pitch-black cutouts, half at dusk [design: tuned by eye, lab c1, k3, d2, n1].
     let ao_floor = select(mix(mix(mix(0.50, 0.22, sunup), 0.42, night_w), 0.20, arch_deck_share()), vc_arch.lab2.w, vc_arch.lab2.w >= 0.0);
     let dens_norm = clamp(sigma / max(vc_arch.ground_bounce.w, 1e-7), 0.0, 1.4);
     // Sculpted 3D billow relief inside shadowed bellies (denser hanging puffs shade deeper into
@@ -751,7 +751,7 @@ fn arch_eval_light(
         // full depth toward the sun, the second by a share of it with a wider lobe; dense cloud
         // never scatters less than a floor toward any side. Thin cloud in the sun takes the most
         // light and the thick middle the least: the bright margin and the dark core of a cloud
-        // seen from the ground [observed: lab w1, w2].
+        // seen from the ground [design: tuned by eye, lab w1, w2].
         let b2 = vc_arch.lab0.w;
         // Low-sun underside grazing: when the setting sun shines from the horizon (below/sideways
         // onto cloud bottoms), ease the shadow field's upward-clamped macro optical depth on lower

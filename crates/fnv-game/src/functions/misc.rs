@@ -755,9 +755,15 @@ pub struct TextureSwaps {
 }
 
 impl TextureSwaps {
-    /// Draw `texture` on `on`'s shape `shape` (the last call per shape kept).
+    /// Draw `texture` on `on`'s shape `shape` (the last call per shape kept). A call that
+    /// repeats the swap in place changes nothing, so `generation` stays: scripts that swap
+    /// every frame (an ability's ScriptEffectUpdate, Securitrons On Alert's faces) do not
+    /// make the engine redo its swaps each frame.
     pub(crate) fn swap(&mut self, on: fnv_sim::FormId, shape: String, texture: String) {
         let swaps = self.by_ref.entry(on).or_default();
+        if swaps.iter().any(|(s, t)| *s == shape && *t == texture) {
+            return;
+        }
         swaps.retain(|(s, _)| *s != shape);
         swaps.push((shape, texture));
         self.generation += 1;
@@ -911,6 +917,20 @@ impl ScriptLooks {
         self.shaders.retain(|p| !(p.on == on && p.shader == shader));
         self.hologram_fallbacks.retain(|f| !(f.on == on && f.neutral == shader));
         self.generation += 1;
+    }
+
+    /// Every shader scripts play on `on` stops, the neutral colours held back under a
+    /// threat colour too: a dead actor brought back by ResurrectActor (#6104). Whether any
+    /// was playing.
+    pub fn stop_all(&mut self, on: fnv_sim::FormId) -> bool {
+        let before = self.shaders.len() + self.hologram_fallbacks.len();
+        self.shaders.retain(|p| p.on != on);
+        self.hologram_fallbacks.retain(|f| f.on != on);
+        let stopped = self.shaders.len() + self.hologram_fallbacks.len() != before;
+        if stopped {
+            self.generation += 1;
+        }
+        stopped
     }
 
     /// Hold `neutral` back on `on` under the threat colour `under` (one per set).
@@ -1167,9 +1187,26 @@ fn general_form(v: f64, precision: usize, upper: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_message, hologram_colour, message_vars, Args, HologramColour, ScriptLooks, MAX_MESSAGE_FIELD};
+    use super::{format_message, hologram_colour, message_vars, Args, HologramColour, ScriptLooks, TextureSwaps, MAX_MESSAGE_FIELD};
     use fnv_script::vm::{ArgValue, Value};
     use fnv_sim::FormId;
+
+    /// A SwapTexture repeated every frame (Securitrons On Alert's face abilities) keeps
+    /// `generation`, so the engine does not redo its swaps; a new texture or shape counts.
+    #[test]
+    fn a_repeated_texture_swap_is_not_a_new_one() {
+        let mut swaps = TextureSwaps::default();
+        let on = FormId(0x0010_73E8);
+        swaps.swap(on, "screen01:0".into(), r"textures\creatures\securitron\victor_neutral.dds".into());
+        assert_eq!(swaps.generation, 1);
+        swaps.swap(on, "screen01:0".into(), r"textures\creatures\securitron\victor_neutral.dds".into());
+        assert_eq!(swaps.generation, 1, "the same swap again");
+        swaps.swap(on, "victora".into(), r"textures\creatures\securitron\victor_neutral_talking.dds".into());
+        assert_eq!(swaps.generation, 2, "another shape");
+        swaps.swap(on, "screen01:0".into(), r"textures\creatures\securitron\victor_angry.dds".into());
+        assert_eq!(swaps.generation, 3, "another texture");
+        assert_eq!(swaps.by_ref[&on].len(), 2, "one swap per shape");
+    }
 
     /// #3017: Dead Money loaded second (index 01): its three hologram colours, and the
     /// shaders the scripts play on one hologram.

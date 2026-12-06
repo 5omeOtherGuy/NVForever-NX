@@ -245,6 +245,9 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[path = "climate_control.rs"]
+    mod climate_control;
+
     use super::*;
     use crate::game::{Game, GameConfig};
     use crate::GameData;
@@ -306,9 +309,9 @@ mod tests {
 
     fn build_game_data(with_nv_default: bool) -> (GameData, FormStore, RefTable) {
         let mut wthrs = wthr(0x0000_015E, "DefaultWeather", 1);
+        wthrs.extend(wthr(0x0012_37D7, "NVGoodspringsWeather", 1));
         if with_nv_default {
             wthrs.extend(wthr(NV_DEFAULT_WEATHER.0, "NVDefaultWeather", 1));
-            wthrs.extend(wthr(0x0012_37D7, "NVGoodspringsWeather", 1));
         }
         let bytes = [tes4(), top(b"WTHR", &wthrs)].concat();
         let plugins = [Plugin::parse(&bytes, "ColdWeather.esm".into()).unwrap()];

@@ -40010,7 +40010,7 @@ manual = "pitch_level.png, pitch_up60.png, pitch_down60.png, walk_up60.png, walk
 
 [[scenario]]
 name = "patrol-ends-on-a-bench"
-source = "#5912 (report R-U9X24742): Pvt. Christina Morales (PrivateMoralesRef 0x000E8F64) runs a default patrol (DefaultPatrolCasual in the report, DefaultPatrolWeaponDrawn at noon) to her linked reference, the bench 0x000FC46F (VBench01, no patrol idle time), in the Camp McCarran terminal; a patrol that ends at furniture uses it (fnv_ai::carry::Ai::patrol_on) [hypothesis; observer check 5912-patrol-ending-at-a-bench]"
+source = "#5912 (report R-U9X24742): Pvt. Christina Morales (PrivateMoralesRef 0x000E8F64) runs a default patrol (DefaultPatrolCasual in the report, DefaultPatrolWeaponDrawn at noon) to her linked reference, the bench 0x000FC46F (VBench01, no patrol idle time), in the Camp McCarran terminal; a patrol that ends at furniture uses it (fnv_ai::carry::Ai::patrol_on) [observed in the original: she sits, capture o36d_morales_5912]"
 note = "Before the fix she walked to the bench (`walks to ... (patrol point 0x000FC46F)`) and stood beside it."
 areas = ["ai", "packages"]
 paths = ["crates/fnv-ai/src/carry.rs"]

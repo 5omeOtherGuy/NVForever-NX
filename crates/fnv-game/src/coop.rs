@@ -877,9 +877,16 @@ impl Game<'_> {
 
     /// Where `r` is: its cell's space (worldspace or interior) and position.
     pub(crate) fn space_pos(&self, r: FormId) -> Option<(FormId, [f32; 3])> {
-        let s = self.world.peek(r)?;
-        let c = s.cell?;
-        Some((self.world.placed.world_of(c).unwrap_or(c), s.pos))
+        // A reference nothing has changed (a seated NPC on its furniture, one on its
+        // package's spot) has no state of its own yet: it is where the plugin placed it.
+        let (c, pos) = match self.world.peek(r) {
+            Some(s) => (s.cell?, s.pos),
+            None => {
+                let p = self.world.placed.get(r)?;
+                (p.cell?, p.pos)
+            }
+        };
+        Some((self.world.placed.world_of(c).unwrap_or(c), pos))
     }
 
     /// The player nearest `t`, the host's own or another player's actor, and its

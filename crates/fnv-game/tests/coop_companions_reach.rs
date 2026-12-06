@@ -17,7 +17,7 @@ const BOONE_REF: u32 = 0x320;
 /// His room, and the cell his guest's stand-in was left in.
 const ROOM: u32 = 0x200;
 const OUTSIDE: u32 = 0x201;
-const GUEST: u32 = 2;
+const GUEST: u64 = 2;
 
 fn u32b(v: u32) -> Vec<u8> {
     v.to_le_bytes().to_vec()
@@ -118,4 +118,19 @@ fn a_guest_with_no_place_known_is_told_so_and_not_that_it_is_far() {
     let ghost = g.world.place(FormId::PLAYER_BASE, None, [0.0; 3], [0.0; 3], 1).unwrap();
     g.coop_party.stand_ins.insert(GUEST, ghost);
     assert_eq!(g.coop_reach(GUEST, FormId(BOONE_REF)), Reach::NoPlace);
+}
+
+#[test]
+fn a_companion_nothing_has_moved_is_where_the_plugin_placed_it() {
+    // A seated NPC on its furniture, or one at its package's spot, has no state of its own:
+    // its reach is judged by its placement (the pair run's "is at None: out of reach").
+    let f = fixture();
+    let world = World::new(&f.forms, &f.refs, SimConfig::default());
+    let mut g = Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
+    g.new_game();
+    assert!(g.world.peek(FormId(BOONE_REF)).is_none(), "nothing has changed Boone's reference");
+    g.coop_party.set_spots(BTreeMap::from([(GUEST, (FormId(ROOM), [100.0, 0.0, 0.0]))]));
+    assert_eq!(g.coop_reach(GUEST, FormId(BOONE_REF)), Reach::Near, "his placement is in the room");
+    g.coop_party.set_spots(BTreeMap::from([(GUEST, (FormId(ROOM), [9000.0, 0.0, 0.0]))]));
+    assert_eq!(g.coop_reach(GUEST, FormId(BOONE_REF)), Reach::Far);
 }

@@ -61,4 +61,18 @@ fn a_guest_beside_an_unhired_boone_is_offered_his_hire_line() {
     assert!(g.coop_in_reach(GUEST, BOONE_REF));
     let offers = g.coop_offers_for(GUEST, BOONE_REF);
     assert!(offers.contains(&HIRE_LINE), "Boone offers his hire line to the guest: {offers:X?}");
+    // Restrained (a test aid's SetRestrained 1, as in the pair run), he still does.
+    let args = ["1".to_string()];
+    fnv_game::functions::console::call_words(&mut g, Some(BOONE_REF), "SetRestrained", &args, "test").unwrap();
+    let offers = g.coop_offers_for(GUEST, BOONE_REF);
+    assert!(offers.contains(&HIRE_LINE), "a restrained Boone offers it too: {offers:X?}");
+    // A guest's game, told of the offer, opens a conversation on it and not "nothing to trade".
+    let world = World::new(&forms, &refs, SimConfig::default());
+    let mut guest = Game::new(&data, world, GameConfig::default());
+    guest.new_game();
+    guest.coop_guest = true;
+    guest.world.set_enabled(BOONE_REF, true).ok();
+    guest.coop_view.offers.insert(BOONE_REF, offers);
+    let opened = guest.start_dialogue(BOONE_REF, None);
+    assert!(opened.is_ok(), "the guest talks to Boone: {opened:?}");
 }

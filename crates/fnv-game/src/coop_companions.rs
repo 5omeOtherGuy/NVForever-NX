@@ -690,7 +690,7 @@ impl Game<'_> {
             return Some(spot);
         }
         let stand = *self.coop_party.stand_ins.get(&leader)?;
-        self.space_of(stand).zip(self.world.peek(stand).map(|s| s.pos))
+        self.space_pos(stand)
     }
 
     /// What [`Game::coop_place`] judges `leader` by: its heard pose, its stand-in actor, or
@@ -711,7 +711,7 @@ impl Game<'_> {
         let Some((s1, p1)) = self.coop_place(leader) else {
             return Reach::NoPlace;
         };
-        let Some((s2, p2)) = self.space_of(actor).zip(self.world.peek(actor).map(|s| s.pos)) else {
+        let Some((s2, p2)) = self.space_pos(actor) else {
             return Reach::Far;
         };
         if s1 == s2 && (0..3).map(|i| (p1[i] - p2[i]).powi(2)).sum::<f32>().sqrt() <= TALK_REACH {

@@ -1256,6 +1256,17 @@ fn damaged_archives(broken: &[(String, String)]) -> Option<(String, String)> {
 
 /// Which archives the game reads, lowest precedence first (mods' archives follow their
 /// plugins; loose files override them all).
+/// A weapon's mod-combination models that no archive or folder holds are forgotten, so
+/// that combination draws the weapon's plain model, held, holstered and in first person
+/// (`fnv_actor::records::Weapon::forget_missing_mod_models`, #6087); one warning each.
+/// A dropped weapon is checked where it is drawn (`nvf_play::dropped::drawn_mods`).
+fn forget_missing_mod_models(data: Res<GameData>, world: Option<ResMut<actors::ActorWorld>>) {
+    let Some(mut world) = world else { return };
+    for (id, path) in world.actors.forget_missing_mod_models(|p| data.vfs.exists(p)) {
+        warn!("weapon {id}: its mods' model {path} is in no archive or folder; that combination draws the plain model (#6087)");
+    }
+}
+
 fn report_archives(data: Res<GameData>, world: Res<WorldData>) {
     info!("archives: {}", data.vfs.archives().collect::<Vec<_>>().join(", "));
     // Read before the log was up: said now. A broken mod's files are skipped, not fatal.
@@ -2587,7 +2598,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(PostUpdate, shadow_rate::share_mirror_casters.after(sky::sun_casters_over_slice).after(player_body::near_shade_casters))
     // The sun's cascades' far bounds and texel sizes, logged when they change.
     .add_systems(PostUpdate, sky::log_sun_cascades.after(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades).before(shadow_anchor::anchor_cascades))
-    .add_systems(Startup, (crash::report_start, report_archives))
+    .add_systems(Startup, (crash::report_start, report_archives, forget_missing_mod_models))
     .add_systems(Startup, move || cpu_placed.report())
     .add_plugins(start_times::StartTimesPlugin);
     // Android keeps local crash logs but exposes neither player-report collection nor its form.

@@ -199,6 +199,19 @@ pub fn draws_model(d: &crate::PlayData, base: FormId, mods: u8) -> bool {
     fnv_world::placed::base_object(d.lo, d.schema, base.0).is_none_or(|b| crate::script_draw::drawn_type(&b)) && !model_path(d, base, mods).is_some_and(|m| crate::script_draw::is_marker(&m))
 }
 
+/// The mod flags a weapon reference of `base` (an authored base, not a session alias) is
+/// drawn with: `mods`, or none when the combination's own model is in no archive or
+/// folder (`exists`, asked its `meshes\` path), so it draws its plain model instead of
+/// nothing, as a held weapon does (`fnv_actor::records::Weapon::forget_missing_mod_models`,
+/// #6087).
+pub fn drawn_mods(d: &crate::PlayData, base: FormId, mods: u8, exists: impl Fn(&str) -> bool) -> u8 {
+    if mods != 0 && modded_model(fnv_actor::records::ActorForms::weapon_record(d.lo, d.schema, base).as_ref(), mods).is_some_and(|p| !exists(&p)) {
+        0
+    } else {
+        mods
+    }
+}
+
 /// The alternate textures of the model [`model_path`] gives: the base's world-model
 /// list (`BaseObject::world_alt_textures`), none for a modded weapon's own model
 /// (docs/spec-notes/texture-swaps.md §4).
@@ -387,6 +400,12 @@ fn sync_drawn(
         let w = wanted[&id];
         let (cell_e, origin) = loaded[&w.cell];
         let Some((base, mods)) = sim.world.peek(FormId(id)).map(|s| (s.base, s.extra.mods)) else { continue };
+        let original = sim.world.temporary_scene_base(base).map_or(base, |descriptor| descriptor.original);
+        let shown_mods = drawn_mods(&d, original, mods, |p| models.data.vfs.exists(p));
+        if shown_mods != mods {
+            warn_once!("dropped reference 0x{id:08X}: the model of its mods is in no archive or folder; it draws its plain model (#6087)");
+        }
+        let mods = shown_mods;
         let light = is_light(&d, base);
         let t = Transform::from_matrix(Mat4::from(Affine3A::from_translation(-origin) * w.affine()));
         // A created light with no model (a script's `PlaceAtMe` of a LIGH): a root that
@@ -411,7 +430,6 @@ fn sync_drawn(
             pending_spawn = true;
             continue;
         };
-        let original = sim.world.temporary_scene_base(base).map_or(base,|descriptor|descriptor.original);
         let swaps = model_swaps(&d, original, mods);
         let Some(model) = models.model_swapped(&path, false, &swaps) else {
             warn_once!("dropped reference 0x{id:08X}: model {path} could not be loaded");

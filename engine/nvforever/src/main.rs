@@ -128,6 +128,7 @@ mod aerial;
 mod fly;
 mod foot_ik;
 mod upright;
+mod foreign_modules;
 mod anti_lag;
 mod dlss;
 mod dlss_download;
@@ -2715,6 +2716,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // Also with --no-foot-ik: the settings page can switch it on.
         app.add_plugins(foot_ik::FootIkPlugin { enabled: !args.no_foot_ik });
         app.add_plugins(upright::UprightPlugin);
+        // DLLs other programs put into the game from its folder, named in the log (#6058).
+        app.add_plugins(foreign_modules::ForeignModulesPlugin);
         // Actors jumping and falling: their jump and landing clips (actor_jumps.rs); the
         // --npc-travel walkers' too, without --play.
         app.add_plugins(actor_jumps::ActorJumpsPlugin { physics: play.is_some() });

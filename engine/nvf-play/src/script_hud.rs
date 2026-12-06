@@ -501,7 +501,10 @@ pub fn menu_keys(
         if picked == Some(0) || keys.just_pressed(Space) {
             script.answer(None, "OK");
         }
-    } else if let Some((i, _)) = picked.and_then(|p| view.shown().get(p).copied()) {
+    } else if let Some((i, _)) = picked
+        .or((view.shown().len() == 1 && keys.just_pressed(Space)).then_some(0))
+        .and_then(|p| view.shown().get(p).copied())
+    {
         script.answer(Some(i as i32), "key");
     }
 }

@@ -433,6 +433,7 @@ pub fn mod_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
         return none();
     }
     add_modifier(g, r, code, d)?;
+    crate::revision::note_ability_mod(g, ctx, r, code, d);
     none()
 }
 

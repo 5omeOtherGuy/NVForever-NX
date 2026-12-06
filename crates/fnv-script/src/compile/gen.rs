@@ -1337,6 +1337,11 @@ impl<'a> Gen<'a> {
             Kw::GoTo(n) => {
                 self.emit(None, op::X_GOTO, &n.to_le_bytes());
             }
+            Kw::GoToExpr(toks) => {
+                let Some(e) = self.xwhole(toks) else { return };
+                let json = serde_json::to_vec(&e).expect("xexpr serialises");
+                self.emit(None, op::X_GOTO_EXPR, &json);
+            }
             Kw::Break | Kw::Continue => {
                 if self.loops == 0 {
                     let word = if matches!(kw, Kw::Break) { "break" } else { "continue" };

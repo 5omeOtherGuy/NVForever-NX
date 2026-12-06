@@ -962,7 +962,7 @@ impl<'t> NifCallFinder<'t> {
             Stmt::If { arms, otherwise } => arms.iter().any(|a| self.expr(&a.cond) || self.stmts(&a.body)) || otherwise.as_deref().is_some_and(|o| self.stmts(o)),
             Stmt::Call { call } => self.opcode(call.opcode),
             Stmt::Unmatched { cond, .. } => cond.as_ref().is_some_and(|c| self.expr(c)),
-            Stmt::Let { expr } | Stmt::Eval { expr } => self.x(expr),
+            Stmt::Let { expr } | Stmt::Eval { expr } | Stmt::GoToExpr { expr } => self.x(expr),
             Stmt::While { cond, body } => self.x(cond) || self.stmts(body),
             Stmt::ForEach { head, body } => self.x(&head.var) || self.x(&head.source) || self.stmts(body),
             Stmt::Return | Stmt::Label { .. } | Stmt::GoTo { .. } | Stmt::Break | Stmt::Continue | Stmt::Raw { .. } => false,

@@ -1,6 +1,6 @@
 //! The co-op lobby menu's settings: their own store, kept in a file of their own, shown on
 //! the three tabs of the Lobby menu (Gameplay, Progression, Social; `crate::lobby`, the
-//! Co-op screen's Lobby button).
+//! pause menu's Lobby entry).
 //!
 //! **Who sets what.** Gameplay and Progression are the host's: a guest sees the host's values,
 //! read-only ("Set by the host."). A guest changes exactly two things: its own progression

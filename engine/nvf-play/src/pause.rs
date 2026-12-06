@@ -943,7 +943,10 @@ enum Entry {
     /// [design].
     Photo,
     /// Co-op: the Co-op screen, `crate::lobby` (its switch and the lobby) [design].
-    Lobby,
+    Coop,
+    /// Co-op, while the switch is on: the Lobby settings (Gameplay, Progression, Social),
+    /// `crate::lobby`; Back closes them to this menu [design: the owner, 2026-12-05].
+    LobbySettings,
     Settings,
     /// Where the original has Help, under the player's Replace Help With Console tweak: the
     /// game goes on and the console opens [design: docs/design/tweaks.md].
@@ -959,7 +962,8 @@ enum Entry {
 fn entries(mods: bool, console: bool, coop: bool) -> Vec<Entry> {
     let mut v = vec![Entry::Continue, Entry::Save, Entry::Load];
     if coop {
-        v.push(Entry::Lobby);
+        v.push(Entry::Coop);
+        v.push(Entry::LobbySettings);
     }
     v.push(Entry::Photo);
     v.push(Entry::Settings);
@@ -980,7 +984,8 @@ impl Entry {
             Entry::Save => "Save",
             Entry::Load => "Load",
             Entry::Photo => "Photo Mode",
-            Entry::Lobby => "Co-op",
+            Entry::Coop => "Co-op",
+            Entry::LobbySettings => "Lobby",
             Entry::Settings => "Settings",
             Entry::Console => CONSOLE_LABEL,
             Entry::Mods => MODS_LABEL,
@@ -4986,9 +4991,11 @@ fn choose(
                 take = Some(Entry::Photo);
             } else if act("mods") && mods {
                 take = Some(Entry::Mods);
-            } else if (act("lobby") || act("coop")) && entries.contains(&Entry::Lobby) {
+            } else if act("coop") && entries.contains(&Entry::Coop) {
                 // Only while the Co-op switch is on (the entry is not in the column otherwise).
-                take = Some(Entry::Lobby);
+                take = Some(Entry::Coop);
+            } else if (act("lobby") || act("lobby-settings")) && entries.contains(&Entry::LobbySettings) {
+                take = Some(Entry::LobbySettings);
             } else if keys.just_pressed(KeyCode::Escape) {
                 take = Some(Entry::Continue);
             }
@@ -5035,8 +5042,12 @@ fn choose(
                     }
                     *page = Page::Mods;
                 }
-                Some(Entry::Lobby) => match lobby.as_mut() {
+                Some(Entry::Coop) => match lobby.as_mut() {
                     Some(l) => l.open(crate::lobby::Mode::Host),
+                    None => warn!("pause menu: co-op is not in this build"),
+                },
+                Some(Entry::LobbySettings) => match lobby.as_mut() {
+                    Some(l) => l.open_lobby_settings(),
                     None => warn!("pause menu: co-op is not in this build"),
                 },
                 Some(Entry::Console) => {
@@ -6325,7 +6336,7 @@ mod tests {
     #[test]
     fn the_console_entry_stands_where_help_was() {
         let labels: Vec<&str> = super::entries(true, true, true).iter().map(|e| e.label()).collect();
-        assert_eq!(labels, ["Continue", "Save", "Load", "Co-op", "Photo Mode", "Settings", CONSOLE_LABEL, MODS_LABEL, "Quit"]);
+        assert_eq!(labels, ["Continue", "Save", "Load", "Co-op", "Lobby", "Photo Mode", "Settings", CONSOLE_LABEL, MODS_LABEL, "Quit"]);
         assert!(!super::entries(false, false, false).contains(&Entry::Console));
     }
 
@@ -7297,11 +7308,22 @@ mod tests {
         assert_eq!((view.rail_hover, view.scope), (None, SettingsScope::Tab("Gameplay")));
     }
 
+    /// The Lobby entry stands between Co-op and Photo Mode, only while the Co-op switch is on.
+    #[test]
+    fn the_lobby_entry_stands_between_co_op_and_photo_mode_only_while_co_op_is_on() {
+        let on = entries(false, false, true);
+        let at = |e| on.iter().position(|x| *x == e).unwrap();
+        assert_eq!(at(Entry::LobbySettings), at(Entry::Coop) + 1);
+        assert_eq!(at(Entry::Photo), at(Entry::LobbySettings) + 1);
+        assert_eq!(Entry::LobbySettings.label(), "Lobby");
+        assert!(!entries(false, false, false).contains(&Entry::LobbySettings));
+    }
+
     #[test]
     fn the_mods_entry_stands_before_quit_only_when_a_mod_added_one() {
         let labels = |mods| entries(mods, false, true).iter().map(|e| e.label()).collect::<Vec<_>>();
-        assert_eq!(labels(false), ["Continue", "Save", "Load", "Co-op", "Photo Mode", "Settings", "Quit"]);
-        assert_eq!(labels(true), ["Continue", "Save", "Load", "Co-op", "Photo Mode", "Settings", "Mods", "Quit"]);
+        assert_eq!(labels(false), ["Continue", "Save", "Load", "Co-op", "Lobby", "Photo Mode", "Settings", "Quit"]);
+        assert_eq!(labels(true), ["Continue", "Save", "Load", "Co-op", "Lobby", "Photo Mode", "Settings", "Mods", "Quit"]);
         // The Co-op switch off: the column has nothing of co-op.
         let off: Vec<&str> = entries(false, false, false).iter().map(|e| e.label()).collect();
         assert_eq!(off, ["Continue", "Save", "Load", "Photo Mode", "Settings", "Quit"]);

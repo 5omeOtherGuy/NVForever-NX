@@ -128,12 +128,12 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
 Gameplay > Co-op: `name-tags`, `name-tag-near`, `name-tag-far`. All three are greyed while the
 Co-op switch is off. Their entries are in [settings-reference](../settings-reference.md).
 
-## The Lobby menu (Co-op screen)
+## The Lobby menu (pause menu)
 
-With Co-op on, the Co-op screen has a **Lobby** button directly under its Co-op switch (above Add
-Player 2 and the lobby's own choices), also for a guest in a lobby. It opens the Lobby menu
-(`crate::lobby::Mode::Options`; smoke `coop-lobby-page`, `coop-lobby-settings-page`), one menu with
-three tabs; Back returns to the Co-op screen. What is on each tab is a row of the table in
+With Co-op on, the pause menu has a **Lobby** entry between Co-op and Photo Mode (the same
+condition as the Co-op entry: the Co-op switch is on), also for a guest in a lobby. It opens the Lobby
+menu (`crate::lobby::Mode::Options`; smoke `coop-lobby-page`, `coop-lobby-settings-page`), one menu
+with three tabs; Back closes it to the pause menu. The Co-op screen has no Lobby button. What is on each tab is a row of the table in
 `nvf_play::lobby_settings` (one place to add a setting):
 
 - **Gameplay** (the host's): friendly fire (off by default), players can kill NPCs in conversation

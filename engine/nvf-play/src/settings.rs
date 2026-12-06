@@ -454,6 +454,9 @@ pub struct Settings(
     Vec<(&'static str, NoteNow)>,
     /// Rows whose shared NEEDS rules the game answers itself ([`set_needs_in_game`]).
     Vec<(&'static str, DisabledStatus)>,
+    /// Rows read once when the game starts, whose change takes effect at the next start
+    /// ([`set_applies_at_start`]).
+    Vec<&'static str>,
 );
 
 /// Whether a row is shown now ([`set_shown_when`]).
@@ -598,6 +601,32 @@ impl Settings {
         by_choice.chain(by_module).collect()
     }
 
+    /// Row `i`'s own greyed reason, as its module gives it ([`set_disabled_status`]), apart
+    /// from the words of its NEEDS rules and of [`set_needs_in_game`]: the first thing
+    /// [`Settings::disabled_status`] looks at. It may still depend on another row's state
+    /// (nvforever's DLSS model row is greyed while DLSS is not what draws).
+    pub fn own_status(&self, world: &World, i: usize) -> Option<&'static str> {
+        let key = self.0.get(i)?.key;
+        self.2.iter().find(|(k, _)| *k == key).and_then(|(_, f)| f(world))
+    }
+
+    /// Whether row `key` is read once when the game starts, so a change takes effect at the
+    /// next start ([`set_applies_at_start`]). Marked so far: nvforever's renderer rows read
+    /// at the start (checked against their notes by its benchmark tests), the HUD and menu
+    /// scale rows (checked by `interface`'s tests) and the reports' Send row (marked, not
+    /// under a test: its registry needs the reports plugin). A row of another module that
+    /// takes effect at the next start and is not marked reads false here.
+    pub fn applies_at_start(&self, key: &str) -> bool {
+        self.11.contains(&key)
+    }
+
+    /// Whether the game answers row `key`'s NEEDS rules itself ([`set_needs_in_game`]): its
+    /// greyed status is then this run's own answer, which the rows it needs may not decide
+    /// (nvforever's settings sweep checks it once those rows are set).
+    pub fn needs_in_game(&self, key: &str) -> bool {
+        self.10.iter().any(|(k, _)| *k == key)
+    }
+
     /// Every row's state as a number: [`Setting::value`], a list's chosen index (-1: not
     /// listed).
     pub fn values(&self, world: &World) -> Vec<f32> {
@@ -644,6 +673,25 @@ pub fn wait_for_pipelines(app: &mut App, key: &'static str) {
     if !settings.3.contains(&key) {
         settings.3.push(key);
     }
+}
+
+/// Mark a row that is read once when the game starts: a change takes effect at the next
+/// start, as its note says ([`note_says_next_start`]). The benchmark's settings sweep
+/// measures such a row in a process of its own (nvforever `benchmark/sweep.rs`) [design,
+/// #5229].
+pub fn set_applies_at_start(app: &mut App, key: &'static str) {
+    app.init_resource::<Settings>();
+    let mut settings = app.world_mut().resource_mut::<Settings>();
+    if !settings.11.contains(&key) {
+        settings.11.push(key);
+    }
+}
+
+/// Whether a row's note says its change takes effect only at the next start or after a
+/// restart: the words the rows marked by [`set_applies_at_start`] use.
+pub fn note_says_next_start(note: &str) -> bool {
+    let note = note.to_ascii_lowercase();
+    note.contains("next start") || note.contains("restart")
 }
 
 fn pipeline_change(world: &mut World, key: &str, changed: bool) {
@@ -1089,6 +1137,19 @@ pub(crate) fn setup(app: &mut App) {
     // The page for the launcher, once every row is registered (crate::settings_menu).
     app.add_systems(PostStartup, crate::settings_menu::write_menu.after(check_notes));
     app.add_systems(Update, revert_unkept);
+}
+
+/// The play mode inside a benchmark process (`crate::BenchmarkRun`): the registry the play
+/// systems read, with no INI ([`SettingsFile`] `None`), no key bindings read and no
+/// launcher page written; the UI scale is fixed as at any start (systems order after it).
+/// nvforever's benchmark registration ([`setup_rows_only`]) adds its own one read of the
+/// rows it takes, when it takes any, and so the only `apply_stored` and
+/// `fix_smooth_terrain`: neither is added here, as a second copy of a system others order
+/// against is refused by the schedule.
+pub(crate) fn setup_for_benchmark(app: &mut App) {
+    app.init_resource::<Settings>();
+    app.insert_resource(SettingsFile(None));
+    app.add_systems(PostStartup, fix_ui_scale.after(apply_stored));
 }
 
 /// The rows' INI for a run without the settings page (nvforever's benchmark with

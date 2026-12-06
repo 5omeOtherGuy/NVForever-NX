@@ -1,5 +1,5 @@
 //! A co-op guest's world reads the host's story (`fnv_game::coop::HostStory`; design): a gate whose OnActivate asks a quest's
-//! variable and stage, on a synthetic plugin built in memory (no game data). The scripts
+//! variable and stage, another reference's variable and GetDeadCount (#5178), on a synthetic plugin built in memory (no game data). The scripts
 //! are compiled from source by NVForever's compiler.
 
 use fnv_esm::raw::{write_subrecords, Subrecord};
@@ -19,14 +19,24 @@ const GATE_SCRIPT: u32 = 0x902;
 const GATE: u32 = 0x903;
 const CELL: u32 = 0x200;
 const GATE_REF: u32 = 0x300;
+const GUARD: u32 = 0x904;
+const GUARD_SCRIPT: u32 = 0x905;
+const GUARD_REF: u32 = 0x301;
+/// An actor base GetDeadCount is asked of (no record needed: the count is by FormID).
+const GUARD_NPC: u32 = 0x906;
 /// A door that asks a companion's variable, as Caesar's tent flap asks Arcade's Waiting.
-const DOOR_SCRIPT: u32 = 0x904;
-const DOOR: u32 = 0x905;
-const DOOR_REF: u32 = 0x301;
-const COMP_SCRIPT: u32 = 0x906;
-const COMP: u32 = 0x907;
-const COMP_REF: u32 = 0x302;
+const DOOR_SCRIPT: u32 = 0x910;
+const DOOR: u32 = 0x911;
+const DOOR_REF: u32 = 0x311;
+const COMP_SCRIPT: u32 = 0x912;
+const COMP: u32 = 0x913;
+const COMP_REF: u32 = 0x312;
 
+const QUEST_SRC: &str = "scn TQScript\nshort iPapers\n";
+/// As Long 15's gate asks it: the quest's variable, its stage and whether it runs. And as
+/// the Silver Rush's door asks it (#5178): the guard's own variable (whether he searched
+/// the player) and how many of his base are dead.
+const GATE_SRC: &str = "scn TGateScript\nshort nOpen\nshort nStage\nshort nRunning\nshort nSearched\nshort nDead\nbegin OnActivate player\n  set nOpen to 0\n  if TQ.iPapers == 1\n    set nOpen to 1\n  endif\n  set nStage to GetStage TQ\n  set nRunning to GetQuestRunning TQ\n  set nSearched to TGuardREF.searched\n  set nDead to GetDeadCount TGuardNPC\nend\n";
 const DOOR_SRC: &str = "scn TDoorScript
 short nWait
 begin OnActivate player
@@ -37,9 +47,7 @@ end
 const COMP_SRC: &str = "scn TCompScript
 short Waiting
 ";
-const QUEST_SRC: &str = "scn TQScript\nshort iPapers\n";
-/// As Long 15's gate asks it: the quest's variable, its stage and whether it runs.
-const GATE_SRC: &str = "scn TGateScript\nshort nOpen\nshort nStage\nshort nRunning\nbegin OnActivate player\n  set nOpen to 0\n  if TQ.iPapers == 1\n    set nOpen to 1\n  endif\n  set nStage to GetStage TQ\n  set nRunning to GetQuestRunning TQ\nend\n";
+const GUARD_SRC: &str = "scn TGuardScript\nshort searched\n";
 
 fn sub(sig: &[u8; 4], data: Vec<u8>) -> Subrecord {
     Subrecord { sig: *sig, data, extended: false }
@@ -80,22 +88,26 @@ impl Env for Names {
     fn form(&self, editor_id: &str) -> Option<FormInfo> {
         match editor_id.to_ascii_lowercase().as_str() {
             "tq" => Some(FormInfo { form: QUEST, sig: *b"QUST" }),
-            "comp" => Some(FormInfo { form: COMP_REF, sig: *b"REFR" }),
             "player" => Some(FormInfo { form: 0x14, sig: *b"REFR" }),
+            "tguardref" => Some(FormInfo { form: GUARD_REF, sig: *b"REFR" }),
+            "tguardnpc" => Some(FormInfo { form: GUARD_NPC, sig: *b"NPC_" }),
+            "comp" => Some(FormInfo { form: COMP_REF, sig: *b"REFR" }),
             _ => None,
         }
     }
     fn info(&self, form: u32) -> Option<FormInfo> {
         match form {
             QUEST => Some(FormInfo { form, sig: *b"QUST" }),
-            COMP_REF => Some(FormInfo { form, sig: *b"REFR" }),
-            0x14 => Some(FormInfo { form, sig: *b"REFR" }),
+            0x14 | GUARD_REF | COMP_REF => Some(FormInfo { form, sig: *b"REFR" }),
+            GUARD_NPC => Some(FormInfo { form, sig: *b"NPC_" }),
             _ => None,
         }
     }
     fn editor_id(&self, form: u32) -> Option<String> {
         match form {
             QUEST => Some("TQ".to_string()),
+            GUARD_REF => Some("TGuardREF".to_string()),
+            GUARD_NPC => Some("TGuardNPC".to_string()),
             COMP_REF => Some("Comp".to_string()),
             _ => None,
         }
@@ -106,6 +118,7 @@ impl Env for Names {
     fn script_vars(&self, form: u32) -> Option<Vec<VarDecl>> {
         match form {
             QUEST => Some(vec![VarDecl { index: 1, name: "iPapers".into(), ty: VarType::Int }]),
+            GUARD_REF => Some(vec![VarDecl { index: 1, name: "searched".into(), ty: VarType::Int }]),
             COMP_REF => Some(vec![VarDecl { index: 1, name: "Waiting".into(), ty: VarType::Int }]),
             _ => None,
         }
@@ -145,6 +158,7 @@ fn plugin(table: &FunctionTable) -> Vec<u8> {
     let scpt = [
         record(b"SCPT", 0, QUEST_SCRIPT, &[vec![sub(b"EDID", z("TQScript"))], unit(table, 1, QUEST_SRC)].concat()),
         record(b"SCPT", 0, GATE_SCRIPT, &[vec![sub(b"EDID", z("TGateScript"))], unit(table, 0, GATE_SRC)].concat()),
+        record(b"SCPT", 0, GUARD_SCRIPT, &[vec![sub(b"EDID", z("TGuardScript"))], unit(table, 0, GUARD_SRC)].concat()),
         record(b"SCPT", 0, DOOR_SCRIPT, &[vec![sub(b"EDID", z("TDoorScript"))], unit(table, 0, DOOR_SRC)].concat()),
         record(b"SCPT", 0, COMP_SCRIPT, &[vec![sub(b"EDID", z("TCompScript"))], unit(table, 0, COMP_SRC)].concat()),
     ]
@@ -164,15 +178,17 @@ fn plugin(table: &FunctionTable) -> Vec<u8> {
     );
     let acti = [
         record(b"ACTI", 0, GATE, &[sub(b"EDID", z("TGate")), sub(b"SCRI", GATE_SCRIPT.to_le_bytes().to_vec())]),
+        record(b"ACTI", 0, GUARD, &[sub(b"EDID", z("TGuard")), sub(b"SCRI", GUARD_SCRIPT.to_le_bytes().to_vec())]),
         record(b"ACTI", 0, DOOR, &[sub(b"EDID", z("TDoor")), sub(b"SCRI", DOOR_SCRIPT.to_le_bytes().to_vec())]),
         record(b"ACTI", 0, COMP, &[sub(b"EDID", z("TComp")), sub(b"SCRI", COMP_SCRIPT.to_le_bytes().to_vec())]),
     ]
     .concat();
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("TCell"))]);
     let gate = record(b"REFR", 0, GATE_REF, &[sub(b"EDID", z("TGateREF")), sub(b"NAME", GATE.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]);
+    let guard = record(b"REFR", 0, GUARD_REF, &[sub(b"EDID", z("TGuardREF")), sub(b"NAME", GUARD.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]);
     let door = record(b"REFR", 0, DOOR_REF, &[sub(b"EDID", z("TDoorREF")), sub(b"NAME", DOOR.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]);
     let comp = record(b"REFR", 0, COMP_REF, &[sub(b"EDID", z("Comp")), sub(b"NAME", COMP.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]);
-    let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &[gate, door, comp].concat()));
+    let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &[gate, guard, door, comp].concat()));
     [
         tes4,
         top(b"SCPT", &scpt),
@@ -280,6 +296,51 @@ fn a_quest_the_host_did_not_send_is_the_guests_own() {
     assert_eq!(use_gate(&f, &mut g), (1.0, 0.0, 1.0));
 }
 
+fn guard() -> FormId {
+    FormId(GUARD_REF)
+}
+
+/// The gate's nSearched and nDead after activating it.
+fn searched_and_dead(f: &Fixture, g: &mut Game) -> (f64, f64) {
+    g.activate(FormId::PLAYER_REF, gate(), ActMode::Hand).unwrap();
+    let v = |name| g.var(InstKey::Ref { reference: gate() }, ix(f, GATE_SCRIPT, name)).num();
+    (v("nSearched"), v("nDead"))
+}
+
+#[test]
+fn the_scripts_reads_of_other_references_and_deaths_are_found() {
+    let f = fixture();
+    let reads = f.data.story_reads();
+    assert!(reads.ref_vars.contains(&(guard(), ix(&f, GUARD_SCRIPT, "searched"))), "{reads:?}");
+    assert!(!reads.ref_vars.iter().any(|(r, _)| *r == quest()), "a quest's variables go as the quest's: {reads:?}");
+    assert!(reads.dead.contains(&FormId(GUARD_NPC)), "{reads:?}");
+}
+
+#[test]
+fn a_guests_gate_reads_the_guards_variable_and_the_deaths_as_the_host_has_them() {
+    let f = fixture();
+    let searched = ix(&f, GUARD_SCRIPT, "searched");
+    // Untouched on the host: sent all the same, so a value back to 0 reaches the guests.
+    let untouched = hosts(&f);
+    assert_eq!(untouched.vars.get(&(guard(), searched)), Some(&Value::Num(0.0)));
+    assert_eq!(untouched.dead.get(&FormId(GUARD_NPC)), Some(&0));
+    // The host's guard searched its player; two of his base died there.
+    let mut host = game(&f);
+    host.store(InstKey::Ref { reference: guard() }, Some(FormId(GUARD_SCRIPT)), searched, Value::Num(1.0), "test", true);
+    host.player.dead_count.insert(FormId(GUARD_NPC), 2);
+    let story = host.story_view();
+    assert_eq!(story.vars.get(&(guard(), searched)), Some(&Value::Num(1.0)));
+    assert_eq!(story.dead.get(&FormId(GUARD_NPC)), Some(&2));
+    let mut g = game(&f);
+    g.coop_guest = true;
+    assert_eq!(searched_and_dead(&f, &mut g), (0.0, 0.0), "before the host's story: the guest's own");
+    g.coop_host_story = story;
+    assert_eq!(searched_and_dead(&f, &mut g), (1.0, 2.0));
+    // Read, not written: the guest's own guard and count are as they were.
+    assert_eq!(g.var(InstKey::Ref { reference: guard() }, searched), Value::Num(0.0));
+    assert_eq!(g.dead_count(FormId(GUARD_NPC)), 0);
+}
+
 fn door() -> FormId {
     FormId(DOOR_REF)
 }
@@ -306,7 +367,7 @@ fn the_host_sends_the_reference_variables_other_scripts_read() {
     let f = fixture();
     let host = host_with_waiting(&f);
     let w = ix(&f, COMP_SCRIPT, "Waiting");
-    assert!(host.remote_ref_reads().contains(&(comp(), w)), "the door's script reads Comp.Waiting");
+    assert!(host.data.story_reads().ref_vars.contains(&(comp(), w)), "the door's script reads Comp.Waiting");
     let s = host.story_view();
     assert_eq!(s.vars.get(&(comp(), w)), Some(&Value::Num(1.0)));
     // A reference's variable that no script reads from outside is not sent.

@@ -433,6 +433,7 @@ pub fn mod_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
         return none();
     }
     add_modifier(g, r, code, d)?;
+    crate::revision::note_ability_mod(g, ctx, r, code, d);
     none()
 }
 
@@ -671,8 +672,14 @@ pub fn resurrect_actor(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
     none()
 }
 
-pub fn get_dead_count(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+pub fn get_dead_count(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let b = a.form(0)?;
+    // A co-op guest's world reads the host's deaths (`crate::coop::HostStory`).
+    if !ctx.in_condition {
+        if let Some(n) = g.host_story(ctx.inst).and_then(|h| h.dead.get(&b)) {
+            return Ok(Value::Num(f64::from(*n)));
+        }
+    }
     Ok(Value::Num(g.dead_count(b) as f64))
 }
 

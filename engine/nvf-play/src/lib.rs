@@ -40,6 +40,7 @@ pub mod container_anim;
 pub mod control;
 pub mod controller_aim;
 pub mod coop_downed;
+pub mod coop_hold;
 pub mod coop_mates;
 pub mod coop_subtitles;
 pub mod coop_social;
@@ -430,22 +431,27 @@ pub struct OpenContainer {
 ///
 /// `taker`: an actor other than the player that picked the reference up (a script's
 /// `ref.Activate actor`, #3918), when known; such a pick-up is not the player's theft.
+///
+/// `bought`: the player bought the reference from its owner (a merchant's owned loose
+/// item, `crate::menu::model`'s trade, #5913): gone into the player's inventory, paid
+/// for, so not theft.
 #[derive(Message, Clone, Copy, Debug)]
 pub struct RefChanged {
     pub form_id: u32,
     pub restored: bool,
     pub taker: Option<u32>,
+    pub bought: bool,
 }
 
 impl RefChanged {
     /// A change happening now.
     pub fn new(form_id: u32) -> RefChanged {
-        RefChanged { form_id, restored: false, taker: None }
+        RefChanged { form_id, restored: false, taker: None, bought: false }
     }
 
     /// A load's change: the reference as the save has it.
     pub fn restored(form_id: u32) -> RefChanged {
-        RefChanged { form_id, restored: true, taker: None }
+        RefChanged { form_id, restored: true, taker: None, bought: false }
     }
 }
 
@@ -473,9 +479,33 @@ pub struct ItemUsed {
 
 pub struct PlayPlugin(pub PlayData);
 
+/// Inserted before [`PlayPlugin`] when the play mode runs inside a benchmark process
+/// (nvforever's battle scenes, #5421): nothing of the player's is read or written. No INI
+/// ([`settings::SettingsFile`] `None`; nvforever's benchmark registration may read the rows
+/// it reads, once, and never write them), no key bindings read, no launcher page written,
+/// and no save of any kind ([`save::SaveConfig::none`]: no folder, every autosave off).
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub struct BenchmarkRun;
+
+static BENCHMARK_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process's play mode runs inside a benchmark ([`BenchmarkRun`], set when
+/// [`PlayPlugin`] is built): for what reads or writes the player's files outside the app's
+/// resources (the script runtime's mod-file root, the INI's start keys, the console's output
+/// file, the input held).
+pub fn benchmark_run() -> bool {
+    BENCHMARK_RUN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Plugin for PlayPlugin {
     fn build(&self, app: &mut App) {
         let d = self.0;
+        let benchmark = app.world().contains_resource::<BenchmarkRun>();
+        if benchmark {
+            BENCHMARK_RUN.store(true, std::sync::atomic::Ordering::Relaxed);
+            // Before `save::SavePlugin`, whose `init_resource` keeps it.
+            app.insert_resource(save::SaveConfig::none());
+        }
         // Populate `fnv_game::mod_files` read roots before `SimState::new` and
         // `PostStartup` settings load so Stewie modular override folders
         // (`NVSE\Plugins\Tweaks\INIs\*.ini`, `GameSettings\*.ini`) are visible at start.
@@ -519,7 +549,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(tiles::TilesPlugin)
             .add_plugins(pipboy::PipBoyPlugin)
             .add_plugins(terminal::TerminalPlugin)
-            .add_plugins((coop_downed::CoopDownedPlugin, coop_mates::CoopMatesPlugin, coop_subtitles::CoopSubtitlesPlugin))
+            .add_plugins((coop_hold::CoopHoldPlugin, coop_downed::CoopDownedPlugin, coop_mates::CoopMatesPlugin, coop_subtitles::CoopSubtitlesPlugin))
             .add_plugins(tutorial_menu::TutorialMenuPlugin)
             .add_plugins(credits::CreditsPlugin)
             .add_plugins(lockpick::LockpickPlugin)
@@ -571,7 +601,11 @@ impl Plugin for PlayPlugin {
             .add_plugins((casino_hud::CasinoHudPlugin, flourish::FlourishPlugin, poker_tables::PokerTablesPlugin));
         test_aid::setup(app);
         stress::setup(app);
-        settings::setup(app);
+        if benchmark {
+            settings::setup_for_benchmark(app);
+        } else {
+            settings::setup(app);
+        }
         full_screen_key::setup(app);
     }
 }
@@ -640,4 +674,12 @@ mod tests {
         // From an interior out into another worldspace than the one it was entered from.
         assert_eq!(travel(Some(FREESIDE), None).destination(inside), freeside);
     }
+}
+
+/// Tests that set the process-wide mod-file roots (`fnv_game::mod_files::set_roots`) hold
+/// this while they do, so tests running beside them never read each other's (#5645).
+#[cfg(test)]
+pub(crate) fn mod_roots_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }

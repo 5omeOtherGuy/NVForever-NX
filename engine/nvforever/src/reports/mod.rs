@@ -1163,9 +1163,11 @@ const LOG_BEFORE_SESSION_SECS: i64 = 600;
 
 /// Which files in the logs folder belong to one earlier session (#5897). Windows reuses
 /// process IDs, so a name ending in the session's ID can be another run's: a crash report,
-/// minidump, snapshot or recorder belongs only when stamped from the session's start until
-/// the next run with that ID started (its session or its log); the run log only when
-/// stamped no later than the session's start and at most [`LOG_BEFORE_SESSION_SECS`] before.
+/// snapshot or recorder belongs only when stamped from the session's start until the next
+/// run with that ID started (its session or its log); the run log and the minidump only when
+/// stamped no later than the session's start and at most [`LOG_BEFORE_SESSION_SECS`] before
+/// (the minidump is named at start-up with the run log's stamp, crash.rs
+/// `native_crash::install`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct SessionFiles {
     /// The session's start, seconds since 1970 (UTC, from its file name).
@@ -1193,7 +1195,7 @@ impl SessionFiles {
     /// Whether the logs folder's file `name` (of the session's process ID) is the session's.
     fn owns(&self, name: &str) -> bool {
         let Some((t, _)) = stamp_and_pid(name) else { return false };
-        if name.starts_with("nvforever-") {
+        if name.starts_with("nvforever-") || (name.starts_with("crash-") && name.ends_with(".dmp")) {
             return t <= self.start && t >= self.start - LOG_BEFORE_SESSION_SECS;
         }
         t >= self.start && self.next.is_none_or(|n| t < n)
@@ -1419,6 +1421,15 @@ Path=x
         assert!(w.owns("nvforever-20261203-141859-16348.log") && !w.owns("nvforever-20261121-233900-16348.log") && !w.owns("nvforever-20261204-100000-16348.log"));
         assert!(w.owns("crash-20261203-150000-16348.txt"), "a crash in the session");
         assert!(!w.owns("crash-20261121-234139-16348.txt") && !w.owns("crash-20261204-100500-16348.txt"), "before it, or in the later run");
+        // A native crash: its minidump is named with the run log's stamp, before the session.
+        let n = pending.join("session-20261203-141907-16348.json");
+        std::fs::write(&n, r#"{"schema":"nvf-session/1","end":"unknown"}"#).unwrap();
+        std::fs::write(logs.join("crash-20261121-233900-16348.dmp"), "old dump").unwrap();
+        std::fs::write(logs.join("crash-20261203-141859-16348.dmp"), "my dump").unwrap();
+        let p = finish_earlier(&n, &logs).unwrap();
+        assert_eq!(upload::end_of(&std::fs::read(&n).unwrap()).as_deref(), Some("native"));
+        assert_eq!(p.dump.as_deref().map(|d| std::fs::read(d).unwrap()), Some(b"my dump".to_vec()), "its own minidump is kept");
+        assert!(w.owns("crash-20261203-141859-16348.dmp") && !w.owns("crash-20261121-233900-16348.dmp"), "not the earlier run's");
         let _ = std::fs::remove_dir_all(&root);
     }
 

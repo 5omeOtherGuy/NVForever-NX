@@ -89,13 +89,13 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 143 adds the host's extra-games choice to the reliable effects
 /// ([`crate::repl::Effect::Games`], tag 9), which an older guest cannot unpack.
 /// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
-/// 158 adds the shared blackjack table (action game 1: its asks, tags 1-5, and its tells, tags 16-17),
+/// 189 adds the shared blackjack table (action game 1: its asks, tags 1-5, and its tells, tags 16-17),
 /// which an older host does not answer; 151-157 are other co-op changes that merge before it.
 /// A game joins only a host of exactly its own version, so a build with the item and one
 /// without it never meet.
 /// 164: the story page gains a death count ([`crate::progress::StoryEntry::Dead`], tag 3),
 /// which a 162 guest cannot read and would drop the whole page for, quest states included.
-pub const VERSION: u8 = 158;
+pub const VERSION: u8 = 189;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).

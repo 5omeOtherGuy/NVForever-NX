@@ -963,7 +963,14 @@ impl SkyState {
         if self.hour == from.hour {
             (self.clock_ahead, self.fade_given) = (from.clock_ahead, from.fade_given);
         }
-        if from.script.is_none() && !from.pinned {
+        // A script's weather not held is the weather system's to change: into a worldspace
+        // of another climate it does not come (#6097: Lonesome Road's forced weather
+        // went on into the Mojave, whose volatility of 0 never rolls it away) [hypothesis].
+        let unheld_elsewhere = from.script.is_some_and(|sw| !sw.hold) && from.climate.form_id != self.climate.form_id && !from.pinned;
+        if unheld_elsewhere {
+            info!("weather: {} ({:08X}), a script's and not held, stays behind in the other climate", from.weather.edid.as_deref().unwrap_or("?"), from.weather.form_id);
+        }
+        if (from.script.is_none() && !from.pinned) || unheld_elsewhere {
             return;
         }
         self.pinned = from.pinned;
@@ -1271,11 +1278,16 @@ impl SkyState {
         self.changed = true;
     }
 
-    /// ReleaseWeatherOverride: the weather system chooses again (at its next roll).
+    /// ReleaseWeatherOverride: the weather "resumes normal dynamic operation" [documented:
+    /// GECK wiki ReleaseWeatherOverride]: the script's weather, held or not, ends, and the
+    /// climate's (or region's) pick shows again, fading in. Before, a release left the
+    /// script's weather up until the next roll, which under the Mojave's volatility of 0
+    /// may never come (#6097: Lonesome Road's finale forces NVDLC04WastelandClear, without
+    /// the flag, then releases it; the Mojave stayed dark) [hypothesis: the original
+    /// changes back at once; observer check 6097-weather-release].
     pub fn release_script_weather(&mut self) {
-        if let Some(sw) = self.script.as_mut() {
-            sw.hold = false;
-            info!("weather: a script releases its weather");
+        if let Some(sw) = self.script.take() {
+            info!("weather: a script releases its weather{}", if sw.hold { "" } else { " (not held)" });
         }
         self.follow_climate(false);
     }
@@ -3930,11 +3942,64 @@ mod tests {
         assert!(!to.pinned);
         to.place(Some(None), false);
         assert_eq!((to.weather.form_id, to.pick), (HELD, LISTED));
+        // The release hands the sky back to the destination's pick at once (#6097).
         to.release_script_weather();
-        assert_eq!(to.weather.form_id, HELD);
+        assert_eq!(to.weather.form_id, LISTED);
+        assert!(to.script.is_none());
         to.set_live_global(GATE, 1.0);
         assert_eq!(to.weather.form_id, GATED);
+    }
+
+    /// #6097: Lonesome Road's finale forces its weather without the override flag; one not
+    /// held stays behind at a door into another climate, while in the same climate it goes
+    /// on until the next roll.
+    #[test]
+    fn a_script_weather_not_held_stays_behind_in_another_climate() {
+        let mut from = sky_started_on_held();
+        from.place(Some(None), false);
+        from.script_weather(Weather { form_id: HELD, ..Default::default() }, [None; 6], true, false);
+        let mut to = sky_started_on_held();
+        to.climate.form_id = 100;
+        to.resume = None;
+        to.weather = to.choices[0].weather.clone();
+        to.carry_weather_from(&from);
         assert!(to.script.is_none());
+        to.place(Some(None), false);
+        assert_eq!(to.weather.form_id, LISTED);
+
+        let mut same = sky_started_on_held();
+        same.resume = None;
+        same.weather = same.choices[0].weather.clone();
+        same.carry_weather_from(&from);
+        assert_eq!(same.weather.form_id, HELD);
+        assert!(same.script.is_some_and(|sw| !sw.hold));
+    }
+
+    /// #6097: a release ends a script's weather that was never held, too (the finale's
+    /// ForceWeather has no flag, then ReleaseWeatherOverride), where no roll would come.
+    #[test]
+    fn a_release_ends_a_script_weather_not_held() {
+        let mut sky = sky_started_on_held();
+        sky.place(Some(None), false);
+        assert_eq!(sky.weather.form_id, LISTED);
+        sky.script_weather(Weather { form_id: HELD, ..Default::default() }, [None; 6], true, false);
+        assert_eq!(sky.weather.form_id, HELD);
+        sky.follow_game_clock(14.0, 25.0);
+        assert_eq!(sky.weather.form_id, HELD, "no volatility: nothing rolls it away");
+        sky.release_script_weather();
+        assert!(sky.script.is_none());
+        assert_eq!(sky.weather.form_id, LISTED);
+    }
+
+    /// #6097: a game saved with another climate's forced weather on screen (not held)
+    /// loads on the climate's own weather.
+    #[test]
+    fn a_saved_weather_not_held_and_not_in_the_lists_gives_way_on_load() {
+        let mut sky = sky_started_on_held();
+        sky.restore_saved(&serde_json::json!({"weather": "NVDLC04WastelandClear", "held": false, "rng": "123"}));
+        sky.place(Some(None), false);
+        assert_eq!(sky.weather.form_id, LISTED);
+        assert!(sky.script.is_none());
     }
 
     #[test]
@@ -4052,7 +4117,7 @@ mod tests {
         sky.place(Some(None), false);
         // A load script releases it before the engine's part of the save is put back.
         sky.release_script_weather();
-        assert_eq!(sky.weather.form_id, HELD, "until the next roll, as any release");
+        assert_eq!(sky.weather.form_id, LISTED, "the climate's pick at once (#6097)");
         let rng = sky.rng;
         let mut world = World::new();
         world.insert_resource(sky);

@@ -55,7 +55,7 @@ const TITLE_GAP: f32 = 20.0;
 const LEAD_LINE: f32 = 50.0;
 /// A card of figures: its title 5 in, its value right-aligned 10 from its right end,
 /// both 20 down, in font 2.
-const CARD_TEXT_X: f32 = 5.0;
+pub(crate) const CARD_TEXT_X: f32 = 5.0;
 const CARD_TEXT_Y: f32 = 20.0;
 const CARD_VALUE_IN: f32 = 10.0;
 /// The least room kept between a card's title and its value when the value is broken
@@ -441,6 +441,26 @@ pub fn card_value_lines(font: &Font, title: &str, width: f32, value: &str) -> Ve
     lines.iter().enumerate().map(|(i, l)| format!("{}{}", l.join(", "), if i + 1 < n { "," } else { "" })).collect()
 }
 
+/// Where a card's condition meter stands for `title`, in a card `width` wide: `(x in,
+/// width)`. The file puts it 62 in and 72 short of the card's end [documented:
+/// item_stats_display.xml ConditionMeter], which leaves room for a short word; the label
+/// NVForever supplies for `sInventoryCondition`, "Condition" (`fnv_ui::strings::BUILT_IN`),
+/// is longer, and the meter covered its end (#6099). So, as the repair cards do
+/// (`crate::tiles::repair_cards::fit_meters`), a title wider than that room moves the meter's
+/// start to [`CARD_GAP`] past the title and keeps its right end; a title that fits, or one
+/// that would leave the meter no room, moves nothing [design].
+pub fn meter_span(font: &Font, title: &str, width: f32) -> (f32, f32) {
+    const IN: f32 = 62.0;
+    const SHORT: f32 = 72.0;
+    let end = width - SHORT + IN;
+    let start = CARD_TEXT_X + font.width(title) + CARD_GAP;
+    if start > IN && start < end {
+        (start, end - start)
+    } else {
+        (IN, width - SHORT)
+    }
+}
+
 /// A card: a line along its top, one fading down its right side, the title at the left
 /// and the value right-aligned, both in font 2; a value too long for the room beside the
 /// title goes on in further lines under it ([`card_value_lines`]).
@@ -789,6 +809,18 @@ mod tests {
         for l in lines(466.0, "HP +5, Rads -3, FOD +41, STR -1, H2O +10, AGL -2, END +1") {
             assert!(font.width(&l) <= room, "{l}");
         }
+    }
+
+    /// #6099: "Condition" ran under the condition meter, which stands 62 in.
+    #[test]
+    fn a_title_wider_than_its_place_moves_the_meter_and_keeps_its_right_end() {
+        let font = plain_font(31.0, 13.0);
+        // A short word fits before 62: the file's place.
+        assert_eq!(meter_span(&font, "CND", 176.0), (62.0, 104.0));
+        // "Condition", 9 x 13 = 117: the meter starts 10 past it and ends where it did.
+        assert_eq!(meter_span(&font, "Condition", 176.0), (132.0, 34.0));
+        // No room left for the meter: the file's place.
+        assert_eq!(meter_span(&font, "Condition", 120.0), (62.0, 48.0));
     }
 
     #[test]

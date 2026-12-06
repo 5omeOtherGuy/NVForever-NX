@@ -162,6 +162,9 @@ impl WeaponWheel {
     pub(crate) fn cancel_input_hold(&mut self) {
         self.press = None;
         self.closed_now = self.open.take().is_some();
+        if self.closed_now {
+            info!("weapon wheel: closed: the input holds were cancelled (a device or binding change)");
+        }
     }
 
     /// Feed one frame; returns what happened.

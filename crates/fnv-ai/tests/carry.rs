@@ -1897,6 +1897,35 @@ fn a_patrol_walks_its_linked_references_in_order_once() {
     assert!(s.game.extra[&actor].package_goal_met);
 }
 
+/// #5912: a patrol that does not repeat and ends at furniture with no idle time sits there
+/// (Pvt. Morales and her bench at Camp McCarran) and stays; furniture at a point it walks
+/// on from without an idle time is passed by.
+#[test]
+fn a_patrol_ending_at_furniture_sits_there() {
+    let mut f = fixture();
+    for m in [M1, M3] {
+        f.refs.refs.get_mut(&FormId(m)).unwrap().base = FormId(CHAIR);
+    }
+    let mut s = sim(&f, &[R_PATROL]);
+    s.run(60.0);
+    let points: Vec<u32> = s.events(R_PATROL).iter().filter_map(|e| match e {
+        AiEvent::Arrived { patrol_point: Some(p), .. } => Some(p.0),
+        _ => None,
+    }).collect();
+    assert_eq!(points, vec![M1, M2, M3], "on past M1's chair");
+    let seats: Vec<Option<u32>> = s.events(R_PATROL).iter().filter_map(|e| match e {
+        AiEvent::Furniture { furniture } => Some(furniture.map(|f| f.0)),
+        _ => None,
+    }).collect();
+    assert_eq!(seats, vec![Some(M3)], "only the last point's chair");
+    let actor = FormId(R_PATROL);
+    assert_eq!(s.ai.agents[&actor].using, Some(FormId(M3)));
+    assert!(s.game.extra[&actor].package_goal_met);
+    // It stays seated.
+    s.run(60.0);
+    assert_eq!(s.ai.agents[&actor].using, Some(FormId(M3)));
+}
+
 #[test]
 fn a_patrol_without_allow_falls_takes_only_harmless_authored_drops() {
     use fnv_nav::record::{link_kind, EdgeLink};

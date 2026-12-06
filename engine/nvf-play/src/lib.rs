@@ -39,6 +39,7 @@ pub mod editor;
 pub mod container_anim;
 pub mod control;
 pub mod controller_aim;
+pub mod coop_companions;
 pub mod coop_downed;
 pub mod coop_hold;
 pub mod coop_mates;
@@ -432,22 +433,27 @@ pub struct OpenContainer {
 ///
 /// `taker`: an actor other than the player that picked the reference up (a script's
 /// `ref.Activate actor`, #3918), when known; such a pick-up is not the player's theft.
+///
+/// `bought`: the player bought the reference from its owner (a merchant's owned loose
+/// item, `crate::menu::model`'s trade, #5913): gone into the player's inventory, paid
+/// for, so not theft.
 #[derive(Message, Clone, Copy, Debug)]
 pub struct RefChanged {
     pub form_id: u32,
     pub restored: bool,
     pub taker: Option<u32>,
+    pub bought: bool,
 }
 
 impl RefChanged {
     /// A change happening now.
     pub fn new(form_id: u32) -> RefChanged {
-        RefChanged { form_id, restored: false, taker: None }
+        RefChanged { form_id, restored: false, taker: None, bought: false }
     }
 
     /// A load's change: the reference as the save has it.
     pub fn restored(form_id: u32) -> RefChanged {
-        RefChanged { form_id, restored: true, taker: None }
+        RefChanged { form_id, restored: true, taker: None, bought: false }
     }
 }
 
@@ -569,7 +575,8 @@ impl Plugin for PlayPlugin {
             .add_plugins(lobby::LobbyPlugin)
             // Co-op's social layer: the interaction wheel, one conversation per NPC, name
             // tags and pings, emotes (nothing runs outside a session but the emote wheel).
-            .add_plugins((coop_social::CoopSocialPlugin, coop_talk::CoopTalkPlugin, extra_games::ExtraGamesPlugin, world_marks::WorldMarksPlugin, emotes::EmotesPlugin, safe_zone::SafeZonePlugin))
+            .add_plugins((coop_social::CoopSocialPlugin, coop_companions::CoopCompanionsPlugin, coop_talk::CoopTalkPlugin, extra_games::ExtraGamesPlugin, world_marks::WorldMarksPlugin, emotes::EmotesPlugin, safe_zone::SafeZonePlugin))
+
             .add_plugins(ui_pointer::UiPointerPlugin)
             .add_plugins(intro::IntroPlugin)
             .add_plugins(screen_splatter::ScreenSplatterPlugin)

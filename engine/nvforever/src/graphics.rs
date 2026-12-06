@@ -1176,9 +1176,10 @@ fn apply(
         }
         // FSR already runs its own RCAS sharpening; do not sharpen the picture twice.
         if g.bloom || (g.sharpen && fsr.is_none()) {
-            e.insert(PostEffects::new_with_hdr_glow(g.bloom, g.sharpen && fsr.is_none(), nvf_assets::authored::physical_pbr() && g.glow));
+            let fx = PostEffects::new_with_hdr_glow(g.bloom, g.sharpen && fsr.is_none(), nvf_assets::authored::physical_pbr() && g.glow);
+            e.insert((fx, crate::post::PostEffectsBase(fx.params)));
         } else {
-            e.remove::<PostEffects>();
+            e.remove::<(PostEffects, crate::post::PostEffectsBase)>();
         }
         // The light glow: an HDR main view (values over 1 kept until the tonemapper) and
         // Bevy's energy-conserving bloom on it, its strength and the bright pass's set

@@ -117,7 +117,16 @@ Three kinds. Kinds 1 and 2 are automatic once opted in; kind 3 is only by hand.
 
 [design] Written by the game to `<home>\reports\pending\session-<UTC time>-<pid>.json`
 as it runs (rewritten every 60 s and at exit, so a crash leaves the latest copy), and
-sent at the **next** start. One JSON document, `schema: "nvf-session/1"`, capped at 64 KiB:
+sent at the **next** start. One JSON document, `schema: "nvf-session/1"`, capped at 64 KiB (its files below).
+
+An earlier session's crash report, minidump, snapshot and recorder are found in the logs
+folder by its process ID **and** time: stamped from the session's start until the next run
+with that ID started (its summary or run log), and its run log stamped at most 10 minutes
+before the session's start. Windows reuses process IDs, so a stale file of another run with
+the same ID is neither attached nor turns the session's `end` into `panic` (#5897;
+`reports::SessionFiles`).
+
+The summary's fields:
 
 | Field | What | Why |
 |---|---|---|
@@ -175,6 +184,18 @@ collection is still attempted when writing the text fails.
   `nvforever.exe` from it; the next start repeats that line as a warning [documented:
   `engine/nvforever/src/crash.rs` `KNOWN_OVERLAYS`, #4958: RTSS's `RTSSHooks64.dll` so
   far; more as the store shows them].
+
+  Code other programs put into the game (#6058): the handler unwinds the crashing
+  thread from the exception's context, and when none of its frames are in
+  `nvforever.exe` a further line says so and names the modules its frames were in, file
+  names only (`native crash on a thread that ran no NVForever code: its frames were in
+  bcrypt.dll, MochizukiNrRuntime.dll, …`). And from the start, every 10 s, the run log
+  names any DLL loaded from the program folder (or a folder under it) that NVForever does
+  not ship, once each, marking a file named as a Windows DLL as standing in for it
+  (`foreign modules: 3 loaded from the program folder that NVForever does not ship:
+  dxgi.dll (stands in for Windows' own), OptiScaler\libxess.dll, …`;
+  `engine/nvforever/src/foreign_modules.rs`). A report from a game with an upscaler or
+  overlay mod in its folder is told apart at once.
 
   Linux [documented: `engine/nvforever/src/native_crash_unix.rs`, #2167]: there is no
   minidump; a `sigaction` handler for `SIGSEGV`, `SIGBUS`, `SIGABRT`, `SIGFPE` and
@@ -237,6 +258,22 @@ tells them apart is the process's exit code, which only another process can read
   run is still reported as not ended normally. `NVF_RUN_END=0` turns it off.
 - An allocation that fails writes `out of memory: an allocation of N bytes failed` into
   the run log before Rust aborts (the game's global allocator, crash.rs).
+- A main loop that stops drawing frames (#5370) [documented: `stall_watch.rs`]:
+  - A thread of the game logs `stall: the main loop has drawn no frame for 10 s` and later
+    `stall: frames again after N s`.
+  - Once a run, it asks the watcher for a minidump by writing `<run log>.hang`, which holds
+    the dump's path. The watcher writes the dump from its own process (`crash-<stamp>-<pid>.dmp`,
+    a native crash's name), because a dump written inside the frozen process can deadlock on
+    a lock the stalled thread holds.
+  - If the run then ends uncleanly, the watcher's exit line names the dump, and the next start
+    sends it as a native end's (with reports on).
+  - A player who closes the game from Windows' "not responding" prompt leaves exit code
+    `0xCFFFFFFF`, named as such [hypothesis].
+  - Checked [observed, 2026-12-04, `NVF_PLAY_TEST_STALL`]:
+    - A 14 s sleep of the main thread logged the stall at 10 s, a 729 KB dump was written, and
+      the game logged frames again after 14.0 s.
+    - A game ended mid-stall got the exit line and `run log: a dump of the game was written
+      while its main loop drew no frames: crash-….dmp`.
 - A lost graphics device (the driver stopped answering) ends the run as one (#2934): the
   frames in flight usually panic first on the dead device, so from Bevy's loss line on a
   panic's crash report says `thread: the graphics driver`, `message: graphics device lost:

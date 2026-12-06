@@ -919,6 +919,20 @@ impl ScriptLooks {
         self.generation += 1;
     }
 
+    /// Every shader scripts play on `on` stops, the neutral colours held back under a
+    /// threat colour too: a dead actor brought back by ResurrectActor (#6104). Whether any
+    /// was playing.
+    pub fn stop_all(&mut self, on: fnv_sim::FormId) -> bool {
+        let before = self.shaders.len() + self.hologram_fallbacks.len();
+        self.shaders.retain(|p| p.on != on);
+        self.hologram_fallbacks.retain(|f| f.on != on);
+        let stopped = self.shaders.len() + self.hologram_fallbacks.len() != before;
+        if stopped {
+            self.generation += 1;
+        }
+        stopped
+    }
+
     /// Hold `neutral` back on `on` under the threat colour `under` (one per set).
     fn hold_back(&mut self, on: fnv_sim::FormId, set: u8, neutral: fnv_sim::FormId, under: fnv_sim::FormId) {
         self.hologram_fallbacks.retain(|f| !(f.on == on && f.set == set));

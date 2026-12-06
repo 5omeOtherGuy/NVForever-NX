@@ -964,10 +964,11 @@ impl<'a> Game<'a> {
         let dv = self.dialogue_view();
         // Between lines (the player choosing) a speaker in combat ends the conversation; a
         // line being said finishes first ([`Game::finish_line`]).
-        if c.line.is_none() && !c.ending && self.break_off_for_combat(actor) {
+        let (between, current) = (c.line.is_none() && !c.ending, c.line.clone());
+        if between && self.break_off_for_combat(actor) {
             return;
         }
-        let Some(mut line) = c.line.clone() else { return };
+        let Some(mut line) = current else { return };
         let Some(def) = dv.info(&line.info) else { return };
         let order = def.response_order();
         line.remaining -= dt;

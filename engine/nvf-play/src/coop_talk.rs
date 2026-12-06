@@ -11,7 +11,7 @@
 //!   (`fnv_game::combat::talk_guard`): not another NPC's, a creature's, a trap's or an
 //!   explosion nobody owns. Hostiles still pick them as targets; the damage is what is
 //!   ignored [design: the simplest rule].
-//! - **The setting** `kill-in-conversation` (the Lobby settings page, `crate::lobby_settings`,
+//! - **The setting** `kill-in-conversation` (the Lobby menu's Gameplay tab, `crate::lobby_settings`,
 //!   "Players can kill NPCs in conversation", on by default, kept in `coop-lobby.ini`): off, nobody's hit hurts an
 //!   actor in a conversation. The host's game decides every hit on the world's actors
 //!   (a guest's hits go to it), so the host's value is the session's.

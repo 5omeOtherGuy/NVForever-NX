@@ -857,7 +857,7 @@ fn joint_question(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState
     if p.joint_on.is_some() {
         return;
     }
-    // The answer given before (the Lobby settings' "Share quest progress with the host") is
+    // The answer given before (the Lobby menu's "Share quest progress with the host") is
     // this character's answer to the question, so it is not asked again.
     if !p.syncing && p.my_id.is_some() && rt.is_some() {
         if let Some(on) = lobby.as_deref().filter(|l| l.is_set("quest-sync")).map(|l| l.own_on("quest-sync")) {

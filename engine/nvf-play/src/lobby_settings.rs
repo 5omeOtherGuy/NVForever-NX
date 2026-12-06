@@ -1,53 +1,55 @@
-//! The host's co-op lobby settings: their own store, kept in a file of their own, and their
-//! own page laid out like the Settings page (the pause menu's Lobby page has the button;
-//! `crate::lobby`).
+//! The co-op lobby menu's settings: their own store, kept in a file of their own, shown on
+//! the three tabs of the Lobby menu (Gameplay, Progression, Social; `crate::lobby`, the
+//! pause menu's Lobby entry).
+//!
+//! **Who sets what.** Gameplay and Progression are the host's: a guest sees the host's values,
+//! read-only ("Set by the host."). A guest changes exactly two things: its own progression
+//! switch (`quest-sync`, on the Progression tab: whether the host's quest progress also counts
+//! in its own save) and its emotes (the Social tab's button, `crate::emotes`, kept in the
+//! player's own home). Extra co-op games, the games options, are the host's and sit on the
+//! Social tab, where future settings go (Listen to Conversation's switch and its skills option
+//! are rows there too, the host's). Each setting is only a row of the table below, in the
+//! tab (section) it belongs to; party mode, when it lands, is a host row of Progression of its
+//! own, and requires nothing.
 //!
 //! **Kept past a lobby.** The options a host chooses for a session (friendly fire, extra
-//! co-op games, who may kill NPCs in conversation, asking before players join, the
-//! answer to the quest sharing question) are not part of a lobby that closes: they stay as
-//! they are, so the next run with the same friends starts from them. [`LobbySettings`] is
-//! the one store. It is read once at the start ([`load`], `PostStartup`) from
-//! `coop-lobby.ini` beside `NVForever.ini` (the same INI form, `[Lobby]`, one `key=1` or
-//! `key=0` line each, a choice by its name) and written at once at every change
-//! ([`set_text`]). A run with no settings file (a unattended test run) reads and writes none.
-//! A line that is not valid for its row is skipped with a warning and the row keeps its
-//! default; a missing or unreadable file means every row's default.
+//! co-op games, who may kill NPCs in conversation, asking before players join) and a player's
+//! own progression answer are not part of a lobby that closes: they stay as they are, so the
+//! next run with the same friends starts from them. [`LobbySettings`] is the one store. It is
+//! read once at the start ([`load`], `PostStartup`) from `coop-lobby.ini` beside
+//! `NVForever.ini` (the same INI form, `[Lobby]`, one `key=1` or `key=0` line each, a choice by
+//! its name) and written at once at every change ([`set_text`]). A game that is a guest keeps
+//! its own player's rows the same way: the file is each player's own, in their own home. A run
+//! with no settings file (a unattended test run) reads and writes none. A line that is not
+//! valid for its row is skipped with a warning and the row keeps its default; a missing or
+//! unreadable file means every row's default.
 //!
 //! **Moved rows.** `kill-in-conversation`, `extra-coop-games` and `coop-ask` used to be rows
 //! of the Settings page and `[Settings]` lines of `NVForever.ini`. When the lobby file has no
 //! line for a row, the row's old `[Settings]` line is read as its starting value, once (the
 //! first write of the lobby file then holds it); after that the lobby file owns it and
-//! `NVForever.ini` is neither read nor written for these rows
-//! ([`crate::settings::set_kept_elsewhere`]).
+//! `NVForever.ini` is neither read nor written for these rows (they are not Settings rows).
 //!
 //! **A session.** The host's own values count: a guest's game shows the host's values,
 //! read-only ([`LobbySettings::set_host`], set by nvforever's replication from the host's
-//! `Effect::Lobby`, which carries every row by key so a new row needs no wire change), and
+//! `Effect::Lobby`, which carries every host row by key so a new row needs no wire change), and
 //! reads them through [`LobbySettings::on`]. Single player never reads the host's values, and
 //! is unchanged: the consumers of a row ([`apply_to_consumers`]) have their own default.
 //!
-//! **The page.** Each row is registered as an ordinary settings row (group [`TAB`], so the
-//! page draws it with the Settings page's own row widgets, headings, notes and keys), kept
-//! out of `[Settings]`, and the page lists only these rows
-//! (`crate::settings_layout::resolve_lobby_layout`, [`SECTIONS`]; the Settings page lists
-//! none of them). It opens from the Lobby page and the Co-op screen's button, so it works
-//! before a lobby is open ([`open_page`]). A guest's rows are greyed with the host's values.
-//!
 //! # Adding a row
 //!
-//! One entry in the [`lobby_rows!`] table below, in the section it belongs to (a new
-//! section is a new `"Name" { ... }` block; it is the heading, shown through `tr`):
+//! One entry in the [`lobby_rows!`] table below, in the section it belongs to:
 //!
 //! ```text
 //! switch "shared-loot" {
 //!     label: "Shared loot",
 //!     note: "On: ...",
 //!     default: false,
-//!     requires: [("quest-sync", "Needs Share quest progress.")]
+//!     requires: []
 //! },
 //! ```
 //!
-//! - `key` is the file's key and the settings row's (also the test aid's).
+//! - `key` is the file's key (also the test aid's).
 //! - `requires` lists `(row key, reason)` pairs: while one of those rows is off the row is
 //!   greyed with the reason and counts as off ([`LobbySettings::on`]), its own saved value kept
 //!   for when it is on again. `requires: []` for none. Reasons and labels are English text
@@ -56,28 +58,28 @@
 //!   names: ["A", "B"], default: "A", requires: [] }`; read it with
 //!   [`LobbySettings::choice`]. A new row then needs only its consumer: read
 //!   `LobbySettings::on("key")` (a system: `Res<LobbySettings>`; the world: [`is_on`]).
-//! - Nothing else: the file, the page, the guests' copy and the migration follow the table.
+//! - `own_switch` is a player's own row (a guest edits it, and the host does not send it).
+//!   Only the progression switch is one: a guest's other rows are the host's.
+//! - Nothing else: the file, the tab, the guests' copy and the migration follow the table.
 //!
 //! Notes keep to the settings notes' budget ([`crate::settings::NOTE_BUDGET`]); a test checks
 //! it and that the table's keys are unique and its requirements name rows of the table.
 
-// The choice arm of the table needs `add_choice_list` and `ChoiceList` once a row uses it.
-#[allow(unused_imports)]
-use crate::settings::{add_choice_list, add_setting, set_disabled_status, set_kept_elsewhere, ChoiceList, Setting, SettingsFile};
+use crate::settings::SettingsFile;
 use bevy::prelude::*;
 use fnv_install::{guard_write, ini_get, ini_set};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// The page's tab and the registered rows' group.
-pub const TAB: &str = "Lobby";
 /// The file beside `NVForever.ini`, and its INI section.
 pub const FILE_NAME: &str = "coop-lobby.ini";
 pub const SECTION: &str = "Lobby";
 /// A row's old place, for the migration.
 const LEGACY_SECTION: &str = crate::settings::SECTION;
 /// What a guest's rows say while the host's values are shown.
-pub const HOST_SETS: &str = "The host sets this.";
+pub const HOST_SETS: &str = "Set by the host.";
+/// What a game's own (personal) rows say while this game hosts a lobby: only a guest uses them.
+pub const GUEST_ONLY: &str = "Only a guest's game uses this.";
 
 /// What a row holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,47 +142,16 @@ macro_rules! lobby_rows {
     (@spec choice $sec:literal $key:literal $label:literal $note:literal names: $n:tt default: $d:tt requires: $r:tt) => {
         RowSpec { key: $key, section: $sec, label: $label, note: $note, requires: &$r, kind: Kind::Choice { names: &$n, default: $d }, personal: false }
     };
-    (@register $app:ident own_switch $sec:literal $key:literal $label:literal $note:literal default: $d:tt requires: $r:tt) => {
-        lobby_rows!(@register $app switch $sec $key $label $note default: $d requires: $r);
-    };
-    (@register $app:ident switch $sec:literal $key:literal $label:literal $note:literal default: $d:tt requires: $r:tt) => {
-        add_setting(
-            $app,
-            Setting { key: $key, group: TAB, label: $label, note: $note, switches: "", get: |w| is_on(w, $key), set: |w, on| { set_text(w, $key, switch_text(on)); }, slider: None },
-        );
-        set_kept_elsewhere($app, $key);
-        set_disabled_status($app, $key, |w| status(w, $key));
-    };
-    (@register $app:ident choice $sec:literal $key:literal $label:literal $note:literal names: $n:tt default: $d:tt requires: $r:tt) => {
-        add_choice_list(
-            $app,
-            Setting { key: $key, group: TAB, label: $label, note: $note, switches: "", get: |_| false, set: |_, _| {}, slider: None },
-            ChoiceList {
-                names: |_| $n.iter().map(|s: &&str| s.to_string()).collect(),
-                chosen: |w| text_of(w, $key),
-                pick: |w, name| set_text(w, $key, name),
-                save: |w| text_of(w, $key),
-                load: |w, name| set_text(w, $key, name),
-                ask_keep: false,
-            },
-        );
-        set_kept_elsewhere($app, $key);
-        set_disabled_status($app, $key, |w| status(w, $key));
-    };
     ($( $sec:literal { $( $kind:ident $key:literal { label: $label:literal, note: $note:literal, $($f:ident : $v:tt),* $(,)? } ),* $(,)? } )*) => {
         /// Every row, in page order.
         pub const ROWS: &[RowSpec] = &[ $( $( lobby_rows!(@spec $kind $sec $key $label $note $($f: $v)*) ),* ),* ];
         /// The page's sections: heading and the keys under it.
         pub const SECTIONS: &[(&str, &[&str])] = &[ $( ($sec, &[ $( $key ),* ] as &[&str]) ),* ];
-        /// Register every row as a settings row of the Lobby page.
-        pub fn register(app: &mut App) {
-            $( $( lobby_rows!(@register app $kind $sec $key $label $note $($f: $v)*); )* )*
-        }
     };
 }
 
 lobby_rows! {
-    "Rules" {
+    "Gameplay" {
         switch "friendly-fire" {
             label: "Friendly fire",
             note: "On: players' hits hurt other players and their companions. Off: they do not. The host's choice counts for all.",
@@ -193,14 +164,6 @@ lobby_rows! {
             default: true,
             requires: []
         },
-        switch "extra-coop-games" {
-            label: "Extra co-op games",
-            note: "On: games NVForever adds that the original lacks (Caravan against a player) appear. Off: none do. The host's choice counts for all.",
-            default: false,
-            requires: []
-        }
-    }
-    "Joining" {
         switch "coop-ask" {
             label: "Ask before players join",
             note: "On: when you host, a player joining by online code waits until you let them in from the Co-op Lobby. Players on your network join at once.",
@@ -208,12 +171,35 @@ lobby_rows! {
             requires: []
         }
     }
-    "Quest progress" {
+    "Progression" {
         own_switch "quest-sync" {
             label: "Share quest progress with the host",
             note: "On: joining a lobby shares the host's quest progress with your character without asking. Off: it does not. Asked until you answer once.",
             default: false,
             requires: []
+        }
+    }
+    "Social" {
+        switch "extra-coop-games" {
+            label: "Extra co-op games",
+            note: "On: games NVForever adds that the original lacks (Caravan against a player) appear. Off: none do. The host's choice counts for all.",
+            default: false,
+            requires: []
+        },
+        // Listen to Conversation (the co-op Listen feature): the rows stand here so the host
+        // sets them with the other Social choices; the feature reads them with
+        // `LobbySettings::on("listen")` and `on("listen-skills")` when it lands.
+        switch "listen" {
+            label: "Listen to Conversations",
+            note: "On: a player can listen in to another player's conversation. Off: nobody can; others see Wait for the speaker. The host's choice counts for all.",
+            default: true,
+            requires: []
+        },
+        switch "listen-skills" {
+            label: "Listeners' skills count in conversations",
+            note: "On: a listener's higher skills and S.P.E.C.I.A.L. count in the checks of the conversation it listens to. Off: only the speaker's own count.",
+            default: true,
+            requires: [("listen", "Needs Listen to Conversations.")]
         }
     }
 }
@@ -309,12 +295,17 @@ impl LobbySettings {
     /// Every row's value as this game, hosting, counts it (requirements applied), to send the
     /// guests: (key, text).
     pub fn host_rows(&self) -> Vec<(String, String)> {
-        ROWS.iter()
+        self.host_rows_in(ROWS)
+    }
+
+    /// [`Self::host_rows`] for the rows `rows`.
+    pub fn host_rows_in(&self, rows: &[RowSpec]) -> Vec<(String, String)> {
+        rows.iter()
             .filter(|r| !r.personal)
             .map(|r| {
                 let text = match r.kind {
-                    Kind::Switch { .. } => switch_text(self.on_in(ROWS, r.key, false)).to_string(),
-                    Kind::Choice { .. } => self.raw_in(ROWS, r.key, false),
+                    Kind::Switch { .. } => switch_text(self.on_in(rows, r.key, false)).to_string(),
+                    Kind::Choice { .. } => self.raw_in(rows, r.key, false),
                 };
                 (r.key.to_string(), text)
             })
@@ -353,6 +344,15 @@ impl LobbySettings {
         (out, bad)
     }
 
+    /// The rows of `rows` that take their value from an old `[Settings]` line of `legacy`
+    /// because `text` (the lobby file) has no line for them, as `key=value`.
+    pub fn moved_in(rows: &[RowSpec], text: &str, legacy: &str) -> Vec<String> {
+        rows.iter()
+            .filter(|r| ini_get(text, SECTION, r.key).is_none())
+            .filter_map(|r| ini_get(legacy, LEGACY_SECTION, r.key).and_then(|v| r.normalize(&v)).map(|v| format!("{}={v}", r.key)))
+            .collect()
+    }
+
     /// `base` (the file's text, or empty) with the value of every row that was set in
     /// `[Lobby]`, its other lines kept. A row never set has no line, so it follows its default
     /// (and, for the rows that moved, the old settings line) until it is.
@@ -388,7 +388,12 @@ pub fn load(world: &mut World) {
     world.insert_resource(LobbySettingsFile(path.clone()));
     let mut settings = LobbySettings::default();
     if let (Some(ini), Some(path)) = (&ini, &path) {
-        let (s, bad) = LobbySettings::parse_in(ROWS, &read(path), &read(ini));
+        let (file, old) = (read(path), read(ini));
+        let (s, bad) = LobbySettings::parse_in(ROWS, &file, &old);
+        let moved = LobbySettings::moved_in(ROWS, &file, &old);
+        if !moved.is_empty() {
+            info!("lobby settings: {} row(s) moved from the old [{LEGACY_SECTION}] lines of {}: {}", moved.len(), ini.display(), moved.join(", "));
+        }
         for b in &bad {
             warn!("lobby settings: [{SECTION}] {b} in {} is not a value of its row; left at its default", path.display());
         }
@@ -415,8 +420,17 @@ fn save(world: &World) {
         }
         std::fs::write(&path, settings.render_in(ROWS, &read(&path))).map_err(|e| format!("{}: {e}", path.display()))
     });
-    if let Err(e) = written {
-        warn!("lobby settings: not saved: {e}");
+    match written {
+        Ok(()) => {
+            // Read the file back as the next start reads it: it must hold what was written.
+            let (back, _) = LobbySettings::parse_in(ROWS, &read(&path), "");
+            if back.own == settings.own {
+                info!("lobby settings: {} row(s) written to {} and read back", settings.own.len(), path.display());
+            } else {
+                warn!("lobby settings: {} read back differs from what was written", path.display());
+            }
+        }
+        Err(e) => warn!("lobby settings: not saved: {e}"),
     }
 }
 
@@ -430,9 +444,53 @@ pub fn is_on(world: &World, key: &str) -> bool {
     world.get_resource::<LobbySettings>().map_or_else(|| matches!(LobbySettings::spec(ROWS, key).map(|r| r.kind), Some(Kind::Switch { default: true })), |s| s.on(key))
 }
 
-/// Why row `key` is greyed now (its settings row's disabled status).
-fn status(world: &World, key: &str) -> Option<&'static str> {
-    world.get_resource::<LobbySettings>().and_then(|s| s.status_in(ROWS, key))
+/// Why row `key` cannot be changed now in `settings`: a guest's host rows are the host's, a
+/// player's own row is greyed for the host of an open lobby (`hosting`: it does nothing there),
+/// then the first requirement that is off.
+pub fn status_of(settings: &LobbySettings, hosting: bool, key: &str) -> Option<&'static str> {
+    // The quest sharing answer is a guest's: it does nothing for the host of an open lobby.
+    if hosting && LobbySettings::spec(ROWS, key).is_some_and(|r| r.personal) {
+        return Some(GUEST_ONLY);
+    }
+    settings.status_in(ROWS, key)
+}
+
+/// A row as a menu shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowView {
+    /// Its place in [`ROWS`].
+    pub row: usize,
+    /// The value kept: a switch's `1` or `0` as it counts now (the host's for a guest), a
+    /// choice's name.
+    pub text: String,
+    /// Why it cannot be changed now (greyed), if it cannot.
+    pub locked: Option<&'static str>,
+}
+
+/// Every row as the Lobby menu shows it now, in table order.
+pub fn views(settings: &LobbySettings, hosting: bool) -> Vec<RowView> {
+    ROWS.iter()
+        .enumerate()
+        .map(|(row, r)| {
+            let text = match r.kind {
+                Kind::Switch { .. } => switch_text(settings.on(r.key)).to_string(),
+                Kind::Choice { .. } => settings.choice(r.key),
+            };
+            RowView { row, text, locked: status_of(settings, hosting, r.key) }
+        })
+        .collect()
+}
+
+/// The text row `row` would be set to by a press: a switch turned over, a choice's next name.
+pub fn pressed(view: &RowView) -> Option<String> {
+    let r = ROWS.get(view.row)?;
+    Some(match r.kind {
+        Kind::Switch { .. } => switch_text(view.text != "1").to_string(),
+        Kind::Choice { names, .. } => {
+            let at = names.iter().position(|n| n.eq_ignore_ascii_case(&view.text)).map_or(0, |i| i + 1);
+            names[at % names.len()].to_string()
+        }
+    })
 }
 
 /// Set row `key` to `text` and keep it at once; false: refused (not a value of the row, or
@@ -455,22 +513,6 @@ pub fn set_text(world: &mut World, key: &str, text: &str) -> bool {
     true
 }
 
-/// Open the Lobby settings page over the pause menu: from the Lobby page's button, with no
-/// lobby open or in one.
-pub fn open_page(world: &mut World) {
-    if let Some(mut l) = world.get_resource_mut::<crate::settings_view::SettingsLayout>() {
-        l.lobby = true;
-    }
-    if let Some(mut r) = world.get_resource_mut::<crate::pause::PageRequest>() {
-        r.0 = Some(crate::pause::Page::Settings { selected: None });
-    }
-}
-
-/// The Settings page is the Settings page again; true: it was the Lobby settings.
-pub fn close_page(world: &mut World) -> bool {
-    world.get_resource_mut::<crate::settings_view::SettingsLayout>().is_some_and(|mut l| std::mem::take(&mut l.lobby))
-}
-
 /// Hand this game's own values to what reads them in play: the extra games' row and the
 /// kill rule's (nvforever's co-op reads friendly fire and join approval the same way).
 pub fn apply_to_consumers(settings: Option<Res<LobbySettings>>, extra: Option<ResMut<crate::extra_games::ExtraGames>>, talk: Option<ResMut<crate::coop_talk::TalkGuard>>) {
@@ -478,12 +520,14 @@ pub fn apply_to_consumers(settings: Option<Res<LobbySettings>>, extra: Option<Re
     if let Some(mut extra) = extra {
         let on = settings.own_on("extra-coop-games");
         if extra.own() != on {
+            info!("co-op: extra games {}", if on { "on" } else { "off" });
             extra.set_own(on);
         }
     }
     if let Some(mut talk) = talk {
         let on = settings.own_on("kill-in-conversation");
         if talk.players_may_kill != on {
+            info!("co-op talk: players can{} kill NPCs in conversation", if on { "" } else { "not" });
             talk.players_may_kill = on;
         }
     }
@@ -496,7 +540,6 @@ impl Plugin for LobbySettingsPlugin {
         app.init_resource::<LobbySettings>().init_resource::<LobbySettingsFile>();
         app.add_systems(PostStartup, load.after(crate::settings::apply_stored));
         app.add_systems(Update, apply_to_consumers);
-        register(app);
     }
 }
 
@@ -713,15 +756,132 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_layout_follows_the_page() {
-        let app = app_with_file(None);
-        let settings = app.world().resource::<crate::settings::Settings>();
-        let mut l = crate::settings_view::SettingsLayout::default();
-        assert!(!l.refresh(settings.list()).tab_names().contains(&TAB), "the Settings page has none of them");
-        l.lobby = true;
-        assert_eq!(l.refresh(settings.list()).tab_names(), [TAB]);
-        l.lobby = false;
-        assert!(!l.refresh(settings.list()).tab_names().contains(&TAB));
+    fn the_tabs_are_gameplay_progression_and_social() {
+        let heads: Vec<&str> = SECTIONS.iter().map(|(h, _)| *h).collect();
+        assert_eq!(heads, ["Gameplay", "Progression", "Social"]);
+        let keys = |h: &str| SECTIONS.iter().find(|(s, _)| *s == h).map(|(_, k)| k.to_vec()).unwrap();
+        assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "coop-ask"]);
+        assert_eq!(keys("Progression"), ["quest-sync"]);
+        assert_eq!(keys("Social"), ["extra-coop-games", "listen", "listen-skills"]);
+        for r in ROWS {
+            assert!(SECTIONS.iter().any(|(h, k)| *h == r.section && k.contains(&r.key)), "{} is under its own section", r.key);
+        }
+    }
+
+    #[test]
+    fn a_guest_changes_only_its_progression_switch() {
+        let mut app = app_with_file(None);
+        let host: Vec<(String, String)> = ROWS.iter().filter(|r| !r.personal).map(|r| (r.key.to_string(), "1".to_string())).collect();
+        app.world_mut().resource_mut::<LobbySettings>().set_host(Some(host));
+        let s = app.world().resource::<LobbySettings>();
+        for v in views(s, false) {
+            let r = &ROWS[v.row];
+            if r.personal {
+                assert_eq!(v.locked, None, "{}: the guest's own", r.key);
+            } else {
+                assert_eq!(v.locked, Some(HOST_SETS), "{}: read-only for a guest, with the host's note", r.key);
+                assert_eq!(v.text, "1", "{}: shows the host's value", r.key);
+            }
+        }
+        for r in ROWS.iter().filter(|r| !r.personal) {
+            assert!(!set_text(app.world_mut(), r.key, "0"), "{} refused for a guest", r.key);
+            assert!(is_on(app.world(), r.key));
+        }
+        assert!(set_text(app.world_mut(), "quest-sync", "1"));
+        assert!(is_on(app.world(), "quest-sync"));
+    }
+
+    #[test]
+    fn the_host_of_an_open_lobby_has_every_host_row_and_not_the_guests_switch() {
+        let s = LobbySettings::default();
+        for v in views(&s, true) {
+            let r = &ROWS[v.row];
+            assert_eq!(v.locked, if r.personal { Some(GUEST_ONLY) } else { None }, "{}", r.key);
+        }
+        assert!(views(&s, false).iter().all(|v| v.locked.is_none()), "before a lobby is open every row is editable");
+    }
+
+    #[test]
+    fn a_press_turns_a_switch_over_and_walks_a_choice() {
+        let v = |text: &str| RowView { row: ROWS.iter().position(|r| r.key == "friendly-fire").unwrap(), text: text.into(), locked: None };
+        assert_eq!(pressed(&v("0")).as_deref(), Some("1"));
+        assert_eq!(pressed(&v("1")).as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn host_settings_round_trip_through_the_file() {
+        let dir = temp_dir("host-round");
+        let ini = dir.join("NVForever.ini");
+        let mut app = app_with_file(Some(ini.clone()));
+        for r in ROWS {
+            // The opposite of each default, and again from a fresh start.
+            let flipped = switch_text(r.default_text() != "1");
+            assert!(set_text(app.world_mut(), r.key, flipped));
+        }
+        let want = views(app.world().resource::<LobbySettings>(), false);
+        let app = app_with_file(Some(ini));
+        assert_eq!(views(app.world().resource::<LobbySettings>(), false), want);
+        let s = app.world().resource::<LobbySettings>();
+        assert!(ROWS.iter().all(|r| s.is_set(r.key)), "every row came back from the file");
+        for r in ROWS {
+            assert_eq!(s.raw_in(ROWS, r.key, false), switch_text(r.default_text() != "1"), "{} kept at its changed value", r.key);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two players, each with a home of their own: each one's progression switch and emote
+    /// loadout is kept in that home alone and comes back from it.
+    #[test]
+    fn a_players_own_settings_are_kept_per_player() {
+        let (a, b) = (temp_dir("player-a"), temp_dir("player-b"));
+        let wave = crate::emotes::by_key("wave").expect("the catalogue has the wave");
+        for (home, share, slot) in [(&a, "1", 0), (&b, "0", 2)] {
+            let mut app = app_with_file(Some(home.join("NVForever.ini")));
+            app.world_mut().resource_mut::<LobbySettings>().set_host(Some(Vec::new()));
+            assert!(set_text(app.world_mut(), "quest-sync", share));
+            let mut slots = crate::emotes::EmoteSlots { file: Some(home.join("emote-slots.txt")), ..Default::default() };
+            slots.equip(slot, wave);
+            slots.save();
+        }
+        for (home, share, slot) in [(&a, true, 0), (&b, false, 2)] {
+            let app = app_with_file(Some(home.join("NVForever.ini")));
+            let s = app.world().resource::<LobbySettings>();
+            assert!(s.is_set("quest-sync"));
+            assert_eq!(s.own_on("quest-sync"), share, "{}", home.display());
+            let line = std::fs::read_to_string(home.join("emote-slots.txt")).unwrap();
+            assert_eq!(crate::emotes::EmoteSlots::read_line(line.lines().next().unwrap())[slot], Some(wave));
+        }
+        let _ = std::fs::remove_dir_all(a);
+        let _ = std::fs::remove_dir_all(b);
+    }
+
+    #[test]
+    fn party_mode_does_not_need_shared_progression() {
+        const SHARED: RowSpec = RowSpec { key: "shared", section: "Progression", label: "Shared", note: "n", requires: &[], kind: Kind::Switch { default: false }, personal: true };
+        const PARTY: RowSpec = RowSpec { key: "party", section: "Progression", label: "Party", note: "n", requires: &[], kind: Kind::Switch { default: false }, personal: false };
+        let rows = [SHARED, PARTY];
+        let mut s = LobbySettings::default();
+        set(&rows, &mut s, "party", "1");
+        set(&rows, &mut s, "shared", "0");
+        assert!(s.on_in(&rows, "party", false), "on with shared progression off");
+        assert_eq!(s.status_in(&rows, "party"), None, "not greyed by it");
+        assert!(s.host_rows_in(&rows).contains(&("party".to_string(), "1".to_string())), "sent to the guests whatever the host's own switch is");
+        // And no row of the real table needs the progression switch.
+        assert!(ROWS.iter().all(|r| r.requires.iter().all(|(p, _)| *p != "quest-sync")));
+    }
+
+    #[test]
+    fn a_change_of_the_row_changes_the_store_and_what_reads_it() {
+        let mut app = app_with_file(None);
+        app.add_plugins(crate::extra_games::ExtraGamesPlugin);
+        app.insert_resource(crate::coop_talk::TalkGuard::default());
+        app.update();
+        assert!(set_text(app.world_mut(), "extra-coop-games", "1"));
+        app.update();
+        assert!(crate::extra_games::on(app.world()), "the games' own accessor follows");
+        assert!(set_text(app.world_mut(), "kill-in-conversation", "0"));
+        app.update();
+        assert!(!app.world().resource::<crate::coop_talk::TalkGuard>().players_may_kill);
     }
 
     #[test]
@@ -730,47 +890,5 @@ mod tests {
         app.world_mut().resource_mut::<LobbySettings>().set_host(Some(vec![("friendly-fire".into(), "1".into())]));
         assert!(!set_text(app.world_mut(), "friendly-fire", "0"));
         assert!(is_on(app.world(), "friendly-fire"));
-    }
-
-    #[test]
-    fn the_rows_are_settings_rows_the_settings_ini_leaves_alone() {
-        let app = app_with_file(None);
-        let settings = app.world().resource::<crate::settings::Settings>();
-        for r in ROWS {
-            let i = settings.index(r.key).unwrap_or_else(|| panic!("{} registered", r.key));
-            assert!(settings.kept_elsewhere(r.key));
-            assert_eq!(settings.list()[i].group, TAB);
-            assert_eq!(settings.list()[i].value(app.world()) > 0.5, LobbySettings::default().on(r.key), "{}", r.key);
-        }
-        // The Lobby page lists them under their sections; the Settings page lists none.
-        let layout = crate::settings_layout::resolve_lobby_layout(settings.list());
-        assert_eq!(layout.tab_names(), [TAB]);
-        let rows: Vec<usize> = layout.ordered_settings().collect();
-        assert_eq!(rows.len(), ROWS.len());
-        assert_eq!(layout.tab(TAB).unwrap().sections.iter().map(|s| s.placement.heading.unwrap()).collect::<Vec<_>>(), SECTIONS.iter().map(|(h, _)| *h).collect::<Vec<_>>());
-        let main = crate::settings_layout::resolve_layout(settings.list()).without_lobby();
-        assert!(main.tab(TAB).is_none());
-        assert_eq!(main.unnamed(), 0);
-    }
-
-    #[test]
-    fn a_flip_of_the_row_changes_the_store_and_what_reads_it() {
-        let mut app = app_with_file(None);
-        app.add_plugins(crate::extra_games::ExtraGamesPlugin);
-        app.insert_resource(crate::coop_talk::TalkGuard::default());
-        app.update();
-        let i = app.world().resource::<crate::settings::Settings>().index("extra-coop-games").unwrap();
-        crate::settings::flip(app.world_mut(), i);
-        app.update();
-        assert!(app.world().resource::<LobbySettings>().on("extra-coop-games"));
-        assert!(crate::extra_games::on(app.world()), "the games' own accessor follows");
-        let k = app.world().resource::<crate::settings::Settings>().index("kill-in-conversation").unwrap();
-        crate::settings::flip(app.world_mut(), k);
-        app.update();
-        assert!(!app.world().resource::<crate::coop_talk::TalkGuard>().players_may_kill);
-        // A guest's rows are greyed (the settings page's disabled status) and refuse a flip.
-        app.world_mut().resource_mut::<LobbySettings>().set_host(Some(Vec::new()));
-        let settings = app.world().resource::<crate::settings::Settings>();
-        assert_eq!(settings.disabled_status(app.world(), k), Some(HOST_SETS));
     }
 }

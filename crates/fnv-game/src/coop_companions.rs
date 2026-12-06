@@ -92,8 +92,11 @@ pub const GUEST_COMMANDS: [crate::companion_wheel::Command; 5] = [
 /// The followers quest's name (the wheel's).
 pub const QUEST: &str = crate::companion_wheel::QUEST;
 
+/// SetPlayerTeammate's opcode [observed: `schemas/script/functions.json`, `opcode_evidence`
+/// "observed"; `functions/mod.rs`].
 const SET_PLAYER_TEAMMATE: u16 = 0x11C5;
-/// MoveTo and MoveToMarkerWithFade: what sends a fired companion home.
+/// MoveTo and MoveToMarkerWithFade, what sends a fired companion home [observed: the same
+/// table, `opcode_evidence` "observed" for both].
 const MOVE_TO: [u16; 2] = [0x109E, 0x124F];
 
 // ---- the roster ---------------------------------------------------------------------
@@ -132,7 +135,8 @@ pub fn trait_codes() -> Vec<u16> {
     SPECIALS.chain(std::iter::once(KARMA)).chain(SKILLS).collect()
 }
 
-/// Perks a guest tells the host at most.
+/// Perks a guest tells the host at most [design: the game has well under 200 perks and a
+/// character holds a few dozen; the cap bounds what a guest's word can ask the host to look up].
 pub const PERKS_MAX: usize = 64;
 /// The most kinds of item one inventory list carries, and the most moves one message does
 /// [design: a companion's pack is dozens of kinds; a list is 6 bytes an item].
@@ -385,6 +389,11 @@ impl Roster {
         } else {
             self.context.insert(leader, vars);
         }
+    }
+
+    /// The companions this module put to wait.
+    pub fn held_actors(&self) -> impl Iterator<Item = FormId> + '_ {
+        self.links.iter().filter(|(_, l)| l.held).map(|(&a, _)| a)
     }
 
     /// The companion was put to wait because its leader is gone (`held`), or was waiting
@@ -881,7 +890,7 @@ impl Game<'_> {
         let scrap = self.tweaks.robots_heal_with_scrap
             && self.data.by_edid(crate::companion_wheel::SCRAP_METAL) == Some(item)
             && self.creature_type(actor) == Some(crate::companion_wheel::ROBOT);
-        scrap || self.ingestible_def(item).is_some_and(|d| d.equip_type == 11)
+        scrap || self.ingestible_def(item).is_some_and(|d| d.equip_type == crate::data::IngestibleDef::STIMPAK)
     }
 
     /// A guest's: the host asks this game to spend `item` on the companion. It does when the
@@ -1090,6 +1099,9 @@ impl Game<'_> {
         self.coop_party.stand_ins = present.clone();
         let who: BTreeSet<CharacterId> = present.keys().copied().collect();
         let mut notes = Vec::new();
+        // Held before this tick: a companion this module put to wait stays ours to let go
+        // again, whatever its WAITING variable says now (a save and load in between).
+        let was_held: BTreeSet<FormId> = self.coop_party.held_actors().collect();
         for step in self.coop_party.step(dt, session, &who) {
             match step {
                 Step::Hold(a) => {
@@ -1100,7 +1112,7 @@ impl Game<'_> {
                         self.set_ref_var_named(a, var::WAITING, 1.0);
                         self.evaluate_package(a);
                     }
-                    self.coop_party.set_held(a, !waiting);
+                    self.coop_party.set_held(a, was_held.contains(&a) || !waiting);
                     notes.push(format!(
                         "{} waits: its leader is gone ({LEAVE_GRACE:.0} s)",
                         self.data.name(a)

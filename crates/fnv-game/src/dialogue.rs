@@ -700,6 +700,12 @@ impl<'a> Game<'a> {
     /// A co-op host's talk with a story NPC waits for the other players to come near it
     /// ([`Game::story_gate`]).
     pub fn start_dialogue(&mut self, actor: FormId, topic: Option<FormId>) -> Result<FormId, String> {
+        // A companion a co-op guest leads talks to its leader through the guest's request
+        // (`crate::coop_companions`): the host's own hire and fire lines would run with the
+        // host's limit variables and leave the roster's link behind.
+        if self.coop_led(actor) {
+            return Err(format!("{} is with another player", self.data.name(actor)));
+        }
         if self.story_gate(actor) {
             return Err(format!("{} waits until every player is near", self.data.name(actor)));
         }

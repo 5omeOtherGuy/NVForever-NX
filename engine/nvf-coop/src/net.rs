@@ -92,7 +92,7 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 164: the story page gains a death count ([`crate::progress::StoryEntry::Dead`], tag 3),
 /// which a 162 guest cannot read and would drop the whole page for, quest states included.
 /// 171: the companions' action game (`nvf_play::coop_companions`, game 61 on the action
-/// item): a guest's requests to the host and the host's party, offers and answers; a 150
+/// item): a guest's requests to the host and the host's party, offers and answers; a 164
 /// host refuses it as an action of no known game.
 pub const VERSION: u8 = 171;
 pub const MAX_GUESTS: usize = 5;

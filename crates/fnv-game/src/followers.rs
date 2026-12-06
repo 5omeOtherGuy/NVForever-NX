@@ -150,12 +150,13 @@ impl Game<'_> {
         if self.world.peek(FormId::PLAYER_REF).and_then(|p| p.cell).is_none() {
             return Vec::new();
         }
-        let mut who: Vec<FormId> = self.teammates().into_iter().filter(|&t| self.present(t) && !self.told_to_wait(t)).collect();
+        // A companion a co-op guest leads goes with its leader, not with the host.
+        let mut who: Vec<FormId> = self.teammates().into_iter().filter(|&t| self.present(t) && !self.coop_led(t) && !self.told_to_wait(t)).collect();
         if let Some((from_cell, from_pos)) = from {
             let candidates: Vec<FormId> = self
                 .extra
                 .iter()
-                .filter(|(r, e)| **r != FormId::PLAYER_REF && e.current_package.is_some() && !e.dead && !e.teammate)
+                .filter(|(r, e)| **r != FormId::PLAYER_REF && e.current_package.is_some() && !e.dead && !e.teammate && !self.coop_led(**r))
                 .map(|(r, _)| *r)
                 .collect();
             for r in candidates {

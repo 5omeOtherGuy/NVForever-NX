@@ -66,7 +66,12 @@ pub const SPEND_WAIT: f32 = 5.0;
 /// what it did in between goes together [design: the host's guard takes a few messages a
 /// second].
 pub const MOVES_EVERY: f32 = 0.6;
-/// Seconds a guest waits for the menu to open after the list came before it gives up.
+/// Seconds between the sets of one batch of moves (a Take All of many kinds): under the
+/// host rule's 3 a second, so that none is dropped [design: the rule is burst 6, 3/s for
+/// every companion message of a guest; 2.5/s leaves room for a line or a command].
+pub const MOVES_GAP: f32 = 0.4;
+/// Seconds a guest waits for the menu to open after the list came before it gives up
+/// [design: the engine opens it within a frame or two once the wheel is closed].
 pub const MENU_WAIT: f32 = 5.0;
 
 /// What the host answers a request with.
@@ -461,6 +466,77 @@ struct InvSession {
     /// When the list came, and when moves were last sent.
     at: f32,
     sent: f32,
+    /// A set went out and more moves wait for their turn.
+    backlog: bool,
+    /// Sets sent that the host has not answered with its list yet.
+    awaiting: u32,
+}
+
+/// Seconds after which a set the host did not answer is counted lost [design: a few
+/// round trips; the host answers each set it handles].
+pub const REPLY_WAIT: f32 = 3.0;
+
+/// A list came in answer to a set: whether it is the answer to the last one sent, and so
+/// the picture to show (an earlier answer leaves out the sets sent after it).
+fn answer_is_current(awaiting: &mut u32, since_sent: f32) -> bool {
+    *awaiting = awaiting.saturating_sub(1);
+    if *awaiting > 0 && since_sent > REPLY_WAIT {
+        *awaiting = 0;
+    }
+    *awaiting == 0
+}
+
+/// The next set of moves to send: the first [`MOVES_MAX`] of what the menu moved since
+/// `last` (what the host holds), and whether more wait.
+fn next_moves(
+    last: &BTreeMap<FormId, i32>,
+    cur: &BTreeMap<FormId, i32>,
+) -> (Vec<(u32, u16, bool)>, bool) {
+    let all: Vec<(u32, u16, bool)> = last
+        .keys()
+        .chain(cur.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|i| {
+            let d = cur.get(i).copied().unwrap_or(0) - last.get(i).copied().unwrap_or(0);
+            (d != 0).then(|| (i.0, d.unsigned_abs().min(u32::from(u16::MAX)) as u16, d < 0))
+        })
+        .collect();
+    let more = all.len() > fnv_game::coop_companions::MOVES_MAX;
+    (
+        all.into_iter()
+            .take(fnv_game::coop_companions::MOVES_MAX)
+            .collect(),
+        more,
+    )
+}
+
+/// What the host holds after a set went to it.
+fn sent_moves(last: &mut BTreeMap<FormId, i32>, moves: &[(u32, u16, bool)]) {
+    for &(item, n, take) in moves {
+        let e = last.entry(FormId(item)).or_insert(0);
+        *e += if take { -i32::from(n) } else { i32::from(n) };
+        if *e == 0 {
+            last.remove(&FormId(item));
+        }
+    }
+}
+
+/// The host's list with what the menu moved since the last set went out put back on it:
+/// the picture the menu goes on with, so that a reply does not wipe a move not yet sent.
+fn with_unsent(
+    host: &[(FormId, i32)],
+    last: &BTreeMap<FormId, i32>,
+    cur: &BTreeMap<FormId, i32>,
+) -> Vec<(FormId, i32)> {
+    let mut out: BTreeMap<FormId, i32> = host.iter().copied().collect();
+    for i in last.keys().chain(cur.keys()).collect::<BTreeSet<_>>() {
+        let d = cur.get(i).copied().unwrap_or(0) - last.get(i).copied().unwrap_or(0);
+        if d != 0 {
+            *out.entry(*i).or_insert(0) += d;
+        }
+    }
+    out.into_iter().filter(|(_, n)| *n > 0).collect()
 }
 
 pub struct CoopCompanionsPlugin;
@@ -471,6 +547,15 @@ impl Plugin for CoopCompanionsPlugin {
             .init_resource::<GuestSide>()
             .add_systems(Update, (host, guest).in_set(PlaySet::Ui));
     }
+}
+
+/// What the companion holds in this game's world.
+fn companion_items(game: &fnv_game::game::Game, actor: FormId) -> BTreeMap<FormId, i32> {
+    game.world
+        .peek(actor)
+        .and_then(|x| x.inventory.as_ref())
+        .map(|i| i.iter().collect())
+        .unwrap_or_default()
 }
 
 fn say(corner: &mut Option<ResMut<crate::corner_messages::CornerMessages>>, n: String) {
@@ -964,9 +1049,25 @@ fn guest(
                 let actor = FormId(actor);
                 // A list that is not asked for (no menu of this companion open, not the
                 // one just asked) shows nothing.
-                if open || st.inv.as_ref().is_some_and(|s| s.actor == actor) {
-                    with_world(rt, sim, |rt| rt.game.coop_inventory_show(actor, &items, open));
-                    let last: BTreeMap<FormId, i32> = items.into_iter().collect();
+                let mine = st.inv.as_ref().is_some_and(|s| s.actor == actor);
+                let current = open
+                    || st
+                        .inv
+                        .as_mut()
+                        .filter(|s| s.actor == actor)
+                        .is_some_and(|s| answer_is_current(&mut s.awaiting, now - s.sent));
+                if open || (mine && current) {
+                    let last: BTreeMap<FormId, i32> = items.iter().copied().collect();
+                    // A reply to a set sent a moment ago must not wipe the moves made
+                    // since: they stay on the picture and are sent next.
+                    let shown = match st.inv.as_ref() {
+                        Some(s) if !open && s.actor == actor => {
+                            let cur = companion_items(&rt.game, actor);
+                            with_unsent(&items, &s.last, &cur)
+                        }
+                        _ => items,
+                    };
+                    with_world(rt, sim, |rt| rt.game.coop_inventory_show(actor, &shown, open));
                     if open {
                         st.inv = Some(InvSession {
                             actor,
@@ -974,6 +1075,8 @@ fn guest(
                             seen_open: false,
                             at: now,
                             sent: now,
+                            backlog: false,
+                            awaiting: 0,
                         });
                     } else if let Some(s) = st.inv.as_mut() {
                         s.last = last;
@@ -1017,40 +1120,30 @@ fn guest(
         let open = rt.game.menu == Some(fnv_game::runner::CONTAINER_MENU);
         s.seen_open |= open;
         let closed = (s.seen_open && !open) || (!s.seen_open && now - s.at > MENU_WAIT);
-        if closed || now - s.sent >= MOVES_EVERY {
-            let cur: BTreeMap<FormId, i32> = rt
-                .game
-                .world
-                .peek(s.actor)
-                .and_then(|x| x.inventory.as_ref())
-                .map(|i| i.iter().collect())
-                .unwrap_or_default();
-            let moves: Vec<(u32, u16, bool)> = s
-                .last
-                .keys()
-                .chain(cur.keys())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .filter_map(|i| {
-                    let d = cur.get(i).copied().unwrap_or(0) - s.last.get(i).copied().unwrap_or(0);
-                    (d != 0).then(|| (i.0, d.unsigned_abs().min(u32::from(u16::MAX)) as u16, d < 0))
-                })
-                .collect();
-            for chunk in moves.chunks(fnv_game::coop_companions::MOVES_MAX) {
+        let gap = if s.backlog || closed { MOVES_GAP } else { MOVES_EVERY };
+        let mut done = false;
+        if now - s.sent >= gap {
+            let cur = companion_items(&rt.game, s.actor);
+            let (moves, more) = next_moves(&s.last, &cur);
+            if !moves.is_empty() {
                 tables.send(
                     0,
                     game::COMPANION,
                     Msg::InvMoves {
                         actor: s.actor.0,
-                        moves: chunk.to_vec(),
+                        moves: moves.clone(),
                     }
                     .encode(),
                 );
+                sent_moves(&mut s.last, &moves);
+                s.awaiting += 1;
             }
-            s.last = cur;
+            s.backlog = more;
             s.sent = now;
+            // A menu that closed with moves waiting stays until the last set went out.
+            done = closed && !more;
         }
-        if closed {
+        if done {
             st.inv = None;
         }
     }
@@ -1084,6 +1177,72 @@ fn guest(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn inv(list: &[(u32, i32)]) -> BTreeMap<FormId, i32> {
+        list.iter().map(|&(i, n)| (FormId(i), n)).collect()
+    }
+
+    #[test]
+    fn a_reply_keeps_the_moves_made_since_the_last_set_went_out() {
+        // The host holds 5 of item 1 and 3 of item 2 (what the last set left).
+        let last = inv(&[(1, 5), (2, 3)]);
+        // Since then the menu took 2 of item 1 (companion 3 now) and gave 4 of item 9.
+        let cur = inv(&[(1, 3), (2, 3), (9, 4)]);
+        // The host's list is what the last set left: the same as `last`.
+        let host = [(FormId(1), 5), (FormId(2), 3)];
+        let shown = with_unsent(&host, &last, &cur);
+        assert_eq!(shown, vec![(FormId(1), 3), (FormId(2), 3), (FormId(9), 4)], "the picture goes on");
+        // And what is sent next is still those moves, once: nothing duplicated, nothing lost.
+        let (moves, more) = next_moves(&host.iter().copied().collect(), &cur);
+        assert!(!more);
+        assert_eq!(moves, vec![(1, 2, true), (9, 4, false)]);
+        // A list from the host that changed under it (the companion used an item) stands.
+        let shown = with_unsent(&[(FormId(1), 4), (FormId(2), 3)], &last, &cur);
+        assert_eq!(shown, vec![(FormId(1), 2), (FormId(2), 3), (FormId(9), 4)]);
+    }
+
+    #[test]
+    fn a_reply_to_an_earlier_set_is_not_shown_while_a_later_one_is_unanswered() {
+        let mut awaiting = 2;
+        assert!(!answer_is_current(&mut awaiting, 0.5), "one more set is out");
+        assert!(answer_is_current(&mut awaiting, 0.5), "the last one answered");
+        // A set the host never answered is counted lost after a while.
+        let mut awaiting = 2;
+        assert!(answer_is_current(&mut awaiting, REPLY_WAIT + 1.0));
+        assert_eq!(awaiting, 0);
+    }
+
+    #[test]
+    fn a_take_all_of_many_kinds_goes_in_sets_the_hosts_rate_lets_through() {
+        // 200 kinds taken at once: sets of MOVES_MAX, one every MOVES_GAP.
+        let mut last = inv(&(1..=200).map(|i| (i, 1)).collect::<Vec<_>>());
+        let cur = BTreeMap::new();
+        let (mut sent, mut at, mut times) = (0usize, 0.0f32, Vec::new());
+        loop {
+            let (moves, more) = next_moves(&last, &cur);
+            if moves.is_empty() {
+                break;
+            }
+            sent += moves.len();
+            times.push(at);
+            sent_moves(&mut last, &moves);
+            if !more {
+                break;
+            }
+            at += MOVES_GAP;
+        }
+        assert_eq!(sent, 200, "every kind moved, once");
+        assert!(last.is_empty());
+        assert!(times.len() > 6, "more than the host's burst of 6");
+        // The host's rule: burst 6, 3 a second. Replay the sets through the bucket.
+        let (mut tokens, mut t0) = (6.0f32, 0.0f32);
+        for &t in &times {
+            tokens = (tokens + (t - t0) * 3.0).min(6.0);
+            t0 = t;
+            assert!(tokens >= 1.0, "set at {t} s would be dropped");
+            tokens -= 1.0;
+        }
+    }
 
     #[test]
     fn a_guests_spent_word_counts_only_for_what_the_host_asked_once_and_in_time() {

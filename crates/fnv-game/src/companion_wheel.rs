@@ -226,7 +226,9 @@ impl Game<'_> {
         // SetWheelDisabled switches it off [documented: GetWheelDisabled, "whether the
         // companion command wheel is disabled"; hypothesis: activating such a teammate
         // talks to it] (`crate::nvse_jip12`).
-        (self.is_teammate(actor) || self.coop_guest_leads(actor)) && !self.wheel_disabled(actor)
+        // The host's own wheel is not for a companion a guest leads: its hire and fire run
+        // with the host's limit variables and would leave the guest's link behind.
+        ((self.is_teammate(actor) && !self.coop_led(actor)) || self.coop_guest_leads(actor)) && !self.wheel_disabled(actor)
     }
 
     /// A co-op guest's: the host's world has this guest leading `actor`

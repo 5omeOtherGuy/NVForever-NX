@@ -343,9 +343,9 @@ pub enum BaseData {
     Furniture,
     Actor(ActorBase),
     LeveledItem(LeveledList),
-    /// PROJ, the base of a placed explosive (PGRE). `item` is the weapon that fires
-    /// this projectile, when exactly one does (what disarming yields).
-    /// `item`: the weapon that fires it, the loose item a disarmed one becomes; linked
+    /// PROJ, the base of a placed explosive (PGRE).
+    /// `item`: the loose item a disarmed one becomes (its Default Weapon Source, else a
+    /// weapon that fires it: `link_projectiles`); linked
     /// only when the PROJ's DATA flag "Can Be Disabled" is set (or it has no DATA)
     /// [documented: xEdit PROJ flags] (docs/spec-notes/object-fields.md §1).
     Projectile { item: Option<FormId>, can_be_disabled: bool },
@@ -581,24 +581,52 @@ impl FormStore {
     }
 }
 
-/// Give every PROJ base the weapon that fires it, when exactly one weapon does.
+/// The weapon a placed projectile of `proj` turns into when disarmed, when its PROJ names
+/// no Default Weapon Source that is a weapon ([`link_projectiles`]), among the weapons
+/// that fire it: the one weapon; of several, the one from the projectile's own plugin;
+/// with none or several from there, the lowest load-order FormID of those (the earliest
+/// plugin's) [our choice, #5625: under TTW, FalloutNV.esm's frag mine, Fallout3.esm's
+/// `MQ04Mine` and Anchorage.esm's `DLC02WeapMineFrag`, all "Frag Mine", fire
+/// FalloutNV.esm's `MineFragProjectile`, and linking none left 637 placed mines with no
+/// prompt].
+pub fn disarmed_weapon(proj: FormId, weapons: &[FormId]) -> Option<FormId> {
+    let own: Vec<FormId> = weapons.iter().copied().filter(|w| w.plugin_index() == proj.plugin_index()).collect();
+    match own.as_slice() {
+        [w] => Some(*w),
+        [] => weapons.iter().copied().min(),
+        several => several.iter().copied().min(),
+    }
+}
+
+/// Give every PROJ base that can be disarmed the weapon it turns into: its DATA's Default
+/// Weapon Source when that is a weapon ("Projectile references store whichever weapon
+/// they fired from/as, and if they can be picked up ... they will be added to inventory
+/// as that weapon" [documented: GECK wiki Projectile, combat-rules.md §11]; FalloutNV.esm
+/// names 0x0000433C on MineFragProjectile and the C-4 weapon on the Hoover Dam charges
+/// [observed]), else [`disarmed_weapon`] of the weapons that fire it.
 fn link_projectiles(mut loaded: Vec<(FormId, Loaded, Issues)>) -> Vec<(FormId, Loaded, Issues)> {
     let mut firing: HashMap<FormId, Vec<FormId>> = HashMap::new();
+    let mut weapons: std::collections::HashSet<FormId> = std::collections::HashSet::new();
     for (id, l, _) in &loaded {
         if let Loaded::Base(b) = l {
-            if let BaseData::Item(Item { kind: ItemKind::Weapon, projectile: Some(p), .. }) = &b.data {
-                firing.entry(*p).or_default().push(*id);
+            if let BaseData::Item(Item { kind: ItemKind::Weapon, projectile, .. }) = &b.data {
+                weapons.insert(*id);
+                if let Some(p) = projectile {
+                    firing.entry(*p).or_default().push(*id);
+                }
             }
         }
     }
     for (_, l, issues) in &mut loaded {
         if let Loaded::Base(b) = l {
             if let BaseData::Projectile { item, can_be_disabled } = &mut b.data {
-                match firing.get(&b.id).map(Vec::as_slice) {
-                    Some([w]) if *can_be_disabled => *item = Some(*w),
-                    Some([_]) => {}
-                    Some(ws) => issues.note("PROJ fired by several weapons", || format!("{} {:?}", b.id, ws)),
-                    None => {}
+                let source = item.take().filter(|w| weapons.contains(w));
+                let ws = firing.get(&b.id).map(Vec::as_slice).unwrap_or_default();
+                if ws.len() > 1 && source.is_none() {
+                    issues.note("PROJ fired by several weapons, no Default Weapon Source", || format!("{} {:?}", b.id, ws));
+                }
+                if *can_be_disabled {
+                    *item = source.or_else(|| disarmed_weapon(b.id, ws));
                 }
             }
         }
@@ -787,7 +815,15 @@ fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, 
             b"FURN" => BaseData::Furniture,
             b"LVLI" => BaseData::LeveledItem(leveled(lo, pi, id, &d, issues)),
             b"PROJ" => BaseData::Projectile {
-                item: None,
+                // Its Default Weapon Source, for now: `link_projectiles` keeps it when it is a weapon.
+                item: match first(&d, b"DATA").and_then(|v| v.get("default_weapon_source")).and_then(local_fid).map(|l| global(lo, pi, l)) {
+                    Some(Ok(g)) => g,
+                    Some(Err(l)) => {
+                        issues.note("FormID outside master list", || format!("{id} PROJ default weapon source 0x{l:08X}"));
+                        None
+                    }
+                    None => None,
+                },
                 can_be_disabled: first(&d, b"DATA").and_then(|v| v.get("flags")).is_none_or(|f| has_flag(f, "Can Be Disabled")),
             },
             _ => return Loaded::Skip,
@@ -1147,4 +1183,23 @@ fn leveled(lo: &LoadOrder, pi: usize, id: FormId, d: &[Decoded], issues: &mut Is
         }
     }
     out
+}
+
+#[cfg(test)]
+mod disarm_tests {
+    use super::*;
+
+    #[test]
+    fn a_projectile_fired_by_several_weapons_disarms_into_its_own_plugins() {
+        // #5625, TTW: MineFragProjectile (FalloutNV.esm) fired by three frag mines.
+        let proj = FormId(0x0000_43FA);
+        let (nv, fo3, anchorage) = (FormId(0x0000_433C), FormId(0x0302_8172), FormId(0x0A00_3F45));
+        assert_eq!(disarmed_weapon(proj, &[fo3, anchorage, nv]), Some(nv));
+        assert_eq!(disarmed_weapon(proj, &[nv]), Some(nv));
+        // None from the projectile's plugin: the earliest plugin's.
+        assert_eq!(disarmed_weapon(FormId(0x0500_0010), &[anchorage, fo3]), Some(fo3));
+        // Several from there: the lowest FormID.
+        assert_eq!(disarmed_weapon(proj, &[FormId(0x0000_5000), nv, fo3]), Some(nv));
+        assert_eq!(disarmed_weapon(proj, &[]), None);
+    }
 }

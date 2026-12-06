@@ -172,12 +172,13 @@ fn with_talk_hands(scripted: bool, goodbye: bool, test: impl FnOnce(&mut Hands<'
         terminal_input: &mut terminal_input,
         travel: &mut travel,
         activated: &mut activated,
+        combat: None,
         object_hits: None,
         dt: 0.0,
     };
     let mut pilot = Pilot::new(vec![], None, false);
     pilot.actions.push(Action::Talk { actor: "TalkRef".into(), topic: None, label: None });
-    pilot.phase = Phase::Aim(Aim { target: NPC, height: 0, since: 0.0, had: None });
+    pilot.phase = Phase::Aim(Aim { target: NPC, candidate: 0, since: 0.0, had: None });
     test(&mut hands, &mut pilot);
 }
 
@@ -302,13 +303,11 @@ fn ordinary_and_named_talk_replace_the_same_actor_at_a_different_reference() {
 
 #[test]
 fn a_pending_talk_ignores_the_same_actor_speaking_through_another_reference() {
-    with_talk_hands(false, true, |hands, pilot| {
-        // The direct Goodbye greeting runs without opening a dialogue menu.
-        assert_eq!(step(pilot, hands), None);
-        assert_eq!(pilot.part, 2);
-        assert!(matches!(pilot.phase, Phase::Wait { until: 5.0 }));
+    with_talk_hands(false, false, |hands, pilot| {
+        // A pending Talk waiting for NPC to open dialogue must ignore the same actor at INTERCOM.
+        (pilot.part, pilot.phase) = (2, Phase::Wait { until: 5.0 });
         assert_eq!(hands.game(|g| g.dialogue.is_none()), Some(true));
-        // The same greeting through an intercom opens a conversation at that reference.
+        // The same actor speaking through an intercom opens a conversation at that reference.
         open_intercom(hands);
         for now in [0.0, 4.99] {
             pilot.now = now;

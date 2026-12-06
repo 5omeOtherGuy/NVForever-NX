@@ -364,6 +364,13 @@ pub fn get_in_zone(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 pub fn get_in_same_cell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let t = a.form(0)?;
+    // A companion a co-op guest leads is with its leader, not the host: the followers
+    // quest's own wait-dismissal ("a waiting companion left in another cell from the
+    // player") asks about the host, and the roster's grace is what lets such a companion
+    // go (`crate::coop_companions`).
+    if t == FormId::PLAYER_REF && g.coop_led(r) {
+        return yes(true);
+    }
     let (c1, c2) = (g.cell_of(r), g.cell_of(t));
     yes(c1.is_some() && c1 == c2)
 }

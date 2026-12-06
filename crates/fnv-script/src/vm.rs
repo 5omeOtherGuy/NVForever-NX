@@ -18,6 +18,11 @@ mod jip;
 mod quat;
 pub use jip::{JIP_NAMES, JIP_VERSION};
 
+/// The version NVForever reports for a supported extender plugin, matched case-insensitively.
+pub fn plugin_version(name: &str) -> Option<f64> {
+    jip::PLUGINS.iter().find(|(plugin, _)| plugin.eq_ignore_ascii_case(name)).map(|&(_, version)| version)
+}
+
 /// A script value. Numbers are kept as `f64` [observed: float variables keep
 /// 16777217, 0.1 and 3000000000.5 exactly, so they are not single precision;
 /// docs/spec-notes/scripts.md §4.1]. A reference is a load-order FormID; 0 is "none".
@@ -3356,7 +3361,7 @@ impl Vm<'_, '_> {
             // (`jip::PLUGINS`): reported installed at the version their functions follow.
             "isplugininstalled" | "getpluginversion" => {
                 let p = text(val(self, 0)?).unwrap_or_default();
-                let found = jip::PLUGINS.iter().find(|(name, _)| name.eq_ignore_ascii_case(&p)).map(|(_, v)| *v);
+                let found = plugin_version(&p);
                 let answer = match (n, found) {
                     ("isplugininstalled", f) => f64::from(u8::from(f.is_some())),
                     (_, Some(v)) => v,

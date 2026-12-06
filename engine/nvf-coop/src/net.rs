@@ -95,6 +95,8 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// saying so.
 /// A game joins only a host of exactly its own version, so a build with the item and one
 /// without it never meet.
+/// 164: the story page gains a death count ([`crate::progress::StoryEntry::Dead`], tag 3),
+/// which a 162 guest cannot read and would drop the whole page for, quest states included.
 pub const VERSION: u8 = 183;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;

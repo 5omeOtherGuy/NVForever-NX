@@ -17,7 +17,7 @@ The main view's default tonemapper curve is one of two today (`nvforever` `light
 - **Tony McMapface**: Bevy's linear-light curve, under Physical lighting
   (`graphics-enhanced.md` §3.25) or `NVF_TONEMAP=tony`.
 
-A preset acts on three existing main-view stages:
+A preset acts on five existing main-view stages:
 
 1. **Tonemapping and colour grading** (`tone_presets.rs`): applied through Bevy's own
    `ColorGrading` on the world camera (`bevy::render::view::ColorGrading`), which runs
@@ -55,13 +55,27 @@ A preset acts on three existing main-view stages:
    `PostEffects` (never doubling over FSR's RCAS) and lays optional post-grade warmth,
    vignette, and film grain through `imagespace.wesl`'s `photo_look` pass, composing
    cleanly when Photo Mode is open.
+4. **Time-of-day and interior/exterior lighting** (`sky.rs`, `physical_ibl.rs`, `ssao.rs`):
+   multiplies direct sun/moon (or interior directional) illuminance, sky dome & physical
+   IBL intensity, ambient brightness, and ambient occlusion strength separately for
+   exterior **day**, **sunrise/sunset**, **night**, and **interior** scenes, blending
+   smoothly across sun elevation (`<= -6°` night, `-6°..+4°` night→sunset, `+4°..+18°`
+   sunset→day, `>= +18°` day).
+5. **Eye adaptation and atmosphere** (`eye_adapt.rs`, `sky.rs`, `aerial.rs`, `haze.rs`,
+   `shafts.rs`, `medium_air_light.rs`): adds an optional EV bias and speed multiplier to
+   eye adaptation, scales fog density, desert haze density, sky dome saturation (with
+   horizon fog, aerial perspective and the clouds aligned; what does not follow: "What the
+   stage 2 values reach" below), and light shafts / volumetric light strength while
+   respecting off switches in Graphics settings.
 
 **Default** carries Bevy's default grading, the mode's own curve, neutral (`1.0` / `0.0`)
-bloom and sharpening multipliers, and zero post effects, so vanilla, Enhanced, Physical
-lighting, and HDR output are unchanged to the bit.
+bloom, sharpening, lighting, adaptation, and atmosphere multipliers, and zero post
+effects, so vanilla, Enhanced, Physical lighting, and HDR output are unchanged to the bit.
 
 Other views (the Pip-Boy's menus as drawn into their own image, 3D scopes' lenses, the
-character creator studio, minigames) take no visual preset. The Pip-Boy on the arm is not
+character creator studio, minigames) take no visual preset's grading, bloom or post effects
+(the lighting and atmosphere values do reach some of them: "What the stage 2 values reach"
+below). The Pip-Boy on the arm is not
 one of them: the arms rig, the Pip-Boy model and the menus' image on its screen are drawn
 in the main view, so they get the active preset's grading, curve, vignette and grain like
 the rest of the view [documented: `engine/nvforever/src/main.rs`, the world camera's
@@ -147,6 +161,64 @@ Optional per-section sub-tables (`[grade.shadows]`, `[grade.midtones]`,
 | `vignette` | 0 … 1 | 0 | Edge darkening towards the corners (`0` off) |
 | `film_grain` | 0 … 1 | 0 | Animated fine film grain (`0` off) |
 
+### `[lighting]` (time-of-day & interior/exterior)
+
+Base multipliers may be set directly under `[lighting]` (inherited by all four periods),
+under `[lighting.exterior]` (inherited by exterior `day`, `sunset`, and `night`), or per
+period in `[lighting.exterior.day]`, `[lighting.exterior.sunset]`,
+`[lighting.exterior.night]`, and `[lighting.interior]`:
+
+| Value | Range | Default | What it does |
+|---|---|---|---|
+| `sun` | 0 … 3 | 1 | Direct sun/moon (or interior directional) illuminance multiplier |
+| `sky` | 0 … 3 | 1 | Sky dome brightness (including physical sky), aligned horizon fog & aerial perspective, the plain cloud layers and the volumetric clouds' light from above, and exterior physical IBL multiplier *(unused in `[lighting.interior]`, where the dome is hidden and IBL reads `ambient` only; water and reflection sky consumers stay unscaled; when an authored PBR pack mounts `ReflectionCube`, `sky` still scales the dome while reflection-cube IBL intensity stays fixed; the rest that does not follow: "What the stage 2 values reach")* |
+| `ambient` | 0 … 3 | 1 | Ambient light brightness and physical IBL multiplier *(combined `sky × ambient` IBL multiplier is capped at `4.0`; when an authored PBR pack mounts `ReflectionCube`, reflection-cube IBL intensity stays fixed)* |
+| `ao` | 0 … 2 | 1 | Ambient occlusion strength multiplier (respects AO off switch) |
+
+### `[adaptation]`
+
+| Value | Range | Default | What it does |
+|---|---|---|---|
+| `ev_bias` | -2 … +2 EV | 0 | Exposure bias added to eye adaptation's target luminance (respects Eye adaptation off switch) |
+| `speed` | 0.1 … 4 | 1 | Multiplier on eye adaptation brighten/darken speed (clamped to `0.25..=40` EV/s; leaves instant `Eye Adapt Speed <= 0` image spaces instant) |
+
+### `[atmosphere]`
+
+| Value | Range | Default | What it does |
+|---|---|---|---|
+| `fog_density` | 0 … 3 | 1 | Fog distance/density multiplier (values up to `0.0001` clear the fog; above that fog near/far are scaled by `1 / fog_density`, so `> 1` is nearer and denser, `< 1` farther and thinner). The desert haze is the same at every value: its reach and density stay the weather's own, and only `haze` changes it. Indoors a value below `1` can push the fog past the cell's fog clip distance (see below) |
+| `haze` | 0 … 3 | 1 | Desert haze density multiplier, the one value that changes the haze (respects Desert haze off switch) |
+| `sky_saturation` | 0 … 2 | 1 | Sky dome saturation multiplier outdoors (`1` unchanged; horizon fog, aerial perspective, the plain cloud layers and the volumetric clouds' light from above follow) |
+| `shafts` | 0 … 3 | 1 | Light shafts and volumetric light strength multiplier (respects off switches; volumetric air strength is capped at `2.0`) |
+
+### What the stage 2 values reach
+
+- **Follow `sky` and `sky_saturation`** (outdoors): the dome (weather colours and the
+  physical sky), the horizon fog colour and the clear colour, the aerial perspective's
+  colours, the plain cloud layers (`sky.wesl`, the layers' own colour before the lightning
+  flash is added), and the volumetric clouds' light from above (SkyUpper and Horizon, or
+  the physical sky's, `volumetric_clouds.rs` `inputs`).
+- **Do not follow them**: the sun disc and its glare on the dome and clouds, the night sky
+  detail (stars, the moon and its glow, moonlight on the clouds), the volumetric clouds'
+  light from below (the weather's Ambient), their own colour and the sun on them (`sun`
+  does not reach them either), the volume's own air over the dome, the water's sky colours
+  and the reflection cube.
+- **The desert haze** follows `haze` only. A `fog_density` other than `1` moves the fog
+  uniform's far distance; the haze then takes its reach from the weather's own far, which
+  `haze.rs` hands the shader in the fog's directional light alpha (`reach_far_alpha`).
+- **Indoors, `fog_density` below `1`** can move the fog's far distance past the cell's Fog
+  Clip Distance, where the camera's far plane stays (`sky.rs` `interior_clip`): the room
+  can end at a visible hard edge in the fog colour. The No Interior Fog tweak makes the
+  same trade and is not capped either, so neither is the preset.
+- **Other views**: the note above that the Pip-Boy's menus image, 3D scopes' lenses, the character
+  creator studio and minigames take no visual preset holds for the grading, bloom and post
+  effects. What stage 2 changes in shared state reaches every view that draws the world with
+  it: the sun light and the ambient light are global, the physical IBL intensity is written
+  to the 3D scope's lens camera and the water reflection camera as to the main camera
+  (`physical_ibl.rs`), and the lens and the reflection camera copy the main camera's fog
+  (`scope_view.rs` `sync_lens_fog`, `reflection.rs`). Inside the character creator studio
+  every stage 2 value is neutral.
+
 All values and ranges are `[design]`.
 
 Display calibration and hardware quality settings are never part of a preset: HDR output's
@@ -228,13 +300,14 @@ longer on disk falls back to Default.
 
 ## Stages
 
-1. **The shareable preset file, live apply, live reload, and A/B toggle** (this page's
-   values): presets read from `<NVForever home>\Tonemapping\`, built-in opt-in looks,
-   tonemapping/grading + bloom/halation + post effects applied live, hot-reload on save,
-   and an unbound A/B comparison binding.
-2. **Time-of-day and interior/exterior lighting & atmosphere**: separate exterior
-   day/sunset/night and interior multipliers for direct light, sky/ambient bounce, eye
-   adaptation, AO, fog, and volumetric air.
+1. **The shareable preset file, live apply, live reload, and A/B toggle**: presets read
+   from `<NVForever home>\Tonemapping\`, built-in opt-in looks, tonemapping/grading +
+   bloom/halation + post effects applied live, hot-reload on save, and an unbound A/B
+   comparison binding.
+2. **Time-of-day and interior/exterior lighting & atmosphere** (this page's `[lighting]`,
+   `[adaptation]`, and `[atmosphere]` sections): separate exterior day/sunset/night and
+   interior multipliers for direct light, sky/ambient bounce, eye adaptation, AO, fog,
+   haze, sky saturation, and light shafts / volumetric air.
 3. **In-game panel, import/export, and optional `.cube` 3D LUTs** (building with `#4690`
    stages 2–3): live sliders over the game, duplicate/save/cancel, single-file import and
    export, and optional 3D LUT support.

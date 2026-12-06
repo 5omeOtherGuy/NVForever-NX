@@ -1470,17 +1470,18 @@ below cover them all.
 
 ### `tonemap-preset`: Tonemapping preset
 
-- On the page: Visual look preset: tonemapping, colour grading, bloom and post effects.
-  Default is the shipped look. Presets live in NVForever's Tonemapping folder. Not in the
-  original.
+- On the page: Visual look preset: tonemapping, grading, bloom, post, lighting and
+  atmosphere. Default is the shipped look. Presets live in the Tonemapping folder. Not in
+  the original.
 - In full: Default, built-in opt-in looks (AgX Neutral, Mojave Filmic), and user TOML
   presets found in `<NVForever home>\Tonemapping\` at the start
   (docs/design/tonemapping-presets.md has the format). Applies tonemapping curve (under
-  Physical lighting), colour grading, bloom/halation scaling, and post effects (sharpening,
-  warmth, vignette, film grain) live without a restart. Editing an active preset file on
-  disk reloads it live; Toggle Visual Preset (Controls > Additional Features) compares it
-  against Default. Kept by name in `NVForever.ini`; a missing name falls back to Default.
-  Eye adaptation still applies on top, and HDR calibration stays the display's own.
+  Physical lighting), colour grading, bloom/halation scaling, post effects (sharpening,
+  warmth, vignette, film grain), time-of-day and interior/exterior lighting multipliers,
+  eye-adaptation bias/speed, and atmosphere scaling live without a restart. Editing an
+  active preset file on disk reloads it live; Toggle Visual Preset (Controls > Additional
+  Features) compares it against Default. Kept by name in `NVForever.ini`; a missing name
+  falls back to Default. HDR calibration stays the display's own.
 - Command-line switches: none
 - More: docs/design/tonemapping-presets.md (#4690)
 

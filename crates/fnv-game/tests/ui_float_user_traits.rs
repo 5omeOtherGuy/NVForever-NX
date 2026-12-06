@@ -1,0 +1,224 @@
+use super::ui_functions::{fixture, game};
+use fnv_game::game::{menus, Game};
+use fnv_game::{ui_functions, ui_more};
+use fnv_script::vm::XVal;
+use fnv_ui::{MemSource, Value};
+
+fn path(value: &str) -> XVal {
+    XVal::Str(value.into())
+}
+
+fn number(value: XVal) -> f64 {
+    match value {
+        XVal::Num(value) => value,
+        other => panic!("expected a number, got {other:?}"),
+    }
+}
+
+fn call(game: &mut Game<'_>, command: &str, args: &[XVal]) -> f64 {
+    number(ui_functions::call(game, command, args).unwrap().unwrap())
+}
+
+fn load(game: &mut Game<'_>, name: &str) {
+    let xml = format!(r#"<menu name="{name}">
+        <class>&{name};</class>
+        <_source>7</_source>
+        <rect name="Pane"><image name="BC_CategoryAid">
+            <width><copy src="io" trait="_BC_CategoryIconSize" /></width>
+            <height><copy src="io" trait="_BC_CategoryIconSize" /></height>
+            <_authored><copy src="io" trait="_source" /></_authored>
+        </image></rect>
+        <rect name="Duplicate"/><rect name="Duplicate"/>
+    </menu>"#);
+    let source = MemSource::default().with("menus/test.xml", &xml);
+    game.ui_tree.load_menu(&source, "menus/test.xml").unwrap();
+}
+
+#[test]
+fn numeric_setters_initialize_menu_traits_and_refresh_icon_dimensions() {
+    let fixture = fixture();
+    let mut game = game(&fixture);
+    for (setter, getter) in [("SetUIFloatAlt", "GetUIFloatAlt"), ("SetUIFloat", "GetUIFloat")] {
+        for (menu, code) in [("ContainerMenu", menus::CONTAINER), ("BarterMenu", menus::BARTER)] {
+            load(&mut game, menu);
+            game.open_menu(code);
+            let size = format!("{menu}/_BC_CategoryIconSize");
+            let active = format!("{menu}/_ActiveCategoryID");
+            let icon = format!("{menu}/Pane/BC_CategoryAid");
+
+            assert_eq!(call(&mut game, getter, &[path(&size)]), -999.0);
+            for dimension in ["width", "height"] {
+                assert_eq!(call(&mut game, getter, &[path(&format!("{icon}/{dimension}"))]), 0.0);
+            }
+            for (trait_path, value) in [(&size, 30.0), (&active, 100.0)] {
+                assert_eq!(call(&mut game, setter, &[path(trait_path), XVal::Num(value)]), 1.0);
+                assert_eq!(call(&mut game, getter, &[path(trait_path)]), value);
+            }
+            for dimension in ["width", "height"] {
+                assert_eq!(call(&mut game, getter, &[path(&format!("{icon}/{dimension}"))]), 30.0);
+            }
+            assert_eq!(call(&mut game, setter, &[path(&size), XVal::Num(45.0)]), 1.0);
+            assert_eq!(call(&mut game, getter, &[path(&format!("{icon}/width"))]), 45.0);
+
+            let authored = format!("{icon}/_authored");
+            assert_eq!(call(&mut game, getter, &[path(&authored)]), 7.0);
+            assert_eq!(call(&mut game, setter, &[path(&authored), XVal::Num(20.0)]), 1.0);
+            assert_eq!(call(&mut game, setter, &[path(&format!("{menu}/_source")), XVal::Num(10.0)]), 1.0);
+            assert_eq!(call(&mut game, getter, &[path(&authored)]), 20.0);
+        }
+    }
+}
+
+#[test]
+fn numeric_setters_reject_invalid_targets_and_only_numeric_single_setters_create() {
+    let fixture = fixture();
+    let mut game = game(&fixture);
+    load(&mut game, "ContainerMenu");
+    game.open_menu(menus::CONTAINER);
+    for setter in ["SetUIFloat", "SetUIFloatAlt"] {
+        for target in [
+            "BarterMenu/_name",
+            "ContainerMenu/Missing/_name",
+            "ContainerMenu/bogus",
+            "ContainerMenu/_",
+            "ContainerMenu/Duplicate/_name",
+            "ContainerMenu/*/_name",
+            "ContainerMenu/Duplicate:3/_name",
+            "ContainerMenu/Duplicate:no/_name",
+        ] {
+            assert_eq!(call(&mut game, setter, &[path(target), XVal::Num(1.0)]), 0.0, "{setter} {target}");
+        }
+    }
+    let image = "ContainerMenu/Pane/BC_CategoryAid";
+    let missing = format!("{image}/_name");
+    assert_eq!(call(&mut game, "SetUIStringAlt", &[path(&missing), path("text")]), 0.0);
+    let result = ui_more::call(
+        &mut game, "SetUIFloatMultiple", None, &[path("ContainerMenu"), path("_name"), XVal::Num(1.0)],
+    ).unwrap().unwrap();
+    assert_eq!(number(result), 0.0);
+    assert_eq!(call(&mut game, "GetUIFloatAlt", &[path(&missing)]), -999.0);
+    assert_eq!(call(&mut game, "GetUIFloatAlt", &[path("ContainerMenu/_name")]), -999.0);
+}
+
+#[test]
+fn numeric_setters_do_not_create_traits_during_menu_close() {
+    let fixture = fixture();
+    let mut game = game(&fixture);
+    load(&mut game, "ContainerMenu");
+    load(&mut game, "HUDMainMenu");
+    game.open_menu(menus::CONTAINER);
+    assert_eq!(call(&mut game, "SetUIFloat", &[path("ContainerMenu/_openLegacy"), XVal::Num(1.0)]), 1.0);
+    assert_eq!(call(&mut game, "SetUIFloatAlt", &[path("ContainerMenu/_openAlt"), XVal::Num(1.0)]), 1.0);
+    game.run_query(r#"Begin Function {}
+SetOnMenuCloseEventHandler (begin function {int code}
+SetUIFloat "HUDMainMenu/_legacyResult" (SetUIFloat "ContainerMenu/_closedLegacy" 1)
+SetUIFloatAlt "HUDMainMenu/_altResult" (SetUIFloatAlt "ContainerMenu/_closedAlt" 1)
+SetUIFloat "HUDMainMenu/_existingLegacy" (SetUIFloat "ContainerMenu/_openLegacy" 7)
+SetUIFloatAlt "HUDMainMenu/_existingAlt" (SetUIFloatAlt "ContainerMenu/_openAlt" 9)
+end) 1 1008
+End
+"#, Default::default()).unwrap();
+
+    assert_eq!(game.close_menu(), Some(menus::CONTAINER));
+    assert!(game.ui_tree.menu("ContainerMenu").is_some());
+    for trait_name in ["_legacyResult", "_altResult"] {
+        assert_eq!(game.ui_tree.get_float(&format!("HUDMainMenu/{trait_name}")), Some(0.0));
+    }
+    for trait_name in ["_closedLegacy", "_closedAlt"] {
+        assert_eq!(game.ui_tree.get_float(&format!("ContainerMenu/{trait_name}")), None);
+    }
+    for (trait_name, written, value) in [("_existingLegacy", "_openLegacy", 7.0), ("_existingAlt", "_openAlt", 9.0)] {
+        assert_eq!(game.ui_tree.get_float(&format!("HUDMainMenu/{trait_name}")), Some(1.0));
+        assert_eq!(game.ui_tree.get_float(&format!("ContainerMenu/{written}")), Some(value));
+    }
+    assert_eq!(call(&mut game, "SetUIFloat", &[path("ContainerMenu/_afterLegacy"), XVal::Num(1.0)]), 0.0);
+    assert_eq!(call(&mut game, "SetUIFloatAlt", &[path("ContainerMenu/_afterAlt"), XVal::Num(1.0)]), 0.0);
+    assert_eq!(game.ui_tree.get_float("ContainerMenu/_afterLegacy"), None);
+    assert_eq!(game.ui_tree.get_float("ContainerMenu/_afterAlt"), None);
+}
+
+#[test]
+fn compiled_numeric_setters_create_only_on_one_complete_wildcard_match() {
+    let fixture = fixture();
+    let mut game = game(&fixture);
+    let source = MemSource::default()
+        .with("one.xml", r#"<menu name="One"><rect name="Row"/></menu>"#)
+        .with("two.xml", r#"<menu name="Two"><rect name="Row"><image name="Icon"/></rect><rect name="Row"/></menu>"#)
+        .with("nested.xml", r#"<menu name="Nested"><rect name="Row"><image name="Icon"/></rect><rect name="Row"><image name="Icon"/></rect></menu>"#);
+    for file in ["one.xml", "two.xml", "nested.xml"] {
+        game.ui_tree.load_menu(&source, file).unwrap();
+    }
+    for (setter, name) in [("SetUIFloat", "_legacy"), ("SetUIFloatAlt", "_alt")] {
+        for (tile_path, expected) in [
+            ("One/*", 1.0),
+            ("Two/*", 0.0),
+            ("Two/*/*", 1.0),
+            ("Nested/*/*", 0.0),
+        ] {
+            let script = format!("Begin Function {{}}\nSetFunctionValue ({setter} \"{tile_path}/{name}\" 5)\nEnd\n");
+            assert_eq!(number(game.run_query(&script, Default::default()).unwrap()), expected, "{setter} {tile_path}");
+        }
+        for tile in ["One/Row", "Two/Row/Icon"] {
+            assert_eq!(game.ui_tree.get_float(&format!("{tile}/{name}")), Some(5.0));
+        }
+        for tile in ["Two/Row:0", "Two/Row:1", "Nested/Row:0/Icon", "Nested/Row:1/Icon"] {
+            assert_eq!(game.ui_tree.get_float(&format!("{tile}/{name}")), None);
+        }
+    }
+}
+
+#[test]
+fn compiled_numeric_setters_match_literal_colons_in_tile_names() {
+    let fixture = fixture();
+    let mut game = game(&fixture);
+    let source = MemSource::default().with(
+        "menu.xml",
+        r#"<menu name="Menu"><rect name="Pane"><rect name="Row:Label"/>
+            <rect name="Duplicate:Label"/><rect name="Duplicate:Label"/></rect><rect name="Empty"/></menu>"#,
+    );
+    for setter in ["SetUIFloat", "SetUIFloatAlt"] {
+        game.ui_tree.load_menu(&source, "menu.xml").unwrap();
+        for (target, expected) in [
+            ("Menu/*/Row:Absent/_name", 0.0),
+            ("Menu/*/Duplicate:Label/_name", 0.0),
+            ("Menu/*/Row:Label/_name", 1.0),
+        ] {
+            let script = format!("Begin Function {{}}\nSetFunctionValue ({setter} \"{target}\" 5)\nEnd\n");
+            assert_eq!(number(game.run_query(&script, Default::default()).unwrap()), expected, "{setter} {target}");
+            assert_eq!(
+                game.ui_tree.get_float("Menu/Pane/Row:Label/_name"),
+                (expected == 1.0).then_some(5.0),
+            );
+        }
+        for tile in ["Menu", "Menu/Empty", "Menu/Pane", "Menu/Pane/Duplicate:Label:0", "Menu/Pane/Duplicate:Label:1"] {
+            assert_eq!(game.ui_tree.get_float(&format!("{tile}/_name")), None, "{setter} {tile}");
+        }
+    }
+}
+
+#[test]
+fn compiled_numeric_setters_preserve_existing_pseudo_tile_traits_without_creating_new_ones() {
+    let fixture = fixture();
+    let mut game = game(&fixture);
+    let source = MemSource::default().with("custom.xml", r#"<menu name="Custom"/>"#);
+    for (root, tile) in [
+        ("screen()", game.ui_tree.screen()),
+        ("strings()", game.ui_tree.strings()),
+        ("globals()", game.ui_tree.globals()),
+    ] {
+        game.ui_tree.set_trait(tile, "_authored", Value::Num(1.0));
+        for (setter, value) in [("SetUIFloat", 2.0), ("SetUIFloatAlt", 3.0)] {
+            for (name, result, expected) in [("_name", 0.0, None), ("_authored", 1.0, Some(value))] {
+                let target = format!("{root}/{name}");
+                let script = format!("Begin Function {{}}\nSetFunctionValue ({setter} \"{target}\" {value})\nEnd\n");
+                assert_eq!(number(game.run_query(&script, Default::default()).unwrap()), result, "{setter} {target}");
+                assert_eq!(game.ui_tree.get_float(&target), expected, "{setter} {target}");
+            }
+        }
+    }
+    for setter in ["SetUIFloat", "SetUIFloatAlt"] {
+        game.ui_tree.load_menu(&source, "custom.xml").unwrap();
+        assert_eq!(call(&mut game, setter, &[path("Custom/_name"), XVal::Num(5.0)]), 1.0);
+        assert_eq!(game.ui_tree.get_float("Custom/_name"), Some(5.0));
+    }
+}

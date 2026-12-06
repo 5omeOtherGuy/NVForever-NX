@@ -124,7 +124,7 @@ fn drive(
     actors: Query<Looked>,
 ) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-    if rt.game.menu.is_some() || rt.game.dialogue.is_some() {
+    if rt.game.time_held() {
         return;
     }
     let clock = time.elapsed_secs();

@@ -10,6 +10,7 @@ use fnv_sim::FormId;
 
 fn is_item(g: &Game, base: FormId) -> bool {
     g.world.forms.item(base).is_some()
+        || g.clones.get(&base).and_then(|&original| g.world.forms.sig(original)).is_some_and(|sig| &sig == b"MISC")
 }
 
 /// Record a reference created at run time: traced, and its script (if any) runs from
@@ -571,7 +572,12 @@ pub fn set_broadcast_state(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, S
 pub fn set_talking_activator_actor(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let e = g.extra.entry(r).or_default();
-    e.talking_actor = a.opt_form(0);
+    let actor = a.opt_form(0);
+    if e.talking_actor != actor {
+        // A new actor has not yet been made to speak for the activator by a force greet.
+        e.dead_voice = false;
+    }
+    e.talking_actor = actor;
     e.talking_actor_set = true;
     none()
 }

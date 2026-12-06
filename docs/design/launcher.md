@@ -107,7 +107,7 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
   nothing co-op on the command line [design; review of #3723].
 - **Benchmark** (#5085, `src/bench.rs`): **Run benchmark** starts the engine's benchmark driver
   ([benchmark mode](benchmark-mode.md#from-the-launcher)) with the same program and mod folders
-  as Play and no `--data`, so the player's INI and load order hold. It runs the five New Vegas
+  as Play and no `--data`, so the player's INI and load order hold. It runs the eight New Vegas
   scenes (`--benchmark default`) and, when `TaleOfTwoWastelands.esm` and `Fallout3.esm` are both on in the
   load order (the masters the engine's TTW scenes need; read as the Game folder page reads it), then the three TTW scenes (`--benchmark ttw`) as a
   second driver process with the same look: one press, two runs, each with its own result
@@ -117,7 +117,9 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
   driver's; in our words when the window was closed) and where its finished scenes are kept.
   Scenes the driver skipped are named in the end message. The look: **Fixed look** Vanilla or Enhanced
   (`--benchmark-presets`, the benchmark's own 1280×800 window: comparable between PCs and
-  builds), or **My settings** (`--benchmark-settings stored`, in the player's window: `--window
+  builds) at a **Quality** the game folder has a preset file for (`--benchmark-quality`; Low to
+  Very High, High by default, else the nearest below; no choice and a line saying so without
+  the files; Steam Deck is not offered), or **My settings** (`--benchmark-settings stored`, in the player's window: `--window
   borderless`, the main display at its own resolution, when `[Settings] borderless` is on (a
   benchmark does not read the Monitor row), else the window part of `[Settings]
   resolution` as `--size`). The stock New Vegas scenes load the base game only, so the
@@ -188,13 +190,15 @@ line-height setting for Markdown text, so the room comes from the font and its s
   them out of egui's output (eframe is built without its own link opener). Its own
   folders open through `launch::open_folder`.
 - Test aid: `NVF_LAUNCHER_SHOT=<file.png>` saves the window once the news has arrived and
-  closes; `NVF_LAUNCHER_PAGE=home|settings|mods|game|coop|benchmark` opens that page first (`settings:<tab>`: that tab; `delete-reports`: the reports question, open; `dlss-licence`: NVIDIA's licence before Download DLSS, open; `update`: the
+  closes; `NVF_LAUNCHER_PAGE=home|settings|mods|game|coop|benchmark` opens that page first (`settings:<tab>`: that tab; `delete-reports`: the reports question, open; `dlss-licence`: NVIDIA's licence before Download DLSS, open; `mods-notice`: the Mods page's work-in-progress notice, open (`mods` opens the page without it); `update`: the
   update dialog over Home, once a newer release is known); `NVF_LAUNCHER_ZOOM=0.6` draws everything smaller (a whole page in one shot).
   Only in debug builds and tests (`update::test_aids`, never in a release's launcher):
   `NVF_LAUNCHER_RELEASES=<url>` reads the release list from that address instead of GitHub (a
   local server with a fixture release), `NVF_LAUNCHER_VERSION=0.6.9` makes the launcher take
   itself for that version so a real release counts as newer (the restarted launcher inherits
-  it), and plain `http` to this machine is allowed; a release's launcher fetches over HTTPS
+  it), `NVF_LAUNCHER_UPDATE=now` presses Update now once the dialog offers it (with
+  `NVF_LAUNCHER_PAGE=update`: a whole update without a hand on the window; the launcher the
+  update starts with `--updated` does not update again, #5453), and plain `http` to this machine is allowed; a release's launcher fetches over HTTPS
   only.
 
 ## DLSS (#2765)

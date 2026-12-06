@@ -109,6 +109,8 @@ pub fn register(app: &mut App, group: &'static str) {
     // even when the player changes only the HUD. An explicit menu key always wins.
     settings::set_older_key(app, KEY, "ui-scale");
     settings::set_older_split(app, "ui-scale", legacy_menu);
+    // Takes effect at the next start, as its note says.
+    settings::set_applies_at_start(app, KEY);
 }
 
 /// The Menu Scale row's choices [design: the menu overhaul].

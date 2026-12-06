@@ -47,7 +47,7 @@ masters = [
 untimed = [
   "NVF_PLAY_TEST_MESH_BLEND", "NVF_PLAY_TEST_MESH_BLEND_DETAIL",
   "NVF_PLAY_TEST_SCRIPT_MENUS", "NVF_PLAY_TEST_GIVE", "NVF_PLAY_TEST_EQUIP", "NVF_PLAY_TEST_NEAR",
-  "NVF_PLAY_TEST_MENU", "NVF_PLAY_TEST_BARTER", "NVF_PLAY_TEST_BARTER_DELAY", "NVF_PLAY_TEST_NO_SPREAD",
+  "NVF_PLAY_TEST_MENU", "NVF_PLAY_TEST_BARTER", "NVF_PLAY_TEST_BARTER_DELAY", "NVF_PLAY_TEST_BARTER_BUY", "NVF_PLAY_TEST_NO_SPREAD",
   "NVF_PLAY_TEST_GOD", "NVF_PLAY_TEST_PROJECTILE_LAUNCH", "NVF_PLAY_TEST_TALK_HEAD_ONLY", "NVF_PLAY_TEST_UNSEEN",
   "NVF_PLAY_AIDS_FROM_SCRIPTS", "NVF_PLAY_TEST_HELD_GRENADE",
   "NVF_PLAY_TEST_SANDBOX_INTERRUPT",
@@ -4882,6 +4882,24 @@ expect = [
   { re = 'console: GetLineOfSight on player >> 0\.00', count = 1, label = "behind the camera: not seen" },
 ]
 order = [[{ re = 'GetDead on .*>> 1\.00' }, { re = 'GetLineOfSight on player >> 1\.00' }, { re = 'GetLineOfSight on player >> 0\.00' }]]
+
+[[scenario]]
+name = "resurrect-stops-death-goo"
+source = "#6104 (player report R-ZXBXX3C5): a spore carrier its own script got up again after a plasma (goo) death stayed invisible and fought unseen: the death's goo, played by script until stopped (GooificationEffect's script 0x000C7691), came back on the body drawn alive"
+note = "VERT1GSRoachHuntedREF (0x00168D1A) moved 200 units north of the player and killed; the goo shaders GooShader01/02 played on its body by console at 9 s, as the plasma death's script plays them; ResurrectActor at 12 s. The goo must stop with it and not come back on the body drawn alive"
+areas = ["deaths", "effects", "scripts"]
+paths = ["crates/fnv-game/src/resurrect.rs", "crates/fnv-game/src/functions/misc.rs", "engine/nvforever/src/effect_shaders.rs", "engine/nvforever/src/resurrect.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_LOOK = "6:0:-15", NVF_PLAY_TEST_CONSOLE = "7:00168D1A.moveto player 0 200 20;7.3:close;8:00168D1A.killactor;8.3:close;9:00168D1A.playmagicshadervisuals 0009BA49;9.2:00168D1A.playmagicshadervisuals 0009BA4A;9.5:close;12:00168D1A.resurrectactor 0;12.3:close;14:00168D1A.getdead;14.3:close" }
+args = ["--play", "--pos=-58300,-38400,5900", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 17
+expect = [
+  { re = 'effect shader: GooShader01 holes on \d+ meshes of ', count = 1, label = "the goo eats the body once, while it is dead" },
+  { re = 'resurrect: 0x00168D1A: the effect shaders scripts played on its body stop', label = "ResurrectActor stops the goo" },
+  { re = 'effect shader: GooShader01 on .* ends', label = "the goo's play ends" },
+  { re = 'effect shaders by script on .*: none', label = "no shader is left on it" },
+  { re = 'console: GetDead on .*>> 0\.00', label = "the roach is alive again" },
+]
+order = [[{ re = 'GooShader01 holes on' }, { re = 'the effect shaders scripts played on its body stop' }, { re = 'GooShader01 on .* ends' }]]
 
 [[scenario]]
 name = "alert-fiend"
@@ -10115,6 +10133,32 @@ expect = [
 ]
 
 [[scenario]]
+name = "owned-water-valve"
+source = "issue #5911 (docs/handoff/observer-checks/5911-owned-water-valve.md, docs/spec-notes/crime-karma.md section 3.8): the Kings' water valve in Freeside (VFSWaterPumpREF 0x00123C83) is owned by KingsFaction; its prompt shows owned, an unpaid drink is a theft without karma, paying Tapper (INFO 0x00123C80: 10 caps, SetOwnership PlayerFaction) makes a drink free and the valve's script gives it back"
+note = "the player is put at the valve with player.moveto at 10 s, stands 100 units south of it looking at it at 28 s (and again at 58 s, after the conversation turned the view), pays Tapper through his greeting at 34 s (How much for a drink, then the pay choice, then leaves), drinks once paid at 62 s and once unpaid at 74 s, with 50 caps given. Each aid press is a hold of its own (the aids do not hold Activate), so the one-crime-per-hold rule for held sips is covered by the fnv-game tests, not here. Infamy and karma are read before and after. The unpaid drink is a crime only if Tapper has the player detected at that moment (detection in the engine, unmeasured against the original). Set up from the observer's runs, not a capture"
+areas = ["crime", "activation", "dialogue"]
+paths = ["crates/fnv-game/src/crime.rs", "engine/nvf-play/src/activate.rs", "engine/nvf-play/src/script.rs", "crates/fnv-game/src/functions/objects.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PICK_LOG = "1", NVF_PLAY_TEST_GIVE = "0000000F:50", NVF_PLAY_TEST_GOTO = "28:1690:5050:1074,58:1690:5050:1074", NVF_PLAY_TEST_LOOK = "30:0:-15,58.5:0:-15,70:0:-15", NVF_PLAY_TEST_TALK = "34:VFSWaterPumpGuard1REF=VFreeformFreesideVFSKingWaterPumpGreeterTopic001|VFreeformFreesideVFSKingWaterPumpGreeterTopic003|leave", NVF_PLAY_TEST_ACTIVATE = "62,74", NVF_PLAY_TEST_CONSOLE = "10:player.moveto 00123C83;10.5:close;24:getreputation RepNVFreeside 0;24.4:player.getav karma;24.8:close;90:getreputation RepNVFreeside 0;90.4:player.getav karma;90.8:close" }
+args = ["--world", "WastelandNV", "--play", "--hour", "12", "--no-voice"]
+run_seconds = 100
+order = [[
+  { re = 'target 0x00123C83 Water Valve \(Drink, owned\)', label = "before paying, the valve's prompt is owned" },
+  { re = 'choice \d+ made: .* \[VFreeformFreesideVFSKingWaterPumpGreeterTopic003\], VFSWaterPumpGuard1REF answers with 0x00123C80', label = "Tapper's pay line is chosen" },
+  { re = 'target 0x00123C83 Water Valve \(Drink\) by', label = "after paying, the prompt is not owned" },
+  { re = 'script: VFSWaterPumpREF activated by 0x00000014', label = "the paid drink runs the valve's script" },
+  { re = 'target 0x00123C83 Water Valve \(Drink, owned\)', label = "the script gave the valve back: owned again" },
+  { re = 'crime: the player drank from .* \(0x00123C83\), owned by', label = "the unpaid drink is a crime" },
+]]
+expect = [
+  { re = 'console: GetReputation >> 0\.00', label = "no infamy before" },
+  { re = 'crime: the player drank from', count = 1, label = "exactly one crime: the paid drink was none" },
+  { re = 'console: GetReputation >> 2\.00', label = "the seen unpaid drink adds the theft's infamy with Freeside" },
+]
+forbid = [
+  { re = 'crime: karma', label = "a drink costs no karma" },
+]
+
+[[scenario]]
 name = "crime-karl-flag-clears"
 source = "issue #2467 (owner's playtest 2026-11-14): Karl, the Legion's envoy at Red Rock, attacked on sight. He is in ArmorVCaesarsLegionFaction (Track Crime) and not in VCaesarsLegionFaction [observed: fnvtool esm decode VRRCKarl 0x00140E60]. In the original a seen murder at Cottonwood Cove flags both VCaesarsLegionFaction and the armour faction, and both flags clear by themselves about 0.18 game hours later; Karl, entering his longhouse after that, stays seated [observed: docs/handoff/observer-checks.md check 203]. Owner's ruling on #2498 (docs/owner-review.md item 65): a short-lived flag (crime::FACTION_FLAG_DAYS, docs/spec-notes/crime-karma.md §3.4, §3.7)"
 note = "at Cottonwood Cove (--day 30, hour 12) the face aid puts the player at NVCCLegionary5REF's post (0x001364BC, which its OnLoad script SCPT 0x00174CE8 disables) at 14 s, in sight of NVCCAurelius (0x0012D6E2), who detects the player; the script aid kills NVCCLegionary4REF (0x001364C0, in no Evil faction, karma 0) as the player at 18 s (Game::kill): a murder the witness saw. At 20 s `set GameDaysPassed to 30.53` moves the clock on about half a game hour (the run itself lasts 0.37 game hours, at TimeScale 30): the flags are older than 0.18 game hours and clear at the next detection round, the witness keeps its grudge (3 days). coc to Karl's longhouse at 22 s; the face aid puts the player in front of Karl (0x00140E71) at 30 s, where he detects the player. Before #2498 this scenario was crime-expiry-karl-hostile and expected Karl to fight by the armour faction's flag (kept 3 days); crime-expiry-legion-calm moves the clock on four days instead"
@@ -11162,6 +11206,25 @@ forbid = [
   { re = 'companion wheel: \S+ \(.*\): failed', label = "a command failed" },
   { re = 'companion wheel: .*has no line of', label = "a command had no line to say" },
   { re = 'npc combat: CraigBooneREF \S+ fights the player', label = "Boone fights the player" },
+]
+
+[[scenario]]
+name = "companion-talk-tab-leaves"
+source = "#6090 (owner's playtest 2026-12-05): Tab at a companion's conversation ran one of his orders (Boone waited, ED-E opened its workbench), because his Wait and Fire lines carry the Goodbye flag and Tab took the first Goodbye offered. Tab now picks only a Goodbye that does nothing but leave (Game::choice_only_leaves), else leaves without choosing"
+note = "Boone hired as in companion-wheel-boone (VFreeformNovac.nSnipersRevengeStage 30 at 2.5 s, his recruit line at 3 s); the wheel is opened on him at 19 s and Talk starts his conversation; the talk aid answers it with leave (Tab) once he has spoken. He must not be sent to wait (his Wait package) nor fired"
+areas = ["followers", "dialogue"]
+paths = ["engine/nvf-play/src/dialogue.rs", "crates/fnv-game/src/dialogue.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "2.5:var:VFreeformNovac:nSnipersRevengeStage:30,3:info:0x0015F30D:CraigBooneREF", NVF_PLAY_TEST_WHEEL = "19:open:CraigBooneREF,20:talk", NVF_PLAY_TEST_TALK = "0:*=leave" }
+args = ["--cell", "NovacBoonesRoom", "--play", "--hour", "12", "--no-voice"]
+run_seconds = 40
+expect = [
+  { re = 'companion wheel: open on CraigBooneREF', label = "the wheel opens on the hired companion" },
+  { re = 'dialogue: (test aid leaves 0x00096BCE: every Goodbye offered does something|test aid leaves 0x00096BCE.s topic list|choose Some\(\d+\) by test aid)', label = "Tab leaves his conversation" },
+  { re = 'CraigBooneREF: package FollowersBooneFollowPlayerDEFAULT', label = "he still follows" },
+]
+forbid = [
+  { re = 'CraigBooneREF: package FollowersBooneFollowPlayerWAIT', label = "Tab sent him to wait" },
+  { re = 'CraigBooneREF says .(FollowersWait|FollowersFired)\]', label = "Tab ran his Wait or Fire line" },
 ]
 
 [[scenario]]
@@ -13302,6 +13365,21 @@ run_seconds = 24
 expect = [
   { re = 'perks: drinking from 0x00103E58: rads x 0\.0100 \(NVDLC03ImplantY3Perk\)', label = "Implant Y-3 cuts the water's rads to 1 %" },
 ]
+
+[[scenario]]
+name = "modded-weapon-model-missing"
+source = "#6087 (player report R-KPCJHM45): the Classic Pack's Weathered 10mm Pistol (WeapPreord10mmPistol) names MWD1-MWD7 meshes no archive holds; with the 10mm Pistol Laser Sight attached it drew nothing. A combination whose model is missing draws the plain model: one warning per missing path at the start; with the sight's flag on (NVSE SetEquippedWeaponModFlags 2) the pistol in hand is the plain Weathered 10mm model, loaded"
+areas = ["combat"]
+paths = ["crates/fnv-actor/src/records.rs", "engine/nvforever/src/main.rs", "engine/nvf-play/src/dropped.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "6:call:player:AddItem:WeapPreord10mmPistol:1,6.3:call:player:EquipItem:WeapPreord10mmPistol,8:call:player:SetEquippedWeaponModFlags:2" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 14
+expect = [
+  { re = 'weapon \S+: its mods. model weapons\W+1handpistol\W+10mmPistolPOLaserSight\.nif is in no archive or folder; that combination draws the plain model', count = 1, label = "the missing laser-sight model is named once, at the start" },
+  { re = 'player weapon: mods 2 on, models Some\("NVDLCPre1\W+Weapons\W+1HandPistol\W+10mmPistolPreOrder\.nif"\)', label = "with the sight on, the pistol's plain model is the one drawn" },
+  { re = 'player weapon .*: model not loaded', count = 0, label = "no weapon model fails to load (before #6087: the laser-sight model)" },
+]
+order = [["its mods' model", "player weapon: mods 2 on"]]
 
 [[scenario]]
 name = "pipboy-item-mod"
@@ -19701,7 +19779,7 @@ source = "ash piles (docs/spec-notes/ash-piles.md): a laser's critical kill appl
 note = "the hit aid kills Chet with a critical laser rifle hit (500 damage, :crit) at 8 s; the script places the pile 1.3 s later and culls the body 0.5 s after that; frames before and after for a look"
 areas = ["combat", "effects"]
 paths = ["crates/fnv-game/src/ash_piles.rs", "crates/fnv-game/src/functions/objects.rs", "engine/nvf-play/src/knockouts.rs", "crates/fnv-phys/src/ragdoll.rs", "engine/nvf-play/src/phys.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_HIT = "8:GSChetRef:500:WeapLaserRifle:crit", NVF_PLAY_TEST_GOTO = "5:-583:440:700", NVF_PLAY_TEST_LOOK = "5.5:0:-10,9:0:-35", NVF_PLAY_TEST_SHOTS = "7:ash_pile_before.png,8.8:ash_pile_burning.png,12:ash_pile_after.png" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_HIT = "8:GSChetRef:500:WeapLaserRifle:crit", NVF_PLAY_TEST_GOTO = "5:-583:440:700", NVF_PLAY_TEST_LOOK = "5.5:0:-10,9:0:-35", NVF_PLAY_TEST_SHOTS = "7:ash_pile_before.png,8.8:ash_pile_burning.png,12:ash_pile_after.png", NVF_PLAY_TEST_GRAB = "13:z:0.5:0" }
 args = ["--cell", "GSGeneralStore", "--play", "--hour", "12", "--no-voice"]
 run_seconds = 16
 expect = [
@@ -19709,10 +19787,14 @@ expect = [
   { re = 'ash pile: \S+ \(DefaultAshPile1\) replaces the body of 0x00104C79', count = 1, label = "one ash pile replaces Chet's body" },
   { re = '(?i)dropped reference 0x[0-9A-F]{8} drawn: .*ashpile01\.nif', label = "the pile is drawn" },
   { re = 'script: GSChetRef culled by its critical stage', label = "the body is culled (DisintegrateEnd)" },
-  { re = 'ash pile 0x[0-9A-F]{8} passes through the body of 0x00104C79', label = "the pile passes through Chet's ragdoll (#2030)" },
-  { re = 'dropped 0x[0-9A-F]{8} 3\.\d s after its collision was added: .*, (-?[0-9.]+) below the start, speed 0 units/s, at rest', range = [-5, 20], label = "3 s later the pile is still in the world, at rest on the floor (#2030)" },
+  { re = 'collision of dropped 0x[0-9A-F]{8} not added: an ash or goo pile stays where it is made', count = 1, label = "the pile is static: no body, no collision, where it was made (#5909)" },
+  { text = "grab: nothing under the crosshair to pick up", label = "the grab key, the view on the pile, finds nothing to pick up (#5909)" },
 ]
-forbid = [{ re = 'dropped 0x[0-9A-F]{8} fell through the world', label = "the pile does not fall through the floor" }]
+forbid = [
+  { re = 'dropped 0x[0-9A-F]{8} fell through the world', label = "the pile does not fall through the floor" },
+  { re = 'collision of dropped 0x[0-9A-F]{8} added: .*ashpile01\.nif', label = "the pile gets no body (#5909)" },
+  { text = "grab: picked up loose object Ash Pile", label = "the pile cannot be grabbed (#5909)" },
+]
 manual = "ash_pile_burning.png: Chet glowing (the disintegration shaders); ash_pile_after.png: an ash pile where he fell, no body"
 
 [[scenario]]
@@ -19726,10 +19808,12 @@ args = ["--world", "WastelandNV", "--pos=-60100,-38300,6000", "--play", "--hour"
 run_seconds = 26
 expect = [
   { re = 'ash pile: \S+ \(DefaultAshPile2\) replaces the body of 0x00168D1A', count = 1, label = "one goo pile replaces the Radroach's body" },
-  { re = 'ash pile 0x[0-9A-F]{8} passes through the body of 0x00168D1A', label = "the pile passes through the ragdoll it came from" },
-  { re = 'dropped 0x[0-9A-F]{8} 10\.\d s after its collision was added: .*, (-?[0-9.]+) below the start, speed 0 units/s, at rest', range = [-5, 60], label = "10 s later the pile is still in the world, at rest on the ground under where it was made" },
+  { re = 'collision of dropped 0x[0-9A-F]{8} not added: an ash or goo pile stays where it is made', count = 1, label = "the pile is static: no body, no collision, where the body lay (#5909)" },
 ]
-forbid = [{ re = 'dropped 0x[0-9A-F]{8} fell through the world', label = "the pile does not fall through the ground" }]
+forbid = [
+  { re = 'dropped 0x[0-9A-F]{8} fell through the world', label = "the pile does not fall through the ground" },
+  { re = 'collision of dropped 0x[0-9A-F]{8} added: .*goopile01\.nif', label = "the pile gets no body (#5909)" },
+]
 
 [[scenario]]
 name = "bike-smoke-intact"
@@ -36282,9 +36366,20 @@ expect = [
   # read from that and from the per-signal counts, not seen directly. These counts follow
   # how loading spreads over frames, which differs between machines (disk, frame rate), so
   # each bound, on every (cumulative) count line, is set well above what was seen and well
-  # below the more than 1000 of the failure it guards against: fewer than 100. The passes
-  # bound covers pass-shapes too.
-  { re = 'mesh terrain blend: verify skipped-frames=[0-9]+ diverged=[0-9]+ passes=(?P<n>[0-9]+) ', range = [0, 99], all = true, label = "the gate stays quiet in standing play: fewer than 100 full passes in the run, through the terrain switches" },
+  # below the more than 1000 of the failure it guards against: fewer than 100.
+  # [observed] #5387: the total of passes is not one count to bound. pass-pending counts the
+  # frames whose pass ends with a switched material's new clones not yet usable (prepared
+  # and bound by the renderer, mesh_terrain_blend.rs `usable`), so it follows how fast the
+  # machine prepares them. Here (smoke --slots 3, release build of main 873d543a0 + an audio
+  # change): pass-pending 21 at the start, 69-71 by the end in three runs; in a 70 s run it
+  # stopped at 70 ten seconds after the switches and stayed there (no clone left unusable).
+  # Contributors' runs counted 106-113 passes in all, mostly pending (#5284, #5191). So the
+  # kinds the failure above ran up (pass-shapes 1275 of 1289) keep the bound of 100 each,
+  # and pending, a burst after the start and after each switch, has its own: fewer than 300.
+  { re = 'mesh terrain blend: verify skipped-frames=.* pass-shapes=(?P<n>[0-9]+) ', range = [0, 99], all = true, label = "the gate stays quiet in standing play: fewer than 100 passes for changed shapes, through the terrain switches" },
+  { re = 'mesh terrain blend: verify skipped-frames=.* pass-publication=(?P<n>[0-9]+) ', range = [0, 99], all = true, label = "fewer than 100 passes for publications, through the terrain switches" },
+  { re = 'mesh terrain blend: verify skipped-frames=.* pass-materials=(?P<n>[0-9]+) ', range = [0, 99], all = true, label = "fewer than 100 passes for changed materials, through the terrain switches" },
+  { re = 'mesh terrain blend: verify skipped-frames=.* pass-pending=(?P<n>[0-9]+) ', range = [0, 299], all = true, label = "fewer than 300 passes while switched materials' clones are prepared (a burst after the start and after each switch, #5387), through the terrain switches" },
   { re = 'mesh terrain blend: verify skipped-frames=.* shapes-ordinary-census-only=(?P<n>[0-9]+) ', range = [0, 99], all = true, label = "fewer than 100 passes for another handle on a census-only shape, through the terrain switches" },
   { re = 'mesh terrain blend: rejected', max = 0, label = "the verify aid is accepted, through the terrain switches" },
   { re = '(?i)(shader.*error|error.*shader|validation error)', max = 0, label = "no shader or GPU validation errors, through the terrain switches" },
@@ -38919,6 +39014,25 @@ expect = [
 ]
 
 [[scenario]]
+name = "barter-owned-loose-bought-not-stolen"
+source = "#5913 (report R-NR5942GA): buying Blake's owned loose books in his barter menu was judged a theft in his sight (karma, NCR infamy, the camp turned hostile); a loose item bought from its owner is paid for, never theft (menu::model::Applied::bought, crime::report_deeds)"
+note = "Fresh game beside Blake (NVBlakeREF 0x000F1866) with 100 caps; the barter aid opens his menu at 6 s and buys his row of Stress and the Modern Refugee (VBSPsychologyBook 00134995, lying loose as VBSPsychologyBookREF 0x00178DB0, owned by CrimsonCaravanBlake 0x000F1863). Before the fix the trade logged `crime: the player took VBSPsychologyBook (0x00178DB0) x1, owned by someone else` and a theft against Blake's faction."
+areas = ["barter", "menus", "crime"]
+paths = ["engine/nvf-play/src/menu/model.rs", "engine/nvf-play/src/menu.rs", "engine/nvf-play/src/crime.rs", "engine/nvf-play/src/menu/test_aid.rs"]
+env = { NVF_PLAY_TEST_BARTER = "000F1866", NVF_PLAY_TEST_BARTER_BUY = "00134995", NVF_PLAY_TEST_GIVE = "0000000F:100" }
+args = ["--world", "WastelandNV", "--pos=13316,17266,9939", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 18
+expect = [
+  { text = "test aid: barter done", label = "the trade is made and the menu closed" },
+  { re = 'menu: bought reference 0x00178DB0', label = "the book lying loose is bought, leaving the world" },
+]
+forbid = [
+  { text = "crime: the player took", label = "no theft for what was bought" },
+  { re = 'theft against', label = "no theft against Blake's faction" },
+  { text = "panicked", label = "no panic" },
+]
+
+[[scenario]]
 name = "room-beams-census"
 source = "[design, #4698] docs/design/room-beams.md: the Saloon's placed daylight rays give beam candidates without changing their rendering"
 areas = ["rendering"]
@@ -39805,6 +39919,24 @@ forbid = [
 ]
 
 [[scenario]]
+name = "patrol-ends-on-a-bench"
+source = "#5912 (report R-U9X24742): Pvt. Christina Morales (PrivateMoralesRef 0x000E8F64) runs a default patrol (DefaultPatrolCasual in the report, DefaultPatrolWeaponDrawn at noon) to her linked reference, the bench 0x000FC46F (VBench01, no patrol idle time), in the Camp McCarran terminal; a patrol that ends at furniture uses it (fnv_ai::carry::Ai::patrol_on) [hypothesis; observer check 5912-patrol-ending-at-a-bench]"
+note = "Before the fix she walked to the bench (`walks to ... (patrol point 0x000FC46F)`) and stood beside it."
+areas = ["ai", "packages"]
+paths = ["crates/fnv-ai/src/carry.rs"]
+args = ["--cell", "CampMCTermInt01", "--play", "--npc-packages", "PrivateMoralesRef", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 45
+expect = [
+  { text = "PrivateMoralesRef: package DefaultPatrolWeaponDrawn", label = "her patrol package at noon (the report's run had DefaultPatrolCasual; both go to her linked reference)" },
+  { text = "PrivateMoralesRef: is to use furniture 0x000FC46F", label = "the patrol's last point, her bench, is hers to use" },
+  { text = "furniture: 000E8F64 is on 000FC46F", label = "she sits on it" },
+]
+forbid = [
+  { text = "PrivateMoralesRef: leaves its furniture", label = "and stays" },
+  { text = "panicked", label = "no panic" },
+]
+
+[[scenario]]
 name = "sandbox-camper-no-room"
 source = "issue #5858 (player report R-XHRU43FE): Barton Thorn (VESGSGeckomanNPC 0x00157C8F, DefaultSandboxEditorLocation4000) sandboxing north of Goodsprings walks up the ramp into the camper Camper01 (0x000EA2A9), whose navmesh runs under its sloping roof, and is stuck where his body has no room (his head on the roof, every place on ahead too low). He was then left to the navmesh walker, which knows no collision, and stood inside the camper with his head through its roof. Now the walk goes round the places with no room, or ends where his body stands (engine/nvforever/src/residents.rs way_around)"
 note = "20:00, his first sandbox choice (wanders, 1477 units away; the sandbox's seeded numbers, the same every run) takes him into the camper about 22 s after the loading screen; the fix's line comes about 4 s later (five refused rounds). Pictures by hand: none"
@@ -39833,4 +39965,35 @@ expect = [
   "actor materials: reference 00000000 shape ##lights:0 driven by its clips",
   { re = 'player First rig: \S+_1stperson\\1hpreloadq\.kf moves the weapon.s .* and drives the material of \[.*"##Lights:0"', label = "the first-person reload drives the light's material" },
   "Screenshot saved to thatgun_reload_04.png",
+]
+
+[[scenario]]
+name = "weather-release-not-held"
+source = "issue #6097 (report R-3HWQEC9A): Lonesome Road's finale trigger (LonesomeRoad.esm SCPT 0x0100C479) runs ForceWeather NVDLC04WastelandClear without the override flag and later ReleaseWeatherOverride; the Mojave, whose NVDefaultClimate has volatility 0, kept that weather for good. A release now ends a script's weather held or not, and the climate's shows again (sky.rs release_script_weather)"
+note = "The same calls in Goodsprings with a vanilla weather (NVHooverDamWeather), so the check needs no add-on: forced at 6 s without the flag, still shown at 9 s (nothing rolls under volatility 0), released at 10 s, gone at 14 s"
+areas = ["sky", "weather"]
+paths = ["engine/nvforever/src/sky.rs", "crates/fnv-game/src/weather.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_CONSOLE = "6:ForceWeather NVHooverDamWeather;6.3:close;9:GetIsCurrentWeather NVHooverDamWeather;9.3:close;10:ReleaseWeatherOverride;10.3:close;14:GetIsCurrentWeather NVHooverDamWeather;14.3:close" }
+args = ["--cell", "Goodsprings", "--pos=-43900,64896,7000", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 18
+order = [[
+  { re = 'weather: NVHooverDamWeather by a script \(at once\)', label = "ForceWeather without the flag" },
+  { re = 'console: GetIsCurrentWeather >> 1\.00', label = "still shown 3 s later: volatility 0 rolls nothing" },
+  { re = 'weather: a script releases its weather \(not held\)', label = "the release ends it all the same (#6097)" },
+  { re = 'console: GetIsCurrentWeather >> 0\.00', label = "the climate's weather is back" },
+]]
+
+[[scenario]]
+name = "companion-trade-rearms"
+source = "issue #6092 (owner playtest): Boone's outfit taken in his inventory stayed off, with armour in his pack, until a cell change. A living actor whose inventory changed in the container menu reviews it when the menu closes, as AddItem makes him (fnv_game::functions::items::review_after_trade)"
+note = "Boone is moved to the player at 2 s and hired at 3 s (as follower-door-off-navmesh); the menu test aid opens his inventory at 8 s, takes all (his outfit and beret come off with it), opens it again and stores the player's first row back (the player's own items are taken by RemoveAllItems at 5 s, so that row is his 1st Recon Beret): he wears it again once the menu closes"
+areas = ["followers", "menus"]
+paths = ["crates/fnv-game/src/functions/items.rs", "engine/nvf-play/src/menu.rs"]
+env = { RUST_LOG = "info", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "2:moveto:CraigBooneREF:player:0:100:0,3:info:0x0015F30D:CraigBooneREF", NVF_PLAY_TEST_CONSOLE = "5:player.removeallitems;5.3:close", NVF_PLAY_TEST_MENU = "00096BCE", NVF_PLAY_TEST_DELAY = "8" }
+args = ["--cell", "FreesideMickandRalphs", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 22
+expect = [
+  { re = 'menu: open Container\(0x00096BCE\)', min = 2, label = "his inventory opened twice by the aid" },
+  { re = 'test aid \[after storing one back\].*Stored 1st Recon Beret', label = "his beret stored back on him" },
+  { re = 'equipment review: .* (0x)?00096BCE equips \S+ 0x000CCEBF \(his inventory changed in the container menu\)', count = 1, label = "he wears it again once the menu closes (HatNCR1stReconBeret, #6092)" },
 ]

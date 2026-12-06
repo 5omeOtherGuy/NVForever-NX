@@ -416,3 +416,14 @@ fn pending_spawn_keeps_dropped_sync_cache_open_until_model_loads() {
     let cached = next_sync_key(false, key_after_spawn);
     assert_eq!(cached, Some(key_after_spawn));
 }
+
+#[test]
+fn ash_and_goo_piles_are_static_whatever_their_model_says() {
+    for pile in ["DefaultAshPile1", "DefaultAshPile2", "defaultgoopile01", "DEFAULTASHPILE3"] {
+        assert!(is_static_pile(Some(pile)), "{pile}");
+    }
+    for other in ["Ash", "AshPileClutter", "BottleCap", ""] {
+        assert!(!is_static_pile(Some(other)), "{other}");
+    }
+    assert!(!is_static_pile(None));
+}

@@ -631,9 +631,16 @@ fn close_menu(
     mut active: ResMut<ActiveMenu>,
     roots: Query<Entity, With<MenuRoot>>,
     script: Option<ResMut<crate::script::ScriptState>>,
+    sim: Option<ResMut<crate::sim::SimState>>,
 ) {
     if let Some(m) = active.0.take() {
-        crate::script::engine_menu_closed(script.map(|s| s.into_inner()), m.mode);
+        let mut script = script.map(|s| s.into_inner());
+        // A companion whose outfit was taken or who was given armour puts on the best he
+        // carries (#6092).
+        if let (Mode::Container(c), true, Some(rt), Some(mut sim)) = (m.mode, m.moved_items, script.as_mut().and_then(|s| s.rt.as_mut()), sim) {
+            crate::script::with_world(rt, &mut sim, |rt| fnv_game::functions::review_after_trade(&mut rt.game, c));
+        }
+        crate::script::engine_menu_closed(script, m.mode);
     }
     for e in &roots {
         commands.entity(e).despawn();
@@ -1403,6 +1410,7 @@ fn apply_input(
                 sounds.write(crate::ui_sounds::UiSound { menu: crate::ui_sounds::UiMenu::of(m.mode), event });
             }
             let moves_items = matches!(cmd, Command::One | Command::OneSingle | Command::Stack | Command::TakeAll | Command::StoreAll | Command::Drop | Command::DropSingle | Command::DropStack | Command::Accept | Command::AmountOk);
+            m.moved_items |= moves_items && a.changed;
             if moves_items || a.changed {
                 if let Some(s) = m.status.as_deref().filter(|s| !s.is_empty()) {
                     info!("menu: {cmd:?}: {s}");
@@ -1462,6 +1470,12 @@ fn apply_input(
             for id in &a.picked {
                 info!("menu: picked up reference {id} lying beside the container");
                 changed.write(RefChanged::new(id.0));
+            }
+            // A merchant's owned loose item bought in the trade: leaves the world the same
+            // way, but paid for (`crate::crime` does not judge it, #5913).
+            for id in &a.bought {
+                info!("menu: bought reference {id} from the merchant");
+                changed.write(RefChanged { bought: true, ..RefChanged::new(id.0) });
             }
             if a.close {
                 info!("menu: close");

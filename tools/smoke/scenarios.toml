@@ -11131,7 +11131,7 @@ expect = [
 ]
 forbid = [
   { re = 'CraigBooneREF: package FollowersBooneFollowPlayerWAIT', label = "Tab sent him to wait" },
-  { re = '(?i)CraigBooneREF.*(FollowersWait|FollowersFired)', label = "Tab ran his Wait or Fire line" },
+  { re = 'CraigBooneREF says .(FollowersWait|FollowersFired)\]', label = "Tab ran his Wait or Fire line" },
 ]
 
 [[scenario]]

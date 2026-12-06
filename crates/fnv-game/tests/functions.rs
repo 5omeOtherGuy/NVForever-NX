@@ -534,6 +534,31 @@ fn remove_item_of_none_is_a_no_op() {
     assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::ItemRemoved { .. })));
 }
 
+/// `AddItem` (`0x1002`) and `AddItemHealthPercent` (`0x11BC`) with a non-positive count
+/// (`0` or negative) add nothing, emit no `ItemAdded` event, and do not fail the call,
+/// while positive counts continue to add items normally.
+#[test]
+fn add_item_non_positive_count_is_a_silent_no_op() {
+    let f = fixture();
+    let mut g = game(&f);
+    // `call` panics on a failed call.
+    call(&mut g, 0x1002, Some(ADULT_REF), &[r(MISC), n(0.0)]);
+    call(&mut g, 0x1002, Some(ADULT_REF), &[r(MISC), n(-3.0)]);
+    call(&mut g, 0x11BC, Some(ADULT_REF), &[r(MISC), n(0.0), n(0.5)]);
+    call(&mut g, 0x11BC, Some(ADULT_REF), &[r(MISC), n(-2.0), n(0.5)]);
+    assert_eq!(call(&mut g, 0x102F, Some(ADULT_REF), &[r(MISC)]), 0.0);
+    assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::ItemAdded { .. })));
+
+    // Positive counts still work normally for both opcodes.
+    call(&mut g, 0x1002, Some(ADULT_REF), &[r(MISC), n(2.0)]);
+    call(&mut g, 0x11BC, Some(ADULT_REF), &[r(MISC), n(1.0), n(0.5)]);
+    assert_eq!(call(&mut g, 0x102F, Some(ADULT_REF), &[r(MISC)]), 3.0);
+    assert_eq!(
+        g.events.iter().filter(|e| matches!(e.kind, EventKind::ItemAdded { to, item, .. } if to == FormId(ADULT_REF) && item == FormId(MISC))).count(),
+        2
+    );
+}
+
 /// No DATA in the record: its Health is only `max_health`'s stand-in of 1, nothing to run
 /// out of.
 #[test]

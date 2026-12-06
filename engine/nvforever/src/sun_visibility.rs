@@ -704,7 +704,7 @@ pub const CLOUD_VOLUME_ROOM_MARGIN: u32 = 4;
 /// volume (48) and, on a device without binding arrays, [`REFLECTION_CUBE_TEXTURES`]. The skin
 /// colour's bindings (51, 52) are storage textures, counted against another limit
 /// [verified against the code: the test `fullest_view_textures_are_the_layouts`].
-pub const FULLEST_VIEW_TEXTURES: u32 = 13 + REFLECTION_CUBE_TEXTURES;
+pub const FULLEST_VIEW_TEXTURES: u32 = 14 + REFLECTION_CUBE_TEXTURES;
 /// A view's reflection cube (nvf-assets reflection_cube.rs: Bevy's `ENVIRONMENT_MAP`) without
 /// binding arrays: the diffuse and the specular cube (bevy_pbr environment_map.rs
 /// `get_bind_group_layout_entries`; with them they are arrays, counted against another limit).
@@ -1827,16 +1827,16 @@ pub(crate) mod tests {
         // 27 with the arrays, 31 with the margin.
         let others = [nif, standard + 2, standard, sky];
         let material = most_textures((folded, false), &others);
-        assert_eq!((FULLEST_VIEW_TEXTURES, material), (15, 12));
+        assert_eq!((FULLEST_VIEW_TEXTURES, material), (16, 12));
         assert!(!CloudVolumeRoom::new(16, FULLEST_VIEW_TEXTURES, material, false).fits, "WebGPU's default 16");
-        assert!(!CloudVolumeRoom::new(30, FULLEST_VIEW_TEXTURES, material, false).fits, "one short of the margin");
-        assert!(CloudVolumeRoom::new(31, FULLEST_VIEW_TEXTURES, material, false).fits);
-        assert!(CloudVolumeRoom::new(29, FULLEST_VIEW_TEXTURES - REFLECTION_CUBE_TEXTURES, material, false).fits, "the cube takes two of them");
-        // Bindless, the cubes in binding arrays: 23 with the arrays, 27 with the margin. A bindless
+        assert!(!CloudVolumeRoom::new(31, FULLEST_VIEW_TEXTURES, material, false).fits, "one short of the margin");
+        assert!(CloudVolumeRoom::new(32, FULLEST_VIEW_TEXTURES, material, false).fits);
+        assert!(CloudVolumeRoom::new(30, FULLEST_VIEW_TEXTURES - REFLECTION_CUBE_TEXTURES, material, false).fits, "the cube takes two of them");
+        // Bindless, the cubes in binding arrays: 24 with the arrays, 28 with the margin. A bindless
         // terrain counts with what it keeps outside them.
         assert_eq!((most_textures((0, true), &[0, 0, 0, sky]), most_textures((folded, true), &others)), (10, 28));
         let view = FULLEST_VIEW_TEXTURES - REFLECTION_CUBE_TEXTURES;
-        assert!(!CloudVolumeRoom::new(26, view, sky, true).fits && CloudVolumeRoom::new(27, view, sky, true).fits);
+        assert!(!CloudVolumeRoom::new(27, view, sky, true).fits && CloudVolumeRoom::new(28, view, sky, true).fits);
         assert!(CloudVolumeRoom::new(1 << 20, FULLEST_VIEW_TEXTURES, 28, false).fits, "a desktop adapter's limit");
         // The views that take the arrays are HDR, so none tonemaps in the shader; the cube is
         // counted with the others.

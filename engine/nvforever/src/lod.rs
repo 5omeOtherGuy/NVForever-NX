@@ -1155,26 +1155,43 @@ fn spawn_entity(commands: &mut Commands, root: Entity, mesh: Handle<Mesh>, mater
     e
 }
 
-/// Roughness and dielectric reflectance shared by loaded terrain (`terrain.rs`) and
-/// distant LOD terrain chunks (both generated and game-shipped under Physical lighting,
-/// #6158). Reflectance 0.2 keeps Bevy's grazing Fresnel `f90` near 0.32 instead of the
-/// ~0.81 produced by the near-object unflagged default (0.32).
+/// Roughness and dielectric reflectance shared by loaded terrain (`terrain.rs`),
+/// distant LOD terrain chunks (both generated and game-shipped), and unflagged distant
+/// LOD object blocks (rocks, cliffs, buildings, and static LOD trees) under Physical
+/// lighting (#6158) [design]. Reflectance 0.2 keeps Bevy's grazing Fresnel `f90` near
+/// 0.32 instead of the ~0.81 produced by the near-object unflagged default (0.32).
 const LOD_TERRAIN_ROUGHNESS: f32 = nvf_assets::nif_surface_blend::LAND_PERCEPTUAL_ROUGHNESS;
 const LOD_TERRAIN_REFLECTANCE: f32 = nvf_assets::nif_surface_blend::LAND_REFLECTANCE;
+
+/// Whether an unflagged distant LOD material (terrain chunk or object block) still needs
+/// its Physical matte roughness floor and reflectance cap (#6158).
+fn lod_surface_needs_matte(mat: &NifMaterial, physical: bool) -> bool {
+    physical
+        && mat.base.specular_texture.is_none()
+        && mat.extension.emissive_rule.w < 0.5
+        && mat.base.metallic == 0.0
+        && (mat.base.perceptual_roughness < LOD_TERRAIN_ROUGHNESS
+            || mat.base.reflectance > LOD_TERRAIN_REFLECTANCE)
+}
+
+/// Apply the Physical matte roughness floor and reflectance cap to an unflagged distant
+/// LOD material without altering its `depth_bias` or normal-map Y orientation (#6158).
+/// Leaves display-value lighting untouched (`physical == false`) and respects
+/// specular-masked, metallic, or authored PBR materials.
+fn apply_lod_matte_surface(mat: &mut NifMaterial, physical: bool) {
+    if lod_surface_needs_matte(mat, physical) {
+        mat.base.perceptual_roughness = mat.base.perceptual_roughness.max(LOD_TERRAIN_ROUGHNESS);
+        mat.base.reflectance = mat.base.reflectance.min(LOD_TERRAIN_REFLECTANCE);
+    }
+}
 
 /// Whether a game-shipped LOD terrain chunk's material still needs its terrain overrides
 /// (`depth_bias`, model-space normal Y orientation, and matte roughness/reflectance under
 /// Physical lighting, #6158).
 fn lod_terrain_material_needs_setup(mat: &NifMaterial, physical: bool) -> bool {
-    let unmasked_physical = physical
-        && mat.base.specular_texture.is_none()
-        && mat.extension.emissive_rule.w < 0.5
-        && mat.base.metallic == 0.0;
     mat.base.depth_bias == 0.0
         || mat.base.flip_normal_map_y
-        || (unmasked_physical
-            && (mat.base.perceptual_roughness < LOD_TERRAIN_ROUGHNESS
-                || mat.base.reflectance > LOD_TERRAIN_REFLECTANCE))
+        || lod_surface_needs_matte(mat, physical)
 }
 
 /// Apply the terrain surface overrides to a game-shipped LOD terrain chunk material (#6158).
@@ -1183,14 +1200,7 @@ fn lod_terrain_material_needs_setup(mat: &NifMaterial, physical: bool) -> bool {
 fn apply_lod_terrain_surface(mat: &mut NifMaterial, physical: bool) {
     mat.base.depth_bias = -50.0;
     mat.base.flip_normal_map_y = false;
-    if physical
-        && mat.base.specular_texture.is_none()
-        && mat.extension.emissive_rule.w < 0.5
-        && mat.base.metallic == 0.0
-    {
-        mat.base.perceptual_roughness = mat.base.perceptual_roughness.max(LOD_TERRAIN_ROUGHNESS);
-        mat.base.reflectance = mat.base.reflectance.min(LOD_TERRAIN_REFLECTANCE);
-    }
+    apply_lod_matte_surface(mat, physical);
 }
 
 /// Spawn one terrain chunk: generated when ready (level 4), else the game's.
@@ -1306,6 +1316,17 @@ fn spawn_block(
 ) -> BlockEntities {
     let mut out = BlockEntities { key, steps, ..default() };
     let Some(model) = model else { return out };
+    // Under Physical lighting, align unflagged distant LOD object blocks (rocks, cliffs,
+    // buildings, and static LOD trees) with distant LOD terrain so they do not catch a
+    // grazing sheen next to the hills (#6158). Keep block depth_bias and flip_normal_map_y.
+    let physical = nvf_assets::authored::physical_pbr();
+    for s in &model.shapes {
+        if models.materials.get(&s.material).is_some_and(|m| lod_surface_needs_matte(m, physical)) {
+            if let Some(mut mat) = models.materials.get_mut(&s.material) {
+                apply_lod_matte_surface(&mut mat, physical);
+            }
+        }
+    }
     if key.present == 0 {
         for s in &model.shapes {
             let t = Transform::from_matrix(Mat4::from(model.root * s.transform));
@@ -2071,5 +2092,22 @@ mod tests {
         apply_lod_terrain_surface(&mut masked, true);
         assert_eq!(masked.base.perceptual_roughness, 0.65);
         assert_eq!(masked.base.reflectance, 2.0);
+
+        // Unflagged LOD object blocks clamp roughness/reflectance without touching
+        // depth_bias or flip_normal_map_y (#6158).
+        let mut block = nif_material(StandardMaterial {
+            perceptual_roughness: 0.86,
+            reflectance: 0.32,
+            flip_normal_map_y: true,
+            ..default()
+        });
+        assert!(lod_surface_needs_matte(&block, true));
+        assert!(!lod_surface_needs_matte(&block, false));
+        apply_lod_matte_surface(&mut block, true);
+        assert_eq!(block.base.depth_bias, 0.0);
+        assert!(block.base.flip_normal_map_y);
+        assert_eq!(block.base.perceptual_roughness, LOD_TERRAIN_ROUGHNESS);
+        assert_eq!(block.base.reflectance, LOD_TERRAIN_REFLECTANCE);
+        assert!(!lod_surface_needs_matte(&block, true));
     }
 }

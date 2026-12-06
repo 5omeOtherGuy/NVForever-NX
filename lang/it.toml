@@ -1036,6 +1036,11 @@ name = "Italiano"
 "Co-op only. Your touch does more than patch a friend up: anyone you revive gets back on their feet with every rad flushed out of their system." = "Solo in cooperativa. Il tuo tocco fa più che rattoppare un amico: chiunque rianimi si rialza con ogni rad eliminato dal corpo."
 "Quack Surgeon" = "Chirurgo ciarlatano"
 "Co-op only. Who needs a Stimpak? You can revive a downed friend with a bottle of liquor instead. A Stimpak is used only when you have nothing to drink." = "Solo in cooperativa. Chi ha bisogno di uno Stimpak? Puoi rianimare un amico a terra con una bottiglia di liquore. Lo Stimpak si usa solo quando non hai niente da bere."
+# [design; engine/nvf-play/src/coop_progress.rs] The corner line a guest sees once when joining a host: whether quest sync is on, and whether it was kept from the last visit to that host.
+"Quest sync is on with this host" = "La sincronizzazione missioni è attiva con questo host"
+"Quest sync is off with this host" = "La sincronizzazione missioni è disattivata con questo host"
+"Quest sync is on: kept from your last visit to this host" = "Sincronizzazione missioni attiva: mantenuta dall'ultima visita a questo host"
+"Quest sync is off: kept from your last visit to this host" = "Sincronizzazione missioni disattivata: mantenuta dall'ultima visita a questo host"
 # [design; engine/nvf-play/src/lobby.rs, crates/fnv-game/src/coop_questlines.rs, engine/nvf-play/src/pipboy/data.rs and engine/nvforever/src/coop.rs] Co-op quest sync: a guest's Quest Sync button, the Questlines menu with its confirm box, the host's lobby list and the Pip-Boy line. {state}, {n}, {name}, {names}, {line}, {these}, {list}, {what} and {stay} are filled in.
 "Quest Sync: {state}" = "Sincronizzazione missioni: {state}"
 "Quest progression sync: whether the host's quest progress also counts in your own save." = "Sincronizzazione missioni: se i progressi dell'host contano anche nel tuo salvataggio."

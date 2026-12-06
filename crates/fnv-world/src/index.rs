@@ -151,6 +151,8 @@ impl WorldIndex {
     pub fn build(lo: &LoadOrder, schema: &Schema) -> WorldIndex {
         let mut ix = WorldIndex::default();
         let mut lands: HashMap<u32, u32> = HashMap::new();
+        // Each winning LAND's record, for its worldspace's default land height (below).
+        let mut land_records: HashMap<u32, &fnv_esm::Record> = HashMap::new();
         for (pi, p) in lo.plugins.iter().enumerate() {
             visit_records(&p.nodes[1..], &mut |r, stack: &[&GroupHeader]| {
                 let Some(fid) = lo.to_global(pi, r.header.form_id) else { return };
@@ -171,6 +173,7 @@ impl WorldIndex {
                         let Some(cell) = lo.to_global(pi, g.label_u32()) else { return };
                         if sig == b"LAND" {
                             lands.insert(cell, fid);
+                            land_records.insert(fid, r);
                         } else if !NOT_REFS.contains(&sig) {
                             let persistent = g.group_type == group_type::CELL_PERSISTENT_CHILDREN;
                             ix.refs.insert(fid, RefEntry { cell, sig: *sig, persistent });
@@ -216,6 +219,16 @@ impl WorldIndex {
             }
         }
         ix.take_parent_data();
+        // A LAND without heights is flat at its worldspace's default land height
+        // (`crate::land::load_land`, #5681): the LAND of each cell, not one a child takes
+        // from its parent.
+        for c in ix.cells.values().filter(|c| !c.land_of_parent) {
+            let (Some(land), Some(w)) = (c.land, c.world) else { continue };
+            let height = ix.worldspaces.get(&w).and_then(|w| w.default_land_height);
+            if let (Some(r), Some(h)) = (land_records.get(&land), height) {
+                crate::land::note_default_height(r, h);
+            }
+        }
         ix
     }
 

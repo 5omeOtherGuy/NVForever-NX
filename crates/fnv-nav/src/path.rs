@@ -278,6 +278,11 @@ impl Ord for OrdF {
     }
 }
 
+/// Short weighted routes can finish before a reverse walk of a large connected area
+/// graph pays for itself. Once this many candidate doors have been checked, prune
+/// further expansions with directed reachability [design, #5400].
+const REVERSE_DOOR_CHECK_AFTER: usize = 1024;
+
 /// A door in the door search (triangle, index), or `None` for the goal.
 type DoorKey = Option<(u32, usize)>;
 
@@ -513,6 +518,28 @@ impl NavGraph {
         Some(out)
     }
 
+    /// Eligible outgoing doors for areas that can reach `goal`. Traverse the directed
+    /// area graph backwards so a branch that cannot lead to the goal never enters
+    /// the weighted door search.
+    fn doors_towards_area(&self, goal: u32, p: &PathParams, excluded: &[(u32, usize)]) -> HashMap<u32, Vec<(u32, usize)>> {
+        let mut outgoing: HashMap<_, Vec<_>> = HashMap::new();
+        let mut reachable = HashSet::from([goal]);
+        let mut pending = std::collections::VecDeque::from([goal]);
+        while let Some(area) = pending.pop_front() {
+            for &(f, i) in self.incoming_doors_by_area.get(&area).map_or(&[][..], Vec::as_slice) {
+                let from = self.area[f as usize];
+                if from == NONE || excluded.contains(&(f, i)) || !self.door_open(&self.doors[&f][i], p) {
+                    continue;
+                }
+                outgoing.entry(from).or_default().push((f, i));
+                if reachable.insert(from) {
+                    pending.push_back(from);
+                }
+            }
+        }
+        outgoing
+    }
+
     /// Doors (triangle, index) from the area of `start` to the area of `goal`, leaving
     /// out `excluded`; `Some(vec![])` within one area.
     fn route_between(&self, start: u32, s_at: [f32; 3], goal: u32, g_at: [f32; 3], p: &PathParams, excluded: &[(u32, usize)]) -> Option<Vec<(u32, usize)>> {
@@ -523,15 +550,40 @@ impl NavGraph {
         if a_s == a_g {
             return Some(Vec::new());
         }
-        if !p.doors {
+        if !p.doors || !p.opens_doors || !self.incoming_doors_by_area.contains_key(&a_g) {
             return None;
         }
+
         // Dijkstra over doors; the goal is the node `None`.
         let mut best: HashMap<DoorKey, (f32, DoorKey)> = HashMap::new();
         let mut heap: BinaryHeap<(Reverse<OrdF>, DoorKey)> = BinaryHeap::new();
-        let leave = |area: u32, at: [f32; 3], g: f32, prev: DoorKey, best: &mut HashMap<DoorKey, (f32, DoorKey)>, heap: &mut BinaryHeap<(Reverse<OrdF>, DoorKey)>| {
-            for &(f, i) in self.area_doors.get(&area).map_or(&[][..], |v| v.as_slice()) {
-                if excluded.contains(&(f, i)) || !self.door_open(&self.doors[&f][i], p) {
+        let mut expanded_from: HashMap<_, f32> = HashMap::new();
+        let mut outgoing = None;
+        let mut door_checks = 0;
+        let mut leave = |area: u32, at: [f32; 3], g: f32, prev: DoorKey, best: &mut HashMap<DoorKey, (f32, DoorKey)>, heap: &mut BinaryHeap<(Reverse<OrdF>, DoorKey)>| {
+            // With a nonnegative door cost, any route through another door pays
+            // at least this much. Keep the already-found goal and its predecessor.
+            if p.door_cost >= 0.0 && best.get(&None).is_some_and(|b| g + p.door_cost > b.0) {
+                return true;
+            }
+            // Doors that arrive at the same spot have identical onward walking costs.
+            // At equal or greater cost, a repeated expansion cannot improve any door.
+            let cheapest = expanded_from.entry((area, at.map(f32::to_bits))).or_insert(f32::INFINITY);
+            if cheapest.is_finite() && *cheapest <= g {
+                return true;
+            }
+            *cheapest = g;
+            if outgoing.is_none() && door_checks >= REVERSE_DOOR_CHECK_AFTER {
+                let viable = self.doors_towards_area(a_g, p, excluded);
+                if !viable.contains_key(&a_s) {
+                    return false;
+                }
+                outgoing = Some(viable);
+            }
+            let doors = outgoing.as_ref().unwrap_or(&self.area_doors).get(&area).map_or(&[][..], Vec::as_slice);
+            door_checks += doors.len();
+            for &(f, i) in doors {
+                if outgoing.is_none() && (excluded.contains(&(f, i)) || !self.door_open(&self.doors[&f][i], p)) {
                     continue;
                 }
                 let c = g + dist(at, self.centre(f)) + p.door_cost;
@@ -541,6 +593,7 @@ impl NavGraph {
                     heap.push((Reverse(OrdF(c)), k));
                 }
             }
+            true
         };
         leave(a_s, s_at, 0.0, None, &mut best, &mut heap);
         let mut done: std::collections::HashSet<DoorKey> = std::collections::HashSet::new();
@@ -568,7 +621,9 @@ impl NavGraph {
                     heap.push((Reverse(OrdF(g)), None));
                 }
             }
-            leave(a, d.arrival, c, k, &mut best, &mut heap);
+            if !leave(a, d.arrival, c, k, &mut best, &mut heap) {
+                return None;
+            }
         }
         None
     }
@@ -1350,6 +1405,116 @@ fn cuts_into_avoided(way: &[[f32; 3]], p: &PathParams) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn door_fixture(area_count: u32, links: &[(u32, u32, [f32; 3])]) -> NavGraph {
+        use crate::record::{DoorLink, NavMeshRecord, Triangle};
+
+        let mut meshes: Vec<_> = (0..area_count)
+            .map(|area| NavMeshRecord {
+                form_id: area + 1,
+                vertices: vec![[0.0; 3], [192.0, 0.0, 0.0], [0.0, 192.0, 0.0]],
+                triangles: vec![Triangle { v: [0, 1, 2], edges: [-1; 3], flags: 0, cover: 0 }],
+                ..Default::default()
+            })
+            .collect();
+        for (i, &(from, _, _)) in links.iter().enumerate() {
+            meshes[from as usize].door_links.push(DoorLink { door: i as u32 + 1, triangle: 0 });
+        }
+        let input: Vec<_> = meshes.iter().map(|m| (m, Some(m.form_id), Some(Space::Interior(m.form_id)))).collect();
+        let mut graph = NavGraph::assemble(&input);
+        graph.join_doors(&input, |door| {
+            let (_, to, arrival) = links[(door - 1) as usize];
+            Some((0, arrival, 0.0, Space::Interior(to + 1)))
+        });
+        graph
+    }
+
+    fn door_hub() -> NavGraph {
+        let centre = [64.0, 64.0, 0.0];
+        let links: Vec<_> = (1..=500).flat_map(|area| [(0, area, centre), (area, 0, centre)]).collect();
+        door_fixture(502, &links)
+    }
+
+    #[test]
+    fn one_door_route_skips_five_hundred_disconnected_doors() {
+        let centre = [64.0, 64.0, 0.0];
+        let links: Vec<_> = std::iter::once((0, 1, centre))
+            .chain((2..502).map(|a| (a, a + 1, centre)))
+            .collect();
+        let mut graph = door_fixture(503, &links);
+        let params = PathParams::default();
+        let route = || Some(vec![(0, 0)]);
+        assert_eq!(graph.route_between(0, centre, 1, centre, &params, &[]), route());
+
+        // A tripwire in the unrelated outgoing index catches a global query scan.
+        let unrelated = graph.area[2];
+        graph.area_doors.get_mut(&unrelated).unwrap().push((u32::MAX, 0));
+        assert_eq!(graph.route_between(0, centre, 1, centre, &params, &[]), route());
+        assert_eq!(
+            graph.doors_towards_area(graph.area[1], &params, &[]),
+            HashMap::from([(graph.area[0], vec![(0, 0)])]),
+        );
+    }
+
+    #[test]
+    fn door_hub_cannot_reach_isolated_area() {
+        let graph = door_hub();
+        let centre = [64.0, 64.0, 0.0];
+        let params = PathParams::default();
+        assert_eq!(graph.route_between(0, centre, 501, centre, &params, &[]), None);
+    }
+
+    #[test]
+    fn door_route_preserves_shortest_legs_in_a_directed_cycle() {
+        let centre = [64.0, 64.0, 0.0];
+        let far = [16.0, 64.0, 0.0];
+        let near = [48.0, 64.0, 0.0];
+        let graph = door_fixture(5, &[
+            (0, 1, far), (0, 1, near), (0, 1, near), (1, 2, near),
+            (1, 0, centre), (0, 3, centre), (3, 4, centre),
+        ]);
+        let params = PathParams::default();
+        let start = Place { space: Space::Interior(1), pos: near };
+        let goal = Place { space: Space::Interior(3), pos: centre };
+        // Equal-cost arrivals at the middle area retain the heap's tie-break.
+        let path = graph.find_path(start, goal, &params).unwrap();
+        assert_eq!(path.length, 48.0);
+        assert!(path.legs.iter().all(|leg| leg.points == [near, centre]));
+        assert_eq!(path.legs.iter().map(|l| l.space).collect::<Vec<_>>(), [
+            Space::Interior(1), Space::Interior(2), Space::Interior(3),
+        ]);
+        assert_eq!(path.legs.iter().filter_map(|l| l.door.map(|d| d.door)).collect::<Vec<_>>(), [3, 4]);
+        assert_eq!(graph.route_between(0, near, 2, centre, &params, &[(0, 2)]), Some(vec![(0, 1), (1, 0)]));
+        assert_eq!(graph.route_between(2, centre, 0, near, &params, &[]), None);
+        assert_eq!(graph.route_between(0, near, 0, centre, &params, &[]), Some(vec![]));
+    }
+
+    #[test]
+    fn door_reachability_uses_current_permissions_and_exclusions() {
+        let centre = [64.0, 64.0, 0.0];
+        let mut graph = door_fixture(3, &[(0, 1, centre), (1, 2, centre)]);
+        let mut params = PathParams::default();
+        let reverse_reaches = |g: &NavGraph, p: &PathParams, excluded| {
+            g.doors_towards_area(g.area[2], p, excluded).contains_key(&g.area[0])
+        };
+        graph.set_door_lock(1, Some(crate::graph::DoorLock { level: 25, key: Some(42) }));
+        assert_eq!(graph.route_between(0, centre, 2, centre, &params, &[]), None);
+        assert!(!reverse_reaches(&graph, &params, &[]));
+        params.keys.push(42);
+        assert_eq!(graph.route_between(0, centre, 2, centre, &params, &[]), Some(vec![(0, 0), (1, 0)]));
+        assert_eq!(graph.route_between(0, centre, 2, centre, &params, &[(1, 0)]), None);
+        assert!(reverse_reaches(&graph, &params, &[]));
+        assert!(!reverse_reaches(&graph, &params, &[(1, 0)]));
+        graph.sync_door_presence([(2, false)]);
+        assert_eq!(graph.route_between(0, centre, 2, centre, &params, &[]), None);
+        assert!(!reverse_reaches(&graph, &params, &[]));
+        params.through_disabled = true;
+        assert_eq!(graph.route_between(0, centre, 2, centre, &params, &[]), Some(vec![(0, 0), (1, 0)]));
+        assert!(reverse_reaches(&graph, &params, &[]));
+        params.refused_doors.push(2);
+        assert_eq!(graph.route_between(0, centre, 2, centre, &params, &[]), None);
+        assert!(!reverse_reaches(&graph, &params, &[]));
+    }
 
     #[test]
     fn straight_corridor_is_one_segment() {

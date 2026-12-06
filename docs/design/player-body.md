@@ -685,7 +685,8 @@ by eye; the speed and the AP rate the request's in #3000].
   sprint ends and starts again only after Sprint is let go and AP came back. God mode spends
   none.
 - **What stops it**: Sprint let go, aiming or blocking, the trigger, a reload (#3000;
-  `Combat::player_reloading`, logged `sprint: ended (reloading)`), sneaking or
+  `Combat::player_reloading`, logged `sprint: ended (reloading)`), a pending hotkey swap
+  while the previous weapon is being put away [design, #5419], sneaking or
   crouching (the press stops it at once, eased out), over-encumbered, swimming or more than 30 units deep in water, a script's
   movement lock, no AP. A jump does not: its speed carries into the air. Held on, the sprint
   comes back once the stop is gone. The log: `sprint: started, …`, `sprint: ended (<why>)

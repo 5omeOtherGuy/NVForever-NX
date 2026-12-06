@@ -228,6 +228,67 @@ impl GameRule for Talk {
     }
 }
 
+/// A guest's companion request (`nvf_play::coop_companions`): a line or a wheel command, for
+/// the host (table 0), naming a placed actor the host knows. Only a guest's requests are
+/// taken: the party, the offers and the answers are the host's to tell. What the line is, who leads the
+/// companion and whether the guest is near enough are the host's game's to judge: it knows
+/// the world and the party; this is the parse and the names [design].
+struct Companions;
+
+impl GameRule for Companions {
+    fn check(&self, ctx: &Ctx, _: u8, table: u32, blob: &[u8]) -> Verdict {
+        use nvf_play::coop_companions::Msg as C;
+        let Some(m) = C::decode(blob) else {
+            return Verdict::Drop(Reason::Rule("companions: unreadable"));
+        };
+        if table != 0 {
+            return Verdict::Drop(Reason::Rule("companions: not for the host"));
+        }
+        let item_ok = |item: u32| item != 0 && ctx.forms.is_none_or(|f| f.item(item));
+        let actor = match m {
+            C::Line { actor, info } if info != 0 => actor,
+            C::Wheel { actor, command }
+                if usize::from(command) < fnv_game::companion_wheel::Command::ALL.len() =>
+            {
+                actor
+            }
+            C::Stimpak { actor, item } | C::Spent { actor, item, .. } if item_ok(item) => actor,
+            C::InvOpen { actor } => actor,
+            // The moves are of at least one and of items the game has: what the companion
+            // holds and what it may be given is the host's game's to judge.
+            C::InvMoves { actor, moves }
+                if !moves.is_empty()
+                    && moves.len() <= fnv_game::coop_companions::MOVES_MAX
+                    && moves.iter().all(|&(item, count, _)| count >= 1 && item_ok(item)) =>
+            {
+                actor
+            }
+            // What the guest is: no actor, within bounds when it parses.
+            C::Stats { .. } => return Verdict::Accept,
+            C::Line { .. }
+            | C::Wheel { .. }
+            | C::Stimpak { .. }
+            | C::Spent { .. }
+            | C::InvMoves { .. } => return Verdict::Drop(Reason::Bounds),
+            _ => return Verdict::Drop(Reason::Rule("companions: only the host tells the party")),
+        };
+        if actor == 0 {
+            return Verdict::Drop(Reason::Bounds);
+        }
+        let Some(forms) = ctx.forms else {
+            return Verdict::Accept;
+        };
+        if forms.actor(actor) {
+            return Verdict::Accept;
+        }
+        // As a talk: a reference made at run time is in no plugin, and no fault of the guest's.
+        if actor >> 24 == 0xFF {
+            return Verdict::Drop(Reason::Unknown);
+        }
+        Verdict::Drop(Reason::Rule("companions: not a placed actor"))
+    }
+}
+
 /// The host's checks on actions, for its guard ([`Actions::kind`]).
 pub(super) fn host_rules(open: Open) -> Actions {
     let mut a = Actions::default();
@@ -237,7 +298,25 @@ pub(super) fn host_rules(open: Open) -> Actions {
     // [design: a ping a second is plenty; a few at once to place one and clear it.]
     a.register(game::PING, Rate { burst: 4.0, per_sec: 1.0 }, Box::new(Ping));
     // [design: told on a change and again every few seconds.]
-    a.register(game::TALK, Rate { burst: 4.0, per_sec: 2.0 }, Box::new(Talk));
+    a.register(
+        game::TALK,
+        Rate {
+            burst: 4.0,
+            per_sec: 2.0,
+        },
+        Box::new(Talk),
+    );
+    // [design: a hire or a command now and then; a few at once to give several.]
+    a.register(
+        game::COMPANION,
+        Rate {
+            burst: 6.0,
+            per_sec: 3.0,
+        },
+        Box::new(Companions),
+    );
+    // The shared blackjack table's asks (`super::tables`).
+    super::tables::register(&mut a);
     a
 }
 
@@ -451,6 +530,278 @@ mod tests {
         assert_eq!(talk(0xDEAD_BEEF), Verdict::Drop(Reason::Rule("talk: not a placed actor")), "a reference the host does not know");
         // Made at run time: not in the plugins, refused, and not counted as the guest's fault.
         assert_eq!(talk(0xFF00_0123), Verdict::Drop(Reason::Unknown), "a spawned actor");
+    }
+
+    #[test]
+    fn a_companion_request_names_a_placed_actor_for_the_host() {
+        use nvf_play::coop_companions::{Answer, Msg as C};
+        let acts = host_rules(Open::default());
+        let now = Instant::now();
+        // Each a few seconds on from the last: this is the rule's test, not the rate's.
+        let n = std::cell::Cell::new(0u64);
+        let ask = |table: u32, m: C| {
+            n.set(n.get() + 1);
+            check_forms(
+                &acts,
+                1,
+                game::COMPANION,
+                table,
+                m.encode(),
+                now + Duration::from_secs(5 * n.get()),
+            )
+        };
+        let (boone, hire) = (0x0010_C1DB, 0x0015_F30D);
+        assert_eq!(
+            ask(
+                0,
+                C::Line {
+                    actor: boone,
+                    info: hire
+                }
+            ),
+            Verdict::Accept,
+            "a placed companion's line"
+        );
+        assert_eq!(
+            ask(
+                0,
+                C::Wheel {
+                    actor: boone,
+                    command: 2
+                }
+            ),
+            Verdict::Accept,
+            "a wheel command"
+        );
+        assert_eq!(
+            ask(
+                0,
+                C::Stimpak {
+                    actor: boone,
+                    item: 0x150
+                }
+            ),
+            Verdict::Accept,
+            "a stimpak on a placed companion"
+        );
+        assert_eq!(
+            ask(0, C::InvOpen { actor: boone }),
+            Verdict::Accept,
+            "open the companion's inventory"
+        );
+        assert_eq!(
+            ask(
+                0,
+                C::InvMoves {
+                    actor: boone,
+                    moves: vec![(0x150, 2, true), (0x151, 1, false)]
+                }
+            ),
+            Verdict::Accept,
+            "a take and a give"
+        );
+        for moves in [
+            vec![],
+            vec![(0x150, 0, true)],
+            vec![(0, 1, false)],
+        ] {
+            assert_eq!(
+                ask(
+                    0,
+                    C::InvMoves {
+                        actor: boone,
+                        moves
+                    }
+                ),
+                Verdict::Drop(Reason::Bounds),
+                "no moves, none of an item, no item"
+            );
+        }
+        // Too many moves never reaches the rule: the encoder cuts a list short, so the
+        // oversized request is raw bytes, and it does not parse.
+        let mut raw = vec![9];
+        raw.extend(boone.to_le_bytes());
+        raw.push((fnv_game::coop_companions::MOVES_MAX + 1) as u8);
+        raw.extend(vec![0u8; (fnv_game::coop_companions::MOVES_MAX + 1) * 7]);
+        assert_eq!(
+            check_forms(&acts, 1, game::COMPANION, 0, raw, now + Duration::from_secs(900)),
+            Verdict::Drop(Reason::Rule("companions: unreadable")),
+            "too many moves"
+        );
+        assert_eq!(
+            ask(
+                0,
+                C::Spent {
+                    actor: boone,
+                    item: 0x150,
+                    ok: true
+                }
+            ),
+            Verdict::Accept,
+            "the guest's game says it spent the item"
+        );
+        for m in [
+            C::Spend {
+                actor: boone,
+                item: 0x150,
+            },
+            C::InvList {
+                actor: boone,
+                open: true,
+                items: vec![],
+            },
+            C::InvRefused {
+                actor: boone,
+                moves: vec![],
+            },
+        ] {
+            assert_eq!(
+                ask(0, m),
+                Verdict::Drop(Reason::Rule("companions: only the host tells the party")),
+                "the host's to tell"
+            );
+        }
+        assert_eq!(
+            ask(
+                0,
+                C::Stats {
+                    stats: vec![(5, 7.0)],
+                    perks: vec![]
+                }
+            ),
+            Verdict::Accept,
+            "what the guest is"
+        );
+        assert_eq!(
+            ask(
+                0,
+                C::Stimpak {
+                    actor: boone,
+                    item: 0
+                }
+            ),
+            Verdict::Drop(Reason::Bounds),
+            "no item"
+        );
+        assert_eq!(
+            ask(
+                2,
+                C::Line {
+                    actor: boone,
+                    info: hire
+                }
+            ),
+            Verdict::Drop(Reason::Rule("companions: not for the host")),
+            "for another player"
+        );
+        assert_eq!(
+            ask(
+                0,
+                C::Line {
+                    actor: boone,
+                    info: 0
+                }
+            ),
+            Verdict::Drop(Reason::Bounds),
+            "no line"
+        );
+        assert_eq!(
+            ask(
+                0,
+                C::Line {
+                    actor: 0,
+                    info: hire
+                }
+            ),
+            Verdict::Drop(Reason::Bounds),
+            "no companion"
+        );
+        assert_eq!(
+            ask(
+                0,
+                C::Wheel {
+                    actor: boone,
+                    command: 8
+                }
+            ),
+            Verdict::Drop(Reason::Bounds),
+            "no such button"
+        );
+        assert_eq!(
+            ask(
+                0,
+                C::Line {
+                    actor: 0xDEAD_BEEF,
+                    info: hire
+                }
+            ),
+            Verdict::Drop(Reason::Rule("companions: not a placed actor")),
+            "not an actor the host knows"
+        );
+        assert_eq!(
+            ask(
+                0,
+                C::Line {
+                    actor: 0xFF00_0123,
+                    info: hire
+                }
+            ),
+            Verdict::Drop(Reason::Unknown),
+            "made at run time"
+        );
+        // The party, the offers and the answers are the host's to tell, never a guest's.
+        for m in [
+            C::Party {
+                led: vec![(boone, 1, 0)],
+                perks: vec![1],
+            },
+            C::Offers {
+                actor: boone,
+                infos: vec![hire],
+            },
+            C::Answer {
+                actor: boone,
+                info: hire,
+                answer: Answer::Joined,
+            },
+        ] {
+            assert_eq!(
+                ask(0, m),
+                Verdict::Drop(Reason::Rule("companions: only the host tells the party"))
+            );
+        }
+        assert_eq!(
+            check_forms(
+                &acts,
+                1,
+                game::COMPANION,
+                0,
+                vec![1, 2, 3],
+                now + Duration::from_secs(900)
+            ),
+            Verdict::Drop(Reason::Rule("companions: unreadable"))
+        );
+        // A flood is kept to the rate.
+        let flood = |i: u64| {
+            check_forms(
+                &acts,
+                3,
+                game::COMPANION,
+                0,
+                C::Wheel {
+                    actor: boone,
+                    command: 1,
+                }
+                .encode(),
+                now + Duration::from_millis(i),
+            )
+        };
+        let verdicts: Vec<Verdict> = (0..8).map(flood).collect();
+        assert!(
+            verdicts[..6].iter().all(|v| *v == Verdict::Accept),
+            "the burst"
+        );
+        assert_eq!(verdicts[7], Verdict::Drop(Reason::Rate), "past it");
     }
 
     #[test]

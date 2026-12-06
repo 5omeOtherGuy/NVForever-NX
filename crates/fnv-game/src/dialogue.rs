@@ -1410,6 +1410,25 @@ impl<'a> Game<'a> {
         self.expand_codes(&self.choice_text(c))
     }
 
+    /// Whether choosing `c` does nothing but end the conversation (#6090): it ends it
+    /// ([`Choice::goodbye`]), and its line offers nothing further (no choices, follow-ups or
+    /// added topics) and has no result script with a statement in it. A companion's Wait
+    /// or Fire choice also has the Goodbye flag, but its begin script gives the order
+    /// [observed: FalloutNV.esm, VNPCFollowers' FollowersWait line 0x000B16BD sets
+    /// CraigBooneREF.Waiting and calls EvaluatePackage]. What Tab picks.
+    pub fn choice_only_leaves(&self, c: &Choice) -> bool {
+        let data = self.data;
+        let empty = |u: crate::data::UnitId| {
+            let mut n = 0usize;
+            data.unit(u).program.walk(&mut |_| n += 1);
+            n == 0
+        };
+        c.goodbye
+            && data.infos.get(&c.info).is_some_and(|d| {
+                d.choices.is_empty() && d.follow_ups.is_empty() && d.add_topics.is_empty() && d.begin.into_iter().chain(d.end).all(empty)
+            })
+    }
+
     /// Whether the player is dim: Intelligence at or below
     /// `iDialogueDummySpeakThisIntOrBelow` (3 in FalloutNV.esm [observed]). A dim player's
     /// lines show their topic's Dumb Response (DIAL TDUM: "Peace." is "Pizza.", "Where

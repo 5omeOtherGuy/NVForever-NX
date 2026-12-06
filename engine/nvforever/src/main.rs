@@ -155,6 +155,7 @@ mod light_shadows;
 mod lights;
 mod photo_lights;
 mod physical_ibl;
+mod lut;
 mod tone_presets;
 mod limbs;
 mod lips;
@@ -396,9 +397,9 @@ struct Args {
     /// the game's uGridsToLoad=5, its default and the owner's INI value).
     #[arg(long, default_value_t = 2)]
     radius: i32,
-    /// Time of day in hours (0-24).
-    #[arg(long, default_value_t = 12.0)]
-    hour: f32,
+    /// Time of day in hours (0-24). Direct starts default to noon.
+    #[arg(long)]
+    hour: Option<f32>,
     /// Weather Editor ID or load-order FormID, kept for the whole run (default: the
     /// weather system's rolls, docs/spec-notes/world.md §6; the parity lab's frames pin it).
     #[arg(long)]
@@ -1187,6 +1188,21 @@ impl Args {
     fn data(&self) -> &std::path::Path {
         self.data.as_deref().expect("the game folder is settled before anything reads it")
     }
+
+    fn opening_clock(&self, start_day: f32) -> Option<nvf_play::script::NewGameClock> {
+        self.new_game.then_some(nvf_play::script::NewGameClock {
+            hour: self.hour,
+            days_passed: self.day.map(|_| start_day),
+        })
+    }
+
+    fn start_clock(&self, hour: f32, days_passed: f32, rate: f64) -> residents::Clock {
+        residents::Clock {
+            hour: (!self.new_game).then_some(hour),
+            days_passed: (!self.new_game).then_some(days_passed),
+            rate,
+        }
+    }
 }
 
 #[derive(Component)]
@@ -1931,9 +1947,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     };
     // A start worldspace without a usable climate (a broken mod) takes another's sky
     // (sky.rs `fallback`); travel keeps the previous sky instead (worldspace.rs).
-    let mut sky_state = match sky::SkyState::new(&world, args.weather.as_deref(), args.start_weather.as_deref(), args.hour, seed) {
+    let sky_hour = args.hour.unwrap_or(12.0);
+    let mut sky_state = match sky::SkyState::new(&world, args.weather.as_deref(), args.start_weather.as_deref(), sky_hour, seed) {
         Ok(s) => s,
-        Err(e) => match sky::SkyState::fallback(&world, args.weather.as_deref(), args.start_weather.as_deref(), args.hour, seed) {
+        Err(e) => match sky::SkyState::fallback(&world, args.weather.as_deref(), args.start_weather.as_deref(), sky_hour, seed) {
             Ok(s) => {
                 // The log is not up yet: straight to the output.
                 eprintln!("warning: sky of the start worldspace: {e}; another worldspace's climate instead");
@@ -2099,7 +2116,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         let t0 = std::time::Instant::now();
         // Game hours per second: the sky's rate when it runs, else the NPCs' own.
         let rate = if sky_state.time_scale > 0.0 { sky_state.time_scale as f64 } else { args.npc_timescale.max(0.0) as f64 / 3600.0 };
-        let clock = residents::Clock { hour: sky_state.hour, days_passed: start_day, rate };
+        let clock = args.start_clock(sky_state.hour, start_day, rate);
         let built = match residents::Residents::build(&world, &npc_packages, clock, args.npc_speed, args.play) {
             Ok(mut r) => {
                 r.set_keep_apart(!args.actors_pass_through);
@@ -2399,7 +2416,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Physical lighting's image-based light from the sky (graphics-enhanced.md §3.25); idle
     // without the row.
     .add_plugins(physical_ibl::PhysicalIblPlugin)
-    .add_plugins(tone_presets::TonePresetsPlugin)
+    .add_plugins((tone_presets::TonePresetsPlugin, lut::PresetLutPlugin))
     .add_plugins(sun_visibility::SunVisibilityPlugin)
     // The ambient occlusion's shader for the lighting (imported only under its def).
     .add_plugins(ssao_lighting::SsaoLightingPlugin)
@@ -2621,6 +2638,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     }
     if args.new_game {
         app.insert_resource(nvf_play::script::NewGame);
+        if let Some(clock) = args.opening_clock(start_day) {
+            app.insert_resource(clock);
+        }
     }
     if args.no_messages {
         app.insert_resource(nvf_play::script::NoMessages);
@@ -3241,7 +3261,7 @@ fn start_from_save(name: &str, opened: &world::OpenedPlugins, args: &mut Args, s
     args.eye_height = 0.0;
     args.heading = pl.heading_deg;
     args.pitch = pl.pitch_deg;
-    args.hour = header.game_hour;
+    args.hour = Some(header.game_hour);
     args.sky_day = header.game_days_passed;
     if header.weather.is_some() && args.weather.is_none() {
         args.start_weather = header.weather.clone();
@@ -3520,7 +3540,9 @@ fn sky_follows_game(mut sim: ResMut<nvf_play::sim::SimState>, mut sky: ResMut<sk
     if sky.time_scale > 0.0 || args.still_sky {
         return;
     }
-    let set_by_hand = shown.is_none_or(|h| (h - sky.hour).abs() > 1e-4);
+    // The New Game sky follows the calendar. Script startup applies any
+    // explicit launch components after the opening quest's initial script.
+    let set_by_hand = shown.map_or_else(|| !args.new_game, |h| (h - sky.hour).abs() > 1e-4);
     if set_by_hand {
         if let Some((id, _)) = sim.world.forms.global_by_edid(fnv_sim::clock::GAME_HOUR) {
             if let Err(e) = sim.world.set_global(id, sky.hour) {

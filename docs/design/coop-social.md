@@ -117,6 +117,10 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
   12 a second (a volley or a thrown handful, each with a water splash beside it).
 - Known limits: mines, scripts', destructibles' and gas clouds' blasts stay in their own game,
   as they do outside co-op. The missile and Meltdown legs are covered by unit tests only.
+- A guest's Meltdown: the guest's stand-in holds no perks, so the guest's state carries
+  `more_flag::MELTDOWN` (0x10, net `VERSION` 162) while its player has the perk. For an
+  Energy Weapons kill by that guest the host gives off one Meltdown explosion at the killer's
+  place and sends it to every game like any other blast.
 - Single player is unchanged: `ExplosionFx.shared` only gates sending.
 - No smoke scenario: the test guest (`NVF_COOP_TEST_GUEST`) has no window and causes
   nothing, so a hosted lobby can reach only the host's send (`replication: an explosion ...

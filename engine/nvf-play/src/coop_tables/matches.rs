@@ -742,7 +742,7 @@ fn watch_panel(
     time: Res<Time<Real>>,
     mut tables: ResMut<Tables>,
     open: Res<OpenTable>,
-    mut panel: Query<(&mut Text, &mut Visibility), With<WatchPanel>>,
+    mut panel: Query<(&mut Text, &mut Visibility, &mut TextColor), With<WatchPanel>>,
 ) {
     let now = time.elapsed_secs();
     tables.seen.retain(|_, v| now - v.3 < VIEW_STALE);
@@ -757,7 +757,8 @@ fn watch_panel(
     }
     let text = lines.join("\n");
     match panel.single_mut() {
-        Ok((mut t, mut vis)) => {
+        Ok((mut t, mut vis, mut colour)) => {
+            colour.set_if_neq(TextColor(crate::match_lobby::hud_text_colour()));
             if t.0 != text {
                 t.0 = text.clone();
             }
@@ -766,11 +767,11 @@ fn watch_panel(
         Err(_) if !text.is_empty() => {
             commands.spawn((
                 WatchPanel,
-                Node { position_type: PositionType::Absolute, right: Val::Px(16.0), top: Val::Px(16.0), max_width: Val::Percent(45.0), padding: UiRect::all(Val::Px(8.0)), ..default() },
-                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
+                Node { position_type: PositionType::Absolute, right: Val::Px(16.0), top: Val::Px(16.0), max_width: Val::Percent(45.0), padding: UiRect::axes(Val::Px(22.0), Val::Px(8.0)), border_radius: BorderRadius::all(Val::Px(14.0)), ..default() },
+                crate::match_lobby::soft_backing(0.55),
                 Text::new(text),
                 TextFont { font_size: FontSize::Px(15.0), ..default() },
-                TextColor(Color::srgb(0.98, 0.78, 0.35)),
+                TextColor(crate::match_lobby::hud_text_colour()),
                 GlobalZIndex(30),
             ));
         }

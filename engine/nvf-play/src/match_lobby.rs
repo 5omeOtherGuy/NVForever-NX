@@ -307,7 +307,26 @@ fn prompt(keys: crate::bindings::ModeInput, state: Res<State<PlayState>>, tables
 #[derive(Component)]
 struct InvitationRoot;
 
-fn draw_invitation(mut commands: Commands, inv: Res<Invitation>, tables: Option<Res<Tables>>, roots: Query<Entity, With<InvitationRoot>>, mut last: Local<Option<String>>) {
+/// A box's backing with soft edges: a faded left and right (the node also takes [`SOFT_RADIUS`]), in place of
+/// the hard dark rectangle [design: owner 2026-12-06, "the edges soft"].
+pub(crate) fn soft_backing(alpha: f32) -> bevy::ui::BackgroundGradient {
+    let black = Color::BLACK.with_alpha(alpha);
+    let stops = vec![
+        bevy::ui::ColorStop::percent(Color::BLACK.with_alpha(0.0), 0.0),
+        bevy::ui::ColorStop::percent(black, 18.0),
+        bevy::ui::ColorStop::percent(black, 82.0),
+        bevy::ui::ColorStop::percent(Color::BLACK.with_alpha(0.0), 100.0),
+    ];
+    bevy::ui::BackgroundGradient(vec![bevy::ui::LinearGradient::to_right(stops).into()])
+}
+
+/// The text colour of these boxes: the live HUD colour ([`crate::interface::hud_rgb`]), as the
+/// HP and AP bars and the cursor have it [design].
+pub(crate) fn hud_text_colour() -> Color {
+    amber(255.0)
+}
+
+fn draw_invitation(mut commands: Commands, inv: Res<Invitation>, tables: Option<Res<Tables>>, roots: Query<Entity, With<InvitationRoot>>, mut last: Local<Option<(Option<String>, [u8; 3])>>) {
     let line = inv.shown.map(|(p, _, g, m, s)| {
         let name = tables.as_deref().map_or_else(|| tr("A player").into(), |t| t.name(p));
         match s {
@@ -323,10 +342,11 @@ fn draw_invitation(mut commands: Commands, inv: Res<Invitation>, tables: Option<
             _ => trf("{n} ({n2}) with {name}: walk to the table and use it", &[("n", &game_word(g)), ("n2", &tr_str(m.label)), ("name", &name)]),
         }
     });
-    if line == *last {
+    let now = (line.clone(), crate::interface::hud_rgb());
+    if Some(&now) == last.as_ref() {
         return;
     }
-    *last = line.clone();
+    *last = Some(now);
     for e in &roots {
         commands.entity(e).despawn();
     }
@@ -334,8 +354,8 @@ fn draw_invitation(mut commands: Commands, inv: Res<Invitation>, tables: Option<
     commands
         .spawn((InvitationRoot, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), top: Val::Percent(70.0), justify_content: JustifyContent::Center, ..default() }, GlobalZIndex(58), Pickable::IGNORE))
         .with_children(|p| {
-            p.spawn((Node { padding: UiRect::axes(Val::Px(18.0), Val::Px(10.0)), ..default() }, BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)))).with_children(|b| {
-                b.spawn((Text::new(line), TextFont { font_size: FontSize::Px(24.0), ..default() }, TextColor(amber(255.0))));
+            p.spawn((Node { padding: UiRect::axes(Val::Px(36.0), Val::Px(12.0)), border_radius: BorderRadius::all(Val::Px(14.0)), ..default() }, soft_backing(0.55))).with_children(|b| {
+                b.spawn((Text::new(line), TextFont { font_size: FontSize::Px(24.0), ..default() }, TextColor(hud_text_colour())));
             });
         });
 }
@@ -643,5 +663,23 @@ mod tests {
         let mut r = R(&w.0);
         assert_eq!(LobbyView::read(&mut r), Some(l));
         assert!(r.done());
+    }
+}
+
+#[cfg(test)]
+mod soft_box_tests {
+    use super::*;
+
+    /// The boxes' text takes the player's HUD colour, not a fixed amber [design].
+    #[test]
+    fn the_boxes_text_follows_the_hud_colour() {
+        let _g = crate::interface::colours_at([10, 200, 30], [255, 182, 66]);
+        assert_eq!(hud_text_colour(), crate::interface::amber(255.0));
+        let green = hud_text_colour().to_srgba();
+        assert!(green.green > green.red && green.green > green.blue);
+        drop(_g);
+        let _g = crate::interface::colours_at([200, 10, 30], [255, 182, 66]);
+        let red = hud_text_colour().to_srgba();
+        assert!(red.red > red.green);
     }
 }

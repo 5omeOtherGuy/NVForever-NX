@@ -1531,7 +1531,15 @@ bottles (quest `VCG02`, "Back in the Saddle"), which a shot neither counted nor 
     every shot that lands on a placed object.
   - [hypothesis] OnHit's subject is the attacking actor. That page gives a projectile
     reference for a ranged hit on a non-actor; we have no projectile references.
-  - Melee blows only strike actors so far (§10), so they run no object's blocks.
+  - A melee blow that meets no actor but strikes a placed object within its reach (the
+    ray straight ahead that shows the blow's impact) runs the object's OnHit blocks with
+    the attacker, its OnHitWith blocks with the weapon and the `OnHit` event handlers,
+    then its OnMagicEffectHit blocks for the weapon's object effect, and a destructible
+    object takes the blow's damage with no armour, as a shot's does [documented: GECK
+    wiki OnHit, on an object that is not a weapon the block runs when an actor hits it;
+    design: the shot's path]. Such a blow pushes nothing and does not wear the weapon
+    [design]. Only the player's blows do this; other actors' blows strike actors only
+    (§10). Mods rely on it: Forced Entry damages locks from `SetEventHandler "OnHit"`.
 - **`IsWeaponOut`** [documented: catalogue]: 1 while the actor has a weapon out; the
   value changes when the weapon is attached to the weapon node. The engine reports the
   player's (`WeaponAnim::ready`: drawn and in hand). No one reports other actors yet:

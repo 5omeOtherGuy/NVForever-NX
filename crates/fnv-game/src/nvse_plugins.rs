@@ -752,7 +752,18 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         }
         // A weapon of a gun skill [observed: plugins1, the pistol 1, the knife 0].
         "isweaponranged" => {
-            let w = form(args, 0).or_else(|| subject.and_then(|a| crate::functions::items::equipped_weapon(g, a))).unwrap_or(FormId(0));
+            // An item reference (GetEquippedItemRef's), given or calling, is its base
+            // weapon, as GetDamage and GetWeaponType read it; an actor calling, its
+            // equipped weapon [design: Forced Entry calls `rWeaponInvRef.IsWeaponRanged`
+            // on the player's weapon reference; ext-showoff.md §2a].
+            let weapon = |g: &Game, f: FormId| {
+                let base = crate::functions::base_of(g, f).unwrap_or(f);
+                [base, f].into_iter().find(|w| g.data.weapon_skills.contains_key(w))
+            };
+            let w = match form(args, 0) {
+                Some(f) => weapon(g, f).unwrap_or(f),
+                None => subject.and_then(|s| weapon(g, s).or_else(|| crate::functions::items::equipped_weapon(g, s))).unwrap_or(FormId(0)),
+            };
             let s = g.data.weapon_skills.get(&w).map(|&s| s as u16);
             yes(s.is_some_and(|s| s != crate::actor_values::MELEE_WEAPONS && s != crate::actor_values::UNARMED))
         }

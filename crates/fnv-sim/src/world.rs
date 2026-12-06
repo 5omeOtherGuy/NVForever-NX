@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::clock::{self, Calendar};
 use crate::form::{FormId, FormMap};
-use crate::forms::{BaseData, FormStore, ItemKind, LeveledEntry, SPECIAL};
+use crate::forms::{BaseData, BaseForm, FormStore, ItemKind, LeveledEntry, SPECIAL};
 use crate::inventory::{unequipped, Extra, Inventory, Pick};
 use crate::leveled::{self, LeveledError};
 use crate::refs::{PlacedRef, RefTable};
@@ -215,6 +215,11 @@ pub struct RefState {
     /// UnequipItem's NoEquipFlag), by base form ([`World::lock_equip`]).
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub equip_locks: BTreeMap<FormId, EquipLock>,
+    /// The mod flags of the unit of each item this actor last took off
+    /// ([`World::unequip`]), so a script's EquipItem of the same base puts that unit back
+    /// on rather than any other ([`World::equip_scripted`], #6145).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
+    pub last_worn_mods: BTreeMap<FormId, u8>,
     /// A created item reference that an actor dropped as it died (its weapon): that
     /// actor. The corpse's loot menu lists it beside the body's inventory, and taking it
     /// there picks this reference up ([`World::dropped_beside`]).
@@ -552,6 +557,13 @@ struct TimeGlobalIds {
 pub struct TemporarySceneBase {
     pub original: FormId,
     pub model_override: Option<String>,
+}
+
+impl TemporarySceneBase {
+    /// The authored types admitted to this preview.
+    pub fn supports_kind(sig: [u8; 4]) -> bool {
+        matches!(&sig, b"STAT" | b"MSTT" | b"PROJ" | b"MISC")
+    }
 }
 
 /// Lazy incremental cell -> materialised-refs index so `GetFirstRef`/`GetRefs` cell
@@ -1155,6 +1167,7 @@ impl<'a> World<'a> {
             last_restock: None,
             scale: None,
             equip_locks: BTreeMap::new(),
+            last_worn_mods: BTreeMap::new(),
             dropped_by: None,
             player_drop: false,
             made_at: None,
@@ -1903,6 +1916,7 @@ impl<'a> World<'a> {
                     outfitted: false,
                     scale: None,
                     equip_locks: BTreeMap::new(),
+                    last_worn_mods: BTreeMap::new(),
                     dropped_by: None,
                     player_drop: from == FormId::PLAYER_REF,
                     made_at: None,
@@ -1973,8 +1987,25 @@ impl<'a> World<'a> {
 
     /// Scripted `EquipItem`: allows equipping a 0%-condition broken weapon [observed
     /// 2026-11-25: w6d7p2_28_equip_pa_broken_unowned_settled, brk(s=2,eq=1)].
+    ///
+    /// Of several units of `item` it takes one with the mods of the unit `actor` last
+    /// took off ([`World::unequip`]), when one is carried, so a script that holsters a
+    /// weapon by its base form and equips it again (UnequipItem then EquipItem, as a
+    /// handheld Pip-Boy mod does) gives back the modded copy, not a plain one (#6145)
+    /// [design: what the original picks is an open observer check,
+    /// docs/handoff/observer-checks/6145-equip-same-unit.md].
     pub fn equip_scripted(&mut self, actor: FormId, item: FormId) -> Result<Equip, SimError> {
-        self.equip_at_inner(actor, item, Pick::ANY, true)
+        let at = self.last_worn_pick(actor, item).unwrap_or(Pick::ANY);
+        self.equip_at_inner(actor, item, at, true)
+    }
+
+    /// The units [`World::equip_scripted`] prefers: those with the mods of the unit of
+    /// `item` that `actor` last took off, when one of them can be put on.
+    fn last_worn_pick(&self, actor: FormId, item: FormId) -> Option<Pick> {
+        let state = self.refs.get(&actor)?;
+        let pick = Pick { condition: None, mods: Some(*state.last_worn_mods.get(&item)?) };
+        let inv = state.inventory.as_ref()?;
+        inv.can_equip_at(item, pick, self.equip_clashes_item(item, item)).then_some(pick)
     }
 
     fn equip_at_inner(&mut self, actor: FormId, item: FormId, at: Pick, allow_broken: bool) -> Result<Equip, SimError> {
@@ -2070,7 +2101,13 @@ impl<'a> World<'a> {
     pub fn unequip(&mut self, actor: FormId, item: FormId) -> Result<bool, SimError> {
         self.inventory(actor)?;
         self.unequip_check(actor, item)?;
-        Ok(self.inventory(actor)?.clear_equipped(item))
+        let inv = self.inventory(actor)?;
+        let mods = inv.is_equipped(item).then(|| inv.equipped_mods(item));
+        let off = inv.clear_equipped(item);
+        if let Some(m) = mods.filter(|_| off) {
+            self.get(actor)?.last_worn_mods.insert(item, m);
+        }
+        Ok(off)
     }
 
     /// Whether [`World::unequip`] takes `item` off `actor` (or finds it off), changing
@@ -2794,6 +2831,7 @@ impl<'a> World<'a> {
                 outfitted,
                 scale: None,
                 equip_locks: BTreeMap::new(),
+                last_worn_mods: BTreeMap::new(),
                 dropped_by: None,
                 player_drop: false,
                 made_at: Some((cell, pos)),
@@ -2806,11 +2844,11 @@ impl<'a> World<'a> {
     }
 
     /// Admit a known original's direct temporary alias without losing its identity.
-    /// Inventory/actor/clone chains and changed descriptors are outside this preview.
+    /// Other item types, actors, clone chains and changed descriptors are outside this preview.
     pub fn place_temporary_scene_base(&mut self, alias: FormId, descriptor: TemporarySceneBase, cell: Option<FormId>, pos: [f32; 3], rot: [f32; 3], count: i32) -> Result<FormId, SimError> {
-        // Inert model admission only. Doors, furniture, activators and actors need
-        // additional interaction/script contracts beyond a selected model path.
-        let supported = self.forms.sig(descriptor.original).is_some_and(|sig| matches!(&sig, b"STAT" | b"MSTT" | b"PROJ"));
+        // Model-only scene bases and pickup-capable MISC. Other interactive types
+        // need their own behavior before they can be placed as clones.
+        let supported = self.forms.sig(descriptor.original).is_some_and(TemporarySceneBase::supports_kind);
         if !supported || self.forms.sig(alias).is_some() || self.temporary_scene_bases.get(&alias).is_some_and(|old| old != &descriptor) {
             return Err(SimError::UnsupportedTemporaryBase(alias));
         }
@@ -2822,6 +2860,16 @@ impl<'a> World<'a> {
 
     pub fn temporary_scene_base(&self, base: FormId) -> Option<&TemporarySceneBase> {
         self.temporary_scene_bases.get(&base)
+    }
+
+    /// Definition used for activation and targeting. An admitted MISC alias borrows
+    /// its original's item metadata while the reference keeps the alias as its base.
+    pub fn activation_base(&self, base: FormId) -> Option<&BaseForm> {
+        self.forms.get(self.activation_base_id(base))
+    }
+
+    fn activation_base_id(&self, base: FormId) -> FormId {
+        self.temporary_scene_base(base).map(|d| d.original).filter(|&original| self.forms.sig(original) == Some(*b"MISC")).unwrap_or(base)
     }
 
     /// The preview freezes both a placed alias and the original it inherits from.
@@ -2993,7 +3041,7 @@ impl<'a> World<'a> {
     fn activate_as(&mut self, actor: FormId, target: FormId, scripted: bool) -> Result<Activation, SimError> {
         self.get(actor)?;
         let t = self.get(target)?.clone();
-        let base = self.forms.get(t.base);
+        let base = self.forms.get(self.activation_base_id(t.base));
         let script = base.and_then(|b| b.script);
         let done = |outcome, unlocked_with| Activation { outcome, unlocked_with, script };
         // Scripted activation of an item gives its stack on every call, whether the

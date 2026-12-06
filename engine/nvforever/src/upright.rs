@@ -11,7 +11,7 @@
 //! (an unconscious actor, a death, a bed, a chair) is left out above; an idle that
 //! lies on the ground is logged with its name, so a reader can tell it apart.
 //!
-//! Log: `upright: <name> (<ref>) leans <deg>° from upright while standing: <group>
+//! Log: `upright: 0x<ref> <name> leans <deg>° from upright while standing: <group>
 //! playing[, idle <idle>]`, and at exit `upright: <n> tips of standing actors seen`.
 
 use crate::furniture::OnFurniture;
@@ -90,7 +90,7 @@ fn watch(mut tips: ResMut<Tips>, actors: Query<Watched, Excluded>, globals: Quer
                 Some(p) => format!(", group {:?}", p.group),
                 None => String::new(),
             };
-            info!("upright: {} ({r:08X}) leans {deg:.0}° from upright while standing: {} playing{idle}", name.map_or("actor", |n| n.as_str()), lo.blend.cur.mv.group());
+            info!("upright: 0x{r:08X} {} leans {deg:.0}° from upright while standing: {} playing{idle}", name.map_or("actor", |n| n.as_str()), lo.blend.cur.mv.group());
         }
     }
 }

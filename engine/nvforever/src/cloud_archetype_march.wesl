@@ -385,7 +385,8 @@ const ARCH_WISP_AMP: f32 = 1700.0;
 // The share of the ramp from a cloud's edge to its core over which a tuft reaches the core's
 // extinction [design: tuned by eye, lab f1 and f2, 0.3 to 0.5 gives tufted margins and deep middles,
 // 1.0 a soft blur]. With the thin medium this does not make a surface: the core's mean
-// free path is about 800 units.
+// free path is about 530 units (cloud_archetypes.rs: 1 / 0.00190 on the fair layer, 1 / 0.00178
+// = 560 on the broken one).
 const ARCH_EDGE: f32 = 0.45;
 // The detail carve's gain [design: tuned by eye, lab t4, w1]: with it the detail tears thin density
 // into tufts; in the body the rescale leaves most of the density.

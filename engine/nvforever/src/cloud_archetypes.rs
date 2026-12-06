@@ -836,7 +836,7 @@ const MARCH_SHADER_HANDLE: Handle<Shader> = uuid_handle!("e4a7c812-3f91-4b6e-9d2
 const SHADOW_SHADER_HANDLE: Handle<Shader> = uuid_handle!("b7c3e904-2d18-4f5a-8e31-9a40d6f2c1b8");
 
 /// Uniform uploaded to `@group(2) @binding(0)` of `medium_trace.wesl` (via
-/// `cloud_archetype_march.wesl`) under Physical lighting. Layout: 352 bytes (22 × vec4: 13
+/// `cloud_archetype_march.wesl`) under Physical lighting. Layout: 368 bytes (23 × vec4: 14
 /// the look's, 9 the lab's).
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
 pub struct CloudArchetypeUniform {
@@ -2399,9 +2399,10 @@ mod tests {
         }
     }
 
-    /// The exponential remap for the fair layer (2.6 stops, core 0.00126 per unit, a mean free
-    /// path of about 800 units): the thinnest density is a sixth of the core's, the core is
-    /// whole, and nowhere is the mean free path shorter than a march step in a cloud.
+    /// The exponential remap for the fair layer (4.8 stops, core 0.00190 per unit, a mean free
+    /// path of about 530 units): the thinnest density is about a twenty-eighth of the core's
+    /// (2^-4.8), the core is whole, and nowhere is the mean free path shorter than a march step
+    /// in a cloud.
     #[test]
     fn the_mantle_is_an_even_gradient_of_optical_depth() {
         let fair = shape_params([1.0, 0.0, 0.0, 0.0], 0.25);

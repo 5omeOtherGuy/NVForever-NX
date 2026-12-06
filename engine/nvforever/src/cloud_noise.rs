@@ -396,9 +396,9 @@ pub fn digest(bytes: &[u8]) -> u64 {
 // as a divergence-free warp: Bridson, Houriham and Nordenstam, "Curl-Noise for Procedural Fluid
 // Flow", SIGGRAPH 2007. Our own code from those descriptions.
 
-/// The shape volume's side in texels (512 units a texel at its repeat).
+/// The shape volume's side in texels (256 units a texel at its repeat: 32,768 / 128).
 pub const SHAPE_SIZE: u32 = 128;
-/// The detail volume's side in texels (128 units a texel at its repeat).
+/// The detail volume's side in texels (256 units a texel at its repeat: 16,384 / 64).
 pub const DETAIL_SIZE: u32 = 64;
 /// The shape volume's repeat in world units [design]: Worley cells of 8,192, 4,096 and 2,048.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -515,7 +515,7 @@ pub fn shape_raw(p: [f32; 3], warp: &CurlField) -> f32 {
 
 /// The detail's two wisp values at `p` (in its repeats), what is removed: `|gradient noise|`
 /// at a warped position, so what survives is the noise's zero crossing, a thin sinuous sheet.
-/// R one octave of 4 cells (2,048 units), G 8 and 16 cells (1,024 and 512).
+/// R one octave of 4 cells (4,096 units), G 8 and 16 cells (2,048 and 1,024).
 pub fn detail_wisp_raw(p: [f32; 3], warp: &CurlField) -> [f32; 2] {
     let qr = warped(p, warp, DETAIL_WARP[0]);
     let qg = warped(p, warp, DETAIL_WARP[1]);

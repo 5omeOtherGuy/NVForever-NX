@@ -2592,8 +2592,7 @@ mod tests {
         assert!(!acts(&host, &guest).contains(&Act::Lobby));
         assert!(!buttons_of(&pieces(&host, &guest)).contains(&Act::Lobby));
         // The pause menu's entry opens the menu, on the tab it was left on; Back closes it.
-        let mut menu = LobbyScreen::default();
-        menu.rows = view_of(&LobbySettings::default(), false);
+        let mut menu = LobbyScreen { rows: view_of(&LobbySettings::default(), false), ..default() };
         menu.open_lobby_settings();
         assert_eq!(menu.mode, Some(Mode::Options));
         assert_eq!(menu.lobby_tab, LobbyTab::Gameplay);

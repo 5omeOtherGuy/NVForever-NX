@@ -85,6 +85,7 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// [`flag::LIGHT`] is set). 156: a player's state carries whether it is in a menu
 /// ([`more_flag::IN_MENU`]); an older host drops it as an unknown bit, so 155 and 156 refuse
 /// each other.
+/// 162: [`more_flag::MELTDOWN`], a state bit that says the player holds Meltdown.
 /// 143 adds the host's extra-games choice to the reliable effects
 /// ([`crate::repl::Effect::Games`], tag 9), which an older guest cannot unpack. 144 to 149
 /// and 151 are other changes' (each open pull request takes its own number).
@@ -554,6 +555,9 @@ pub mod more_flag {
     /// In a menu, the pause menu or a conversation: the shared world stops only while every
     /// player has this set.
     pub const IN_MENU: u8 = 8;
+    /// The player has the Meltdown perk: the host gives off the Meltdown explosion for this
+    /// player's Energy Weapons kills (its stand-in actor holds no perks of its own).
+    pub const MELTDOWN: u8 = 0x10;
 }
 
 impl PlayerState {

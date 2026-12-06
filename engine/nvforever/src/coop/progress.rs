@@ -230,6 +230,15 @@ fn send_out(coop: &mut Coop, p: &mut CoopProgress) {
     }
 }
 
+/// The host's players' stand-in actors by player id (none on a guest or alone, nor for a
+/// player with no actor yet).
+fn stand_ins(host: bool, peers: impl Iterator<Item = (u8, Option<FormId>)>) -> std::collections::BTreeMap<u8, FormId> {
+    if !host {
+        return Default::default();
+    }
+    peers.filter_map(|(id, a)| Some((id, a?))).collect()
+}
+
 /// Each frame: the mailbox between the link and `nvf_play::coop_progress` (module notes).
 pub(super) fn progress(
     mut coop: ResMut<Coop>,
@@ -252,6 +261,10 @@ pub(super) fn progress(
     // player that drops and comes back, `nvf_play::coop_progress::Returns`).
     p.present = coop.peers.keys().copied().collect();
     p.connected = coop.peers.iter().filter(|(_, q)| !q.lost).map(|(id, _)| *id).collect();
+    // The host: each player's stand-in actor in this world, which the kill, hit and stage
+    // credits are addressed by. Without it every guest credit is dropped (no kill XP for a
+    // guest) and no stage offer reaches a guest.
+    p.peer_actors = stand_ins(role == Role::Host, coop.peers.iter().map(|(&id, q)| (id, q.actor)));
     // Kept after a player leaves: its drop is told by its name, not "Player 2".
     let names: Vec<(u8, String)> = coop.peers.iter().map(|(id, q)| (*id, label(*id, &q.name))).collect();
     p.peer_names.extend(names);
@@ -321,6 +334,16 @@ mod tests {
         for p in all {
             assert_eq!(net_of(shared_of(p.clone())), p);
         }
+    }
+
+    #[test]
+    fn the_host_addresses_credits_by_each_players_stand_in() {
+        let peers = || [(0u8, Some(FormId(0x301))), (1, None), (2, Some(FormId(0x302)))].into_iter();
+        let m = stand_ins(true, peers());
+        assert_eq!(m.get(&0), Some(&FormId(0x301)));
+        assert_eq!(m.get(&1), None);
+        assert_eq!(m.get(&2), Some(&FormId(0x302)));
+        assert!(stand_ins(false, peers()).is_empty());
     }
 
     #[test]

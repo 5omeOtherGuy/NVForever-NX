@@ -172,6 +172,103 @@ fn heard(rt: &Runtime) -> f32 {
     rt.game.world.global(FormId(GLOBAL)).unwrap()
 }
 
+mod wake_talk {
+    use super::*;
+    use fnv_game::data::{info_flag, topic_type};
+    use fnv_game::game::FurnitureUse;
+
+    const NPC: FormId = FormId(0x301);
+    const BED: FormId = FormId(0x302);
+    const GOODBYE: FormId = FormId(0xa03);
+
+    fn topic(id: FormId, name: &str, kind: u8, flags: u16, line: &str) -> Vec<u8> {
+        let dial = record(b"DIAL", 0, id.0, &[sub(b"EDID", z(name)), sub(b"DATA", vec![kind, 0])]);
+        let info = record(
+            b"INFO",
+            0,
+            id.0 + 1,
+            &[
+                sub(b"DATA", [vec![kind, 0], le16(flags)].concat()),
+                sub(b"QSTI", 0xa05u32.to_le_bytes().to_vec()),
+                sub(b"TRDT", vec![0; 24]),
+                sub(b"NAM1", z(line)),
+            ],
+        );
+        [dial, group(id.0.to_le_bytes(), 7, &info)].concat()
+    }
+
+    fn sleeper() -> Runtime {
+        let base = record(b"NPC_", 0, 0x801, &[]);
+        let actor = record(b"ACHR", 0, NPC.0, &[sub(b"NAME", 0x801u32.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]);
+        let quest = record(b"QUST", 0, 0xa05, &[sub(b"DATA", vec![1, 50, 0, 0, 0, 0, 0, 0])]);
+        let dial = [
+            topic(FormId(0xa01), "GREETING", topic_type::TOPIC, 0, "Good morning."),
+            topic(GOODBYE, "GOODBYE", topic_type::CONVERSATION, info_flag::GOODBYE, "See you."),
+        ].concat();
+        let interior = group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cell(HERE, "Room", &actor)));
+        let bytes = [tes4(), top(b"NPC_", &base), top(b"CELL", &interior), top(b"QUST", &quest), top(b"DIAL", &dial)].concat();
+        let plugin = fnv_esm::Plugin::parse(&bytes, "Sleeper.esm".into()).unwrap();
+        let mut rt = ScriptState::over_plugins(&[plugin]).rt.unwrap();
+        rt.game.player_entered(Some(HERE));
+        rt.game.start_quest(FormId(0xa05));
+        rt.game.set_furniture_use(NPC, Some(FurnitureUse { reference: BED, marker_id: 1, state: 3 }));
+        rt
+    }
+
+    fn begin_exit(rt: &mut Runtime) {
+        assert!(matches!(rt.activate_as_player(NPC).unwrap(), ByHand::Woken));
+        assert!(rt.game.woken(NPC));
+        rt.game.set_furniture_use(NPC, Some(FurnitureUse { reference: BED, marker_id: 1, state: 4 }));
+        rt.talk_when_awake();
+        assert!(rt.game.dialogue.is_none());
+    }
+
+    fn say_goodbye(rt: &mut Runtime) {
+        assert_eq!(rt.game.dialogue_actor(), Some(NPC));
+        assert!(rt.game.skip_response());
+        let goodbye = rt.game.dialogue_choices().iter().position(|c| c.topic == GOODBYE).unwrap();
+        rt.game.choose(goodbye).unwrap();
+        assert!(rt.game.skip_response());
+        assert!(rt.game.dialogue.is_none());
+    }
+
+    fn assert_no_repeat(rt: &mut Runtime) {
+        rt.talk_when_awake();
+        assert!(rt.game.dialogue.is_none());
+        assert_eq!(rt.game.events.iter().filter(|event| matches!(event.kind, EventKind::DialogueStarted { actor: NPC, .. })).count(), 1);
+    }
+
+    #[test]
+    fn second_activation_during_bed_exit_talks_only_once() {
+        let mut rt = sleeper();
+        begin_exit(&mut rt);
+        assert!(matches!(rt.activate_as_player(NPC).unwrap(), ByHand::Talk));
+        say_goodbye(&mut rt);
+        rt.game.set_furniture_use(NPC, None);
+        assert_no_repeat(&mut rt);
+    }
+
+    #[test]
+    fn single_activation_talks_when_bed_exit_finishes() {
+        let mut rt = sleeper();
+        begin_exit(&mut rt);
+        rt.game.set_furniture_use(NPC, None);
+        rt.talk_when_awake();
+        say_goodbye(&mut rt);
+        assert_no_repeat(&mut rt);
+    }
+
+    #[test]
+    fn force_greet_during_bed_exit_also_fulfils_the_queued_talk() {
+        let mut rt = sleeper();
+        begin_exit(&mut rt);
+        rt.game.force_greet(NPC, None).unwrap();
+        say_goodbye(&mut rt);
+        rt.game.set_furniture_use(NPC, None);
+        assert_no_repeat(&mut rt);
+    }
+}
+
 /// The issue: an unscripted receiver switches on and off by the player's hand, and the
 /// activation's event stays out of the frame's effects (`activate.rs` applies the outcome).
 #[test]

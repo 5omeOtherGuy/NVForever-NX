@@ -2116,6 +2116,15 @@ pub struct Game<'a> {
     pub coop_replay_depth: u8,
     /// Which characters were there for each stage the host set (`crate::coop_joint`).
     pub coop_presence: crate::coop_joint::SessionPresence,
+    /// The companions co-op guests lead, with each leader's own copy of the party's limit
+    /// variables (`crate::coop_companions`): the host's; saved with its game.
+    pub coop_party: crate::coop_companions::Roster,
+    /// A co-op guest's view of its companions and what it asks the host for
+    /// (`crate::coop_companions::View`). Not saved.
+    pub coop_view: crate::coop_companions::View,
+    /// The companions' lines of this load order, found on first use
+    /// (`Game::coop_companion_lines`). Not part of the saved state.
+    pub(crate) coop_companion_cache: std::sync::OnceLock<crate::coop_companions::Lines>,
     /// This load order's unique quest rewards, computed on first use
     /// (`Game::coop_uniques`). Not part of the saved state.
     pub coop_uniques_cache: std::sync::OnceLock<crate::coop_uniques::Uniques>,
@@ -2211,6 +2220,12 @@ pub struct Game<'a> {
     /// A co-op guest's: the host's story, read by the world's scripts ([`crate::coop::HostStory`]).
     /// Not saved.
     pub coop_host_story: crate::coop::HostStory,
+    /// A co-op guest's: the (reading reference, written reference, variable) triples where
+    /// a placed-reference script has written another reference's variable; that same
+    /// reference's script reads its own value from then on, not the host's
+    /// ([`crate::coop::StoryReads`]), so a counter it keeps on another reference advances.
+    /// Another script's write leaves the host's value in place. Not saved.
+    pub(crate) guest_wrote: BTreeSet<(FormId, FormId, u16)>,
     /// On a guest: the host's character name, for "Wait for <host>".
     pub coop_host_name: Option<String>,
     /// On a co-op host: what its scripts gave the player around each completed quest, for
@@ -2790,6 +2805,13 @@ pub struct GameSnapshot {
     /// a solo save and older saves.
     #[serde(default, skip_serializing_if = "crate::coop_joint::SessionPresence::is_empty")]
     pub coop_presence: crate::coop_joint::SessionPresence,
+    /// The companions co-op guests lead (`crate::coop_companions::Roster`); absent in a solo
+    /// save and older saves.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::coop_companions::Roster::is_empty"
+    )]
+    pub coop_party: crate::coop_companions::Roster,
     /// The checkpoints' gear the guest was handed ([`Game::coop_checkpoint_gear`]), saved
     /// with the above so it still leaves at the way out after a load.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -3424,6 +3446,9 @@ impl<'a> Game<'a> {
             coop_replaying: false,
             coop_replay_depth: 0,
             coop_presence: Default::default(),
+            coop_party: Default::default(),
+            coop_view: Default::default(),
+            coop_companion_cache: std::sync::OnceLock::new(),
             coop_uniques_cache: std::sync::OnceLock::new(),
             coop_joint_on: false,
             coop_prereqs_cache: std::sync::OnceLock::new(),
@@ -3444,6 +3469,7 @@ impl<'a> Game<'a> {
             coop_host_ended: Vec::new(),
             coop_host_objectives: BTreeMap::new(),
             coop_host_story: crate::coop::HostStory::default(),
+            guest_wrote: BTreeSet::new(),
             coop_host_name: None,
             coop_rewards: crate::coop_rewards::RewardLedger::default(),
             dead_through: None,
@@ -4716,6 +4742,44 @@ impl<'a> Game<'a> {
         self.data.script(FormId(id)).or_else(|| self.compiled_slots.get(&id).and_then(|&i| self.compiled_files.get(i).copied()))
     }
 
+    /// Resolve a main-loop token using the dispatcher's numeric conversion [design].
+    /// A script key binds session registrations to the original callable.
+    pub(crate) fn main_loop_callable(&self, f: &fnv_script::vm::XVal) -> Result<Option<std::sync::Arc<str>>, &'static str> {
+        use fnv_script::vm::XVal;
+        let id = match f {
+            XVal::Ref(id) => *id,
+            XVal::Num(n) => *n as u32,
+            _ => return Err("non-callable token"),
+        };
+        if id == 0 {
+            return Err("zero callable token");
+        }
+        if let Some(&index) = self.lambda_slots.get(&id) {
+            let lambda = &self.lambdas[index];
+            return if lambda.unit.is_some() && matches!(&*lambda.lambda, fnv_script::ir::XExpr::Lambda { .. }) {
+                Ok(None)
+            } else {
+                Err("unavailable lambda token")
+            };
+        }
+        self.callable_script(id)
+            .filter(|unit| unit.has_block(fnv_script::ir::FUNCTION_BLOCK))
+            .map(|unit| Some(unit.shared_key().clone()))
+            .ok_or("unresolved or non-function callable token")
+    }
+
+    pub(crate) fn same_main_loop_script(&self, f: &fnv_script::vm::XVal, key: Option<&std::sync::Arc<str>>) -> bool {
+        use fnv_script::vm::XVal;
+        use std::sync::Arc;
+
+        let (XVal::Ref(id), Some(key), Ok(Some(current))) = (f, key, self.main_loop_callable(f)) else {
+            return false;
+        };
+        // Authored keys identify records across Game instances. CompileScript units
+        // share a synthetic key, so only the original allocation identifies the body.
+        Arc::ptr_eq(key, &current) || (key == &current && self.data.script(FormId(*id)).is_some())
+    }
+
     /// Human-readable identifier for a script callable (FormID-backed UDF, compiled-file
     /// UDF, or lambda) used to enrich runtime error units such as delayed calls [design].
     /// Returns `None` when `f` does not resolve to a known script unit so unresolved
@@ -5229,8 +5293,7 @@ impl<'a> Game<'a> {
     /// Take over what lasts for the session ([`Game::take_session`]).
     pub fn put_session(&mut self, s: Session) {
         self.handlers = s.handlers;
-        self.jip.main_loop = s.main_loop;
-        self.jip.restore_main_loop_registrars(s.main_loop_registrars, s.jip_seq);
+        self.put_main_loop(s.main_loop, s.main_loop_registrars, s.jip_seq);
         self.restarted_seen = s.restarted_seen;
         self.handler_seq = s.handler_seq;
         self.pp_put_session(s.pp);
@@ -6887,6 +6950,20 @@ impl<'a> Game<'a> {
             self.run_speech_result(u, speaker, def.quest, conversation_line);
         }
         self.jip_dialog_topic(speaker, topic, info);
+    }
+
+    /// A line `speaker` says to `target` that is only heard and read: its result scripts
+    /// have run already (`Game::run_info`), so none runs again. The co-op host says a
+    /// guest's companion line this way for the guest to hear (`crate::coop_companions`).
+    pub(crate) fn say_line_heard(&mut self, speaker: FormId, target: Option<FormId>, topic: FormId, info: FormId) {
+        if self.dialogue_view().info(&info).is_none() {
+            return;
+        }
+        self.cut_line(speaker);
+        self.mark_said(speaker, info, false);
+        let seconds = self.line_seconds(speaker, info);
+        self.emit(EventKind::LineStarted { speaker, target, topic, info, seconds });
+        self.speech.push(Speech { speaker, target, topic, info, remaining: seconds, say_to: true, greeting: false, farewell: false, conversation: None, earlier_topics: Vec::new(), hello: false, look: LineLook::Both, response: 0, force_subtitles: false, two_d: false, end_ran: true, remote: false, leads_on: false, through: None });
     }
 
     fn run_speech_result(&mut self, unit: UnitId, speaker: FormId, quest: Option<FormId>, conversation_line: Option<[FormId; 3]>) {
@@ -8771,6 +8848,7 @@ impl<'a> Game<'a> {
             script_worn: self.script_worn.clone(),
             coop_checked: self.coop_checked.clone(),
             coop_presence: self.coop_presence.clone(),
+            coop_party: self.coop_party.clone(),
             coop_checkpoint_gear: self.coop_checkpoint_gear.clone(),
         }
     }
@@ -8851,6 +8929,8 @@ impl<'a> Game<'a> {
         g.script_worn = s.script_worn.clone();
         g.coop_checked = s.coop_checked.clone();
         g.coop_presence = s.coop_presence.clone();
+        g.coop_party = s.coop_party.clone();
+        g.coop_party.session_ended();
         g.coop_checkpoint_gear = s.coop_checkpoint_gear.clone();
         if s.said_day_days_clock {
             g.said_day = s.said_day.clone();
@@ -9271,7 +9351,8 @@ impl Host for Exec<'_, '_> {
                 if let Locals::Instance(own) = &self.locals {
                     let on = match (key, own) {
                         (InstKey::Quest { quest }, _) => Some(quest),
-                        (InstKey::Ref { reference }, InstKey::Ref { reference: me }) if reference != *me => Some(reference),
+                        // Not where this reference's own script wrote the pair.
+                        (InstKey::Ref { reference }, InstKey::Ref { reference: me }) if reference != *me && !self.game.guest_wrote.contains(&(*me, reference, index)) => Some(reference),
                         _ => None,
                     };
                     if let Some(v) = on.and_then(|on| self.game.host_story(Some(*own))?.vars.get(&(on, index))) {
@@ -9318,6 +9399,11 @@ impl Host for Exec<'_, '_> {
                 let (key, script) = self.remote(r)?;
                 let unit = self.unit.key();
                 self.game.store(key, Some(script), index, value, &unit, short(letter));
+                // A guest's script's own write to a reference's variable is read back by
+                // that script, not the host's.
+                if let (true, InstKey::Ref { reference }, Locals::Instance(InstKey::Ref { reference: me })) = (self.game.coop_guest, key, &self.locals) {
+                    self.game.guest_wrote.insert((*me, reference, index));
+                }
                 let value = self.game.var(key, index);
                 let name = self.game.var_name(Some(script), index);
                 self.game.emit(EventKind::VarSet { owner: key.label(), index, name, value });

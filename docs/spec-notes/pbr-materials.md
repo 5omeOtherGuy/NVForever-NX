@@ -1059,13 +1059,16 @@ and is off by default and in both presets [design].
   and the layers past the folded ones when the texture repeat does not divide the cell
   (none at the game's 256). A layer drawn on its own over a shifted folded base does not
   follow the base's shift: a seam that only those configurations show.
-- [design] **Not with anti-tiling.** While Terrain anti-tiling is on, a quadrant draws no
-  parallax (its pipeline key leaves it off): anti-tiling reads every texture at two or three
-  offset and turned places taken from the world, and a march at the plain coordinate would
-  measure other texels than the ones drawn. Sharing the taps would multiply every march
-  step's reads by the taps' count; left for a later stage. So the Terrain parallax row is
-  greyed while anti-tiling is on, in the game and in the launcher, and no height is read
-  from a diffuse's alpha meanwhile (#5135; below).
+- [design] **With anti-tiling (#6075).** Until #6075 a quadrant drew no parallax while
+  Terrain anti-tiling was on, and the Terrain parallax row was greyed: anti-tiling reads
+  every texture at two or three offset and turned places taken from the world, and a march
+  at the plain coordinate would measure other texels than the ones drawn. Now the march
+  runs over a frozen set of the anti-tiling taps (`terrain.wesl`): the hex lattice and the
+  taps' weights are taken once at the unshifted fragment coordinate and kept for the whole
+  march, each step shifts every tap along its own turned frame, and the diffuse texels are
+  read again at the shifted place. Every march step costs the taps' count in reads. The
+  row is no longer greyed under anti-tiling, in the game or in the launcher, and a
+  diffuse's alpha is read as height with anti-tiling on (#5135; below).
 - [design] **The switch.** Settings row Terrain parallax (`terrain-parallax`, Graphics ›
   Detail and Distance), off by default and in both presets until its cost is measured
   (whether a look turns it on is the maintainer's call). In the game its availability follows

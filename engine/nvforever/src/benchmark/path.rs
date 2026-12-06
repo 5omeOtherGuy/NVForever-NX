@@ -70,17 +70,9 @@ pub const PLAYER_BEHIND: f32 = 1500.0;
 /// Coordinates beyond this are refused, as the keys' are.
 const FAR: f32 = 10_000_000.0;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Waypoint {
-    pub x: f32,
-    pub y: f32,
-    pub z: f32,
-    pub yaw: f32,
-    pub pitch: f32,
-    /// Travel time from the preceding key. The first key is at zero.
-    pub duration_secs: f64,
-}
+/// A camera key. The key and the pose between keys are `nvf-play`'s, one copy for the
+/// benchmark's routes and for paths made in the game (`nvf_play::camera_path`).
+pub use nvf_play::camera_path::Waypoint;
 
 /// What `--benchmark` selected: the scenes, whether they are the stock suite's (the
 /// stock rules: `FalloutNV.esm` alone), and, for scenes of the engine home's scene folder,
@@ -344,27 +336,9 @@ impl Scene {
         self.waypoints.iter().map(|w| w.duration_secs).sum()
     }
 
-    pub fn pose(&self, mut elapsed: f64) -> Waypoint {
-        let mut from = self.waypoints[0];
-        for &to in &self.waypoints[1..] {
-            if elapsed < to.duration_secs {
-                let t = (elapsed / to.duration_secs).clamp(0.0, 1.0) as f32;
-                let eased = t * t * (3.0 - 2.0 * t);
-                let lerp = |a, b| a + (b - a) * eased;
-                let turn = (to.yaw - from.yaw + 180.0).rem_euclid(360.0) - 180.0;
-                return Waypoint {
-                    x: lerp(from.x, to.x),
-                    y: lerp(from.y, to.y),
-                    z: lerp(from.z, to.z),
-                    yaw: (from.yaw + turn * eased).rem_euclid(360.0),
-                    pitch: lerp(from.pitch, to.pitch),
-                    duration_secs: 0.0,
-                };
-            }
-            elapsed -= to.duration_secs;
-            from = to;
-        }
-        from
+    /// The camera's pose `elapsed` seconds into the route: eased at every key.
+    pub fn pose(&self, elapsed: f64) -> Waypoint {
+        nvf_play::camera_path::pose_eased(&self.waypoints, elapsed)
     }
 }
 

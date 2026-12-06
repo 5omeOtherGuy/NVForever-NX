@@ -58,6 +58,20 @@ pub const SHARPENING_RANGE: (f32, f32) = (0.0, 2.0);
 pub const WARMTH_RANGE: (f32, f32) = (-1.0, 1.0);
 pub const VIGNETTE_RANGE: (f32, f32) = (0.0, 1.0);
 pub const FILM_GRAIN_RANGE: (f32, f32) = (0.0, 1.0);
+pub const LIGHTING_SCALE_RANGE: (f32, f32) = (0.0, 3.0);
+pub const AO_SCALE_RANGE: (f32, f32) = (0.0, 2.0);
+pub const ADAPT_EV_BIAS_RANGE: (f32, f32) = (-2.0, 2.0);
+pub const ADAPT_SPEED_RANGE: (f32, f32) = (0.1, 4.0);
+pub const FOG_DENSITY_RANGE: (f32, f32) = (0.0, 3.0);
+pub const HAZE_SCALE_RANGE: (f32, f32) = (0.0, 3.0);
+pub const SKY_SATURATION_RANGE: (f32, f32) = (0.0, 2.0);
+pub const SHAFTS_SCALE_RANGE: (f32, f32) = (0.0, 3.0);
+/// Sun elevation boundaries (degrees) for smooth ENB-style night / sunset / day lighting
+/// blending: <= -6° is full night, -6°..+4° blends night into sunrise/sunset, +4°..+18°
+/// blends sunrise/sunset into full day [design].
+pub const NIGHT_TO_SUNSET_LO_DEG: f32 = -6.0;
+pub const NIGHT_TO_SUNSET_HI_DEG: f32 = 4.0;
+pub const SUNSET_TO_DAY_HI_DEG: f32 = 18.0;
 /// How far the highlight roll-off lowers the highlights' gain at its most [design].
 pub const HIGHLIGHTS_GAIN_DROP: f32 = 0.5;
 /// Interval in real seconds between metadata checks for live reload of the active user
@@ -301,6 +315,299 @@ impl PostPreset {
     }
 }
 
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if !x.is_finite() {
+        return 0.0;
+    }
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Smooth partition-of-unity weights `(day, sunset, night)` for an exterior sun elevation
+/// in degrees [design]. Non-finite inputs fall back to `(1.0, 0.0, 0.0)`.
+pub fn day_sunset_night_weights(sun_elevation_deg: f32) -> (f32, f32, f32) {
+    if !sun_elevation_deg.is_finite() {
+        return (1.0, 0.0, 0.0);
+    }
+    let night = 1.0 - smoothstep(NIGHT_TO_SUNSET_LO_DEG, NIGHT_TO_SUNSET_HI_DEG, sun_elevation_deg);
+    let day = smoothstep(NIGHT_TO_SUNSET_HI_DEG, SUNSET_TO_DAY_HI_DEG, sun_elevation_deg);
+    let sunset = (1.0 - night - day).max(0.0);
+    (day, sunset, night)
+}
+
+/// Direct, sky, ambient, and ambient-occlusion multipliers for one period (exterior day,
+/// sunrise/sunset, night, or interior) [design]. All defaults (`1.0`) are exact no-ops.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightingSlot {
+    /// Direct sun/moon (or interior directional) illuminance multiplier (0..=3; 1 = unchanged).
+    pub sun: f32,
+    /// Sky dome brightness & exterior physical IBL multiplier (0..=3; 1 = unchanged).
+    pub sky: f32,
+    /// Ambient light & physical IBL multiplier (0..=3; 1 = unchanged).
+    pub ambient: f32,
+    /// Ambient occlusion strength multiplier (0..=2; 1 = unchanged; respects AO off switch).
+    pub ao: f32,
+}
+
+impl Default for LightingSlot {
+    fn default() -> Self {
+        Self { sun: 1.0, sky: 1.0, ambient: 1.0, ao: 1.0 }
+    }
+}
+
+impl LightingSlot {
+    pub fn is_default(self) -> bool {
+        self == Self::default()
+    }
+
+    fn from_toml_table(table: &toml::Table, prefix: &str, base: Self) -> Result<Self, String> {
+        Ok(Self {
+            sun: parse_clamped_f32(table.get("sun"), &format!("{prefix}.sun"), base.sun, LIGHTING_SCALE_RANGE)?,
+            sky: parse_clamped_f32(table.get("sky"), &format!("{prefix}.sky"), base.sky, LIGHTING_SCALE_RANGE)?,
+            ambient: parse_clamped_f32(table.get("ambient"), &format!("{prefix}.ambient"), base.ambient, LIGHTING_SCALE_RANGE)?,
+            ao: parse_clamped_f32(table.get("ao"), &format!("{prefix}.ao"), base.ao, AO_SCALE_RANGE)?,
+        })
+    }
+
+    fn append_toml(self, out: &mut String, header: &str) {
+        if self.is_default() {
+            return;
+        }
+        let d = Self::default();
+        out.push_str(&format!("\n[{header}]\n"));
+        if self.sun != d.sun {
+            out.push_str(&format!("sun = {:?}\n", self.sun));
+        }
+        if self.sky != d.sky {
+            out.push_str(&format!("sky = {:?}\n", self.sky));
+        }
+        if self.ambient != d.ambient {
+            out.push_str(&format!("ambient = {:?}\n", self.ambient));
+        }
+        if self.ao != d.ao {
+            out.push_str(&format!("ao = {:?}\n", self.ao));
+        }
+    }
+}
+
+/// Time-of-day and interior/exterior lighting multipliers (`[lighting]`,
+/// `[lighting.exterior.day]`, `[lighting.exterior.sunset]`, `[lighting.exterior.night]`,
+/// `[lighting.interior]`) [design].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LightingPreset {
+    pub day: LightingSlot,
+    pub sunset: LightingSlot,
+    pub night: LightingSlot,
+    pub interior: LightingSlot,
+}
+
+impl LightingPreset {
+    pub fn is_default(self) -> bool {
+        self.day.is_default() && self.sunset.is_default() && self.night.is_default() && self.interior.is_default()
+    }
+
+    /// Resolve active multipliers for the current scene (`interior`, `sun_elevation_deg`).
+    /// Returns exact `LightingSlot::default()` when neutral so `Default` is bit-identical.
+    pub fn resolve(self, interior: bool, sun_elevation_deg: f32) -> LightingSlot {
+        if self.is_default() {
+            return LightingSlot::default();
+        }
+        if interior {
+            return self.interior;
+        }
+        if self.day == self.sunset && self.sunset == self.night {
+            return self.day;
+        }
+        let (w_day, w_sunset, w_night) = day_sunset_night_weights(sun_elevation_deg);
+        let mix3 = |a: f32, b: f32, c: f32| {
+            if a == b && b == c {
+                a
+            } else {
+                a * w_day + b * w_sunset + c * w_night
+            }
+        };
+        LightingSlot {
+            sun: mix3(self.day.sun, self.sunset.sun, self.night.sun),
+            sky: mix3(self.day.sky, self.sunset.sky, self.night.sky),
+            ambient: mix3(self.day.ambient, self.sunset.ambient, self.night.ambient),
+            ao: mix3(self.day.ao, self.sunset.ao, self.night.ao),
+        }
+    }
+
+    fn from_toml_table(table: &toml::Table) -> Result<Self, String> {
+        let base = LightingSlot::from_toml_table(table, "lighting", LightingSlot::default())?;
+        let ext_table = match table.get("exterior") {
+            None => None,
+            Some(toml::Value::Table(t)) => Some(t),
+            Some(_) => return Err("lighting.exterior is not a table".into()),
+        };
+        let ext_base = match ext_table {
+            Some(t) => LightingSlot::from_toml_table(t, "lighting.exterior", base)?,
+            None => base,
+        };
+        let ext_slot = |key: &str| -> Result<LightingSlot, String> {
+            let Some(et) = ext_table else { return Ok(ext_base) };
+            match et.get(key) {
+                None => Ok(ext_base),
+                Some(toml::Value::Table(t)) => LightingSlot::from_toml_table(t, &format!("lighting.exterior.{key}"), ext_base),
+                Some(_) => Err(format!("lighting.exterior.{key} is not a table")),
+            }
+        };
+        let interior = match table.get("interior") {
+            None => base,
+            Some(toml::Value::Table(t)) => LightingSlot::from_toml_table(t, "lighting.interior", base)?,
+            Some(_) => return Err("lighting.interior is not a table".into()),
+        };
+        Ok(Self { day: ext_slot("day")?, sunset: ext_slot("sunset")?, night: ext_slot("night")?, interior })
+    }
+
+    fn append_toml(self, out: &mut String) {
+        self.day.append_toml(out, "lighting.exterior.day");
+        self.sunset.append_toml(out, "lighting.exterior.sunset");
+        self.night.append_toml(out, "lighting.exterior.night");
+        self.interior.append_toml(out, "lighting.interior");
+    }
+}
+
+/// Optional eye-adaptation controls (`[adaptation]`) laid on `eye_adapt.rs` [design].
+/// Defaults (`ev_bias = 0.0, speed = 1.0`) are exact no-ops.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AdaptationPreset {
+    /// EV bias added to the eye-adaptation target luminance (-2..=2 EV; 0 = unchanged).
+    pub ev_bias: f32,
+    /// Multiplier on eye-adaptation speed (0.1..=4; 1 = unchanged).
+    pub speed: f32,
+}
+
+impl Default for AdaptationPreset {
+    fn default() -> Self {
+        Self { ev_bias: 0.0, speed: 1.0 }
+    }
+}
+
+impl AdaptationPreset {
+    pub fn is_default(self) -> bool {
+        self == Self::default()
+    }
+
+    fn from_toml_table(table: &toml::Table) -> Result<Self, String> {
+        let d = Self::default();
+        Ok(Self {
+            ev_bias: parse_clamped_f32(table.get("ev_bias"), "adaptation.ev_bias", d.ev_bias, ADAPT_EV_BIAS_RANGE)?,
+            speed: parse_clamped_f32(table.get("speed"), "adaptation.speed", d.speed, ADAPT_SPEED_RANGE)?,
+        })
+    }
+
+    fn append_toml(self, out: &mut String) {
+        if self.is_default() {
+            return;
+        }
+        let d = Self::default();
+        out.push_str("\n[adaptation]\n");
+        if self.ev_bias != d.ev_bias {
+            out.push_str(&format!("ev_bias = {:?}\n", self.ev_bias));
+        }
+        if self.speed != d.speed {
+            out.push_str(&format!("speed = {:?}\n", self.speed));
+        }
+    }
+}
+
+/// Optional atmosphere controls (`[atmosphere]`) laid on `sky.rs`, `haze.rs`, `shafts.rs`,
+/// and `medium_air_light.rs` [design]. All defaults (`1.0`) are exact no-ops.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AtmospherePreset {
+    /// Fog density multiplier (0..=3; 0 clears fog, 1 unchanged, >1 brings fog closer).
+    pub fog_density: f32,
+    /// Desert haze density multiplier (0..=3; 1 unchanged; respects Desert haze switch).
+    pub haze: f32,
+    /// Sky dome saturation multiplier (0..=2; 1 unchanged; outdoors).
+    pub sky_saturation: f32,
+    /// Light shafts and volumetric light strength multiplier (0..=3; 1 unchanged; respects switches).
+    pub shafts: f32,
+}
+
+impl Default for AtmospherePreset {
+    fn default() -> Self {
+        Self { fog_density: 1.0, haze: 1.0, sky_saturation: 1.0, shafts: 1.0 }
+    }
+}
+
+impl AtmospherePreset {
+    pub fn is_default(self) -> bool {
+        self == Self::default()
+    }
+
+    fn from_toml_table(table: &toml::Table) -> Result<Self, String> {
+        let d = Self::default();
+        Ok(Self {
+            fog_density: parse_clamped_f32(table.get("fog_density"), "atmosphere.fog_density", d.fog_density, FOG_DENSITY_RANGE)?,
+            haze: parse_clamped_f32(table.get("haze"), "atmosphere.haze", d.haze, HAZE_SCALE_RANGE)?,
+            sky_saturation: parse_clamped_f32(table.get("sky_saturation"), "atmosphere.sky_saturation", d.sky_saturation, SKY_SATURATION_RANGE)?,
+            shafts: parse_clamped_f32(table.get("shafts"), "atmosphere.shafts", d.shafts, SHAFTS_SCALE_RANGE)?,
+        })
+    }
+
+    fn append_toml(self, out: &mut String) {
+        if self.is_default() {
+            return;
+        }
+        let d = Self::default();
+        out.push_str("\n[atmosphere]\n");
+        if self.fog_density != d.fog_density {
+            out.push_str(&format!("fog_density = {:?}\n", self.fog_density));
+        }
+        if self.haze != d.haze {
+            out.push_str(&format!("haze = {:?}\n", self.haze));
+        }
+        if self.sky_saturation != d.sky_saturation {
+            out.push_str(&format!("sky_saturation = {:?}\n", self.sky_saturation));
+        }
+        if self.shafts != d.shafts {
+            out.push_str(&format!("shafts = {:?}\n", self.shafts));
+        }
+    }
+}
+
+/// Optional 3D LUT grading (`[lut]`) applied by `lut.rs` (`lut.wesl`) after tonemapping
+/// and before `ImageSpaceGrade` [design]. `file: None` or `strength == 0.0` is an exact no-op.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LutPreset {
+    /// Relative `.cube` path inside `<NVForever home>\Tonemapping\`, `/`-separated (checked
+    /// by `lut::validate_lut_rel_path`, the same on every platform).
+    pub file: Option<String>,
+    /// Blend strength in `0..=1` (`0` off, `1` full LUT; defaults to `1.0` when `file` is set).
+    pub strength: f32,
+}
+
+impl Default for LutPreset {
+    fn default() -> Self {
+        Self { file: None, strength: 1.0 }
+    }
+}
+
+impl LutPreset {
+    fn from_toml_table(table: &toml::Table) -> Result<Self, String> {
+        let file = match table.get("file") {
+            None => None,
+            Some(toml::Value::String(s)) if s.trim().is_empty() => None,
+            Some(toml::Value::String(s)) => Some(crate::lut::validate_lut_rel_path(s)?),
+            Some(_) => return Err("lut.file is not text".into()),
+        };
+        let strength = parse_clamped_f32(table.get("strength"), "lut.strength", 1.0, (0.0, 1.0))?;
+        Ok(Self { file, strength })
+    }
+
+    fn append_toml(&self, out: &mut String) {
+        let Some(file) = &self.file else { return };
+        let v = toml::Value::String(file.clone());
+        out.push_str(&format!("\n[lut]\nfile = {v}\n"));
+        if self.strength != 1.0 {
+            out.push_str(&format!("strength = {:?}\n", self.strength));
+        }
+    }
+}
+
 fn parse_clamped_f32(value: Option<&toml::Value>, label: &str, default: f32, (lo, hi): (f32, f32)) -> Result<f32, String> {
     match value {
         None => Ok(default),
@@ -325,11 +632,27 @@ fn parse_optional_text(value: Option<&toml::Value>, label: &str, max_chars: usiz
     }
 }
 
+/// Built-in Mojave Filmic bloom defaults.
+const MOJAVE_FILMIC_BLOOM: BloomPreset = BloomPreset { intensity: 1.08, threshold: 0.0, halation: 0.15 };
+
+/// Copyable per-frame subset of a [`TonePreset`] read by rendering systems without heap
+/// allocation or `String` cloning.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SceneVisualValues {
+    pub bloom: BloomPreset,
+    pub post: PostPreset,
+    pub lighting: LightingPreset,
+    pub adaptation: AdaptationPreset,
+    pub atmosphere: AtmospherePreset,
+}
+
 /// The tonemapping values: in `[tonemapping]`, or at the top level (0.9.0's place).
 const TONEMAPPING_KEYS: &[&str] = &["curve", "exposure", "contrast", "highlights", "temperature", "tint", "post_saturation"];
 /// The metadata keys, top level only.
 const METADATA_KEYS: &[&str] = &["format", "name", "author", "description"];
 const SECTION_KEYS: &[&str] = &["saturation", "gamma", "gain", "lift"];
+/// The multipliers of every `[lighting…]` table.
+const LIGHTING_KEYS: &[&str] = &["sun", "sky", "ambient", "ao"];
 /// The tables a preset file may hold, by dotted path, and the keys each takes. A table this
 /// build reads is one line here; a path that is the start of another (`grade`) is a plain
 /// holder of tables.
@@ -340,6 +663,15 @@ const KNOWN_TABLES: &[(&str, &[&str])] = &[
     ("grade.highlights", SECTION_KEYS),
     ("bloom", &["intensity", "threshold", "halation"]),
     ("post", &["sharpening", "warmth", "vignette", "film_grain"]),
+    ("lighting", LIGHTING_KEYS),
+    ("lighting.exterior", LIGHTING_KEYS),
+    ("lighting.exterior.day", LIGHTING_KEYS),
+    ("lighting.exterior.sunset", LIGHTING_KEYS),
+    ("lighting.exterior.night", LIGHTING_KEYS),
+    ("lighting.interior", LIGHTING_KEYS),
+    ("adaptation", &["ev_bias", "speed"]),
+    ("atmosphere", &["fog_density", "haze", "sky_saturation", "shafts"]),
+    ("lut", &["file", "strength"]),
 ];
 
 /// The keys and tables of a preset file this build does not read, as dotted paths
@@ -410,10 +742,19 @@ pub struct TonePreset {
     pub bloom: BloomPreset,
     /// Optional sharpening, warmth, vignette, and film grain (`[post]`).
     pub post: PostPreset,
+    /// Optional time-of-day and interior/exterior lighting multipliers (`[lighting]`).
+    pub lighting: LightingPreset,
+    /// Optional eye-adaptation EV bias and speed multiplier (`[adaptation]`).
+    pub adaptation: AdaptationPreset,
+    /// Optional fog, haze, sky saturation, and light-shaft multipliers (`[atmosphere]`).
+    pub atmosphere: AtmospherePreset,
+    /// Optional `.cube` 3D LUT file and blend strength (`[lut]`).
+    pub lut: LutPreset,
 }
 
 impl TonePreset {
-    /// The built-in Default preset: no change to curve, grading, bloom, or post effects.
+    /// The built-in Default preset: no change to curve, grading, bloom, post, lighting,
+    /// adaptation, atmosphere, or LUT.
     pub fn default_preset() -> Self {
         Self {
             name: DEFAULT_NAME.into(),
@@ -431,6 +772,10 @@ impl TonePreset {
             highlights_grade: SectionGrading::default(),
             bloom: BloomPreset::default(),
             post: PostPreset::default(),
+            lighting: LightingPreset::default(),
+            adaptation: AdaptationPreset::default(),
+            atmosphere: AtmospherePreset::default(),
+            lut: LutPreset::default(),
         }
     }
 
@@ -467,7 +812,7 @@ impl TonePreset {
             shadows: SectionGrading { saturation: 0.96, gamma: 1.02, gain: 1.0, lift: 0.002 },
             midtones: SectionGrading { saturation: 1.03, gamma: 1.0, gain: 1.0, lift: 0.0 },
             highlights_grade: SectionGrading { saturation: 0.95, gamma: 1.0, gain: 1.0, lift: 0.0 },
-            bloom: BloomPreset { intensity: 1.08, threshold: 0.0, halation: 0.15 },
+            bloom: MOJAVE_FILMIC_BLOOM,
             ..Self::default_preset()
         }
     }
@@ -598,6 +943,26 @@ impl TonePreset {
             Some(toml::Value::Table(t)) => PostPreset::from_toml_table(t)?,
             Some(_) => return Err("post is not a table".into()),
         };
+        let lighting = match table.get("lighting") {
+            None => LightingPreset::default(),
+            Some(toml::Value::Table(t)) => LightingPreset::from_toml_table(t)?,
+            Some(_) => return Err("lighting is not a table".into()),
+        };
+        let adaptation = match table.get("adaptation") {
+            None => AdaptationPreset::default(),
+            Some(toml::Value::Table(t)) => AdaptationPreset::from_toml_table(t)?,
+            Some(_) => return Err("adaptation is not a table".into()),
+        };
+        let atmosphere = match table.get("atmosphere") {
+            None => AtmospherePreset::default(),
+            Some(toml::Value::Table(t)) => AtmospherePreset::from_toml_table(t)?,
+            Some(_) => return Err("atmosphere is not a table".into()),
+        };
+        let lut = match table.get("lut") {
+            None => LutPreset::default(),
+            Some(toml::Value::Table(t)) => LutPreset::from_toml_table(t)?,
+            Some(_) => return Err("lut is not a table".into()),
+        };
         Ok(Self {
             name,
             author,
@@ -614,6 +979,10 @@ impl TonePreset {
             highlights_grade: section("highlights")?,
             bloom,
             post,
+            lighting,
+            adaptation,
+            atmosphere,
+            lut,
         })
     }
 
@@ -661,6 +1030,10 @@ impl TonePreset {
         self.highlights_grade.append_toml(&mut out, "grade.highlights");
         self.bloom.append_toml(&mut out);
         self.post.append_toml(&mut out);
+        self.lighting.append_toml(&mut out);
+        self.adaptation.append_toml(&mut out);
+        self.atmosphere.append_toml(&mut out);
+        self.lut.append_toml(&mut out);
         out
     }
 
@@ -686,6 +1059,21 @@ impl TonePreset {
                 "post sharp x{:.2} warmth {:+.2} vig {:.2} grain {:.2}",
                 self.post.sharpening, self.post.warmth, self.post.vignette, self.post.film_grain
             ));
+        }
+        if !self.lighting.is_default() {
+            parts.push("lighting overrides".into());
+        }
+        if !self.adaptation.is_default() {
+            parts.push(format!("adapt {:+.2} EV x{:.2}", self.adaptation.ev_bias, self.adaptation.speed));
+        }
+        if !self.atmosphere.is_default() {
+            parts.push(format!(
+                "atmo fog x{:.2} haze x{:.2} sky-sat x{:.2} shafts x{:.2}",
+                self.atmosphere.fog_density, self.atmosphere.haze, self.atmosphere.sky_saturation, self.atmosphere.shafts
+            ));
+        }
+        if let Some(file) = &self.lut.file {
+            parts.push(format!("lut {file} {:.0}%", self.lut.strength * 100.0));
         }
         format!("{} ({})", self.name, parts.join(", "))
     }
@@ -865,6 +1253,41 @@ impl TonePresets {
         self.effective_for_scene_ref(in_studio).clone()
     }
 
+    /// Zero-allocation per-frame rendering multipliers for the main world view, copied from
+    /// [`Self::effective_for_scene_ref`]: exact defaults when `in_studio`, bypassed, or on a
+    /// preset that leaves them alone (`Default`, `AgX Neutral`).
+    pub fn effective_values(&self, in_studio: bool) -> SceneVisualValues {
+        let p = self.effective_for_scene_ref(in_studio);
+        SceneVisualValues { bloom: p.bloom, post: p.post, lighting: p.lighting, adaptation: p.adaptation, atmosphere: p.atmosphere }
+    }
+
+    /// The active file preset's `[lut]` when it names a `.cube` at a strength above 0, ignoring
+    /// A/B bypass and the creator studio (`lut.rs` keeps that LUT loaded while the pass is off).
+    /// `None` on built-in presets.
+    pub fn selected_lut(&self) -> Option<&LutPreset> {
+        if TonePreset::is_builtin_name(&self.active) {
+            return None;
+        }
+        let p = self.presets.iter().find(|p| p.name.eq_ignore_ascii_case(&self.active))?;
+        Some(&p.lut).filter(|l| l.file.is_some() && l.strength > 0.0)
+    }
+
+    /// The `[lut]` applied to the main world view: [`Self::selected_lut`], or `None` inside the
+    /// creator studio or while bypassed.
+    pub fn effective_lut(&self, in_studio: bool) -> Option<&LutPreset> {
+        if in_studio || self.bypassed {
+            None
+        } else {
+            self.selected_lut()
+        }
+    }
+
+    /// Resolve time-of-day / interior lighting multipliers for the active preset (returns exact
+    /// defaults on `Default`, when bypassed, or inside the character creator studio).
+    pub fn effective_lighting(&self, in_studio: bool, interior: bool, sun_elevation_deg: f32) -> LightingSlot {
+        self.effective_values(in_studio).lighting.resolve(interior, sun_elevation_deg)
+    }
+
     /// Whether a non-Default preset is active and can be toggled for A/B comparison.
     pub fn can_toggle_bypass(&self) -> bool {
         !self.active_preset_ref().name.eq_ignore_ascii_case(DEFAULT_NAME)
@@ -991,7 +1414,8 @@ impl Plugin for TonePresetsPlugin {
                     toggle_visual_preset.run_if(resource_exists::<Bindings>),
                     watch_active_preset,
                 )
-                    .before(crate::imagespace::update_grade),
+                    .before(crate::imagespace::update_grade)
+                    .before(crate::sky::update_sky),
             )
             .add_systems(PostUpdate, apply_preset);
         add_choice_list(
@@ -1000,7 +1424,7 @@ impl Plugin for TonePresetsPlugin {
                 key: "tonemap-preset",
                 group: "Graphics",
                 label: "Tonemapping preset",
-                note: "Visual look preset: tonemapping, colour grading, bloom and post effects. Default is the shipped look. Presets live in NVForever's Tonemapping folder.",
+                note: "Visual look preset: tonemapping, grading, bloom, post, lighting and atmosphere. Default is the shipped look. Presets live in the Tonemapping folder.",
                 switches: "",
                 get: |_| false,
                 set: |_, _| {},
@@ -1026,20 +1450,84 @@ impl Plugin for TonePresetsPlugin {
     }
 }
 
-/// The smoke tests' preset (test aid `NVF_PLAY_TEST_TONE_PRESET=1`, only under an explicit
+/// The smoke tests' preset (test aid `NVF_PLAY_TEST_TONE_PRESET=1` writes `"Smoke Dusk"`,
+/// `=2` writes `"Smoke Stage 2"` with `[lighting]`/`[adaptation]`/`[atmosphere]`, `=3` writes
+/// `"Smoke Stage 3"` with a `[lut]` and its `smoke-warm.cube`, only under an explicit
 /// `NVFOREVER_HOME`, as the ground pack's aid: never into a player's home).
 pub const TEST_PRESET_NAME: &str = "Smoke Dusk";
 
+/// The `.cube` the `=3` test aid writes beside its preset.
+const TEST_LUT_FILE: &str = "smoke-warm.cube";
+
 fn seed_test_preset(dir: &Path) {
-    if !std::env::var("NVF_PLAY_TEST_TONE_PRESET").is_ok_and(|v| v.trim() == "1") {
+    let mode = std::env::var("NVF_PLAY_TEST_TONE_PRESET").ok();
+    let mode = mode.as_deref().map(str::trim);
+    if !matches!(mode, Some("1" | "2" | "3")) {
         return;
     }
     if !explicit_home(std::env::var_os("NVFOREVER_HOME")) {
         warn!("NVF_PLAY_TEST_TONE_PRESET: needs an explicit, non-empty NVFOREVER_HOME; nothing written");
         return;
     }
-    let preset = TonePreset { name: TEST_PRESET_NAME.into(), exposure: 0.5, contrast: 1.1, highlights: 0.3, ..TonePreset::default_preset() };
-    let path = dir.join("smoke-dusk.toml");
+    if mode == Some("3") {
+        // The same file each run (overwritten, never a new name), so the home does not grow.
+        let cube = "\
+# Smoke Stage 3 warm 2x2x2 LUT
+TITLE \"Smoke Warm\"
+LUT_3D_SIZE 2
+0.02 0.01 0.00
+1.00 0.02 0.00
+0.02 0.98 0.00
+1.00 0.98 0.02
+0.00 0.02 0.92
+1.00 0.04 0.92
+0.02 0.98 0.92
+1.00 0.99 0.94
+";
+        let cube_path = dir.join(TEST_LUT_FILE);
+        if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&cube_path, cube)) {
+            warn!("NVF_PLAY_TEST_TONE_PRESET: {}: {e}", cube_path.display());
+            return;
+        }
+    }
+    let (preset, filename) = if mode == Some("3") {
+        (
+            TonePreset {
+                name: "Smoke Stage 3".into(),
+                curve: PresetCurve::AgX,
+                exposure: 0.15,
+                bloom: BloomPreset { intensity: 1.1, threshold: 0.0, halation: 0.15 },
+                lut: LutPreset { file: Some(TEST_LUT_FILE.into()), strength: 0.75 },
+                ..TonePreset::default_preset()
+            },
+            "smoke-stage3.toml",
+        )
+    } else if mode == Some("2") {
+        (
+            TonePreset {
+                name: "Smoke Stage 2".into(),
+                curve: PresetCurve::AgX,
+                bloom: BloomPreset { intensity: 1.15, threshold: 0.0, halation: 0.2 },
+                post: PostPreset { sharpening: 0.9, warmth: 0.08, vignette: 0.1, film_grain: 0.02 },
+                lighting: LightingPreset {
+                    day: LightingSlot { sun: 1.15, sky: 1.1, ambient: 0.95, ao: 1.1 },
+                    sunset: LightingSlot { sun: 1.25, sky: 1.05, ambient: 0.9, ao: 1.0 },
+                    night: LightingSlot { sun: 0.85, sky: 0.75, ambient: 0.7, ao: 1.15 },
+                    interior: LightingSlot { sun: 0.9, sky: 1.0, ambient: 0.85, ao: 1.1 },
+                },
+                adaptation: AdaptationPreset { ev_bias: -0.15, speed: 1.25 },
+                atmosphere: AtmospherePreset { fog_density: 1.1, haze: 1.25, sky_saturation: 1.1, shafts: 1.2 },
+                ..TonePreset::default_preset()
+            },
+            "smoke-stage2.toml",
+        )
+    } else {
+        (
+            TonePreset { name: TEST_PRESET_NAME.into(), exposure: 0.5, contrast: 1.1, highlights: 0.3, ..TonePreset::default_preset() },
+            "smoke-dusk.toml",
+        )
+    };
+    let path = dir.join(filename);
     match std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, preset.to_toml())) {
         Ok(()) => info!("NVF_PLAY_TEST_TONE_PRESET: wrote {}", path.display()),
         Err(e) => warn!("NVF_PLAY_TEST_TONE_PRESET: {}: {e}", path.display()),
@@ -1128,7 +1616,7 @@ fn watch_active_preset(
 /// Lay the effective preset's grading and (when linear-light tonemapping is active) curve on
 /// the world camera when the preset, creator studio state, or camera changes; logged once a
 /// change.
-fn apply_preset(
+pub(crate) fn apply_preset(
     state: Res<TonePresets>,
     creator: Option<Res<nvf_play::creator::CreatorMenu>>,
     mut was_studio: Local<bool>,
@@ -1250,6 +1738,15 @@ mod tests {
             highlights_grade: SectionGrading { saturation: 0.9, gamma: 1.05, gain: 0.95, lift: 0.0 },
             bloom: BloomPreset { intensity: 1.35, threshold: -0.1, halation: 0.25 },
             post: PostPreset { sharpening: 0.8, warmth: 0.15, vignette: 0.12, film_grain: 0.04 },
+            lighting: LightingPreset {
+                day: LightingSlot { sun: 1.15, sky: 1.05, ambient: 0.95, ao: 1.1 },
+                sunset: LightingSlot { sun: 1.25, sky: 1.1, ambient: 0.9, ao: 1.0 },
+                night: LightingSlot { sun: 0.8, sky: 0.7, ambient: 0.65, ao: 1.2 },
+                interior: LightingSlot { sun: 0.9, sky: 1.0, ambient: 0.8, ao: 1.15 },
+            },
+            adaptation: AdaptationPreset { ev_bias: -0.25, speed: 1.5 },
+            atmosphere: AtmospherePreset { fog_density: 1.2, haze: 1.4, sky_saturation: 1.1, shafts: 1.3 },
+            lut: LutPreset::default(),
         };
         assert_eq!(TonePreset::from_toml(&rich.to_toml(), "x").unwrap(), rich);
         // 0.9.0's reader takes exposure, contrast and highlights from the top level only: the
@@ -1440,7 +1937,9 @@ mod tests {
 
         // A newer build's sections cost one name each, not their contents.
         let newer = "format = 1\n[lighting.exterior.day]\nsun = 1.2\n[lighting.interior]\nambient = 0.9\n[lut]\nfile = \"a.cube\"\n";
-        assert_eq!(TonePreset::from_toml_checked(newer, "n").unwrap().1, ["lighting", "lut"]);
+        assert_eq!(TonePreset::from_toml_checked(newer, "n").unwrap().1, Vec::<String>::new());
+        let typo = "format = 1\n[lighting.exterior.dusk]\nsun = 1.2\n[atmosphere]\nfog = 2.0\n[adaptation]\nspeed = 2.0\n[lut]\nstrenght = 0.5\n";
+        assert_eq!(TonePreset::from_toml_checked(typo, "t").unwrap().1, ["atmosphere.fog", "lighting.exterior.dusk", "lut.strenght"]);
     }
 
     /// The world camera's grading and tonemapper, both sides of linear-light tonemapping:
@@ -1543,6 +2042,82 @@ mod tests {
         assert!(s.pick(MOJAVE_FILMIC_NAME));
         assert_eq!(s.effective_for_scene(false).name, MOJAVE_FILMIC_NAME);
         assert_eq!(s.effective_for_scene(true), TonePreset::default_preset());
+
+        // Zero-allocation `effective_values` must stay bit-identical with `effective_for_scene`
+        // across all built-ins, user presets, bypass, and creator studio.
+        let custom = TonePreset::from_toml(
+            "format = 1\nname = \"Custom Stage 2\"\n[bloom]\nintensity = 1.2\n[post]\nvignette = 0.15\n[lighting]\nsun = 1.1\n[adaptation]\nev_bias = -0.2\n[atmosphere]\nhaze = 1.4\n",
+            "custom",
+        )
+        .unwrap();
+        s.presets.push(custom);
+        for name in [DEFAULT_NAME, AGX_NEUTRAL_NAME, MOJAVE_FILMIC_NAME, "Custom Stage 2"] {
+            assert!(s.pick(name));
+            for in_studio in [false, true] {
+                let full = s.effective_for_scene(in_studio);
+                let fast = s.effective_values(in_studio);
+                assert_eq!(fast.bloom, full.bloom, "{name} studio={in_studio}");
+                assert_eq!(fast.post, full.post, "{name} studio={in_studio}");
+                assert_eq!(fast.lighting, full.lighting, "{name} studio={in_studio}");
+                assert_eq!(fast.adaptation, full.adaptation, "{name} studio={in_studio}");
+                assert_eq!(fast.atmosphere, full.atmosphere, "{name} studio={in_studio}");
+            }
+        }
+        assert!(s.toggle_bypass().is_some());
+        assert_eq!(s.effective_values(false), SceneVisualValues::default());
+    }
+
+    #[test]
+    fn time_of_day_weights_blend_smoothly_and_sum_to_one() {
+        assert_eq!(day_sunset_night_weights(-20.0), (0.0, 0.0, 1.0));
+        assert_eq!(day_sunset_night_weights(-6.0), (0.0, 0.0, 1.0));
+        assert_eq!(day_sunset_night_weights(4.0), (0.0, 1.0, 0.0));
+        assert_eq!(day_sunset_night_weights(18.0), (1.0, 0.0, 0.0));
+        assert_eq!(day_sunset_night_weights(60.0), (1.0, 0.0, 0.0));
+        assert_eq!(day_sunset_night_weights(f32::NAN), (1.0, 0.0, 0.0));
+        for deg in (-15..=45).step_by(3) {
+            let (d, s, n) = day_sunset_night_weights(deg as f32);
+            assert!(d >= 0.0 && s >= 0.0 && n >= 0.0, "non-negative at {deg}°");
+            assert!((d + s + n - 1.0).abs() < 1e-6, "sum 1 at {deg}°: {d}+{s}+{n}");
+        }
+    }
+
+    #[test]
+    fn lighting_inheritance_resolution_and_stage2_clamping() {
+        // Default resolves bit-identically everywhere.
+        assert_eq!(LightingPreset::default().resolve(false, 7.5), LightingSlot::default());
+        assert_eq!(LightingPreset::default().resolve(true, -10.0), LightingSlot::default());
+
+        // Inheritance: [lighting] -> [lighting.exterior] -> day/sunset/night, and [lighting] -> [lighting.interior].
+        let p = TonePreset::from_toml(
+            "format = 1\nname = \"ENB Desert\"\n\
+             [lighting]\nsun = 1.2\nao = 1.1\n\
+             [lighting.exterior]\nsky = 1.3\n\
+             [lighting.exterior.night]\nambient = 0.5\nsun = 0.7\n\
+             [lighting.interior]\nambient = 0.8\n\
+             [adaptation]\nev_bias = 9.0\nspeed = 0.01\n\
+             [atmosphere]\nfog_density = -1.0\nhaze = 9.0\nsky_saturation = 5.0\nshafts = 4.0\n",
+            "enb",
+        )
+        .unwrap();
+        assert_eq!(p.lighting.day, LightingSlot { sun: 1.2, sky: 1.3, ambient: 1.0, ao: 1.1 });
+        assert_eq!(p.lighting.sunset, LightingSlot { sun: 1.2, sky: 1.3, ambient: 1.0, ao: 1.1 });
+        assert_eq!(p.lighting.night, LightingSlot { sun: 0.7, sky: 1.3, ambient: 0.5, ao: 1.1 });
+        assert_eq!(p.lighting.interior, LightingSlot { sun: 1.2, sky: 1.0, ambient: 0.8, ao: 1.1 });
+        assert_eq!(p.adaptation, AdaptationPreset { ev_bias: 2.0, speed: 0.1 });
+        assert_eq!(p.atmosphere, AtmospherePreset { fog_density: 0.0, haze: 3.0, sky_saturation: 2.0, shafts: 3.0 });
+
+        // Resolution blends night -> sunset cleanly and selects interior directly indoors.
+        let mid_dusk = p.lighting.resolve(false, -1.0);
+        assert!((mid_dusk.ambient - 0.75).abs() < 1e-5, "{mid_dusk:?}");
+        assert_eq!(p.lighting.resolve(true, 45.0), p.lighting.interior);
+
+        // Reject malformed stage-2 sections.
+        assert!(TonePreset::from_toml("format = 1\nlighting = 1\n", "a").unwrap_err().contains("lighting"));
+        assert!(TonePreset::from_toml("format = 1\n[lighting]\nexterior = 1\n", "a").unwrap_err().contains("lighting.exterior"));
+        assert!(TonePreset::from_toml("format = 1\n[lighting]\ninterior = 1\n", "a").unwrap_err().contains("lighting.interior"));
+        assert!(TonePreset::from_toml("format = 1\nadaptation = 1\n", "a").unwrap_err().contains("adaptation"));
+        assert!(TonePreset::from_toml("format = 1\natmosphere = 1\n", "a").unwrap_err().contains("atmosphere"));
     }
 
     #[test]
@@ -1565,5 +2140,47 @@ mod tests {
         app.update();
         assert_eq!(*app.world().get::<ColorGrading>(cam).unwrap(), ColorGrading::default());
         assert_eq!(*app.world().get::<Tonemapping>(cam).unwrap(), Tonemapping::TonyMcMapface);
+    }
+
+    #[test]
+    fn lut_section_round_trips_and_rejects_traversal() {
+        let p = TonePreset::from_toml(
+            "format = 1\nname = \"Film LUT\"\n[lut]\nfile = \"luts/mojave.cube\"\nstrength = 0.65\n",
+            "film",
+        )
+        .unwrap();
+        assert_eq!(p.lut.file.as_deref(), Some("luts/mojave.cube"));
+        assert!((p.lut.strength - 0.65).abs() < 1e-6);
+        let round = TonePreset::from_toml(&p.to_toml(), "film").unwrap();
+        assert_eq!(round, p);
+        assert!(p.log_summary(true).contains("lut luts/mojave.cube 65%"));
+
+        // Default strength when omitted with a file is 1.0; out-of-range strength clamps.
+        let full = TonePreset::from_toml("format = 1\nname = \"Full\"\n[lut]\nfile = \"a.cube\"\n", "f").unwrap();
+        assert_eq!(full.lut.strength, 1.0);
+        let clamped = TonePreset::from_toml("format = 1\nname = \"Hi\"\n[lut]\nfile = \"a.cube\"\nstrength = 9.0\n", "f").unwrap();
+        assert_eq!(clamped.lut.strength, 1.0);
+
+        // Path traversal, absolute paths, non-.cube, and malformed tables are rejected.
+        assert!(TonePreset::from_toml("format = 1\nname = \"Bad\"\n[lut]\nfile = \"../escape.cube\"\n", "b").is_err());
+        assert!(TonePreset::from_toml("format = 1\nname = \"Bad\"\n[lut]\nfile = \"C:\\\\a.cube\"\n", "b").is_err());
+        assert!(TonePreset::from_toml("format = 1\nname = \"Bad\"\n[lut]\nfile = \"not.png\"\n", "b").is_err());
+        assert!(TonePreset::from_toml("format = 1\nname = \"Bad\"\nlut = 1\n", "b").is_err());
+
+        // The effective LUT is off in the studio and while bypassed; the selected one stays (so
+        // lut.rs keeps it loaded), and a strength of 0 or a built-in preset selects none.
+        let mut s = TonePresets::default();
+        s.presets.push(p);
+        s.presets.push(TonePreset::from_toml("format = 1\nname = \"Zero\"\n[lut]\nfile = \"a.cube\"\nstrength = 0\n", "z").unwrap());
+        assert!(s.pick("Film LUT"));
+        assert_eq!(s.effective_lut(false).and_then(|l| l.file.as_deref()), Some("luts/mojave.cube"));
+        assert!(s.effective_lut(true).is_none());
+        assert!(s.toggle_bypass().is_some());
+        assert!(s.effective_lut(false).is_none());
+        assert_eq!(s.selected_lut().and_then(|l| l.file.as_deref()), Some("luts/mojave.cube"));
+        assert!(s.pick("Zero"));
+        assert!(s.selected_lut().is_none() && s.effective_lut(false).is_none());
+        assert!(s.pick(DEFAULT_NAME));
+        assert!(s.selected_lut().is_none());
     }
 }

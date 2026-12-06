@@ -602,7 +602,7 @@ impl Job {
         let start = first.waypoints[0];
         args.world.clone_from(&first.world);
         args.cell.clone_from(&first.cell);
-        args.hour = first.hour;
+        args.hour = Some(first.hour);
         args.weather = Some(first.weather.clone());
         args.weather_seed = Some(WEATHER_SEED);
         args.day = Some(first.day);

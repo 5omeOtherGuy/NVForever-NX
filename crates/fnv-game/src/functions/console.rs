@@ -1096,8 +1096,8 @@ mod tests {
         let (console, other) = unhandled_unused(&j);
         eprintln!("unhandled console functions: {console:?}
 unhandled other vanilla functions: {other:?}");
-        // #5258 lands as two independent registrations. Account for either or both.
-        let implemented = ["GetWindSpeed", "GetIsPlayableRace"]
+        // #5258 and #5444 land as independent registrations. Account for whichever are present.
+        let implemented = ["GetWindSpeed", "GetIsPlayableRace", "GetArmorRatingUpperBody"]
             .into_iter()
             .filter(|name| super::super::lookup_name(name).is_some())
             .count();

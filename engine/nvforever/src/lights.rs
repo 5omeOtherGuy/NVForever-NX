@@ -127,7 +127,7 @@ impl Plugin for LightsPlugin {
             .insert_resource(FunctionsShader { handle: functions, patched: false })
             .insert_resource(TonemapShader { handle: tonemapping, patched: false, hdr: false })
             .add_systems(PreUpdate, patch_clip)
-            .add_systems(Update, (patch_attenuation, patch_display_sum, sync_script_lights, dropped_lights, animate_lights, bind_model_lights, animate_model_lights).chain().after(nvf_play::PlaySet::Scripts));
+            .add_systems(Update, (patch_attenuation, patch_display_sum, sync_script_lights, dropped_lights, animate_lights.run_if(nvf_play::photo_mode::view_live), bind_model_lights, animate_model_lights.run_if(nvf_play::photo_mode::view_live)).chain().after(nvf_play::PlaySet::Scripts));
     }
 }
 

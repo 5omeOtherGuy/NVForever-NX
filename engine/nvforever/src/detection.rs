@@ -134,7 +134,7 @@ use nvf_play::player::{MoveIntent, Player, EYE_HEIGHT};
 use nvf_play::script::{with_world, ScriptState};
 use nvf_play::sim::SimState;
 use nvf_play::{Location, PlayerCamera};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use nvf_play::flashlight::Flashlight;
 
 /// The game's Pip-Boy light, PipboyLight640: the light the base effect PipLight
@@ -1101,7 +1101,7 @@ fn measure(
     let player_shot = shots.get(&FormId::PLAYER_REF.0).copied().unwrap_or(0.0);
     let mut player_noise = 0.0;
     let mut player_cover = 0.0;
-    let (alert_changes, barks, held) = with_world(rt, sim, |rt| {
+    let (alert_changes, barks, held, companions) = with_world(rt, sim, |rt| {
         let g = &mut rt.game;
         // The player's own noise, for the sneak gauges (nvf_play::sneak_gauges).
         let me = &people[0];
@@ -1366,7 +1366,10 @@ fn measure(
         // Why each one that went into Combat about someone fights them (#3335: a player's
         // report showed an actor going for the companion and nothing saying why).
         let why: Vec<Option<String>> = changes.iter().map(|c| (c.to == State::Combat).then_some(c.about).flatten().and_then(|o| g.hostility_text(c.actor, o))).collect();
-        (changes.into_iter().zip(why).collect::<Vec<_>>(), std::mem::take(&mut g.awareness.barks), held.len())
+        // The detectors with the player (teammates, followers: `Game::with_player`), left
+        // out of the meter as the HUD's sneak word leaves them out (#1159, #6106).
+        let companions: HashSet<u32> = player_bands.iter().map(|(i, _)| people[*i].id).filter(|&id| g.with_player(FormId(id))).collect();
+        (changes.into_iter().zip(why).collect::<Vec<_>>(), std::mem::take(&mut g.awareness.barks), held.len(), companions)
     });
     if let Some(g) = gauges.as_deref_mut() {
         g.noise = player_noise as f32;
@@ -1450,13 +1453,18 @@ fn measure(
         }
         st.range = Some(st.range.map_or((det.value, det.value), |(lo, hi)| (lo.min(det.value), hi.max(det.value))));
     }
-    let top = player_bands.iter().max_by(|a, b| a.1.value.total_cmp(&b.1.value));
+    // The meter, as the HUD's sneak word: the player's companions seeing the player set
+    // neither CAUTION nor DANGER (#1159; #6106: a report's log showed Boone and ED-E
+    // setting it while the player sneaked with no one else about). Their detection is
+    // still measured and logged above, for their own AI.
+    let top = player_bands.iter().filter(|(i, _)| !companions.contains(&people[*i].id)).max_by(|a, b| a.1.value.total_cmp(&b.1.value));
     let meter = top.map_or(Band::Hidden, |(_, d)| d.band);
     st.meter_secs[meter as usize] += INTERVAL;
     if state.meter != Some(meter) {
         match top {
             Some((i, d)) => info!("detection: the player is {} ({}: {:.1})", meter.meter(), people[*i].label, d.value),
-            None => info!("detection: the player is {} (no actor within reach)", meter.meter()),
+            None if player_bands.is_empty() => info!("detection: the player is {} (no actor within reach)", meter.meter()),
+            None => info!("detection: the player is {} (only the player's companions within reach)", meter.meter()),
         }
         state.meter = Some(meter);
     }

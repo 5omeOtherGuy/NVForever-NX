@@ -222,18 +222,7 @@ impl Prompt {
                 action = p;
             }
         }
-        let item = match t.action {
-            Action::Take { .. } => sim.base_of(t.form_id).and_then(|b| sim.forms.get(b)),
-            _ => None,
-        };
-        let n = match t.action {
-            Action::Take { count } if count > 1 && STACK_FIGURES.load(std::sync::atomic::Ordering::Relaxed) => count,
-            _ => 1,
-        };
-        let figures = item.and_then(|b| match &b.data {
-            BaseData::Item(i) => Some([weight_text(i.weight.map(|w| w * n as f32)), value_text(i.worth().map(|v| v.saturating_mul(n)))]),
-            _ => None,
-        });
+        let figures = item_figures(sim, t.form_id, &t.action);
         let mut note = t.empty.then(|| EMPTY.to_string());
         // A co-op revive with nothing to revive with says so, greyed [design: as the game
         // shows a missing key].
@@ -243,6 +232,14 @@ impl Prompt {
         }
         Prompt { action, name, figures, crime: t.crime, key: String::new(), note, grey, second: None }
     }
+}
+
+/// The same stack-aware item figures for drawing and crosshair event queries.
+pub(crate) fn item_figures(sim: &SimState, form_id: u32, action: &Action) -> Option<[String; 2]> {
+    let Action::Take { count } = *action else { return None };
+    let BaseData::Item(item) = &sim.forms.get(sim.base_of(form_id)?)?.data else { return None };
+    let n = if count > 1 && STACK_FIGURES.load(std::sync::atomic::Ordering::Relaxed) { count } else { 1 };
+    Some([weight_text(item.weight.map(|w| w * n as f32)), value_text(item.worth().map(|v| v.saturating_mul(n)))])
 }
 
 /// An item's weight as written: "--" for none [observed: a bottle cap's, §3]; else

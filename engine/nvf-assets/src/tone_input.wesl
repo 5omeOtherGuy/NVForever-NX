@@ -7,7 +7,10 @@
 // shows display values clipped (lights.rs GAME_CLIP / GAME_HDR: the value is the input), 0
 // under Tony McMapface (the display-value look's NVF_TONEMAP=tony, and Physical lighting).
 // Light that is already linear (the physical sky dome, Physical lighting's surfaces) is not
-// passed through here. A choice of curves (#4690) adds codes here and in `ToneCurve`.
+// passed through here. A visual preset's curve override (nvforever tone_presets.rs: AgX or
+// Blender Filmic under linear-light tonemapping) has no code here: these inputs keep Tony
+// McMapface's inverse under it, so their colours shift with that curve. An inverse for
+// another curve would add a code here and in `ToneCurve`.
 //
 // TONY_IN / TONY_OUT sample Tony McMapface's response to grey (input linear, output linear),
 // measured from renders of a flat grey sky without the grade [observed: Bevy 0.19.1 Tony

@@ -658,10 +658,10 @@ name = "Français"
 "Two cherries" = "Deux cerises"
 
 # Quest, discovery, item and map marker notices (#3399)
-"New quest" = "Nouvelle quête"
+"Quest added" = "Quête ajoutée"
 "Quest done" = "Quête accomplie"
 "Quest failed" = "Quête échouée"
-"Place found" = "Lieu trouvé"
+"You have discovered" = "Vous avez découvert"
 "COMPLETED: {text}" = "TERMINÉ : {text}"
 "Discovered: {name}" = "Découvert : {name}"
 "{name} added" = "{name} ajouté"

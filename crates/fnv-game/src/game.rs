@@ -1646,10 +1646,10 @@ pub struct Game<'a> {
     handler_seq: u64,
     /// JIP LN's SetOn…EventHandler and main-loop registrations (task J6); not saved.
     pub(crate) jip: crate::jip_events::JipEvents,
-    /// The temporary inventory references foreach made this frame (task B5): container
-    /// and item, id [`TEMP_REF_BASE`] + index; gone at the next frame [observed: probe
+    /// Temporary inventory references in ascending handle order, with the container
+    /// and item for each. Handles expire at the next frame [observed: probe
     /// loops/02, valid after the loop, invalid a frame later].
-    pub(crate) temp_refs: Vec<(FormId, FormId)>,
+    temp_refs: Vec<(FormId, (FormId, FormId))>,
     /// Form lists as ListAddForm and the ListRemove… functions left them, for the
     /// session only [documented: ListAddForm, its changes are not saved]: a load keeps
     /// them ([`Game::take_session`]), as the original keeps the edited form in memory
@@ -2602,6 +2602,9 @@ pub struct GameSnapshot {
     /// persistent across game sessions"].
     #[serde(default, skip_serializing_if = "crate::nvse_nx::NxVars::is_empty")]
     pub nx: crate::nvse_nx::NxVars,
+    /// Explicit SetPersistent overrides, including clears of authored persistence.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub persistent_overrides: BTreeMap<FormId, bool>,
     pub sim: Snapshot,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub retired_scene_bases: BTreeMap<FormId, RetiredSceneBase>,
@@ -2825,6 +2828,9 @@ impl GameSnapshot {
         let dropped: BTreeSet<FormId> = self.sim.refs.iter().filter(|(_, r)| gone(r.base) || r.cell.is_some_and(&gone)).map(|(&id, _)| id).collect();
         self.sim.refs.retain(|id, _| !dropped.contains(id));
         n += dropped.len();
+        let before = self.persistent_overrides.len();
+        self.persistent_overrides.retain(|id, _| !gone(*id) && !dropped.contains(id));
+        n += before - self.persistent_overrides.len();
         let before = self.planted.len();
         self.planted.retain(|p| !gone(p.victim) && !dropped.contains(&p.victim) && !gone(p.item) && !p.blast.enchantment.is_some_and(&gone));
         n += before - self.planted.len();
@@ -5096,19 +5102,46 @@ impl<'a> Game<'a> {
     /// [`CAMERA_OVERLAY_BASE`]) so temporary inventory references can never collide with
     /// reserved audio-only BulletSnap `SOUN` IDs or camera overlay references.
     pub(crate) fn temp_ref(&mut self, container: FormId, item: FormId) -> FormId {
-        if let Some(i) = self.temp_refs.iter().position(|&(c, x)| c == container && x == item) {
-            return FormId(TEMP_REF_BASE + i as u32);
+        if let Some(&(id, _)) = self.temp_refs.iter().find(|(_, pair)| *pair == (container, item)) {
+            return id;
         }
-        let max = (BULLET_SNAP_SOUND_BASE - TEMP_REF_BASE) as usize;
-        assert!(self.temp_refs.len() < max, "temporary inventory references exhausted");
-        self.temp_refs.push((container, item));
-        FormId(TEMP_REF_BASE + self.temp_refs.len() as u32 - 1)
+        let start = self.temp_refs.last().map_or(TEMP_REF_BASE, |(id, _)| id.0 + 1);
+        let id = (start..BULLET_SNAP_SOUND_BASE)
+            .map(FormId)
+            .find(|&id| !self.inventory_handle_id_is_occupied(id))
+            .expect("temporary inventory references exhausted");
+        self.clear_reference_flag_overrides(id);
+        self.temp_refs.push((id, (container, item)));
+        id
+    }
+
+    /// Expire inventory handles and discard reference flags before their slots can be reused.
+    fn expire_temp_refs(&mut self) {
+        for index in 0..self.temp_refs.len() {
+            self.clear_reference_flag_overrides(self.temp_refs[index].0);
+        }
+        self.temp_refs.clear();
+    }
+
+    fn inventory_handle_id_is_occupied(&self, id: FormId) -> bool {
+        self.data.sig(id).is_some()
+            || self.world.placed.get(id).is_some()
+            || self.world.peek(id).is_some()
+    }
+
+    pub(crate) fn is_inactive_inventory_handle(&self, id: FormId) -> bool {
+        (TEMP_REF_BASE..BULLET_SNAP_SOUND_BASE).contains(&id.0)
+            && self.temp_item(id).is_none()
+            && !self.inventory_handle_id_is_occupied(id)
     }
 
     /// The container and item of a live temporary inventory reference.
     pub fn temp_item(&self, r: FormId) -> Option<(FormId, FormId)> {
-        let i = r.0.checked_sub(TEMP_REF_BASE).filter(|_| r.0 < BULLET_SNAP_SOUND_BASE)?;
-        self.temp_refs.get(i as usize).copied()
+        if !(TEMP_REF_BASE..BULLET_SNAP_SOUND_BASE).contains(&r.0) {
+            return None;
+        }
+        let index = self.temp_refs.binary_search_by_key(&r, |&(id, _)| id).ok()?;
+        Some(self.temp_refs[index].1)
     }
 
     /// How many parameters a function script's Function block or a lambda declares;
@@ -5633,7 +5666,7 @@ impl<'a> Game<'a> {
     pub fn tick(&mut self) {
         self.frame += 1;
         self.sync_knvse_ini();
-        self.temp_refs.clear();
+        self.expire_temp_refs();
         self.sync_player_level();
         // JIP's SetGameMainLoopCallback functions due this frame (task J6), then xNVSE's
         // delayed calls.
@@ -6235,7 +6268,7 @@ impl<'a> Game<'a> {
     /// issue #976 T11].
     pub fn page_tick(&mut self, code: u16) {
         self.frame += 1;
-        self.temp_refs.clear();
+        self.expire_temp_refs();
         self.page_time += self.cfg.frame_seconds;
         let before = self.page_menu.replace(code);
         self.run_main_loop();
@@ -8662,6 +8695,12 @@ impl<'a> Game<'a> {
             // A created reference deleted since keeps no variables: its FormID is not
             // used again, so they could never be read.
             nx: crate::nvse_nx::NxVars(self.nx.0.iter().filter(|(id, _)| !sim.deleted_created.contains_key(id)).map(|(k, v)| (*k, v.clone())).collect()),
+            // Inventory handles are live-only. Save authored refs, the player, and
+            // created refs that the simulation snapshot will restore.
+            persistent_overrides: self.other.persistent_overrides.iter()
+                .filter(|&(&id, _)| id == FormId::PLAYER_REF
+                    || self.world.placed.get(id).is_some() || sim.refs.contains_key(&id))
+                .map(|(&id, &on)| (id, on)).collect(),
             sim,
             quests: self.quests.clone(),
             instances: self.instances.iter().map(|(k, v)| (*k, v.clone())).collect(),
@@ -8762,6 +8801,7 @@ impl<'a> Game<'a> {
             g.lambdas.push(LambdaDef { handle, unit, key: l.unit.clone(), lambda: std::sync::Arc::new(l.lambda.clone()), inst: l.inst, captured: None });
         }
         g.nx = s.nx.clone();
+        g.other.persistent_overrides = s.persistent_overrides.iter().map(|(&id, &on)| (id, on)).collect();
         g.quests = s.quests.clone();
         g.instances = s.instances.iter().cloned().collect();
         // A start-game-enabled quest the save has no entry for came with a plugin added

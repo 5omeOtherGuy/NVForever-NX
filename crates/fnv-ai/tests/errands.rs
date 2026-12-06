@@ -3,6 +3,9 @@
 //! squares, markers, items, a chair and actors with one package each. The rules and
 //! their sources: docs/spec-notes/packages.md §3.1.
 
+#[path = "errands/ambush_trigger.rs"]
+mod ambush_trigger;
+
 use fnv_ai::errand::{Act, Errand};
 use fnv_ai::{Activity, Ai, AiConfig, AiEvent};
 use fnv_esm::raw::{write_subrecords, Subrecord};
@@ -557,6 +560,7 @@ fn an_ambush_waits_hidden_until_its_target_comes_into_the_trigger() {
     s.run(2.0);
     assert!(!s.events(R_AMBUSHER).iter().any(|e| matches!(e, AiEvent::AmbushSprung { .. })));
     s.put(R_GUEST, [1000.0, 1550.0, 0.0]);
+    ambush_trigger::measure_guest(&mut s, fnv_game::detection::Band::Detected);
     s.run(1.0);
     assert!(s.events(R_AMBUSHER).iter().any(|e| matches!(e, AiEvent::AmbushSprung { enemy, .. } if enemy.0 == R_GUEST)), "{:?}", s.events(R_AMBUSHER));
     assert!(s.game.awareness.state(actor).in_combat(), "it fights");
@@ -573,6 +577,7 @@ fn a_sprung_ambusher_goes_back_to_its_wait_location_after_the_fight() {
     s.run(10.0);
     let actor = FormId(R_AMBUSHER);
     s.put(R_GUEST, [1000.0, 1550.0, 0.0]);
+    ambush_trigger::measure_guest(&mut s, fnv_game::detection::Band::Detected);
     s.run(1.0);
     assert!(s.goal_met(R_AMBUSHER), "{:?}", s.events(R_AMBUSHER));
     // The fight ends in a search that takes it 500 units off; the guest is gone, and

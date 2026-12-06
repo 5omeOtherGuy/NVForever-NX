@@ -945,7 +945,7 @@ enum Entry {
     /// Co-op: the Co-op screen, `crate::lobby` (its switch and the lobby) [design].
     Coop,
     /// Co-op, while the switch is on: the Lobby settings (Gameplay, Progression, Social),
-    /// `crate::lobby`; Back closes them to this menu [design: the owner, 2026-12-05].
+    /// `crate::lobby`; Back closes them to this menu [design].
     LobbySettings,
     Settings,
     /// Where the original has Help, under the player's Replace Help With Console tweak: the

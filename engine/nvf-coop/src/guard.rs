@@ -571,7 +571,7 @@ fn state_bounds(s: &mut PlayerState) -> Result<(), Reason> {
         return Err(Reason::Bounds);
     }
     // The small enumerations and bit sets stay within what the protocol defines.
-    let known_more = more_flag::SWIMMING | more_flag::COMBAT | more_flag::NO_TRAVEL | more_flag::IN_MENU;
+    let known_more = more_flag::SWIMMING | more_flag::COMBAT | more_flag::NO_TRAVEL | more_flag::IN_MENU | more_flag::MELTDOWN;
     if s.pipboy > 2 || s.attack_kind > attack::POWER_RIGHT || s.emote.phase > emote::ONCE || !(0.0..=EMOTE_T_MAX).contains(&s.emote.t) || s.more & !known_more != 0 {
         return Err(Reason::Bounds);
     }
@@ -810,13 +810,13 @@ mod tests {
             PlayerState { emote: EmoteState { phase: emote::ONCE + 1, ..EmoteState::default() }, ..at(0.0, 0.0) },
             PlayerState { emote: EmoteState { t: -1.0, ..EmoteState::default() }, ..at(0.0, 0.0) },
             PlayerState { emote: EmoteState { t: EMOTE_T_MAX + 1.0, ..EmoteState::default() }, ..at(0.0, 0.0) },
-            PlayerState { more: 16, ..at(0.0, 0.0) },
+            PlayerState { more: 0x20, ..at(0.0, 0.0) },
             PlayerState { more: 0x80, ..at(0.0, 0.0) },
         ];
         for s in bad {
             assert_eq!(check(&mut g, &mut state(s), now), refused(Reason::Bounds), "{s:?}");
         }
-        let good = PlayerState { pipboy: 2, attack_kind: attack::POWER_RIGHT, emote: EmoteState { phase: emote::ONCE, t: EMOTE_T_MAX, ..EmoteState::default() }, more: 7, ..at(0.0, 0.0) };
+        let good = PlayerState { pipboy: 2, attack_kind: attack::POWER_RIGHT, emote: EmoteState { phase: emote::ONCE, t: EMOTE_T_MAX, ..EmoteState::default() }, more: 31, ..at(0.0, 0.0) };
         assert_eq!(check(&mut g, &mut state(good), now), Verdict::Accept);
     }
 
@@ -883,6 +883,15 @@ mod tests {
         // The same weapon again keeps the switch as it was.
         assert_eq!(check(&mut g, &mut held(0x20, 2.0), later + Duration::from_millis(50)), Verdict::Accept);
         assert_eq!(g.last_state(1).map(|l| l.weapon_before), Some(Some((0x10, later))));
+    }
+
+    #[test]
+    fn a_states_meltdown_bit_is_known_and_unknown_more_bits_are_not() {
+        let mut s = PlayerState::at(Place::Exterior(0xA001), [0.0, 0.0, 100.0], 0.5);
+        s.more = more_flag::MELTDOWN | more_flag::SWIMMING;
+        assert!(state_bounds(&mut s).is_ok());
+        s.more = 0x80;
+        assert_eq!(state_bounds(&mut s), Err(Reason::Bounds));
     }
 
     #[test]

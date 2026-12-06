@@ -81,6 +81,34 @@ pub fn is_arm_body_part(bp: u16) -> bool {
     matches!(bp, 3..=6 | 3000 | 4000 | 5000 | 6000)
 }
 
+/// Whether a skeleton bone is one of an arm's, from the upper arm down: `Bip01 L UpperArm`,
+/// `Bip01 LUpArmTwistBone`, `Bip01 L Forearm`, `Bip01 L ForeTwist`, `Bip01 L Hand` and its
+/// fingers, and the right ones [observed: the bones the Riot Gear's `Arms2:0` is skinned
+/// to]. Clavicles are not.
+pub fn is_arm_bone(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    ["upperarm", "uparmtwist", "forearm", "foretwist", "hand", "finger"].iter().any(|k| n.contains(k))
+}
+
+/// Whether a body partition of a mixed `Arms…` shape ([`mixed_arms_shape`]) is an arm all
+/// the same: more than half its vertices weigh most on an arm bone ([`is_arm_bone`];
+/// `top_bones`: each vertex's heaviest bone). Lonesome Road's Riot Gear labels the arms of
+/// its `Arms2:0` as the torso (body part 0, beside its shoulders 5000 and 3000): 261 of that
+/// partition's 307 vertices hang on arm bones, and drawn by its label the first-person arms
+/// had no forearms or upper arms (#6044). Of the base game's and its DLC's worn models'
+/// mixed `Arms…` shapes, the body partitions that are body (#4977's kind: torso, legs) have
+/// at most 24 % of their vertices on arm bones, the mislabelled arms 85 % or more (the Riot
+/// Gear, the Enclave officer's right forearm, `1950stylecasual02`'s right arm) [observed
+/// 2026-12-05: every BSA of the base game and its DLC].
+pub fn arm_weighted<'a>(top_bones: impl IntoIterator<Item = &'a str>) -> bool {
+    let (mut arm, mut all) = (0usize, 0usize);
+    for b in top_bones {
+        all += 1;
+        arm += usize::from(is_arm_bone(b));
+    }
+    all > 0 && arm * 2 > all
+}
+
 /// Whether a named arm shape has both arm and body partitions among the parts it draws.
 pub fn mixed_arms_shape(name: &str, parts: impl IntoIterator<Item = u16>) -> bool {
     if !is_arms_shape(name) {
@@ -316,6 +344,41 @@ mod tests {
         assert!(!partition_arm_shape("pipboyon:0", [3]));
         assert!((3..=6).all(is_arm_body_part) && [3000, 4000, 5000, 6000].into_iter().all(is_arm_body_part));
         assert!(![0, 1, 2, 7, 10, 103, 203, 1000, 7000, 65535].into_iter().any(is_arm_body_part));
+    }
+
+    /// #6044: a torso-labelled partition weighted to the arms is an arm; one of torso or
+    /// legs is not.
+    #[test]
+    fn a_body_partition_weighted_to_the_arms_is_an_arm() {
+        for b in ["Bip01 R UpperArm", "Bip01 LUpArmTwistBone", "Bip01 R Forearm", "Bip01 L ForeTwist", "Bip01 R Hand", "Bip01 L Finger11"] {
+            assert!(is_arm_bone(b), "{b}");
+        }
+        for b in ["Bip01 L Clavicle", "Bip01 Spine2", "Bip01 Pelvis", "Bip01 R Thigh", "Bip01 Head"] {
+            assert!(!is_arm_bone(b), "{b}");
+        }
+        // The Riot Gear's `Arms2:0` partition 0 (its heaviest bones, counted).
+        let riot: Vec<&str> = [
+            ("Bip01 R ForeTwist", 66),
+            ("Bip01 R Forearm", 66),
+            ("Bip01 L UpperArm", 27),
+            ("Bip01 L Forearm", 27),
+            ("Bip01 R UpperArm", 27),
+            ("Bip01 RUpArmTwistBone", 25),
+            ("Bip01 Spine2", 24),
+            ("Bip01 LUpArmTwistBone", 23),
+            ("Bip01 R Clavicle", 12),
+            ("Bip01 L Clavicle", 10),
+        ]
+        .iter()
+        .flat_map(|&(b, n)| std::iter::repeat_n(b, n))
+        .collect();
+        assert!(arm_weighted(riot));
+        // A torso (the Marked Men NCR's, 23 % on arm bones at most of the body ones).
+        let torso: Vec<&str> = [("Bip01 Spine2", 54), ("Bip01 Pelvis", 44), ("Bip01 LUpArmTwistBone", 27), ("Bip01 L Calf", 29)].iter().flat_map(|&(b, n)| std::iter::repeat_n(b, n)).collect();
+        assert!(!arm_weighted(torso));
+        // Half is not more than half; nothing is no arm.
+        assert!(!arm_weighted(["Bip01 R Hand", "Bip01 Spine2"]));
+        assert!(!arm_weighted([]));
     }
 
     #[test]

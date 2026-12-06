@@ -467,8 +467,9 @@ fn layer_normal_grad(k: u32, instance_index: u32, uv: vec2<f32>, dx: vec2<f32>, 
 }
 
 // Blended height-map depth over a set of taps, each read at its place moved by `shift` (in
-// surface coordinates, turned into the tap's own frame), so the relief follows the turned
-// diffuse and normal reads; the cells are not looked up again while the coordinate moves
+// surface coordinates, turned into the tap's own frame); the cells are not looked up again
+// while the coordinate moves. The self-shadow calls it with the plain path's one unturned
+// tap (`parallax_tap`): the march never runs while Terrain anti-tiling is on (#5135)
 // [design, #6075].
 @if(TERRAIN_PARALLAX) fn parallax_depth_at_taps(instance_index: u32, taps: TerrainTaps, shift: vec2<f32>, w: array<f32, 7>, n: u32, scale: array<f32, 7>, footprint: f32) -> f32 {
     var ts = taps;

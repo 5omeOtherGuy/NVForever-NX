@@ -52,8 +52,8 @@ const SSGI_FADE_END: f32 = 6500.0;
 const SSGI_STRENGTH_OUTDOORS: f32 = 2.40;
 const SSGI_STRENGTH_INDOORS: f32 = 0.75;
 /// Physical lighting outdoor/indoor gains: calibrated to preserve deep AO crevices and
-/// contact shadows alongside physical sky/ground IBL. Proposed in #6129 for the maintainer to
-/// decide; display values keep the strengths above (2.40 outdoors decided on #4264).
+/// contact shadows alongside physical sky/ground IBL [design, #6077; owner decision
+/// 2026-12-06, #6129]. Display values keep the strengths above (2.40 outdoors decided on #4264).
 const SSGI_PHYSICAL_OUTDOORS: f32 = 0.90;
 const SSGI_PHYSICAL_INDOORS: f32 = 0.60;
 /// When an RTGI probe volume is active, narrow SSGI into close-range contact bounce so the

@@ -5185,11 +5185,12 @@ range is higher, so a pass falls back to the depth-only sum sooner. The wide den
 applies in both lighting modes: display values as well as Physical lighting. The two passes
 are timed together under the one `denoise_wide` span.
 
-**Under Physical lighting** [design, #6077; proposed in #6129, for the maintainer to decide].
-#6077 proposes its own strengths and shadow-keeping values when Physical lighting (§3.25) is
-on, carried to the shader as a flag (`flags.x` of the uniform); with it off (display values)
-every value stays as #4264 decided. The outdoor strength 2.40 is the value decided on #4264;
-0.90 is this proposal, not a decision. The values are in the table below.
+**Under Physical lighting** [design, #6077; owner decision 2026-12-06, #6129].
+#6077 gives SSGI its own strengths and shadow-keeping values when Physical lighting (§3.25)
+is on, carried to the shader as a flag (`flags.x` of the uniform); with it off (display
+values) every value stays as #4264 decided. Under Physical lighting the strengths go from
+2.40 outdoors and 0.75 indoors (decided on #4264) to 0.90 and 0.60. The values are in the
+table below.
 
 **With RTGI** [design, #6077]. When a solved interior RTGI volume shows (its share above
 0.01, `rtgi_volume::is_active`), SSGI is narrowed to close contact bounce: its strength times
@@ -5202,11 +5203,11 @@ that turn RTGI on; no player's game reaches it until RTGI gets its row.
 | `SSGI_RADIUS`, `SSGI_MAX_SCREEN_RADIUS` (ssgi.rs) | 900 units, 260 px | [design] |
 | `SSGI_FADE_START`, `SSGI_FADE_END` | 3,500, 6,500 units | [design] |
 | `SSGI_STRENGTH_OUTDOORS`, `SSGI_STRENGTH_INDOORS` | 2.40, 0.75 | [design]; 2.40 outdoors decided on #4264; display values, and Physical lighting before #6077 |
-| `SSGI_PHYSICAL_OUTDOORS`, `SSGI_PHYSICAL_INDOORS` (ssgi.rs) | 0.90, 0.60 under Physical lighting (were 2.40, 0.75) | [design, #6077]: proposed in #6129, pending the maintainer's decision |
+| `SSGI_PHYSICAL_OUTDOORS`, `SSGI_PHYSICAL_INDOORS` (ssgi.rs) | 0.90, 0.60 under Physical lighting (were 2.40, 0.75) | [design, #6077; owner decision 2026-12-06, #6129] |
 | `SSGI_RTGI_STRENGTH_SCALE`, `SSGI_RTGI_RADIUS_SCALE` (ssgi.rs) | x 0.55 strength, x 0.30 radius (900 -> 270 units) while an RTGI volume shows | [design, #6077]; developer runs only (RTGI has no row) |
 | ssgi.wesl: slices, steps, horizon bias, denoise tolerances, plane weights, sparse limits, soft pull | 4, 8, 0.04, 0.03 / 0.05, 1.0 / 2.0, 3 / 8, 0.4 / 0.65 | [design] |
-| ssgi.wesl horizon test, display values / Physical lighting: visibility window below / above the horizon, step angle cap, horizon decay / rise | 0.38 / 0.02 -> 0.12 / 0.04; 0.32 -> 0.26; 0.55 / 0.40 -> 0.35 / 0.72 | [design]; the Physical values [design, #6077], proposed in #6129 |
-| ssgi.wesl composite black guard, display values / Physical lighting: luminance knee, guard ramp, reflectance scale | 0.006 -> 0.028; 0.0008..0.006 -> 0.004..0.035; 0.68 -> 0.52 | [design]; the Physical values [design, #6077], proposed in #6129 |
+| ssgi.wesl horizon test, display values / Physical lighting: visibility window below / above the horizon, step angle cap, horizon decay / rise | 0.38 / 0.02 -> 0.12 / 0.04; 0.32 -> 0.26; 0.55 / 0.40 -> 0.35 / 0.72 | [design]; the Physical values [design, #6077] |
+| ssgi.wesl composite black guard, display values / Physical lighting: luminance knee, guard ramp, reflectance scale | 0.006 -> 0.028; 0.0008..0.006 -> 0.004..0.035; 0.68 -> 0.52 | [design]; the Physical values [design, #6077] |
 | ssgi.wesl wide denoise: taps; planar blend on the plane weight | 7 + 7 separable (was 7 x 7); 20..48 of 64 (was 400..1,600 of 4,096) | [design, #6077]; both lighting modes |
 | `LIGHT_MIPS` (ssgi.rs); ssgi.wesl `BEYOND_FADE` | 5 levels; 1.5 x the fade end | [design, #5222] |
 

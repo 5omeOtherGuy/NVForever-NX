@@ -1025,8 +1025,13 @@ mod tests {
             assert!(crate::sun_visibility::tests::balanced(&paired));
             let body = &paired[paired.find("fn nvf_apply_pbr_lighting(").expect("the physical light loop")..];
             let body = &body[..body.find("\nfn ").unwrap_or(body.len())];
-            // The sky's diffuse light: once, outside any opt-in.
-            assert_eq!(body.matches("    indirect_light += environment_light.diffuse * nvf_ibl_diff_ao;\n    if (!use_ssr) {\n").count(), 1);
+            // The sky's diffuse light: once, before the pairing and outside it. With the
+            // subsurface scattering hook the line stays under `@if(!NVF_SKIN_SSS)` beside the
+            // skin's and the outfit's lines (sss/hook.rs `ENV_DIFFUSE_SKIN_TEXT`), so it is not
+            // followed by the specular block there.
+            let diffuse = "    indirect_light += environment_light.diffuse * nvf_ibl_diff_ao;\n";
+            assert_eq!(body.matches(diffuse).count(), 1, "the sky's diffuse light, once");
+            assert!(body.find(diffuse) < body.find("        var nvf_reads_cube = false;\n"), "the diffuse light before the pairing");
             // The cube's specular: once, behind the reader test, which only the opt-in sets.
             assert_eq!(body.matches("+= environment_light.specular").count(), 1, "the cube's specular is added once");
             assert_eq!(body.matches("        if nvf_reads_cube {\n            indirect_light += environment_light.specular * nvf_ibl_spec_ao;\n").count(), 1);

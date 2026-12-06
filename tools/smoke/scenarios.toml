@@ -11947,6 +11947,21 @@ expect = [
 ]
 
 [[scenario]]
+name = "tool-panel"
+source = "[design] the panel toolkit for live in-game tools (bevy_egui, #5831): a panel opens on the player's camera, egui lays it out with the bundled font, and it closes again (engine/nvforever/src/tool_panel.rs)"
+areas = ["ui"]
+paths = ["engine/nvforever/src/tool_panel.rs", "engine/Cargo.toml"]
+env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_TOOL_PANEL = "10,13" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 16
+expect = [
+  "tool panel: open",
+  { text = "tool panel: drawn", label = "egui lays the panel out (the bundled font, no egui font)" },
+  "tool panel: closed",
+]
+forbid = ["stray entity command", "bevy_egui::render::systems"]
+
+[[scenario]]
 name = "photo-mode"
 source = "[design] photo mode opens, pauses the game, moves its camera, changes its sliders, saves a PNG and closes (docs/design/photo-mode.md)"
 areas = ["ui"]

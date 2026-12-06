@@ -51,6 +51,9 @@ nvf-coop = { path = "nvf-coop" }
 clap = { version = "4", features = ["derive", "env"] }
 # BC1 encode/decode on the CPU (generated LOD, docs/design/generated-lod.md); MIT.
 texpresso = { version = "2.0.2", default-features = false }
+# Panels of live in-game tools (#5831): MIT, egui MIT/Apache-2.0. No default features:
+# no egui fonts (the panel uses the vector HUD's bundled font), no clipboard, no URL opener.
+bevy_egui = { version = "=0.43.1", default-features = false, features = ["render", "bevy_ui"] }
 
 # Bevy is slow unoptimised; optimise dependencies even in dev builds.
 [profile.release]

@@ -338,6 +338,14 @@ the bullet and note the ruling in the spec it links to.
 
 ## Tier 3: rules where we chose to differ, or that the original has no answer for
 
+- **Quick Loot says "X added" in the corner for every take (#5498).** [design] A take
+  through the Quick Loot box is said as a script's AddItem says it: "Stimpak added" for
+  each stack, or "N items added (M in all)" for four stacks or more in one take. Two
+  player reports (0.9.0) ask for no message: the Quick Loot mod shows none, and many
+  single takes queue messages that stay in the corner for minutes. Ways to go: (a) no
+  message for Quick Loot takes (an ordinary pick-up from the world still says it);
+  (b) one summary per take, as now for four or more; (c) a setting. Until you rule,
+  nothing changes ([Quick Loot](design/quick-loot.md) §3).
 - **Killing soldiers of a side you started a fight with costs karma (#3401).** [design:
   your earlier ask that killing innocents cost karma] A Neutral NPC killed in a fight the
   player started is a murder, −25 karma each (a quarter of `fKarmaModKillingEvilActor`).

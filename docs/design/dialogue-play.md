@@ -816,7 +816,7 @@ there, which could leave the speaker out of the picture.
   drawn the head yet and the distance comes from the hit volume's point; when the drawn
   head comes (the next frame) its distance is taken at once instead of being followed
   over 0.5 s from the volume's, which a seated or hatted speaker has far off its face
-  [design, 2026-11-30].
+  [design, #6134].
 - **Times.** In 0.8 s, out 0.3 s [observed: fitted, rough]; smoothstep.
 - **Framing.** The opening turn (and `--dialogue-recentre`'s) aims under the face so that
   the head bone sits 0.38 of the height from the top, which puts the face's centre at
@@ -845,19 +845,18 @@ there, which could leave the speaker out of the picture.
   touched, so a script's IsPC1stPerson and a save see the player's own view. The detached
   camera (`control.rs`) gives its angle to the heading first; the zoom's lock then holds
   the view (§8.2).
-- **The player's own body and view** (`player_body::TalkZoom`, 2026-11-30) [design: the
-  dialogue-zoom review of 2026-11-30, fixes 1 and 5; the original's close-up shows no
-  player body, observed from third person, §8.5]:
+- **The player's own body and view** (`player_body::TalkZoom`, 2026-11-30) [design, #6134;
+  the original's close-up shows no player body, observed from third person, §8.5]:
   - The body drawn in first person (`--first-person-body`, upright, seated or lying) is
     not seen from the frame the zoom is wanted until it has eased all the way out, so it
     never comes back into a narrowed view still aimed at the speaker. Before, looking
     steeply down at a speaker lying in bed put the player's own chest, knee and arms in
-    the frame, and from third person the body came on in first person as the camera
-    reached the eye (`TALK_CAMERA_CLOSE`) [observed: user report 2026-11-30, Chet in
-    bed]. As with the slot machine's camera (`PlayerBody::out_of_view`) it still casts
-    its shadow. Without the zoom (the setting off, or a conversation the zoom does not
-    take) it is drawn as before. The arms and weapon go for the whole conversation, zoom
-    or not (§8.2, #4975).
+    the frame [observed: v0.8.1 player screenshots, 2026-11-30, #6134, Chet in bed], and
+    from third person the body came on in first person as the camera reached the eye
+    (`TALK_CAMERA_CLOSE`; read from `player_body.rs` on `6d4b01df2`, #6134). As with the
+    slot machine's camera (`PlayerBody::out_of_view`) it still casts its shadow. Without
+    the zoom (the setting off, or a conversation the zoom does not take) it is drawn as
+    before. The arms and weapon go for the whole conversation, zoom or not (§8.2, #4975).
   - While the zoom is wanted (and from third person while the camera is at the eye) the
     conversation's heading and pitch have the view: a seat (with the body drawn in first
     person; without it the seated view is free anyway) does not turn it back within the

@@ -7492,7 +7492,7 @@ order = [[
 
 [[scenario]]
 name = "dialogue-zoom-own-body"
-source = "docs/design/dialogue-play.md §8.8 (the player's own body and view): the body drawn in first person (--first-person-body) is not seen in the close-up, from the frame the zoom is wanted until it has eased out (dialogue-zoom review 2026-11-30, fix 1)"
+source = "docs/design/dialogue-play.md §8.8 (the player's own body and view): the body drawn in first person (--first-person-body) is not seen in the close-up, from the frame the zoom is wanted until it has eased out (#6134)"
 note = "As dialogue-zoom with --first-person-body, in first person. The hide line comes in the zoom's first frame, so before the ease in ends; the line giving the body back comes in the frame the zoom is all the way out, the same frame as the field of view's line, so the two are not ordered. Shot own_body_settled.png: no chest, arms or legs of the player in the close-up"
 areas = ["dialogue", "camera", "player-body"]
 paths = ["engine/nvforever/src/player_body.rs", "engine/nvf-play/src/dialogue_zoom.rs"]
@@ -7515,7 +7515,7 @@ expect = [
 
 [[scenario]]
 name = "dialogue-zoom-own-body-third"
-source = "docs/design/dialogue-play.md §8.8 (the player's own body and view): from third person the camera reaching the eye (TALK_CAMERA_CLOSE) used to turn on the body drawn in first person (--first-person-body) in the close-up; it stays hidden there (dialogue-zoom review 2026-11-30, fix 1)"
+source = "docs/design/dialogue-play.md §8.8 (the player's own body and view): from third person the camera reaching the eye (TALK_CAMERA_CLOSE) used to turn on the body drawn in first person (--first-person-body) in the close-up; it stays hidden there (#6134)"
 note = "As dialogue-zoom-third with --first-person-body. The body is hidden when the camera comes close enough to the eye that the view counts as first person, and given back when it has gone back far enough to be third person again, before the crosshair's line says so (that line comes a frame later). Shots: own_body_third_settled.png has no body, own_body_third_after.png has it again"
 areas = ["dialogue", "camera", "player-body"]
 paths = ["engine/nvforever/src/player_body.rs", "engine/nvf-play/src/dialogue_zoom.rs", "engine/nvf-play/src/control.rs"]

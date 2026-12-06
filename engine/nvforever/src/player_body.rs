@@ -4215,7 +4215,7 @@ fn sync_dialogue_rig_visibility(body: Res<PlayerBody>, script: Option<Res<Script
 
 /// What a conversation's close-up (`nvf_play::dialogue_zoom::DialogueZoom`,
 /// docs/design/dialogue-play.md §8.8) asks of the player's body and view this frame
-/// [design: the dialogue-zoom review of 2026-11-30, fixes 1 and 5]. The classic VATS
+/// [design, #6134]. The classic VATS
 /// style's target view uses the same zoom (`crate::vats_mode`), and so asks the same.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct TalkZoom {
@@ -4290,7 +4290,7 @@ fn sense_dialogue_zoom(zoom: Option<Res<nvf_play::dialogue_zoom::DialogueZoom>>,
 /// While the conversation's aim has the view (`aim`, [`TalkZoom::aim`]) both are left as
 /// the conversation set them and `settled` is cleared, so once the close-up lets go a
 /// view further round than the neck turns comes back at [`NECK_RETURN_RATE`], not at once
-/// [design: the dialogue-zoom review of 2026-11-30, fix 5; the body is not seen while
+/// [design, #6134: the view clamps for seats and beds; the body is not seen while
 /// the zoom is in, [`TalkZoom::hides`]].
 fn seated_view(heading: f32, pitch: f32, facing: f32, last: Option<f32>, settled: &mut bool, aim: bool, dt: f32) -> (f32, f32, bool) {
     use std::f32::consts::{PI, TAU};
@@ -4315,8 +4315,8 @@ fn seated_view(heading: f32, pitch: f32, facing: f32, last: Option<f32>, settled
 /// for the camera to come from and go back to ([`TalkZoom::view`]) and for the eyes'
 /// place; `last` is dropped and `settled` cleared, so when the close-up lets go the
 /// lying view takes the heading and pitch as they are and turns them back within the
-/// neck's reach at [`NECK_RETURN_RATE`] [design: the dialogue-zoom review of 2026-11-30,
-/// fix 5].
+/// neck's reach at [`NECK_RETURN_RATE`] [design, #6134: the view clamps for seats and
+/// beds].
 #[allow(clippy::too_many_arguments)]
 fn lying_frame(last: &mut Option<LyingView>, settled: &mut bool, frame: Quat, heading: &mut f32, pitch: &mut f32, look: [f32; 2], aim: bool, dt: f32) -> (LyingView, [Vec3; 2], bool) {
     if aim {

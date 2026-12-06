@@ -109,7 +109,7 @@ pub const SEATED_PITCH_LIMIT: f32 = 20.0 * PI / 180.0;
 /// A chest that leans further than this from upright lies down ([`Posture::Lying`]): in
 /// bed, on a bedroll, on the ground. Its head is not turned at all [design, #6134:
 /// the head stays on the pillow; a head turned in the actor's upright space twisted a
-/// sleeping Chet's neck off his collar, observed: v0.8.1 player screenshots, 2026-11-30].
+/// sleeping Chet's neck off his collar, observed: v0.8.1 player screenshots in #6134].
 /// A seated actor hunched over a table or one standing bent over its work leans less
 /// [hypothesis: no idle of the data was measured for it].
 pub const LYING_TILT: f32 = 60.0 * PI / 180.0;

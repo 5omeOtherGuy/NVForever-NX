@@ -364,22 +364,21 @@ static CLAMP_K_SET: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| debug
 #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
 static TURN: std::sync::LazyLock<Option<f32>> = std::sync::LazyLock::new(|| debug_turn(crate::dev_aids::var("NVF_PLAY_DEBUG_MEDIUM_TURN").as_deref()));
 static SCALE_AID: std::sync::LazyLock<Option<f64>> = std::sync::LazyLock::new(|| debug_scale(crate::dev_aids::var("NVF_PLAY_DEBUG_MEDIUM_SCALE").as_deref()));
-static TILE: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
+static TILE_AID: std::sync::LazyLock<Option<u32>> = std::sync::LazyLock::new(|| {
     let raw = crate::dev_aids::var("NVF_PLAY_DEBUG_MEDIUM_TILE");
-    if raw.is_some() {
-        debug_tile(raw.as_deref())
+    raw.as_deref().map(|s| debug_tile(Some(s)))
+});
+
+/// The default mode's tile side for this run (`NVF_PLAY_DEBUG_MEDIUM_TILE`, else 2x2 under
+/// Physical lighting for faster camera-pan convergence and `TILE_SIDE` otherwise).
+pub fn medium_tile() -> u32 {
+    if let Some(side) = *TILE_AID {
+        side
     } else if nvf_assets::authored::physical_pbr() {
-        // Physical lighting's blurred Cloud Shadow Field halves trace cost, letting it run
-        // 2x2 tile cadence (Bauer 2019 slides 53-54) for faster camera-pan convergence.
         2
     } else {
         TILE_SIDE
     }
-});
-
-/// The default mode's tile side for this run (`NVF_PLAY_DEBUG_MEDIUM_TILE`).
-pub fn medium_tile() -> u32 {
-    *TILE
 }
 
 /// The size the published image has for a render size: the render size in the reference mode,
@@ -1147,7 +1146,7 @@ fn hold_loading_screen(loading: Option<ResMut<nvf_play::loading::Loading>>, requ
         // A jump of the sky the history has not seen yet: the next frame's cut.
         let casts = if run.sky_cuts == request.sky_cuts { run.casts } else { 0 };
         let now = CloudsNow { wanted: request.wanted, tracing: request.trace.is_some(), pending: request.pending, drawn: output.ready, casts, failed: run.failed };
-        clouds_wait(&now, casts_needed(*MODE, *TILE))
+        clouds_wait(&now, casts_needed(*MODE, medium_tile()))
     } else {
         CloudsWait::Nothing
     };
@@ -1487,8 +1486,10 @@ pub(crate) fn follow_medium(
         if let Some(scale) = *SCALE_AID {
             info!("debug switch NVF_PLAY_DEBUG_MEDIUM_SCALE: the far buffer is the main pass's render size divided by {scale} whatever the row's level (rounded up; not in the reference mode)");
         }
-        if *TILE != TILE_SIDE {
-            info!("debug switch NVF_PLAY_DEBUG_MEDIUM_TILE: {} every frame, still blended with the history (not in the reference mode)", tile_words(*TILE));
+        if let Some(side) = *TILE_AID {
+            if side != TILE_SIDE {
+                info!("debug switch NVF_PLAY_DEBUG_MEDIUM_TILE: {} every frame, still blended with the history (not in the reference mode)", tile_words(side));
+            }
         }
     }
     let (wanted, written) = link.read();
@@ -1502,7 +1503,7 @@ pub(crate) fn follow_medium(
     if let Some(size) = p.alloc {
         // The old image goes when the material lets go of it (show_volume swaps it this frame).
         output.image = Some(images.add(far_image(size)));
-        info!("volumetric medium: far buffer {}", describe_buffer(size, *MODE, scale_in_force(request.level), *TILE));
+        info!("volumetric medium: far buffer {}", describe_buffer(size, *MODE, scale_in_force(request.level), medium_tile()));
     }
     let ready = p.ready && output.image.is_some();
     // The hand-back lines: each hand-back from a drawn volume and each take-over
@@ -2197,7 +2198,8 @@ fn prepare_medium(
         let Some(image) = images.get(image_id).filter(|g| g.texture_descriptor.format == FAR_FORMAT) else { continue };
         let extent = image.texture_descriptor.size;
         let size = UVec2::new(extent.width, extent.height);
-        let mut uniform = prepared_trace_uniform(view.world_from_view.to_matrix(), view.clip_from_view, size, now, mode, *TILE);
+        let tile = medium_tile();
+        let mut uniform = prepared_trace_uniform(view.world_from_view.to_matrix(), view.clip_from_view, size, now, mode, tile);
         // Once per activation, level, settled weather and live edit until one is found: whether these
         // settings make the march cap a ray's work (probes from the camera at its real spread, so once
         // the buffer has the wanted size, volumetric_clouds.rs). Its fine cells grow together (#3032
@@ -2235,7 +2237,7 @@ fn prepare_medium(
                     info!("{line}");
                 }
                 let Some(set) = history.set.as_ref() else { continue };
-                uniform.tiles = Vec4::new(phase_upload(set.phase, *TILE), OFFSETS.code(), *TILE as f32, 0.0);
+                uniform.tiles = Vec4::new(phase_upload(set.phase, tile), OFFSETS.code(), tile as f32, 0.0);
                 let origin = view.world_from_view.translation();
                 let prev = set.prev.unwrap_or(PrevView { clip_from_rel: Mat4::IDENTITY, world_from_clip: Mat4::IDENTITY, origin });
                 let delta = origin - prev.origin;
@@ -2250,10 +2252,10 @@ fn prepare_medium(
                     prev_clip_from_rel: prev.clip_from_rel,
                     prev_world_from_clip: prev.world_from_clip,
                     delta: delta.extend(if reset || !delta.is_finite() { 0.0 } else { 1.0 }),
-                    grid: Vec4::new(size.x as f32, size.y as f32, phase_upload(set.phase, *TILE), fresh_floor),
+                    grid: Vec4::new(size.x as f32, size.y as f32, phase_upload(set.phase, tile), fresh_floor),
                     params: Vec4::new(VIEW.code(), MOTION_FROM, MOTION_FULL, *FRESH_MOVING),
                     clamp_mode: Vec4::new(CLAMP.code(), *CLAMP_K_SET, *HISTORY_FILTER as u32 as f32, flash_boost),
-                    pattern: Vec4::new(*TILE as f32, if trace.distance_scale.is_finite() { trace.distance_scale.max(1.0) } else { 1.0 }, 0.0, 0.0),
+                    pattern: Vec4::new(tile as f32, if trace.distance_scale.is_finite() { trace.distance_scale.max(1.0) } else { 1.0 }, 0.0, 0.0),
                 };
                 let buffer = gpu.resolve.get_or_insert_with(|| {
                     let mut b = UniformBuffer::from(resolve);
@@ -2262,7 +2264,7 @@ fn prepare_medium(
                 });
                 buffer.set(resolve);
                 buffer.write_buffer(&device, &queue);
-                let at = trace_size(size, *TILE);
+                let at = trace_size(size, tile);
                 let next = NextHistory {
                     frame: now,
                     prev: clip_from_rel(view.world_from_view.to_matrix(), view.clip_from_view).map(|clip_from_rel| PrevView { clip_from_rel, world_from_clip: uniform.world_from_clip, origin }),
@@ -2733,8 +2735,9 @@ pub(crate) fn medium_trace_pass(
             match p.mode {
                 MediumMode::Reference => "reference: every pixel each frame".to_string(),
                 MediumMode::Default => {
-                    let t = trace_size(p.size, *TILE);
-                    format!("{} into {}x{}, reconstructed", tile_words(*TILE), t.x, t.y)
+                    let tile = medium_tile();
+                    let t = trace_size(p.size, tile);
+                    format!("{} into {}x{}, reconstructed", tile_words(tile), t.x, t.y)
                 }
             },
             p.samples,

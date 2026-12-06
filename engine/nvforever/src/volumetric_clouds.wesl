@@ -34,7 +34,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
     }
     let uv = medium_screen_uv(view.unjittered_clip_from_world, in.world_position.xyz);
-    let c = select(medium_far(far_light, far_sampler, uv), medium_far_bicubic(far_light, far_sampler, uv), compose.flags.z > 0.5);
+    var c: vec4<f32>;
+    if compose.flags.z > 0.5 {
+        c = medium_far_bicubic(far_light, far_sampler, uv);
+    } else {
+        c = medium_far(far_light, far_sampler, uv);
+    }
     // A texel with next to no coverage (a bilinear silhouette's edge) adds nothing: its colour
     // cannot be divided out to convert, and passed on unconverted it would add linear light in
     // the framebuffer's tonemapper-input space. Premultiplied, zero leaves the sky as it was

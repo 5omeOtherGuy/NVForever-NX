@@ -1187,8 +1187,13 @@ impl Plugin for CloudArchetypesPlugin {
         }
         app.init_resource::<MainCloudArchetype>()
             .init_resource::<CloudAtmosphereState>()
-            .add_systems(Startup, setup_cloud_archetypes)
-            .add_systems(Update, adopt_cloud_volumes.run_if(resource_exists::<PendingCloudVolumes>))
+            .add_systems(Update, ensure_cloud_archetypes.run_if(not(resource_exists::<CloudArchetypeAssets>)))
+            .add_systems(
+                Update,
+                adopt_cloud_volumes
+                    .run_if(resource_exists::<PendingCloudVolumes>)
+                    .before(crate::cloud_shadows::override_archetype_cloud_shadows),
+            )
             .add_systems(
                 Update,
                 advance_cloud_atmosphere
@@ -1315,40 +1320,50 @@ impl CloudArchetypeCpuMaps {
     }
 }
 
-fn setup_cloud_archetypes(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    let t0 = std::time::Instant::now();
-    let baked = bake_all();
-    let cpu_maps = CloudArchetypeCpuMaps::from_baked(&baked);
-    let assets = build_gpu_images(&mut images, &baked);
-    // The shape and detail volumes: baked and turned into images on a thread of their own
-    // (about half a second of noise), adopted by `adopt_cloud_volumes` when done; the fair and
-    // broken clouds draw from then on.
-    let volumes = std::thread::Builder::new().name("nvf-cloud-volumes".into()).spawn(|| {
-        let v = crate::cloud_noise::bake_volumes();
-        BakedCloudVolumes { shape: v.shape.image(), detail: v.detail.image(), shape_mean: v.shape.means[0], detail_means: v.detail_means(), workers: v.workers, millis: v.millis }
-    });
-    match volumes {
-        Ok(handle) => commands.insert_resource(PendingCloudVolumes(Some(handle))),
-        Err(e) => warn!("cloud archetypes: the noise thread did not start ({e}); no archetype clouds"),
+/// Start baking the 2D archetype maps and 3D shape/detail volumes lazily on a worker thread
+/// the first time either Volumetric clouds or Cloud shadows is enabled under Physical lighting
+/// (avoids synchronous startup CPU cost and map/volume allocation when both rows are disabled).
+fn ensure_cloud_archetypes(
+    mut commands: Commands,
+    graphics: Option<Res<crate::graphics::Graphics>>,
+    pending: Option<Res<PendingCloudVolumes>>,
+    mut attempted: Local<bool>,
+) {
+    if *attempted || pending.is_some() {
+        return;
     }
-    info!(
-        "cloud archetypes: baked {}x{}x{} weather maps ({} mips), {}x{} height LUT, {}x{} curl map in {:.1} ms",
-        ARCHETYPE_SIZE,
-        ARCHETYPE_SIZE,
-        ARCHETYPE_COUNT,
-        ARCHETYPE_MIPS,
-        HEIGHT_LUT_W,
-        HEIGHT_LUT_H,
-        CURL_SIZE,
-        CURL_SIZE,
-        t0.elapsed().as_secs_f32() * 1000.0
-    );
-    commands.insert_resource(cpu_maps);
-    commands.insert_resource(assets);
+    let needed = graphics.as_deref().is_some_and(|g| g.volumetric_clouds || g.cloud_shadows);
+    if !needed {
+        return;
+    }
+    *attempted = true;
+    let task = std::thread::Builder::new().name("nvf-cloud-bake".into()).spawn(|| {
+        let t0 = std::time::Instant::now();
+        let maps = bake_all();
+        let maps_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let v = crate::cloud_noise::bake_volumes();
+        BakedCloudBundle {
+            maps,
+            maps_ms,
+            shape: v.shape.image(),
+            detail: v.detail.image(),
+            shape_mean: v.shape.means[0],
+            detail_means: v.detail_means(),
+            workers: v.workers,
+            millis: v.millis,
+        }
+    });
+    match task {
+        Ok(handle) => commands.insert_resource(PendingCloudVolumes(Some(handle))),
+        Err(e) => warn!("cloud archetypes: the bake thread did not start ({e}); no archetype clouds"),
+    }
 }
 
-/// What the noise thread hands back: the two volumes as images and their measured means.
-struct BakedCloudVolumes {
+/// What the background cloud bake thread hands back: the 2D archetype maps plus the 3D shape
+/// and detail volumes and their measured means.
+struct BakedCloudBundle {
+    maps: BakedCloudArchetypes,
+    maps_ms: f32,
     shape: Image,
     detail: Image,
     shape_mean: f32,
@@ -1357,18 +1372,16 @@ struct BakedCloudVolumes {
     millis: f32,
 }
 
-/// The running bake of the shape and detail volumes (removed once adopted).
+/// The running bake of the archetype maps and 3D noise volumes (removed once adopted).
 #[derive(Resource)]
-struct PendingCloudVolumes(Option<std::thread::JoinHandle<BakedCloudVolumes>>);
+struct PendingCloudVolumes(Option<std::thread::JoinHandle<BakedCloudBundle>>);
 
-/// Take the finished volumes from their thread, without waiting for it.
+/// Take the finished archetype maps and 3D volumes from their thread, without waiting for it.
 fn adopt_cloud_volumes(
     mut commands: Commands,
     mut pending: ResMut<PendingCloudVolumes>,
     mut images: ResMut<Assets<Image>>,
-    assets: Option<ResMut<CloudArchetypeAssets>>,
 ) {
-    let Some(mut assets) = assets else { return };
     if !pending.0.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
         if pending.0.is_none() {
             commands.remove_resource::<PendingCloudVolumes>();
@@ -1378,12 +1391,27 @@ fn adopt_cloud_volumes(
     let done = pending.0.take().and_then(|h| h.join().ok());
     commands.remove_resource::<PendingCloudVolumes>();
     let Some(done) = done else {
-        warn!("cloud archetypes: the noise thread failed; no archetype clouds");
+        warn!("cloud archetypes: the bake thread failed; no archetype clouds");
         return;
     };
+    let cpu_maps = CloudArchetypeCpuMaps::from_baked(&done.maps);
+    let mut assets = build_gpu_images(&mut images, &done.maps);
     info!(
-        "cloud archetypes: baked the shape ({0}x{0}x{0} R8) and detail ({1}x{1}x{1} RGBA8) volumes in {2:.0} ms on {3} threads; shape mean {4:.3}, detail means wisp {5:.3} billow {6:.3}",
+        "cloud archetypes: baked {}x{}x{} weather maps ({} mips), {}x{} height LUT, {}x{} curl map in {:.1} ms; shape ({}x{}x{} R8) and detail ({}x{}x{} RGBA8) in {:.0} ms on {} threads (means shape {:.3}, wisp {:.3}, billow {:.3})",
+        ARCHETYPE_SIZE,
+        ARCHETYPE_SIZE,
+        ARCHETYPE_COUNT,
+        ARCHETYPE_MIPS,
+        HEIGHT_LUT_W,
+        HEIGHT_LUT_H,
+        CURL_SIZE,
+        CURL_SIZE,
+        done.maps_ms,
         crate::cloud_noise::SHAPE_SIZE,
+        crate::cloud_noise::SHAPE_SIZE,
+        crate::cloud_noise::SHAPE_SIZE,
+        crate::cloud_noise::DETAIL_SIZE,
+        crate::cloud_noise::DETAIL_SIZE,
         crate::cloud_noise::DETAIL_SIZE,
         done.millis,
         done.workers,
@@ -1394,6 +1422,8 @@ fn adopt_cloud_volumes(
     assets.shape = Some(images.add(done.shape));
     assets.detail = Some(images.add(done.detail));
     assets.detail_means = done.detail_means;
+    commands.insert_resource(cpu_maps);
+    commands.insert_resource(assets);
 }
 
 /// Fixed extra drift of the archetype maps along their u axis, in world units per second of the

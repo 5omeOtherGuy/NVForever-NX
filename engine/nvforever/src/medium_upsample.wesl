@@ -63,9 +63,11 @@ fn medium_far_bicubic(far_tex: texture_2d<f32>, far_samp: sampler, uv: vec2<f32>
 
     let bspline = (c00 * s0.x + c10 * s1.x) * s0.y + (c01 * s0.x + c11 * s1.x) * s1.y;
     let linear = textureSampleLevel(far_tex, far_samp, uv, 0.0);
-    // Gentle unsharp clarity lift restores fine billow silhouettes without amplifying grazing
-    // edge noise or causing pixel dots on lower-resolution cloud tiers.
-    let s = linear + (linear - bspline) * 0.08;
+    // Gentle unsharp clarity lift clamped to the 4-tap neighbourhood box so bright HDR
+    // silver-lined cloud rims never undershoot or ring against darker cores.
+    let lo = min(min(c00, c10), min(c01, min(c11, linear)));
+    let hi = max(max(c00, c10), max(c01, max(c11, linear)));
+    let s = clamp(linear + (linear - bspline) * 0.08, lo, hi);
 
     let alpha = clamp(1.0 - s.a, 0.0, 1.0);
     if alpha <= 0.0 {

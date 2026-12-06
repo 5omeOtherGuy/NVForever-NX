@@ -228,8 +228,26 @@ impl Game<'_> {
 
     /// The space `r` is in: its cell's worldspace outdoors, the cell itself indoors (or
     /// when the cell's worldspace is not known).
-    fn space_of(&self, r: FormId) -> Option<FormId> {
+    pub(crate) fn space_of(&self, r: FormId) -> Option<FormId> {
         self.cell_of(r).map(|c| self.world.placed.world_of(c).unwrap_or(c))
+    }
+
+    /// Whether an enabled reference is in the loaded area and, when known, in the
+    /// requested space. Headless runs can supply positions before loading any cells.
+    pub(crate) fn present_in_loaded_space(&self, r: FormId, space: Option<FormId>) -> bool {
+        let Some(cell) = self.cell_of(r) else {
+            let player = FormId::PLAYER_REF;
+            // Script-only combat can involve the implicit player before it is placed.
+            if r == player {
+                return self.world.peek(r).is_none() || self.present(r);
+            }
+            // [design] PlaceAtMe can create an enabled actor beside the cell-less
+            // player. That space exists for script combat before any cells load.
+            return space.is_none() && self.loaded_cells.is_empty() && self.cell_of(player).is_none() && self.present(r);
+        };
+        (self.loaded_cells.is_empty() || self.loaded_cells.contains(&cell))
+            && space.is_none_or(|s| self.world.placed.world_of(cell).unwrap_or(cell) == s)
+            && self.present(r)
     }
 
     /// Whether `r` stands where the player was before a move: in the same cell, or in the
@@ -267,16 +285,13 @@ impl Game<'_> {
         if mates.is_empty() {
             return 0;
         }
-        let mut foes: BTreeMap<FormId, [f32; 3]> = self
+        let foes: BTreeMap<FormId, [f32; 3]> = self
             .awareness
             .actors
             .iter()
-            .filter(|(id, a)| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF) && !self.is_teammate(**id))
+            .filter(|(id, a)| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF) && self.present(**id) && !self.is_teammate(**id))
             .filter_map(|(id, _)| self.world.peek(*id).map(|s| s.pos).or_else(|| self.world.placed.get(*id).map(|p| p.pos)).map(|p| (*id, p)))
             .collect();
-        foes.retain(|&foe, _| {
-            self.present(foe) && (self.hit_player_under_order(foe) || !self.unprovoked_scripted_fight(foe, FormId::PLAYER_REF))
-        });
         let pos = |g: &Self, r: FormId| g.world.peek(r).map(|s| s.pos).or_else(|| g.world.placed.get(r).map(|p| p.pos));
         let within = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[1] - b[1]) <= ALARM_RADIUS;
         let player_at = self.space_of(FormId::PLAYER_REF).zip(pos(self, FormId::PLAYER_REF));
@@ -289,7 +304,7 @@ impl Game<'_> {
                 }
                 // Out of its reach: in another space, or far from it and from the player.
                 let near_player = player_at.is_some_and(|(s, p)| s == here && within(at, p));
-                if self.space_of(foe) != Some(here) || !(within(at, t_at) || near_player) {
+                if !self.present_in_loaded_space(foe, Some(here)) || !(within(at, t_at) || near_player) {
                     continue;
                 }
                 let knows = self.awareness.get(t).is_some_and(|a| a.targets.contains_key(&foe) || a.alarms.iter().any(|x| x.owner == foe));

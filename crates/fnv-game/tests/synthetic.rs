@@ -4348,7 +4348,7 @@ fn message_ex_box_ex_and_debug_print() {
         _ => None,
     }).collect();
     assert_eq!(shown, vec![(Some("n 3".into()), vec![]), (Some("Pick".into()), vec!["Ok".into(), "Cancel".into()])]);
-    assert_eq!(g.message_box.as_ref().map(|m| m.buttons), Some(2));
+    assert_eq!(g.front_box_state().map(|m| m.buttons), Some(2));
     let printed: Vec<&str> = g.events.iter().filter_map(|e| match &e.kind {
         EventKind::ScriptPrint { text, .. } => Some(text.as_str()),
         _ => None,
@@ -4879,6 +4879,41 @@ fn main_loop_callbacks_of_function_scripts_outlive_a_load_unless_flag_8() {
         let v = g2.world.global(FormId(0x0000_0800)).unwrap();
         assert_eq!(v == 0.0, ran, "flags {flags}: the callback {} after the load", if ran { "runs" } else { "is gone" });
     }
+}
+
+/// #5900: the pause menu's Mods page stands in for the original's start menu, a menu, so
+/// its frames (`Game::page_tick`) run JIP's main-loop callbacks of menu mode (flag 2) and
+/// the extender's delayed calls that run in menus, and not those of game mode only
+/// [documented: SetGameMainLoopCallback, 1 game mode, 2 menu mode; CallAfterFrames
+/// runWhen 1 "always"]. MCM Extender drives its JSON menus from such a callback
+/// (`SGMLC … 1 1 10`, its OnPauseMenuOpen.gek); none ran and its pages stayed empty.
+#[test]
+fn a_page_tick_runs_menu_mode_main_loop_callbacks_and_delayed_calls() {
+    use fnv_game::game::menus;
+    let f = udf_fixture();
+    let glob = |g: &Game| g.world.global(FormId(0x0000_0800)).unwrap();
+    let start = |source: &str| {
+        let mut g = game(&f);
+        g.run_source("set TestGlobal to 5", Default::default()).unwrap();
+        g.run_source(source, Default::default()).unwrap();
+        g
+    };
+    // TestSet sets TestGlobal to its parameter, 0 when called with none.
+    let mut g = start("SetGameMainLoopCallback TestSet 1 1 2");
+    g.tick();
+    assert_eq!(glob(&g), 5.0, "a menu-mode callback does not run in play");
+    g.page_tick(menus::START);
+    assert_eq!(glob(&g), 0.0, "it runs on the page");
+
+    let mut g = start("SetGameMainLoopCallback TestSet 1 1 1");
+    g.page_tick(menus::START);
+    assert_eq!(glob(&g), 5.0, "a game-mode callback does not run on the page");
+    g.tick();
+    assert_eq!(glob(&g), 0.0, "it runs in play");
+
+    let mut g = start("CallAfterFrames 1 TestSet 1");
+    g.page_tick(menus::START);
+    assert_eq!(glob(&g), 0.0, "a delayed call that runs always has its frame on the page");
 }
 
 #[test]

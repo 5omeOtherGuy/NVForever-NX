@@ -155,6 +155,15 @@ fn gradual_changes_step_on_real_time_and_the_readers_see_them() {
     // A trait not there starts nothing.
     assert_eq!(n(run(&mut g, "SetUIFloatGradual", &[s("TestMenu/Box/nope"), x(0.0), x(1.0), x(1.0)])), 0.0);
     assert!(g.ui_gradients.is_empty());
+    // A user trait not there is made on a tile that is, and the change runs on it (MCM
+    // Extender's `_MCMExt+Pulse`, #5900); on a tile not there nothing is made.
+    let pulse = "TestMenu/_Pulse";
+    assert_eq!(n(run(&mut g, "SetUIFloatGradual", &[s(pulse), x(1.0)])), 1.0);
+    assert_eq!(float(&g, pulse), 1.0);
+    run(&mut g, "SetUIFloatGradual", &[s(pulse), x(1.0), x(2.5), x(1.0), x(2.0)]);
+    frame(&mut g, 0.25);
+    assert_eq!(float(&g, pulse), 1.75);
+    assert_eq!(n(run(&mut g, "SetUIFloatGradual", &[s("TestMenu/Gone/_Pulse"), x(1.0)])), 0.0);
 }
 
 #[test]

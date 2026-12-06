@@ -622,7 +622,7 @@ impl Game<'_> {
         }
         // The player's tweak: a frenzied actor's kill is the player's; Aggression 3 is
         // Frenzied [documented: GECK wiki Aggression; design: docs/design/tweaks.md].
-        self.tweaks.frenzy_kill_xp && actor::actor_value(self, killer, crate::actor_values::AGGRESSION).is_ok_and(|v| v >= 3.0)
+        self.tweaks.frenzy_kill_xp && self.is_frenzied(killer)
     }
 
     /// Health damage an effect does (a burn, a poison): as a hit's, kept at 1 for an
@@ -786,9 +786,6 @@ impl Game<'_> {
         let players_side = info.attacker.is_some_and(|a| self.kill_earns_xp(a) || self.is_coop_actor(a));
         if let Some(a) = info.attacker {
             self.note_player_hit(target, a, dealt);
-            if target == FormId::PLAYER_REF && self.awareness.forced.contains(&(a, target)) {
-                self.awareness.hit_player_under_order.insert(a);
-            }
         }
         let this_hit = crate::game::LastHit { attacker: info.attacker, weapon: info.weapon, location: info.location, critical: info.critical, explosion: info.explosion };
         {

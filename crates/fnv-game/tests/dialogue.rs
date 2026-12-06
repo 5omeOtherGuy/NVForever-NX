@@ -1177,6 +1177,37 @@ fn a_lines_choices_are_offered_and_nothing_else_and_a_topic_without_a_line_is_hi
     assert!(g.choose(0).is_err());
 }
 
+/// #6090: Tab picks a Goodbye that only leaves. A Goodbye line with a result script (a
+/// companion's Wait gives its order there) or one that offers more is not one.
+#[test]
+fn a_goodbye_with_a_script_or_more_to_offer_does_not_only_leave() {
+    let f = fixture();
+    let g = game(&f);
+    let choice = |topic: u32, info: u32, goodbye: bool| fnv_game::dialogue::Choice {
+        topic: FormId(topic),
+        info: FormId(info),
+        chars: 3,
+        prompt: false,
+        goodbye,
+        darkened: false,
+        challenge: None,
+        dumb: false,
+    };
+    // The plain GOODBYE line: no script, nothing offered.
+    assert!(g.choice_only_leaves(&choice(T_BYE, I_BYE, true)));
+    // A Goodbye whose end script sets TestOut; one that adds a topic; one with a begin script.
+    assert!(!g.choice_only_leaves(&choice(T_BYE, C_BYE, true)));
+    assert!(!g.choice_only_leaves(&choice(T_BYE, H_RELAY, true)));
+    assert!(!g.choice_only_leaves(&choice(T_BYE, H_BEGIN_SAY, true)));
+    // Not a Goodbye at all.
+    assert!(!g.choice_only_leaves(&choice(T_BYE, I_BYE, false)));
+    // A line of the GOODBYE topic itself leaves whatever its scripts (C_BYE's end script
+    // here): Tab still says it and runs them, as the menu's exit does. It still may not
+    // offer more.
+    assert!(g.choice_only_leaves(&choice(GOODBYE, C_BYE, true)));
+    assert!(!g.choice_only_leaves(&choice(GOODBYE, H_RELAY, true)));
+}
+
 /// The engine lets Tab leave a topic list even without a Goodbye (#1595); a line's own
 /// choices are no topic list.
 #[test]

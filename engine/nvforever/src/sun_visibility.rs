@@ -701,7 +701,8 @@ pub const CLOUD_VOLUME_ROOM_MARGIN: u32 = 4;
 /// shadow maps (5), the depth, normal and motion prepasses (20, 21, 22), the view transmission
 /// texture every 3D camera has (24, nvf-assets nif_material.rs), the sun visibility's cloud and
 /// terrain maps (40, 41), the ambient occlusion (44), the light volume's arrays (45, 46), the RTGI
-/// volume (48) and, on a device without binding arrays, [`REFLECTION_CUBE_TEXTURES`]. The skin
+/// volume (48), the bent-normal map (56, ssao.rs) and, on a device without binding arrays,
+/// [`REFLECTION_CUBE_TEXTURES`]. The skin
 /// colour's bindings (51, 52) are storage textures, counted against another limit
 /// [verified against the code: the test `fullest_view_textures_are_the_layouts`].
 pub const FULLEST_VIEW_TEXTURES: u32 = 14 + REFLECTION_CUBE_TEXTURES;

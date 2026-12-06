@@ -282,10 +282,23 @@ fn sample_directional_cascade(
     let texel_size = (*cascade).texel_size;
 
     // Physical lighting contact-hardening PCSS on Cascades 0 & 1 (world-unit orthographic
-    // blocker search + Vogel-disk PCF); Cascades 2+ keep the standard filter [design: cost].
+    // blocker search + Vogel-disk PCF with receiver-plane depth bias); Cascades 2+ keep the
+    // standard filter [design: cost].
     if ((*light).soft_shadow_size > 0.0 && cascade_index < 2u) {
         let m = (*cascade).clip_from_world;
-        let z_per_unit = length(vec3<f32>(m[0].z, m[1].z, m[2].z));
+        let rx = vec3<f32>(m[0].x, m[1].x, m[2].x);
+        let ry = vec3<f32>(m[0].y, m[1].y, m[2].y);
+        let rz = vec3<f32>(m[0].z, m[1].z, m[2].z);
+        let z_per_unit = length(rz);
+        let lu = rx / max(length(rx), 1e-7);
+        let lv = -ry / max(length(ry), 1e-7);
+        let lz = rz / max(z_per_unit, 1e-7);
+        let n_dot_l = dot(surface_normal, lz);
+        var dz_dtexel = vec2<f32>(0.0);
+        if (n_dot_l > 0.05) {
+            let scale = -z_per_unit * texel_size / max(n_dot_l, 0.25);
+            dz_dtexel = vec2<f32>(dot(surface_normal, lu), dot(surface_normal, lv)) * scale;
+        }
         return nvf_sample_directional_pcss(
             light_local.xy,
             light_local.z,
@@ -293,6 +306,7 @@ fn sample_directional_cascade(
             frag_coord_xy,
             texel_size,
             z_per_unit,
+            dz_dtexel,
             (*light).soft_shadow_size,
             cascade_index,
         );

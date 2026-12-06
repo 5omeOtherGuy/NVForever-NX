@@ -9103,9 +9103,15 @@ impl Host for Exec<'_, '_> {
                     let unit = self.unit.key();
                     self.game.emit(EventKind::UndeclaredVariable { owner: key.label(), index, unit });
                 }
-                // A co-op guest's world reads the host's story (`crate::coop::HostStory`).
-                if let (InstKey::Quest { quest }, Locals::Instance(own)) = (key, &self.locals) {
-                    if let Some(v) = self.game.host_story(Some(*own)).and_then(|h| h.vars.get(&(quest, index))) {
+                // A co-op guest's world reads the host's story (`crate::coop::HostStory`):
+                // a quest's variable, or another placed reference's.
+                if let Locals::Instance(own) = &self.locals {
+                    let on = match (key, own) {
+                        (InstKey::Quest { quest }, _) => Some(quest),
+                        (InstKey::Ref { reference }, InstKey::Ref { reference: me }) if reference != *me => Some(reference),
+                        _ => None,
+                    };
+                    if let Some(v) = on.and_then(|on| self.game.host_story(Some(*own))?.vars.get(&(on, index))) {
                         return Ok(*v);
                     }
                 }

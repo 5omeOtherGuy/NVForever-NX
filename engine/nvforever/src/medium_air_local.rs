@@ -199,8 +199,15 @@ struct Candidate {
     packed: AirLocalLight,
 }
 
+/// True when an optional `RenderLayers` component includes world layer 0 (omitted defaults
+/// to layer 0 in Bevy). Excludes 3D UI/minigame lights on dedicated render layers.
+fn light_on_world_layer(layers: Option<&bevy::camera::visibility::RenderLayers>) -> bool {
+    layers.is_none_or(|l| l.intersects(&bevy::camera::visibility::RenderLayers::layer(0)))
+}
+
 /// Pack a candidate light if it lies within range of the camera's forward hemisphere and
 /// has non-trivial Physical radiance.
+#[allow(clippy::too_many_arguments)]
 fn consider_light(
     (cam_pos, cam_fwd): (Vec3, Vec3),
     pos: Vec3,
@@ -209,25 +216,32 @@ fn consider_light(
     range: f32,
     spot: Option<(Vec3, f32, f32)>,
     light_unit: f32,
+    indoors: bool,
 ) -> Option<Candidate> {
     if !range.is_finite() || range <= 1.0 || !pos.is_finite() {
         return None;
     }
+    // Cap volumetric halo radius before culling so oversized FNV fill lights outside the
+    // effective volumetric sphere cannot claim top-32 slots; tighten radius (320 units) and
+    // gain (0.55x) indoors to curb thin-wall bleed [design: #6079]. Still damp using raw `range`.
+    let max_radius = if indoors { 320.0 } else { MAX_VOLUMETRIC_RADIUS };
+    let indoor_gain = if indoors { 0.55 } else { 1.0 };
+    let vol_range = range.min(max_radius);
     let to = pos - cam_pos;
     let dist = to.length();
-    if dist > LOCAL_LIGHT_MAX_DIST + range {
+    if dist > LOCAL_LIGHT_MAX_DIST + vol_range {
         return None;
     }
     // Skip lights completely behind the camera.
     let along = to.dot(cam_fwd);
-    if along + range <= 0.0 {
+    if along + vol_range <= 0.0 {
         return None;
     }
     // Wide cone check (~80 deg half-angle + light sphere radius) to drop off-screen lights
     // without risking clipping wide-FOV corners.
-    if dist > range {
+    if dist > vol_range {
         let perp_sq = (to - cam_fwd * along.max(0.0)).length_squared();
-        let cone_r = along.max(0.0) * 1.85 + range;
+        let cone_r = along.max(0.0) * 1.85 + vol_range;
         if perp_sq > cone_r * cone_r {
             return None;
         }
@@ -237,11 +251,10 @@ fn consider_light(
     if !luma.is_finite() || luma < 0.015 {
         return None;
     }
-    // Cap volumetric halo radius and gently damp oversized FNV invisible fill lights
-    // (range > 750) so they never wash the night sky in flat haze.
-    let vol_range = range.min(MAX_VOLUMETRIC_RADIUS);
+    // Gently damp oversized FNV invisible fill lights (range > 750) so they never wash the
+    // night sky in flat haze.
     let fill_damp = 1.0 / (1.0 + (range - 750.0).max(0.0) / 450.0);
-    let vol_rad = rad * fill_damp;
+    let vol_rad = rad * (fill_damp * indoor_gain);
     let inv_r2 = 1.0 / (vol_range * vol_range);
     let (dir_outer, spot_vec) = match spot {
         Some((dir, outer_angle, inner_angle)) => {
@@ -251,7 +264,7 @@ fn consider_light(
         }
         None => (Vec4::new(0.0, -1.0, 0.0, -2.0), Vec4::ZERO),
     };
-    let score = (luma * fill_damp) * vol_range / (dist + vol_range * 0.5);
+    let score = (luma * fill_damp * indoor_gain) * vol_range / (dist + vol_range * 0.5);
     Some(Candidate {
         score,
         packed: AirLocalLight { pos_inv_r2: pos.extend(inv_r2), color_range: vol_rad.extend(vol_range), dir_outer, spot: spot_vec },
@@ -269,8 +282,14 @@ pub(crate) fn collect_air_local_lights(
     world: Option<Res<crate::world::WorldData>>,
     time: Option<Res<Time>>,
     cams: Query<(&GlobalTransform, Option<&AirCamera>), With<FlyCam>>,
-    points: Query<(&GlobalTransform, &PointLight, Option<&ViewVisibility>)>,
-    spots: Query<(&GlobalTransform, &SpotLight, Option<&ViewVisibility>)>,
+    points: Query<
+        (&GlobalTransform, &PointLight, Option<&ViewVisibility>, Option<&bevy::camera::visibility::RenderLayers>),
+        Without<crate::flashlight::PlayerFlashlight>,
+    >,
+    spots: Query<
+        (&GlobalTransform, &SpotLight, Option<&ViewVisibility>, Option<&bevy::camera::visibility::RenderLayers>),
+        Without<crate::flashlight::PlayerFlashlight>,
+    >,
     mut wind_drift: Local<Vec2>,
     mut out: ResMut<AirLocalLights>,
 ) {
@@ -291,22 +310,32 @@ pub(crate) fn collect_air_local_lights(
     let cam_pos = cam_tf.translation();
     let cam_fwd = cam_tf.forward().as_vec3();
     let light_unit = crate::sky::light_unit();
+    let indoors = air_cam.is_some_and(|c| !c.outdoors) || sky.as_deref().is_some_and(|s| s.interior.is_some());
 
     let mut candidates: Vec<Candidate> = Vec::with_capacity(64);
-    for (tf, light, vis) in &points {
-        if vis.is_some_and(|v| !v.get()) {
+    for (tf, light, vis, layers) in &points {
+        if vis.is_some_and(|v| !v.get()) || !light_on_world_layer(layers) {
             continue;
         }
-        if let Some(c) = consider_light((cam_pos, cam_fwd), tf.translation(), light.color, light.intensity, light.range, None, light_unit) {
+        if let Some(c) = consider_light((cam_pos, cam_fwd), tf.translation(), light.color, light.intensity, light.range, None, light_unit, indoors) {
             candidates.push(c);
         }
     }
-    for (tf, light, vis) in &spots {
-        if vis.is_some_and(|v| !v.get()) {
+    for (tf, light, vis, layers) in &spots {
+        if vis.is_some_and(|v| !v.get()) || !light_on_world_layer(layers) {
             continue;
         }
         let dir = tf.forward().as_vec3();
-        if let Some(c) = consider_light((cam_pos, cam_fwd), tf.translation(), light.color, light.intensity, light.range, Some((dir, light.outer_angle, light.inner_angle)), light_unit) {
+        if let Some(c) = consider_light(
+            (cam_pos, cam_fwd),
+            tf.translation(),
+            light.color,
+            light.intensity,
+            light.range,
+            Some((dir, light.outer_angle, light.inner_angle)),
+            light_unit,
+            indoors,
+        ) {
             candidates.push(c);
         }
     }
@@ -668,14 +697,27 @@ mod tests {
         let cam_pos = Vec3::ZERO;
         let cam_fwd = Vec3::NEG_Z;
         // Behind camera beyond range: culled.
-        assert!(consider_light((cam_pos, cam_fwd), Vec3::new(0.0, 0.0, 800.0), Color::WHITE, intensity, 400.0, None, unit).is_none());
+        assert!(consider_light((cam_pos, cam_fwd), Vec3::new(0.0, 0.0, 800.0), Color::WHITE, intensity, 400.0, None, unit, false).is_none());
         // In front of camera: kept as point light (dir_outer.w <= -1.5).
-        let pt = consider_light((cam_pos, cam_fwd), Vec3::new(0.0, 50.0, -300.0), Color::WHITE, intensity, 500.0, None, unit).expect("point light kept");
+        let pt = consider_light((cam_pos, cam_fwd), Vec3::new(0.0, 50.0, -300.0), Color::WHITE, intensity, 500.0, None, unit, false).expect("point light kept");
         assert!(pt.packed.dir_outer.w <= -1.5);
         assert!((pt.packed.pos_inv_r2.w - 1.0 / (500.0 * 500.0)).abs() < 1e-9);
+        // Indoors tightens radius and gain to curb thin-wall bleed.
+        let pt_in = consider_light((cam_pos, cam_fwd), Vec3::new(0.0, 50.0, -300.0), Color::WHITE, intensity, 500.0, None, unit, true).expect("indoor point light kept");
+        assert_eq!(pt_in.packed.color_range.w, 320.0);
+        assert!(pt_in.packed.color_range.x < pt.packed.color_range.x);
         // Spot light encodes outer and inner cosines cleanly with inner_cos > outer_cos.
-        let sp = consider_light((cam_pos, cam_fwd), Vec3::new(0.0, 100.0, -300.0), Color::WHITE, intensity, 500.0, Some((Vec3::NEG_Y, 0.6, 0.3)), unit).expect("spot light kept");
+        let sp = consider_light((cam_pos, cam_fwd), Vec3::new(0.0, 100.0, -300.0), Color::WHITE, intensity, 500.0, Some((Vec3::NEG_Y, 0.6, 0.3)), unit, false).expect("spot light kept");
         assert!(sp.packed.dir_outer.w > 0.5 && sp.packed.spot.x > sp.packed.dir_outer.w);
+    }
+
+    #[test]
+    fn world_layer_filter_excludes_ui_render_layers() {
+        use bevy::camera::visibility::RenderLayers;
+        assert!(light_on_world_layer(None));
+        assert!(light_on_world_layer(Some(&RenderLayers::layer(0))));
+        assert!(light_on_world_layer(Some(&RenderLayers::from_layers(&[0, 3]))));
+        assert!(!light_on_world_layer(Some(&RenderLayers::layer(5))));
     }
 
     #[test]

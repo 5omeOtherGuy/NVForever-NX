@@ -597,7 +597,10 @@ fn play(
     // moves on by the time held, and both go on together.
     for (speaker, p) in st.playing.iter_mut() {
         // The companion wheel's reply goes on behind it (`fnv_game::companion_wheel`).
-        let hold = if g.line_goes_on_in_menu(*speaker) { paused.0 } else { line_held(p.conversation, paused.0, g.in_menu(), g.menu.is_some()) };
+        // A co-op game where another player is in play: the scripts tick under this player's
+        // menu (`script.rs`), so the lines go on with them.
+        let pause = paused.0 && !g.world_runs_in_menu;
+        let hold = if g.line_goes_on_in_menu(*speaker) { pause } else { line_held(p.conversation, pause, g.time_held(), g.menu.is_some()) };
         if hold {
             p.ends_at += time.delta_secs_f64();
             p.held_secs += time.delta_secs_f64();

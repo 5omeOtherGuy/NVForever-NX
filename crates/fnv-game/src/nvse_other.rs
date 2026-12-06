@@ -89,7 +89,7 @@ pub struct OtherState {
     /// base form (`Game::package_list`).
     pub package_lists: HashMap<FormId, Vec<FormId>>,
     /// SetFlagsLow/High's record flags.
-    pub flags: HashMap<FormId, u32>,
+    flags: HashMap<FormId, u32>,
     /// Explicit `SetPersistent` session overrides (separate from `flags` so unrelated
     /// `SetReferenceFlag` / `SetFlagsLow` writes do not clear persistent-group refs whose
     /// static record lacks bit `0x400`) [design].
@@ -248,9 +248,42 @@ impl<'a> Game<'a> {
     /// - a reference made at run time reads 0x108 (PlaceAtMe'd creature 264), with 0x400
     ///   for an NPC (1288).
     fn record_flags(&self, f: FormId) -> u32 {
-        if let Some(&v) = self.other.flags.get(&f) {
-            return v;
+        let flags = self.other.flags.get(&f).copied().unwrap_or_else(|| self.base_record_flags(f));
+        // A saved or live persistence override is authoritative for this bit.
+        let bit = fnv_sim::refs::FLAG_PERSISTENT;
+        match self.other.persistent_overrides.get(&f) {
+            Some(true) => flags | bit,
+            Some(false) => flags & !bit,
+            None => flags,
         }
+    }
+
+    fn store_record_flags(&mut self, f: FormId, flags: u32, writes_persistence: bool) {
+        if self.is_inactive_inventory_handle(f) {
+            return;
+        }
+        if writes_persistence && (f == FormId::PLAYER_REF
+            || self.world.placed.get(f).is_some()
+            || (f.is_dynamic() && self.world.peek(f).is_some())
+            || self.temp_item(f).is_some())
+        {
+            self.other.persistent_overrides.insert(f, flags & fnv_sim::refs::FLAG_PERSISTENT != 0);
+        }
+        self.other.flags.insert(f, flags);
+    }
+
+    pub(crate) fn clear_reference_flag_overrides(&mut self, reference: FormId) {
+        self.other.persistent_overrides.remove(&reference);
+        self.other.flags.remove(&reference);
+    }
+
+    pub(crate) fn set_record_flag_bits(&mut self, f: FormId, mask: u32, on: bool) {
+        let flags = self.record_flags(f);
+        let next = if on { flags | mask } else { flags & !mask };
+        self.store_record_flags(f, next, mask & fnv_sim::refs::FLAG_PERSISTENT != 0);
+    }
+
+    fn base_record_flags(&self, f: FormId) -> u32 {
         if f == FormId::PLAYER_REF {
             return 0x408;
         }
@@ -854,9 +887,8 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // SetModelPath(Ex), SetIconPath(Ex), SetTexturePath,
         // SetBipedModelPath(Ex), SetBipedIconPath(Ex)]: the scope model is MOD3 [observed:
         // the sniper rifle's MOD3 is interface\HUD\mildotscope.NIF]. The getters see the
-        // change; the drawn models do not, but for a weapon's (weapon-mods.md §8)
-        // [hypothesis: "If the replaced model is already loaded, then it will need to be
-        // reloaded"; NVForever reads the record's].
+        // change. The renderer also reads session paths for weapons (weapon-mods.md §8)
+        // and the player's worn biped models (actors.md §2.3).
         "getscopemodelpath" | "getbipediconpath" => {
             let (sub, at) = if name == "getscopemodelpath" {
                 ("MOD3", 0)
@@ -906,7 +938,13 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let m = (num(args, 0, 0.0) as i64 as u32) & 0xFFFF;
             let v = g.record_flags(f);
             let new = if name == "setflagslow" { (v & 0xFFFF_0000) | m } else { (v & 0xFFFF) | (m << 16) };
-            g.other.flags.insert(f, new);
+            // A created NPC's synthesized record flags can already have this bit
+            // even though the reference is nonpersistent. A low-word write makes
+            // that bit explicit. An unchanged authored group ref keeps its membership.
+            let bit = fnv_sim::refs::FLAG_PERSISTENT;
+            let writes_persistence = (v ^ new) & bit != 0
+                || (name == "setflagslow" && f.is_dynamic() && g.persistent(f) != (new & bit != 0));
+            g.store_record_flags(f, new, writes_persistence);
             zero
         }
         // [documented: GetHairFlags; GetEyesFlags; SetHairFlags `hair mask`;

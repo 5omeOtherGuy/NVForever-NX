@@ -1871,7 +1871,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             w.dodge = Some((-1.0, 0.0));
         }
         w.seen = (p.now, feet);
-        if leave_talk(p, h, true) {
+        if leave_talk(p, h, TalkExit::GoAlong) {
             (w.follower, w.door_since, w.dodge) = (None, None, None);
         }
         return Walked::Going;
@@ -1921,7 +1921,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
     // own, left open by an earlier step.)
     if dialogue == WalkDialogue::LeaveExisting {
         w.seen = (p.now, feet);
-        if leave_talk(p, h, false) {
+        if leave_talk(p, h, TalkExit::Leave) {
             w.talking_at_start = Some(false);
         }
         return Walked::Going;
@@ -4217,14 +4217,136 @@ fn choice_to_avoid(g: &Game, c: &fnv_game::dialogue::Choice) -> bool {
     fights || g.data.name(c.topic).starts_with("Followers")
 }
 
+/// Prefer a scriptless exit even if the line has been said before.
+fn preferred_goodbye(
+    choices: &[fnv_game::dialogue::Choice],
+    scriptless: impl Fn(&fnv_game::dialogue::Choice) -> bool,
+    allowed: impl Fn(&fnv_game::dialogue::Choice) -> bool,
+) -> Option<usize> {
+    let plain_exit = |c: &fnv_game::dialogue::Choice| c.goodbye && scriptless(c) && allowed(c);
+    choices.iter().position(|c| !c.darkened && plain_exit(c))
+        .or_else(|| choices.iter().position(plain_exit))
+        .or_else(|| choices.iter().position(|c| c.goodbye && allowed(c)))
+}
+
+#[cfg(test)]
+mod goodbye_tests {
+    use super::{FormId, TalkExit, TalkExitWay, preferred_goodbye, talk_exit_way};
+    use fnv_game::dialogue::{Choice, Conversation, Line};
+
+    const SCRIPTLESS: FormId = FormId(1);
+    const SCRIPTED: FormId = FormId(2);
+
+    fn goodbye(info: FormId, darkened: bool) -> Choice {
+        Choice { topic: info, info, chars: 0, prompt: false, goodbye: true, darkened, challenge: None, dumb: false }
+    }
+
+    #[test]
+    fn dimmed_scriptless_goodbye_beats_an_unvisited_scripted_goodbye() {
+        let choices = [goodbye(SCRIPTED, false), goodbye(SCRIPTLESS, true)];
+        assert_eq!(preferred_goodbye(&choices, |c| c.info == SCRIPTLESS, |_| true), Some(1));
+    }
+
+    #[test]
+    fn unvisited_scriptless_goodbye_beats_a_dimmed_scriptless_goodbye() {
+        let choices = [goodbye(SCRIPTLESS, true), goodbye(SCRIPTLESS, false)];
+        assert_eq!(preferred_goodbye(&choices, |c| c.info == SCRIPTLESS, |_| true), Some(1));
+    }
+
+    #[test]
+    fn scripted_only_goodbye_is_used_if_allowed() {
+        let choices = [goodbye(SCRIPTED, false)];
+        assert_eq!(preferred_goodbye(&choices, |c| c.info == SCRIPTLESS, |_| true), Some(0));
+        assert_eq!(preferred_goodbye(&choices, |c| c.info == SCRIPTLESS, |_| false), None);
+    }
+
+    #[test]
+    fn end_talk_waits_for_a_playing_line_before_choices() {
+        let conversation = Conversation {
+            actor: FormId(3),
+            through: None,
+            line: Some(Line { topic: SCRIPTED, info: SCRIPTED, response: 0, remaining: 1.0 }),
+            choices: Vec::new(),
+            topic_list: false,
+            lines: 1,
+            then: None,
+            ending: false,
+        };
+        for mode in [TalkExit::GoodbyeOnly, TalkExit::Leave, TalkExit::GoAlong] {
+            assert_eq!(talk_exit_way(&conversation, mode, |_| true, |_| true, |_| false, |_| true), TalkExitWay::NotYet);
+        }
+    }
+
+    #[test]
+    fn end_talk_closes_when_only_non_goodbye_topics_exist() {
+        let mut conversation = Conversation {
+            actor: FormId(3),
+            through: None,
+            line: None,
+            choices: vec![Choice { goodbye: false, ..goodbye(SCRIPTLESS, false) }],
+            topic_list: false,
+            lines: 1,
+            then: None,
+            ending: false,
+        };
+        assert_eq!(talk_exit_way(&conversation, TalkExit::Leave, |_| true, |_| true, |_| false, |_| true), TalkExitWay::Ending(0));
+        for topic_list in [false, true] {
+            conversation.topic_list = topic_list;
+            assert_eq!(talk_exit_way(&conversation, TalkExit::GoodbyeOnly, |_| true, |_| true, |_| false, |_| true), TalkExitWay::Close);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TalkExit {
+    GoodbyeOnly,
+    Leave,
+    GoAlong,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TalkExitWay {
+    Goodbye(usize),
+    Close,
+    /// A line that ends the conversation without offering choices of its own.
+    Ending(usize),
+    None,
+    NotYet,
+}
+
+fn talk_exit_way(
+    c: &fnv_game::dialogue::Conversation,
+    mode: TalkExit,
+    scriptless: impl Fn(&fnv_game::dialogue::Choice) -> bool,
+    allowed: impl Fn(&fnv_game::dialogue::Choice) -> bool,
+    kills: impl Fn(&fnv_game::dialogue::Choice) -> bool,
+    ending: impl Fn(&fnv_game::dialogue::Choice) -> bool,
+) -> TalkExitWay {
+    use TalkExitWay as Way;
+    if c.choices.is_empty() {
+        return Way::NotYet;
+    }
+    if let Some(i) = preferred_goodbye(&c.choices, scriptless, allowed) {
+        return Way::Goodbye(i);
+    }
+    if mode == TalkExit::GoodbyeOnly || c.topic_list {
+        return Way::Close;
+    }
+    if let Some(i) = c.choices.iter().position(|x| x.goodbye && !kills(x)) {
+        return Way::Goodbye(i);
+    }
+    c.choices.iter().position(ending).map_or(Way::None, Way::Ending)
+}
+
 /// One frame of leaving the open conversation as a player can (module notes). Whether no
 /// conversation is open any more.
-/// With `go_along`, a conversation in the player's way is first gone along with once (its
+/// With `TalkExit::GoAlong`, a conversation in the player's way is first gone along with once (its
 /// first choice that is no Goodbye and not shaded): a player on the way somewhere does
 /// what stands in the way asks. Simon at the Silver Rush's door asks to search the player
 /// ("Okay, search away" / "That's not going to happen", the Goodbye); leaving by the
 /// Goodbye was refused at the door again and again. A chain's own `end_talk` does not.
-fn leave_talk(p: &mut Pilot, h: &mut Hands, go_along: bool) -> bool {
+fn leave_talk(p: &mut Pilot, h: &mut Hands, mode: TalkExit) -> bool {
+    use TalkExitWay as Way;
     if h.game(|g| g.dialogue.is_none()) != Some(false) {
         (p.stuck_talk, p.talk_picks) = (None, 0);
         return true;
@@ -4240,7 +4362,7 @@ fn leave_talk(p: &mut Pilot, h: &mut Hands, go_along: bool) -> bool {
     if p.talk_serial != serial {
         (p.talk_serial, p.stuck_talk, p.talk_picks) = (serial, None, 0);
     }
-    if go_along && p.went_along != Some(serial) {
+    if mode == TalkExit::GoAlong && p.went_along != Some(serial) {
         // When every choice is a Goodbye, the one whose line runs a script is the one that
         // does what stands in the way: The Fort's gate starts Lucullus's conversation, and
         // "I'm ready to return to Cottonwood Cove." (a Goodbye with a result script) is the
@@ -4265,43 +4387,20 @@ fn leave_talk(p: &mut Pilot, h: &mut Hands, go_along: bool) -> bool {
             return false;
         }
     }
-    enum Way {
-        Goodbye(usize),
-        TopicList,
-        /// A choice whose line has no choices of its own and links nowhere: the
-        /// conversation ends after it (the Ultra-Luxe's White Glove greeter offers only
-        /// such answers, no Goodbye).
-        Ending(usize),
-        None,
-        NotYet,
-    }
     let way = h
-        .game(|g| match g.dialogue.as_ref() {
-            Some(c) if c.choices.is_empty() => Way::NotYet,
-            // A Goodbye whose answer runs no script first (leaving changes nothing: the
-            // Gomorrah guard's "Here you go. <Hand over all weapons>" is a Goodbye too, and
-            // taken to leave it handed the weapons over outside and set iInGomorrah, so on
-            // the way in the guard never greeted and the door's DisablePlayerControls was
-            // never undone; "Nevermind, I'll be back." is the one that leaves), then one
-            // that starts no fight and gives no companion an order, then (no topic list to
-            // leave by Tab) any. Boone's only Goodbye is "Wait here.": taken to leave, he
-            // waited for the rest of Forgot to Remember; Red's "Come on. Follow me." set
-            // her following and Shorty's rescue line changed (round 12 [observed]).
-            Some(c) => match c
-                .choices
-                .iter()
-                .position(|x| x.goodbye && !x.darkened && !choice_to_avoid(g, x) && g.data.infos.get(&x.info).is_some_and(|d| d.begin.is_none() && d.end.is_none()))
-                .or_else(|| c.choices.iter().position(|x| x.goodbye && !choice_to_avoid(g, x)))
-                .or_else(|| if c.topic_list { None } else { c.choices.iter().position(|x| x.goodbye && !kills(g, x)) })
-            {
-                Some(i) => Way::Goodbye(i),
-                None if c.topic_list => Way::TopicList,
-                None => match c.choices.iter().position(|x| g.data.infos.get(&x.info).is_some_and(|d| d.choices.is_empty() && d.follow_ups.is_empty() && d.add_topics.is_empty())) {
-                    Some(i) => Way::Ending(i),
-                    None => Way::None,
-                },
-            },
-            None => Way::NotYet,
+        .game(|g| {
+            let Some(c) = g.dialogue.as_ref() else { return Way::NotYet };
+            // Prefer a Goodbye without a result script, then a scripted one that does not
+            // start a fight or give a companion an order. Incidental dialogue with no
+            // topic list can also try a nonlethal Goodbye or a line that ends on its own.
+            talk_exit_way(
+                c,
+                mode,
+                |x| g.data.infos.get(&x.info).is_some_and(|d| d.begin.is_none() && d.end.is_none()),
+                |x| !choice_to_avoid(g, x),
+                |x| kills(g, x),
+                |x| g.data.infos.get(&x.info).is_some_and(|d| d.choices.is_empty() && d.follow_ups.is_empty() && d.add_topics.is_empty()),
+            )
         })
         .unwrap_or(Way::NotYet);
     match way {
@@ -4319,9 +4418,9 @@ fn leave_talk(p: &mut Pilot, h: &mut Hands, go_along: bool) -> bool {
             info!("pilot: step {}: no Goodbye: leaves by {text:?}, a line that ends the conversation", p.i);
             p.stuck_talk = None;
         }
-        Way::TopicList => {
+        Way::Close => {
             h.game(|g| g.end_dialogue());
-            info!("pilot: step {}: leaves the topic list, which offers no Goodbye (as Tab does)", p.i);
+            info!("pilot: step {}: closes the conversation without choosing a response", p.i);
         }
         Way::NotYet => {}
         Way::None if p.talk_picks < TALK_PICKS => {
@@ -4924,7 +5023,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             // Things stored for a line's weight limit: the conversation is left by its
             // Goodbye, then the chain's talk with the actor is begun again.
             if let Some(back) = p.retalk {
-                if leave_talk(p, h, false) {
+                if leave_talk(p, h, TalkExit::Leave) {
                     p.retalk = None;
                     p.i = back;
                     (p.phase, p.part, p.step_from) = (Phase::Begin, 0, p.now);
@@ -5022,7 +5121,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
         }
         Action::Terminal { target, item, menu, label } => terminal_step(p, h, target, *item, menu.as_deref(), label.as_deref()),
         Action::EndTalk { .. } => {
-            if leave_talk(p, h, false) {
+            if leave_talk(p, h, TalkExit::GoodbyeOnly) {
                 return Some(None);
             }
             (p.now - p.step_from > 60.0).then(|| Some("the conversation could not be left in 60 s".to_string()))
@@ -5169,7 +5268,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             // A conversation can hold a world line even at its choice list. Leave it
             // as a player does, with the usual say_info fallback still in force.
             if paused_speech {
-                leave_talk(p, h, false);
+                leave_talk(p, h, TalkExit::Leave);
                 return None;
             }
             // Its other lines are heard out (and skipped) on the way.
@@ -7424,7 +7523,7 @@ fn drive(
     // The save after the chain is asked for once nothing holds the game, then waited for.
     if p.campaign && !p.saved {
         if *state.get() != PlayState::Playing {
-            leave_talk(p, &mut h, false);
+            leave_talk(p, &mut h, TalkExit::Leave);
             return;
         }
         let name = format!("pilot-after-{}", p.chain);
@@ -7602,7 +7701,7 @@ fn follow_frame(p: &mut Pilot, f: &mut Follow, h: &mut Hands, host: Option<(nvf_
     // A conversation that opened on the guest is left: the host's pilot talks the quests
     // through, and the guest's own picks would be a second player's choices.
     if talking {
-        leave_talk(p, h, false);
+        leave_talk(p, h, TalkExit::Leave);
         return false;
     }
     if follow_fight(p, f, h, foes, me) {

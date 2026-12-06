@@ -1201,6 +1201,11 @@ fn a_goodbye_with_a_script_or_more_to_offer_does_not_only_leave() {
     assert!(!g.choice_only_leaves(&choice(T_BYE, H_BEGIN_SAY, true)));
     // Not a Goodbye at all.
     assert!(!g.choice_only_leaves(&choice(T_BYE, I_BYE, false)));
+    // A line of the GOODBYE topic itself leaves whatever its scripts (C_BYE's end script
+    // here): Tab still says it and runs them, as the menu's exit does. It still may not
+    // offer more.
+    assert!(g.choice_only_leaves(&choice(GOODBYE, C_BYE, true)));
+    assert!(!g.choice_only_leaves(&choice(GOODBYE, H_RELAY, true)));
 }
 
 /// The engine lets Tab leave a topic list even without a Goodbye (#1595); a line's own

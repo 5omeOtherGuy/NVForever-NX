@@ -805,7 +805,9 @@ All of it is in `GameSnapshot`.
   hypothesis: that this holds for its lines without the flag, observer check 283]. Such
   an entry counts as a Goodbye (`Choice::goodbye`): Tab picks it. **Tab picks only a
   Goodbye that does nothing but leave** (`Game::choice_only_leaves`, #6090): its line
-  offers no choices, follow-ups or Add Topics and has no result script with a statement.
+  offers no choices, follow-ups or Add Topics and has no result script with a statement,
+  or it is a line of the GOODBYE topic itself, whose scripts Tab still runs [documented:
+  Conversation Tab, NPCs use the topic when the player exits the menu].
   A companion's orders carry the Goodbye flag too and give the order in a script
   [observed: FalloutNV.esm, quest VNPCFollowers: FollowersWait (Boone's 0x000B16BD, ED-E's
   0x001579BC) sets the companion's Waiting and calls EvaluatePackage in its begin script,

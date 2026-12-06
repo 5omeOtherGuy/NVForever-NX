@@ -572,7 +572,7 @@ impl Plugin for LobbyPlugin {
             .insert_resource(LobbyAid(aid))
             .add_message::<LobbyRequest>()
             .add_systems(PostStartup, load_switch.after(crate::settings::apply_stored))
-            .add_systems(Update, (input, draw).chain().in_set(PlaySet::Ui));
+            .add_systems(Update, (input.after(crate::menu::WheelHoldSet), draw).chain().in_set(PlaySet::Ui));
         crate::settings::add_setting(app, coop_row());
         // Greyed while a lobby is open or joined: it stays on (module notes).
         crate::settings::set_disabled_status(app, COOP_KEY, |w| w.get_resource::<LobbyState>().and_then(coop_held));
@@ -800,7 +800,11 @@ fn input(
     sync: Option<Res<QuestSyncView>>,
     mut split: Option<ResMut<crate::split_screen::SplitScreen>>,
     (mut loadout, book, talk, extra): (Option<ResMut<crate::emotes::EmoteSlots>>, Option<Res<crate::emotes::EmoteBook>>, Option<Res<crate::coop_talk::TalkGuard>>, Option<Res<crate::extra_games::ExtraGames>>),
+    (mut wheel, mut moved, hold, mut wheel_px): (MessageReader<bevy::input::mouse::MouseWheel>, MessageReader<bevy::window::CursorMoved>, Option<Res<crate::menu::WheelHold>>, Local<f32>),
 ) {
+    let wheel_steps = wheel_steps(&mut wheel_px, wheel.read().map(|w| if w.unit == bevy::input::mouse::MouseScrollUnit::Line { w.y } else { w.y / 40.0 }).sum());
+    let pointer_moved = moved.read().count() > 0;
+    let wheel_held = hold.as_deref().is_some_and(|h| h.held());
     screen.frame = frames.map_or(screen.frame.wrapping_add(1), |f| f.0);
     if let Some(l) = loadout.as_deref() {
         if screen.loadout != l.slots {
@@ -1033,7 +1037,8 @@ fn input(
     for (p, act) in &buttons {
         if let Some(i) = list.iter().position(|a| a == act) {
             match p {
-                PointerState::Hovered => screen.selected = i,
+                PointerState::Hovered if hover_takes(pointer_moved, wheel_held) => screen.selected = i,
+                PointerState::Hovered => {}
                 PointerState::Pressed => chosen = Some(*act),
                 PointerState::None => {}
             }
@@ -1064,6 +1069,20 @@ fn input(
     }
     if keys.any_just_pressed([KeyCode::ArrowDown, KeyCode::ArrowRight]) {
         screen.selected = (screen.selected + 1) % list.len();
+    }
+    // The Emotes menu's long lists: Page Up and Down, Home and End, and the mouse wheel move
+    // the cursor too, and the window follows it [design].
+    if screen.mode == Some(Mode::Options) && screen.emotes.is_some() {
+        // The last button (Back) is not on the way: jumps and the wheel stop at the row before.
+        let reach = emote_reach(list.len());
+        for (key, jump) in [(KeyCode::PageUp, EmoteJump::PageUp), (KeyCode::PageDown, EmoteJump::PageDown), (KeyCode::Home, EmoteJump::Home), (KeyCode::End, EmoteJump::End)] {
+            if keys.just_pressed(key) {
+                screen.selected = emote_jump(screen.selected, reach, jump);
+            }
+        }
+        if wheel_steps != 0 {
+            screen.selected = emote_wheel(screen.selected, reach, -wheel_steps);
+        }
     }
     if keys.just_pressed(KeyCode::Escape) {
         chosen = Some(Act::Back);
@@ -1351,6 +1370,70 @@ fn coop_label(on: bool) -> String {
     trf("Co-op: {state}", &[("state", &on_off(on))])
 }
 
+/// Whether a button the pointer rests on takes the selection: only when the pointer moved
+/// and no wheel step holds it, so a redraw under a resting pointer or the wheel's own scroll
+/// leaves the cursor alone (as `menu_mouse` does with `WheelHold`) [design].
+fn hover_takes(pointer_moved: bool, wheel_held: bool) -> bool {
+    pointer_moved && !wheel_held
+}
+
+/// Whole wheel steps out of `delta` (in rows), the remainder kept in `left` for the next
+/// frames so a trackpad's small pixel deltas add up.
+fn wheel_steps(left: &mut f32, delta: f32) -> i32 {
+    *left += delta;
+    let n = left.trunc();
+    *left -= n;
+    n as i32
+}
+
+/// The rows jumps and the wheel may reach in a list of `len` buttons whose last is Back.
+fn emote_reach(len: usize) -> usize {
+    len.saturating_sub(1).max(1)
+}
+
+/// How far a jump key moves the cursor in the Emotes menu's lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EmoteJump {
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
+/// The cursor after a jump key in a list of `len` rows: a page is the rows shown less two
+/// kept for context, and the ends stop the cursor (no wrap) [design].
+fn emote_jump(selected: usize, len: usize, jump: EmoteJump) -> usize {
+    let last = len.saturating_sub(1);
+    let page = EMOTE_ROWS - 2;
+    match jump {
+        EmoteJump::PageUp => selected.saturating_sub(page),
+        EmoteJump::PageDown => (selected + page).min(last),
+        EmoteJump::Home => 0,
+        EmoteJump::End => last,
+    }
+}
+
+/// The cursor after the mouse wheel turned `down` rows (negative: up), stopping at the ends.
+fn emote_wheel(selected: usize, len: usize, down: i32) -> usize {
+    (selected as i64 + i64::from(down)).clamp(0, len.saturating_sub(1) as i64) as usize
+}
+
+/// The first row of the window of [`EMOTE_ROWS`] over `total` rows that has row `at` in the
+/// middle (or as near as the ends allow): the cursor is always inside it.
+fn emote_window(at: usize, total: usize) -> usize {
+    at.saturating_sub(EMOTE_ROWS / 2).min(total.saturating_sub(EMOTE_ROWS))
+}
+
+/// What the emote list says of an emote in the loadout: the slot being set, or another slot
+/// that has it (choosing it there swaps the two).
+fn emote_held(loadout: &[Option<usize>], e: usize, slot: usize) -> String {
+    match loadout.iter().position(|s| *s == Some(e)) {
+        Some(k) if k == slot => format!("   ({})", tr("this slot")),
+        Some(k) => format!("   ({} {})", tr("slot"), k + 1),
+        None => String::new(),
+    }
+}
+
 /// The Emotes menu: the wheel's slots, or (`slot` chosen) the emotes for it by category, a
 /// window of [`EMOTE_ROWS`] round the one chosen.
 fn emote_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, slot: Option<usize>) {
@@ -1372,15 +1455,16 @@ fn emote_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, slot: Option<usize>) {
             if std::mem::take(&mut first) {
                 rows.push(Piece::Line(c.label().to_string(), Shade::Dim));
             }
-            let held = screen.loadout.iter().position(|s| *s == Some(e)).map_or(String::new(), |k| format!("   ({} {})", tr("slot"), k + 1));
+            let held = emote_held(&screen.loadout, e, n);
             rows.push(Piece::Row(Act::Equip(e), format!("  {}{held}", CATALOG[e].name)));
         }
     }
     rows.push(Piece::Row(Act::EmptySlot, format!("  {}", tr("Empty this slot"))));
     let chosen = screen.installed.get(screen.selected).map(|&e| Act::Equip(e)).or((screen.selected == screen.installed.len()).then_some(Act::EmptySlot));
-    let at = rows.iter().position(|r| matches!(r, Piece::Row(a, _) if Some(*a) == chosen)).unwrap_or(0);
-    let first = at.saturating_sub(EMOTE_ROWS / 2).min(rows.len().saturating_sub(EMOTE_ROWS));
+    // Back (no row of the list) chosen: the window shows the bottom.
+    let at = rows.iter().position(|r| matches!(r, Piece::Row(a, _) if Some(*a) == chosen)).unwrap_or(rows.len() - 1);
     let total = rows.len();
+    let first = emote_window(at, total);
     if first > 0 {
         v.push(Piece::Line(trf("  ({n} more above: Up and Down scroll)", &[("n", &first)]), Shade::Dim));
     }
@@ -1397,7 +1481,7 @@ fn kill_talk_label(on: bool) -> String {
 
 /// The extra-games switch's button [design: our own words].
 fn extra_games_label(on: bool) -> String {
-    trf("Extra Co-op Games: {state}", &[("state", &on_off(on))])
+    trf("Extra co-op games: {state}", &[("state", &on_off(on))])
 }
 
 /// The Lobby page: what each player may change is theirs (emotes, quest sync); the session's
@@ -1424,7 +1508,7 @@ fn option_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, state: &LobbyState) {
         v.push(Line(tr("Progression: your game is the shared one, so quest progress, rewards and saves follow it.").into(), Shade::Dim));
         v.push(Line(tr("Session rules: yours to set as the host; they count for every player.").into(), Shade::Dim));
         v.push(Button(Act::KillTalk, kill_talk_label(screen.kill_talk)));
-        v.push(Line(tr("Extra Co-op Games: games NVForever adds that the original does not have. Off until you choose.").into(), Shade::Dim));
+        v.push(Line(tr("Extra co-op games: games NVForever adds that the original does not have (today, Caravan against a player). Off until you choose.").into(), Shade::Dim));
         v.push(Button(Act::ExtraGames, extra_games_label(screen.extra_games)));
     }
 }
@@ -2416,7 +2500,7 @@ mod tests {
         assert!(p.contains(&Piece::Button(Act::KillTalk, "Players can kill NPCs in conversation: On".into())));
         run_take(&mut screen, &state, &[Act::KillTalk]);
         assert!(screen.kill_ask, "the host's switch is asked for");
-        assert!(p.contains(&Piece::Button(Act::ExtraGames, "Extra Co-op Games: Off".into())), "off until chosen");
+        assert!(p.contains(&Piece::Button(Act::ExtraGames, "Extra co-op games: Off".into())), "off until chosen");
         run_take(&mut screen, &state, &[Act::ExtraGames]);
         assert!(screen.extra_ask, "the host's extra games switch is asked for");
         // A guest: its own quest sync and questlines; the host's rule is not shown.
@@ -2430,7 +2514,7 @@ mod tests {
         assert!(p.contains(&Piece::Button(Act::QuestSync, "Quest Sync: On".into())));
         run_take(&mut guest, &gs, &[Act::KillTalk]);
         assert!(!guest.kill_ask, "a guest cannot change the host's rule");
-        assert!(pieces(&guest, &gs).contains(&Piece::Off("Extra Co-op Games: Off".into())), "a guest sees the host's choice greyed");
+        assert!(pieces(&guest, &gs).contains(&Piece::Off("Extra co-op games: Off".into())), "a guest sees the host's choice greyed");
         run_take(&mut guest, &gs, &[Act::ExtraGames]);
         assert!(!guest.extra_ask, "a guest cannot change the party's extra games");
         // The Questlines menu opens from the page and Back returns to the page's buttons.
@@ -2473,5 +2557,54 @@ mod tests {
         assert_eq!((screen.emotes, screen.mode), (None, Some(Mode::Options)));
         run_take(&mut screen, &state, &[Act::Back]);
         assert!(!screen.is_open());
+    }
+
+    /// The Emotes list: the window always holds the cursor, jump keys and the wheel stop at the
+    /// ends, and the list says which slot an emote is in.
+    #[test]
+    fn the_emote_list_follows_the_cursor_and_marks_the_slot() {
+        for total in [1, EMOTE_ROWS, EMOTE_ROWS + 1, 40] {
+            for at in 0..total {
+                let first = emote_window(at, total);
+                assert!((first..first + EMOTE_ROWS.min(total)).contains(&at), "row {at} of {total} in view");
+                assert!(first + EMOTE_ROWS <= total.max(EMOTE_ROWS));
+            }
+        }
+        assert_eq!(emote_jump(0, 30, EmoteJump::PageUp), 0);
+        assert_eq!(emote_jump(0, 30, EmoteJump::PageDown), EMOTE_ROWS - 2);
+        assert_eq!(emote_jump(28, 30, EmoteJump::PageDown), 29);
+        assert_eq!((emote_jump(12, 30, EmoteJump::Home), emote_jump(12, 30, EmoteJump::End)), (0, 29));
+        assert_eq!((emote_wheel(0, 30, -3), emote_wheel(28, 30, 5), emote_wheel(4, 30, 2)), (0, 29, 6));
+        assert_eq!(emote_wheel(0, 0, 1), 0);
+        let loadout = [Some(5), None, Some(7)];
+        assert!(emote_held(&loadout, 5, 0).contains(&tr("this slot").to_string()));
+        assert!(emote_held(&loadout, 7, 0).contains('3'), "held by another slot");
+        assert_eq!(emote_held(&loadout, 9, 0), "");
+        // The end of the list is Empty this slot, not Back; the window shows it either way.
+        assert_eq!(emote_jump(0, emote_reach(31), EmoteJump::End), 29);
+        assert_eq!(emote_wheel(29, emote_reach(31), 4), 29);
+        assert_eq!(emote_reach(1), 1);
+        let mut screen = opened(Mode::Options);
+        screen.installed = (0..crate::emotes::CATALOG.len()).collect();
+        screen.loadout = crate::emotes::EmoteSlots::default().slots;
+        let state = LobbyState::default();
+        run_take(&mut screen, &state, &[Act::Emotes, Act::Slot(0)]);
+        screen.selected = acts(&screen, &state).len() - 1;
+        assert_eq!(acts(&screen, &state)[screen.selected], Act::Back);
+        let p = pieces(&screen, &state);
+        assert!(p.iter().any(|x| matches!(x, Piece::Row(Act::EmptySlot, _))), "Back chosen: the bottom of the list shows");
+    }
+
+    /// Trackpad deltas under a row add up across frames; a resting pointer does not take the
+    /// cursor, a moved one does unless the wheel holds it.
+    #[test]
+    fn small_wheel_deltas_add_up_and_hover_needs_a_moving_pointer() {
+        let mut left = 0.0;
+        let total: i32 = (0..10).map(|_| wheel_steps(&mut left, 0.3)).sum();
+        assert_eq!(total, 3);
+        assert_eq!(wheel_steps(&mut left, -2.5), -2);
+        assert!(!hover_takes(false, false), "a redraw under a resting pointer");
+        assert!(!hover_takes(true, true), "the wheel holds the cursor");
+        assert!(hover_takes(true, false));
     }
 }

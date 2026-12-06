@@ -188,6 +188,27 @@ pub struct NoMessages;
 #[derive(Resource, Clone, Copy, Debug, Default)]
 pub struct NewGame;
 
+/// Launch clock components applied after the New Game quest's opening script.
+#[derive(Resource, Clone, Copy)]
+pub struct NewGameClock {
+    pub hour: Option<f32>,
+    pub days_passed: Option<f32>,
+}
+
+impl NewGameClock {
+    fn apply(self, game: &mut Game<'_>) {
+        let hour = self.hour.map(|hour| hour.rem_euclid(24.0));
+        let calendar = [(fnv_sim::clock::GAME_HOUR, hour), (fnv_sim::clock::GAME_DAYS_PASSED, self.days_passed)];
+        for (name, value) in calendar.into_iter().filter_map(|(name, value)| value.map(|value| (name, value))) {
+            if let Some((id, _)) = game.world.forms.global_by_edid(name) {
+                if let Err(err) = game.set_global_by_script(id, value) {
+                    warn!("new game clock: {name}: {err}");
+                }
+            }
+        }
+    }
+}
+
 /// The interior a new game starts in: VCG00 stage 0 moves the player to
 /// `VCG01PlayerStartMarkerREF` [observed in the masters], which the new-game save `nvfnew`
 /// has in Doc Mitchell's house, cell 0x00103DF9 [observed: layer5-captures.md §10.2].
@@ -2168,10 +2189,20 @@ fn time_multiplier(
     // Sounds follow VATS's own sound scale: while targets are chosen, no slower than firing
     // (`VatsMode::sound_scale`, #3784).
     let vats_sound = kill_scale.unwrap_or_else(|| vats.as_deref().map_or(1.0, |v| v.sound_scale()));
-    let others = scale.map_or(1.0, |s| s.0.max(0.0)) * wheel.map_or(1.0, |w| w.time_scale()) * turbo;
+    let others = scale.as_deref().map_or(1.0, |s| s.0.max(0.0)) * wheel.as_deref().map_or(1.0, |w| w.time_scale()) * turbo;
     let engine = others * vats_scale;
     let want = asked * engine;
     if (clock.relative_speed() - want).abs() > 1e-6 {
+        // A jump back towards full speed in one frame is no ease: say who asked for it (#6015).
+        if want - clock.relative_speed() > 0.3 {
+            info!(
+                "time multiplier: the clock jumps {:.2} -> {want:.2} (script {asked:.2}, clock scale {:.2}, weapon wheel {:.2}, turbo {turbo:.2}, VATS {vats_scale:.2}, kill camera {:?})",
+                clock.relative_speed(),
+                scale.as_deref().map_or(1.0, |s| s.0),
+                wheel.as_deref().map_or(1.0, |w| w.time_scale()),
+                kill_scale,
+            );
+        }
         clock.set_relative_speed(want);
     }
     if let Some(mut sound) = sound {
@@ -2285,6 +2316,7 @@ type UsesAndLoads<'w> = (
     // A co-op guest's join in progress: its triggers are not fired (`crate::save::KeepSolo`).
     Option<Res<'w, crate::save::KeepSolo>>,
     Option<Res<'w, crate::tweaks::TweakSettings>>,
+    Option<Res<'w, NewGameClock>>,
 );
 
 /// [`run_scripts`]'s loading screen, keys, menu files, the pause menu's page and the
@@ -2411,7 +2443,7 @@ pub(crate) fn run_scripts(
     mut travel: MessageWriter<TravelRequest>,
     mut open: MessageWriter<OpenContainer>,
     mut used: MessageReader<ItemUsed>,
-    (mut sit, mut terminals, mut doors, mut refused, pending_engine, joining, tweak_settings): UsesAndLoads,
+    (mut sit, mut terminals, mut doors, mut refused, pending_engine, joining, tweak_settings, new_game_clock): UsesAndLoads,
     (paused, hold): (Res<crate::pause::Paused>, Option<Res<crate::coop_hold::CoopHold>>),
     (mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open, mut active): ScreenAndMenus,
 ) {
@@ -2762,6 +2794,9 @@ pub(crate) fn run_scripts(
             let n = rt.game.dispatch_event("NewGame", Vec::new(), None);
             info!("scripts: NewGame ({n} handlers ran)");
             rt.start_opening();
+            if let Some(clock) = new_game_clock.as_deref() {
+                clock.apply(&mut rt.game);
+            }
         }
         for a in &due {
             let r = match a {
@@ -3353,9 +3388,15 @@ impl ScriptState {
 
 // Shared only with the wrapper's dev-dependency: private Runtime fields and the
 // actual authored constructor stay owned by this module.
+#[cfg(all(feature = "test-fixtures", feature = "test-support"))]
+mod opening_clock_fixture;
+
 #[cfg(feature = "test-fixtures")]
 #[doc(hidden)]
 pub mod fixtures {
+    #[cfg(feature = "test-support")]
+    pub use super::opening_clock_fixture::opening_clock_app;
+
     pub fn over_plugins(plugins: &[fnv_esm::Plugin]) -> super::ScriptState {
         super::ScriptState::over_plugins(plugins)
     }

@@ -78,7 +78,6 @@ use bevy::prelude::*;
 use crate::ui_pointer::PointerState;
 use bevy::ui::{RelativeCursorPosition,UiGlobalTransform};
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-use fnv_sim::forms::BaseData;
 use fnv_sim::FormId;
 use model::{Command, MenuModel, Mode, Side};
 use nvf_assets::GameData;
@@ -378,6 +377,10 @@ mod merchant_clear_tests {
 #[path = "menu/merchant_source_tests.rs"]
 mod merchant_source_tests;
 
+#[cfg(test)]
+#[path = "menu/container_respawn_tests.rs"]
+mod container_respawn_tests;
+
 /// What `merchant` sells, by its services (`fnv_game::services`,
 /// docs/spec-notes/vendor-services.md §4), logged with whether it offers its services now;
 /// `None` without the script data (everything is sold).
@@ -520,8 +523,10 @@ pub(crate) fn open_menus(
         }
         (None, Some(c)) => {
             // A co-op guest's container: the host's quest items are not listed.
-            let guest = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.coop_guest);
+            let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+            let guest = game.is_some_and(|g| g.coop_guest);
             MenuModel::open_container(&mut sim.world, FormId(c.container)).and_then(|mut m| {
+                m.respawn_warning = container_respawn_warning(&sim.world, FormId(c.container), game.map(|g| &g.mod_files));
                 if guest {
                     m.guest = true;
                     m.refresh(&mut sim.world)?;
@@ -1493,8 +1498,40 @@ fn apply_input(
 
 // ---- drawing -----------------------------------------------------------------------
 
-/// The line under a container menu: the note for a container that refills.
-pub(crate) fn note(m: &MenuModel, sim: &SimState) -> Option<String> {
+/// [design, #5920] Resolve the mod-owned warning once per container open.
+fn container_respawn_warning(
+    world: &fnv_sim::World<'_>,
+    container: FormId,
+    files: Option<&fnv_game::mod_files::ModFiles>,
+) -> Option<String> {
+    use fnv_game::stewie_inis::{parse_ini_bool, query_value};
+    let base = world.peek(container)?.base;
+    if !world.container_respawns(base) {
+        return None;
+    }
+    if let Some(files) = files {
+        let enabled = query_value(files, "bContainerRespawnsMessage", "Tweaks")
+            .as_deref().and_then(parse_ini_bool);
+        match enabled {
+            Some(false) => return None,
+            Some(true) => {
+                if let Some(text) = query_value(files, "sWarningText", "Container Respawn Warning") {
+                    let text = text.strip_prefix('"').and_then(|text| text.strip_suffix('"'))
+                        .filter(|inner| !inner.contains('"'))
+                        .unwrap_or(&text).trim();
+                    if !text.is_empty() {
+                        return Some(text.to_owned());
+                    }
+                }
+            }
+            None => (),
+        }
+    }
+    Some(RESPAWN_NOTE.into())
+}
+
+/// The line under the item menu, shared by both renderers.
+pub(crate) fn note(m: &MenuModel) -> Option<String> {
     // A co-op trade: the line its module keeps (where the selected item's trade stands).
     if m.coop {
         return m.status.clone();
@@ -1509,9 +1546,7 @@ pub(crate) fn note(m: &MenuModel, sim: &SimState) -> Option<String> {
         let verb = if m.focus == Side::Container { "steal" } else { "place" };
         return Some(format!("Chance to {verb} {}: {}%", r.name, st.chance(r, 1)));
     }
-    let Mode::Container(c) = m.mode else { return None };
-    let base = sim.world.peek(c).map(|s| s.base)?;
-    matches!(sim.world.forms.get(base).map(|b| &b.data), Some(BaseData::Container(k)) if k.respawns).then(|| RESPAWN_NOTE.to_string())
+    m.respawn_warning.clone()
 }
 
 /// What the menu's drawing reads besides the model: the combat records, the plugins and
@@ -1620,13 +1655,13 @@ fn draw(
             root.spawn(crate::tiles::menus::modal_sheet());
             // [design] Barter has no subtitle tile; keep the model's own refusal words.
             if matches!(m.mode, Mode::Barter(_)) {
-                if let Some(note) = note(m, &sim) {
+                if let Some(note) = note(m) {
                     look::spawn_note(root, &note, kit, data.as_deref(), &mut images, bc, &glyphs);
                 }
             }
         });
     } else if m.mode != Mode::Inventory {
-        let note = note(m, &sim);
+        let note = note(m);
         // The selected item's figures, as the Pip-Boy's ITEMS page reads them
         // (`crate::pipboy::items::info_of`; owner's playtest list 7 item 25).
         if forms.is_none() {

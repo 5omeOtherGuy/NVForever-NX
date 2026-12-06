@@ -1228,7 +1228,7 @@ pub fn convert_fos_with_cosave(
                 if !inactive {
                     if let Some(ref mut c) = change {
                         if c.kind == ChangeKind::Modifier {
-                            g.hold_modifier(FormId::PLAYER_REF, c);
+                            g.hold_modifier(FormId::PLAYER_REF, c, None);
                         }
                     }
                 }

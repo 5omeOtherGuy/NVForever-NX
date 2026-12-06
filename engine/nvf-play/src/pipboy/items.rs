@@ -851,8 +851,9 @@ fn item_info(p: &mut ChildSpawnerCommands, c: &mut Ctx, icon: Option<&str>, i: &
         let (x, y, w) = (o.x + t.rect.min.x, o.y + t.rect.min.y, t.rect.width());
         frame::card(p, c, x, y, w, &t.title, &t.value);
         if let Some(fill) = t.meter {
-            let (mx, my, mh, short) = METER;
-            let mw = w - short;
+            let (_, my, mh, _) = METER;
+            // Past a title wider than the file's place (#6099).
+            let (mx, mw) = super::frame::meter_span(&c.kit.face(2).font, &t.title, w);
             p.spawn((at(x + mx, y + my, mw, mh), BackgroundColor(bright.with_alpha(0.15))));
             p.spawn((at(x + mx, y + my, mw * fill, mh), BackgroundColor(bright)));
         }

@@ -141,6 +141,8 @@ pub enum Why {
     Assist { victim: FormId },
     /// The player stayed inside its aggro radius past its warnings (`crate::aggro`).
     Aggro,
+    /// The actor's Ambush package selected them.
+    Ambush,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -316,21 +318,24 @@ impl Game<'_> {
 
     /// How `actor` stands to `other` for friendly fire and assistance: its faction combat
     /// reaction, the player's teammates being allies of the player [hypothesis], and
-    /// actors sharing a faction or a base form allies [engineering choice].
+    /// actors sharing a faction or a base form allies [engineering choice]. A Frenzied
+    /// actor (`Aggression >= 3`) has no Friend or Ally relations [documented: GECK wiki
+    /// AI Data Tab; observed: npc-behaviour-compare.md §16.7].
     pub fn reaction_to(&self, actor: FormId, other: FormId) -> i64 {
         // Another co-op player's actor stands where the player does (`Game::as_player`).
         let (actor, other) = (self.as_player(actor), self.as_player(other));
-        if other == FormId::PLAYER_REF && self.extra.get(&actor).is_some_and(|e| e.teammate) {
+        let frenzied = self.is_frenzied(actor) || self.is_frenzied(other);
+        if !frenzied && other == FormId::PLAYER_REF && self.extra.get(&actor).is_some_and(|e| e.teammate) {
             return ALLY;
         }
-        if actor == FormId::PLAYER_REF && self.extra.get(&other).is_some_and(|e| e.teammate) {
+        if !frenzied && actor == FormId::PLAYER_REF && self.extra.get(&other).is_some_and(|e| e.teammate) {
             return ALLY;
         }
         let relation = faction_relation(self, actor, other);
         if relation != NEUTRAL || actor == FormId::PLAYER_REF || other == FormId::PLAYER_REF {
-            return relation;
+            return if frenzied && matches!(relation, ALLY | FRIEND) { NEUTRAL } else { relation };
         }
-        if self.kin(actor, other) {
+        if !frenzied && self.kin(actor, other) {
             return ALLY;
         }
         NEUTRAL
@@ -512,7 +517,10 @@ impl Game<'_> {
             .awareness
             .actors
             .iter()
-            .filter(|(_, a)| a.state.in_combat())
+            // A disabled actor's fight is over for its allies: the Silver Rush customer,
+            // disabled by the trigger he flees to, lost his StartCombat order with it and
+            // his allies then took up a fight the player never started (#2520's smoke).
+            .filter(|(id, a)| a.state.in_combat() && self.present(**id))
             .map(|(id, a)| {
                 let mut foes: Vec<(FormId, [f32; 3])> = a.targets.iter().map(|(t, x)| (*t, x.at)).collect();
                 for al in a.alarms.iter().filter(|x| x.cause == Cause::Hurt) {
@@ -592,8 +600,11 @@ impl Game<'_> {
                 if self.stays_out(helper, victim) {
                     continue;
                 }
+                // [design] A stored fight only recruits help against a foe in
+                // the loaded space, as for the player's teammates.
+                let space = self.space_of(helper);
                 for &(attacker, at) in &foes {
-                    if attacker == helper || self.provocations.holds(helper, attacker) {
+                    if attacker == helper || self.provocations.holds(helper, attacker) || !self.present_in_loaded_space(attacker, space) {
                         continue;
                     }
                     // Narrowed to the #3459 HELIOS One cross-faction creature bridge:
@@ -654,7 +665,7 @@ impl Game<'_> {
             .collect();
         let mut joined = 0;
         for (escort, charge) in escorts {
-            if escort == FormId::PLAYER_REF || self.is_dead(escort) || !self.present(escort) || self.is_dead(charge) || self.is_teammate(escort) || self.combat_disabled(escort) {
+            if escort == FormId::PLAYER_REF || self.is_dead(escort) || !self.present(escort) || self.is_dead(charge) || self.is_teammate(escort) || self.combat_disabled(escort) || self.is_frenzied(escort) {
                 continue;
             }
             // It must at least notice its charge [hypothesis: an escort keeps track of the
@@ -663,8 +674,9 @@ impl Game<'_> {
             if !self.detection.pairs.get(&(escort, charge)).is_some_and(|(d, _)| d.band != Band::Hidden) {
                 continue;
             }
+            let space = self.space_of(escort);
             for (attacker, at) in self.attackers_of(charge) {
-                if attacker == escort || self.is_dead(attacker) {
+                if attacker == escort || !self.present_in_loaded_space(attacker, space) || self.is_dead(attacker) {
                     continue;
                 }
                 let knows = self.awareness.get(escort).is_some_and(|a| a.targets.contains_key(&attacker) || a.alarms.iter().any(|x| x.owner == attacker));
@@ -774,7 +786,7 @@ impl Game<'_> {
                 if helper == FormId::PLAYER_REF || self.is_dead(helper) || !self.present(helper) || self.awareness.state(helper) == State::Combat || self.combat_disabled(helper) {
                     continue;
                 }
-                if self.provocations.holds(helper, attacker) || self.would_attack(helper, attacker) || !self.would_attack(attacker, helper) {
+                if !self.present_in_loaded_space(attacker, self.space_of(helper)) || self.provocations.holds(helper, attacker) || self.would_attack(helper, attacker) || !self.would_attack(attacker, helper) {
                     continue;
                 }
                 // A Very Aggressive attacker whose aggro radius leaves `helper` (a Neutral

@@ -27,6 +27,12 @@ use std::sync::OnceLock;
 /// Where this run's dump goes, decided at the start (nothing is worked out mid-crash).
 static DUMP_PATH: OnceLock<PathBuf> = OnceLock::new();
 
+/// Where this run's dump goes (set by [`install`]); a stall's dump goes there too
+/// (stall_watch.rs).
+pub fn dump_path() -> Option<PathBuf> {
+    DUMP_PATH.get().cloned()
+}
+
 /// Dumps kept in the logs folder, the newest ones [our choice: they are larger than reports].
 pub const KEEP_DUMPS: usize = 5;
 

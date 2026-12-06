@@ -324,6 +324,10 @@ pub fn install(data: &Path, previous_running: bool) {
     set_hook();
     test_panic();
     crate::native_crash::install(&dir, &run_stamp);
+    // A main loop that stops drawing frames (#5370): logged, and dumped by the exit watcher.
+    if let Some(dump) = crate::native_crash::dump_path().filter(|_| path.is_file()) {
+        crate::stall_watch::install(&path, dump);
+    }
     crate::events_log::install(&dir, &run_stamp);
     // Said once the log plugin is up (`report_start`).
     let unclean = previous.filter(|_| !previous_running).and_then(|p| {

@@ -92,20 +92,6 @@ change in one crate; leave that to CI.
 With game data available (owner's install, read-only): build `fnvtool`, set
 `parity-lab/lab.local.json`, run `python -m fnvlab run` and report the summary.
 
-## Builds: always through kache
-
-Every session builds through [kache](https://github.com/kunobi-ninja/kache) (owner decision
-2026-12-04): one store of compiled crates that every worktree and `target/` reuses, so a cold
-or fresh `target/` restores in seconds and nobody deletes caches to save disk space. Before
-the first build of a session run `kache doctor`: it must show `RUSTC_WRAPPER` as kache and
-the store on the same drive as the checkouts (e.g. `D:\kache` for checkouts on `D:`,
-`C:\kache` for checkouts on `C:`; restores are then hard links, not copies). Missing or
-broken: set it up (docs/development.md) before building, never build
-around it. Never unset `RUSTC_WRAPPER`, pass `--config build.rustc-wrapper=…`, or put kache
-in the repository's Cargo config (outside contributors build without it). Keep a `target/`
-per worktree; `kache stats --last-build` and `kache explain` for misses. Build caches and
-the game's pipeline cache are kept, never wiped to save space.
-
 ## Smoke tests: `tools/smoke` (game runs and fnvtool checks as data)
 
 Every smoke test is a scenario in `tools/smoke/scenarios.toml`: the files that call for it,

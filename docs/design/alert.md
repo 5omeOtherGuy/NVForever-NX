@@ -140,15 +140,17 @@ it; 192 of FalloutNV.esm's 4,163 packages set it, observed 2026-10-11].
 `Game::would_attack(actor, other)`: "Enemy actors are attacked on sight by Aggressive and
 Very Aggressive actors", "Neutrals will be attacked by Very Aggressive actors", allies and
 friends are not [documented: GECK wiki GetFactionCombatReaction], the factions combined as
-`GetFactionRelation` does (docs/spec-notes/factions.md §4); Frenzied attacks anyone
-[hypothesis] (in the original a settler set to Aggression 3 attacked its own faction at
-once [observed: npc-behaviour-compare.md §16.7]). Neither may be dead, disabled, unconscious or restrained; the player's
-teammates do not attack the player. Two actors with a faction in common, or placed from
-the same base form, never attack each other [engineering choice: without it the Very
-Aggressive creatures of one kind, neutral to each other, would fight]; since 2026-10-12
-not when either's factions name the other's an enemy, and a shared faction that names no
-reactions (GeneralIdleFaction) only counts when one of them has no faction that does
-(`Game::kin`, combat-ai.md §12.4).
+`GetFactionRelation` does (docs/spec-notes/factions.md §4); Frenzied (`Aggression >= 3`)
+attacks anyone else, including members of its own faction, loses Friend/Ally relations
+(`hostility` and `reaction_to`), and never forms combat groups or sends/takes ally alarms
+[observed: npc-behaviour-compare.md §16.7; documented: GECK wiki AI Data Tab]. Neither
+may be dead, disabled, unconscious or restrained; the player's teammates still do not
+attack the player (or other teammates) even if Frenzied [design]. Two non-Frenzied actors
+with a faction in common, or placed from the same base form, never attack each other
+[engineering choice: without it the Very Aggressive creatures of one kind, neutral to each
+other, would fight]; since 2026-10-12 not when either's factions name the other's an
+enemy, and a shared faction that names no reactions (GeneralIdleFaction) only counts when
+one of them has no faction that does (`Game::kin`, combat-ai.md §12.4).
 
 Only hostiles count: a non-hostile actor noticing the player stays Normal. Being hit by
 the player (assault, friendly fire) and an ally's fight (Assistance) make an actor

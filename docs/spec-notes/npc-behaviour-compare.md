@@ -1248,7 +1248,9 @@ fDyingTimer read 2.
   order (3.7 s) until both were disabled (23 s). The wiki's StartCombat page says it does
   not work between allies [documented: StartCombat]; NVForever's StartCombat puts the
   target on the actor's list as detected whatever their factions [design:
-  `Game::start_combat`, `crates/fnv-game/src/awareness.rs:1073`].
+  `Game::start_combat`, `crates/fnv-game/src/awareness.rs:1073`]. (Since #5554, the
+  `StartCombat` script function ignores Ally and Friend targets unless either actor is
+  Frenzied: `awareness::start_combat`, `crates/fnv-game/src/awareness.rs`.)
 - **On an unseen target.** A LvlFiendGun created 1,500 units behind the hidden player was
   told to StartCombat the player. IsInCombat 1 and procedure 13 came in the same sample,
   the player as target in the next, and it ran to the player's spot; ours starts combat at
@@ -1268,7 +1270,11 @@ SetActorRefEssential and set on the player by StartCombat.
   knockout. NVForever keeps both: the knockout clears neither the actor's own fight nor
   its limbs, and getting up restores only Fatigue and Health [design:
   `crates/fnv-game/src/unconscious.rs:221-256`, `:375-427`; `Game::settle_awareness`,
-  `crates/fnv-game/src/awareness.rs:829-859`, drops only dead or absent actors]. The fight here came from a script's
+  `crates/fnv-game/src/awareness.rs:829-859`, drops only dead or absent actors]. (Since
+  #5555, an essential knockout restores damaged limb conditions and clears the actor's
+  active combat state and scripted `StartCombat` orders immediately: `Game::knock` in
+  `crates/fnv-game/src/unconscious.rs` and `Game::clear_essential_knockout_combat` in
+  `crates/fnv-game/src/awareness.rs`.) The fight here came from a script's
   StartCombat, not an assault by the player.
 
 ### 16.6 Assistance 0 and a follower (`assist_follow`)
@@ -1296,7 +1302,10 @@ Three GoodspringsFaction settlers. SetAV Aggression 3 on one at 4.8 s: it was in
 at 4.9 s, with one fellow as target at 5.1 s and the other at 8.0 s; both fought back.
 The original's Frenzied actor attacked its own faction. NVForever's does not start combat
 against these kin (a shared faction, with the exceptions alert.md §3 lists) [design:
-alert.md §3].
+alert.md §3]. (Since #5553, `Aggression >= 3` bypasses `kin_in_round`, drops Ally/Friend
+protections in `hostility` and `reaction_to`, and excludes the actor from combat groups,
+ally alarms, escort assistance, and bark-cooldown groups: `crates/fnv-game/src/awareness.rs`,
+`provocation.rs`, `combat_group.rs`.)
 
 ### 16.8 CastImmediateOnSelf (`cios_duration0`)
 

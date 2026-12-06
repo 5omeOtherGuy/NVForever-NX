@@ -396,7 +396,8 @@ impl<'a> Game<'a> {
     }
 
     /// Whether `actor` (or the actor that speaks for it) is held by a conversation with a
-    /// player, this game's own or another player's in co-op ([`Game::coop_talking`]). The
+    /// player in a co-op game, this game's own or another player's ([`Game::coop_talking`]).
+    /// Single player is as before: game time stands still behind the conversation. The
     /// conversation holds the speaker where it stands while the world runs on behind it
     /// (`Game::world_runs_in_menu`): a package change a line's script asks for (EvaluatePackage,
     /// AddScriptPackage, ResetAI) takes effect once the conversation closes
@@ -404,8 +405,21 @@ impl<'a> Game<'a> {
     /// of the line it is saying, a co-op host's world not being paused as a single-player
     /// one is; the stage that script belongs to then goes on as in single player].
     pub fn in_player_conversation(&self, actor: FormId) -> bool {
+        if !self.coop_game {
+            return false;
+        }
         let who = self.talker(actor).0;
         self.dialogue.as_ref().is_some_and(|c| self.talker(c.actor).0 == who) || self.in_another_players_talk(actor)
+    }
+
+    /// A package change asked of `actor` while a co-op conversation holds it: noted, to be
+    /// taken up by [`Game::release_conversation_packages`]. Returns whether it was held.
+    pub(crate) fn hold_for_talk(&mut self, actor: FormId) -> bool {
+        let held = self.in_player_conversation(actor);
+        if held {
+            self.conversation_held.insert(actor);
+        }
+        held
     }
 
     /// The actors held by a conversation whose conversation is over choose their package

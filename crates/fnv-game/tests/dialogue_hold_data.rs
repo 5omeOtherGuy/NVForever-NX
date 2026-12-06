@@ -1,0 +1,155 @@
+//! A co-op conversation holds its speaker (`Game::in_player_conversation`) over FalloutNV.esm's own lines:
+//! - Sunny Smiles's "Let's go." line of Ghost Town Gunfight hands her a script package as
+//!   it starts: she keeps the package she has until the conversation closes, then takes it up;
+//! - the same for every line of the load order whose result script changes an actor's
+//!   package or AI (AddScriptPackage, RemoveScriptPackage, EvaluatePackage, ResetAI): said
+//!   in an open conversation, its speaker is held until it closes.
+//!
+//! Needs the game data, never in the repository: set `FNVLAB_DATA_DIR` to the game's
+//! `Data` folder. Without it the test prints why it was skipped and passes.
+
+use fnv_esm::{LoadOrder, Plugin, Schema};
+use fnv_game::dialogue::Conversation;
+use fnv_game::game::{Game, GameConfig};
+use fnv_game::GameData;
+use fnv_script::FunctionTable;
+use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
+use serde_json::Value as Json;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Sunny Smiles's reference and her "Let's go." line [observed: FalloutNV.esm].
+const SUNNY_REF: FormId = FormId(0x0010_4E85);
+const LETS_GO: FormId = FormId(0x0010_5D09);
+const ADD_SCRIPT_PACKAGE: u16 = 0x1097;
+const REMOVE_SCRIPT_PACKAGE: u16 = 0x1098;
+const EVALUATE_PACKAGE: u16 = 0x105E;
+const RESET_AI: u16 = 0x11FA;
+
+fn data_dir() -> Option<PathBuf> {
+    let Some(dir) = std::env::var_os("FNVLAB_DATA_DIR").map(PathBuf::from) else {
+        eprintln!("skipped: FNVLAB_DATA_DIR is not set (no game data)");
+        return None;
+    };
+    if !dir.join("FalloutNV.esm").is_file() {
+        eprintln!("skipped: FalloutNV.esm is not in {}", dir.display());
+        return None;
+    }
+    Some(dir)
+}
+
+struct Loaded {
+    data: GameData,
+    forms: FormStore,
+    refs: RefTable,
+}
+
+fn load(dir: &Path) -> Loaded {
+    let plugins = [Plugin::open(dir.join("FalloutNV.esm")).unwrap()];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let schema = Schema::load_dir(root.join("schemas/fnv")).unwrap();
+    let fp = root.join("schemas/script/functions.json");
+    let j: Json = serde_json::from_str(&std::fs::read_to_string(&fp).unwrap()).unwrap();
+    let table = FunctionTable::load(&fp).unwrap();
+    let forms = FormStore::build(&lo, &schema);
+    let refs = RefTable::build(&lo, &schema);
+    let data = GameData::build(&lo, &schema, table, &j, &refs);
+    Loaded { data, forms, refs }
+}
+
+fn coop_game(l: &Loaded) -> Game<'_> {
+    let world = World::new(&l.forms, &l.refs, SimConfig::default());
+    let mut cfg = GameConfig::default();
+    cfg.package_interval = Some(10.0);
+    let mut g = Game::new(&l.data, world, cfg);
+    g.new_game();
+    g.coop_game = true;
+    g.world_runs_in_menu = true;
+    g
+}
+
+/// A conversation with `speaker`, open and between lines.
+fn open(g: &mut Game, speaker: FormId) {
+    g.world.set_enabled(speaker, true).ok();
+    g.dialogue = Some(Conversation { actor: speaker, through: None, line: None, choices: Vec::new(), topic_list: false, lines: 0, then: None, ending: false });
+}
+
+fn package(g: &Game, a: FormId) -> Option<FormId> {
+    g.extra.get(&a).and_then(|e| e.current_package)
+}
+
+fn script_package(g: &Game, a: FormId) -> Option<FormId> {
+    g.extra.get(&a).and_then(|e| e.script_package)
+}
+
+#[test]
+fn sunnys_lets_go_line_does_not_send_her_off_until_the_conversation_closes() {
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let mut g = coop_game(&l);
+    g.world.set_enabled(SUNNY_REF, true).ok();
+    g.evaluate_package(SUNNY_REF);
+    let before = package(&g, SUNNY_REF);
+    open(&mut g, SUNNY_REF);
+    // Said in the conversation: the begin script gives her a script package.
+    assert_eq!(g.run_info(LETS_GO, Some(SUNNY_REF), true), Ok(true));
+    let given = script_package(&g, SUNNY_REF).expect("the line gave Sunny a script package");
+    assert_ne!(Some(given), before, "it is a package she did not have");
+    g.frames(240);
+    assert_eq!(package(&g, SUNNY_REF), before, "held while the conversation is open");
+    g.end_dialogue();
+    g.frames(2);
+    assert_eq!(package(&g, SUNNY_REF), Some(given), "taken up once it has closed");
+}
+
+#[test]
+fn every_line_that_changes_a_package_holds_its_speaker_until_the_conversation_closes() {
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let changes = [ADD_SCRIPT_PACKAGE, REMOVE_SCRIPT_PACKAGE, EVALUATE_PACKAGE, RESET_AI];
+    let mut lines: Vec<(FormId, FormId)> = Vec::new();
+    let mut unplaced = 0;
+    for (info, d) in &l.data.infos {
+        let mut n: BTreeMap<u16, u64> = BTreeMap::new();
+        for u in d.begin.into_iter().chain(d.end) {
+            fnv_game::intro::calls(&l.data.unit(u).program, &mut n);
+        }
+        if !n.keys().any(|k| changes.contains(k)) {
+            continue;
+        }
+        let Some(base) = fnv_game::coop_services::line_speaker(&l.data, d) else { unplaced += 1; continue };
+        match l.refs.refs.iter().filter(|(_, p)| p.base == base).map(|(r, _)| *r).min() {
+            Some(r) => lines.push((*info, r)),
+            None => unplaced += 1,
+        }
+    }
+    eprintln!("{} lines change packages or AI; {} have no placed speaker", lines.len(), unplaced);
+    assert!(lines.len() > 100, "the sweep found the lines: {}", lines.len());
+    let mut g = coop_game(&l);
+    let (mut handed, mut held) = (0, 0);
+    for (info, speaker) in lines {
+        g.world.set_enabled(speaker, true).ok();
+        g.extra.entry(speaker).or_default().script_package = None;
+        g.evaluate_package(speaker);
+        let before = package(&g, speaker);
+        let script_before = script_package(&g, speaker);
+        open(&mut g, speaker);
+        let _ = g.run_info(info, Some(speaker), true);
+        assert_eq!(package(&g, speaker), before, "{info} moved its speaker {speaker} while the conversation was open");
+        g.frames(2);
+        assert_eq!(package(&g, speaker), before, "{info}: held across frames");
+        let asked = script_package(&g, speaker);
+        g.end_dialogue();
+        g.frames(2);
+        if asked != script_before {
+            handed += 1;
+            if asked.is_some() {
+                held += 1;
+                assert_eq!(package(&g, speaker), asked, "{info}: the speaker takes up what the line gave it once the conversation closed");
+            }
+        }
+    }
+    eprintln!("{handed} lines gave their speaker a script package or took it away; {held} of them gave one, taken up on the close");
+    assert!(held > 10, "the sweep exercised speakers: {held}");
+}

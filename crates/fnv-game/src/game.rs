@@ -2380,6 +2380,9 @@ pub struct Game<'a> {
     /// player ([`Game::in_player_conversation`]); each chooses again once it is over
     /// ([`Game::release_conversation_packages`]). Not saved.
     pub(crate) conversation_held: BTreeSet<FormId>,
+    /// The last dialogue line said, for the log of a conversation that combat breaks off
+    /// ([`Game::break_off_for_combat`]). Not saved.
+    pub(crate) last_line_said: Option<FormId>,
     /// Co-op, the host's setting "Players can kill NPCs in conversation" (on by default).
     pub coop_talk_kill: bool,
     /// The hello and idle chatter lines said of late, with when (`Game::time`): no actor
@@ -3523,6 +3526,7 @@ impl<'a> Game<'a> {
             moving_talkers: BTreeSet::new(),
             coop_talking: BTreeSet::new(),
             conversation_held: BTreeSet::new(),
+            last_line_said: None,
             coop_talk_kill: true,
             idle_said: BTreeMap::new(),
             said: SaidLines::default(),

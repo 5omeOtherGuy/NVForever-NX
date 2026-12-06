@@ -1459,7 +1459,9 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
         e.ai_reset = true;
     }
     e.script_package = Some(p);
-    if g.runs_packages() {
+    if g.hold_for_talk(r) {
+        // The speaker of a co-op conversation takes it up once the conversation closes.
+    } else if g.runs_packages() {
         g.set_package(r, Some(p));
     } else {
         g.extra.entry(r).or_default().current_package = Some(p);
@@ -1474,7 +1476,8 @@ pub fn remove_script_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value
     let r = ctx.subject()?;
     if let Some(e) = g.extra.get_mut(&r) {
         e.script_package = None;
-        if !g.runs_packages() {
+        if g.hold_for_talk(r) {
+        } else if !g.runs_packages() {
             g.extra.entry(r).or_default().current_package = None;
         } else {
             g.evaluate_package(r);

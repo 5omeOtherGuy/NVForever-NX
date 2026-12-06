@@ -1,0 +1,243 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NVForever code-mod source catalog",
+  "description": "A catalog of WebAssembly code mods published as GitHub release assets.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "source_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]{3,40}$"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "repo": {
+      "type": "string",
+      "pattern": "^(?!(?:\\.|\\.\\.)/)(?![^/]+/(?:\\.|\\.\\.)$)(?![^/]+/.*\\.[gG][iI][tT]$)[A-Za-z0-9._-]{1,39}/[A-Za-z0-9._-]{1,100}$"
+    },
+    "homepage": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*(?::[0-9]+)?(?:[/?][^\\s\\\\#]*)?$"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "mods": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/entry"
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "source_id",
+    "name",
+    "repo",
+    "homepage",
+    "generated_at",
+    "mods"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "release": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:(?:0|[1-9][0-9]*)|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:(?:0|[1-9][0-9]*)|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
+        },
+        "api": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)$"
+        },
+        "component": {
+          "type": "string",
+          "description": "Relative Wasm filename inside the mod folder, using forward slashes.",
+          "minLength": 5,
+          "maxLength": 220,
+          "pattern": "\\.[wW][aA][sS][mM]$"
+        },
+        "description": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "authors": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "minItems": 1
+        },
+        "license": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "function-prefix": {
+          "type": "string",
+          "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$"
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "game.read",
+              "game.write",
+              "events",
+              "script.functions",
+              "hooks",
+              "save",
+              "config",
+              "ui",
+              "visual.bones",
+              "visual.nif-data",
+              "visual.world"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "limits": {
+          "type": "object",
+          "properties": {
+            "memory-mb": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          "required": [
+            "memory-mb"
+          ],
+          "additionalProperties": false
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9-]{3,40}$"
+              },
+              "version": {
+                "type": "string",
+                "pattern": "\\S",
+                "description": "M1 SemVer requirement."
+              }
+            },
+            "required": [
+              "id",
+              "version"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "after": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]{3,40}$"
+          }
+        },
+        "plugins": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^/\\\\:]+\\.[eE][sS][pPmM]$"
+          }
+        },
+        "tier": {
+          "enum": [
+            "visual",
+            "gameplay"
+          ]
+        },
+        "tag": {
+          "type": "string",
+          "pattern": "^(?!(?:\\.|\\.\\.)$)[A-Za-z0-9._-]{1,128}$"
+        },
+        "download_url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://github\\.com/[A-Za-z0-9._-]{1,39}/[A-Za-z0-9._-]{1,100}/releases/download/[A-Za-z0-9._-]{1,128}/[A-Za-z0-9._-]{1,176}\\.zip$",
+          "description": "An asset from this catalog's repository and this release's exact tag."
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 33554432
+        },
+        "changelog": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "api",
+        "component",
+        "description",
+        "authors",
+        "license",
+        "function-prefix",
+        "permissions",
+        "limits",
+        "requires",
+        "after",
+        "plugins",
+        "tier",
+        "tag",
+        "download_url",
+        "sha256",
+        "size_bytes",
+        "changelog"
+      ]
+    },
+    "entry": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/release"
+        }
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]{3,40}$"
+        },
+        "previous_versions": {
+          "type": "array",
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/release"
+              }
+            ],
+            "unevaluatedProperties": false
+          },
+          "description": "Earlier releases of this mod, with their own permissions and checksums."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "unevaluatedProperties": false
+    }
+  }
+}

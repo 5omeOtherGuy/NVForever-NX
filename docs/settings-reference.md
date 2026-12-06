@@ -728,10 +728,12 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 ### `crosshair-style`: Crosshair style
 
-- On the page: With Dynamic crosshair on. Cross: four bars that part with the spread.
-  Arrows: the plain crosshair's two arrows part instead.
-- In full: With Dynamic crosshair on and a gun or thrown weapon drawn. Cross: four bars that
-  part with the spread. Arrows: the plain crosshair's two arrows part instead.
+- On the page: With Dynamic crosshair on and a gun or thrown weapon drawn; otherwise the
+  arrows show. Cross: four bars that part with the spread. Arrows: the plain crosshair's two
+  arrows part instead.
+- In full: With Dynamic crosshair on and a gun or thrown weapon drawn; holstered, unarmed or
+  with a melee weapon the arrows show whatever the style. Cross: four bars that part with the
+  spread. Arrows: the plain crosshair's two arrows part instead.
 - Registered in `engine/nvf-play/src/reticle.rs`
 
 ### `location-load-screens`: Location-specific loading screens

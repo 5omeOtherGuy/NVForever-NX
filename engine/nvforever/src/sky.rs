@@ -2517,27 +2517,6 @@ const WIDE_SHADOW_MAP: usize = 4096;
 /// The overlap (blend band) of Quality's cascades with the larger maps: seams farther out
 /// are wider apart in texel size, and a wider band hides them [engineering choice, #2843].
 const WIDE_SHADOW_OVERLAP: f32 = 0.4;
-/// The reach from which [`shadow_cascade_layout`] holds the next-to-last cascade's far
-/// bound at [`EXTENDED_REACH_PENULTIMATE_SHARE`] of the last bound or more [design]: halfway
-/// between the longer shadows' display-value reach (`graphics::FINE_SHADOW_REACH`, 1.5) and
-/// their Physical-lighting reach (`graphics::FINE_SHADOW_REACH_PHYSICAL`, 3.5), so only the
-/// Physical reach takes it; reach 1 (no longer shadows) and 1.5 keep their layouts.
-pub(crate) const EXTENDED_REACH_FROM: f32 = 0.5 * (crate::graphics::FINE_SHADOW_REACH + crate::graphics::FINE_SHADOW_REACH_PHYSICAL);
-/// The least share of the last bound the next-to-last cascade's far bound takes from
-/// [`EXTENDED_REACH_FROM`] on [design]: at 8,000 units × 3.5 the last bound is 28,000 and
-/// the next-to-last at least 9,520, so the last cascade does not stretch from a near bound
-/// to one 28,000 units out; the bounds before the next-to-last keep their shares.
-pub(crate) const EXTENDED_REACH_PENULTIMATE_SHARE: f32 = 0.34;
-const _: () = assert!(
-    1.0 < EXTENDED_REACH_FROM && crate::graphics::FINE_SHADOW_REACH < EXTENDED_REACH_FROM && crate::graphics::FINE_SHADOW_REACH_PHYSICAL >= EXTENDED_REACH_FROM,
-    "only the Physical longer-shadow reach takes the extended next-to-last bound"
-);
-
-/// The least share of the last bound for the next-to-last cascade at `reach`: `None` below
-/// [`EXTENDED_REACH_FROM`].
-fn penultimate_floor_share(reach: f32) -> Option<f32> {
-    (reach >= EXTENDED_REACH_FROM).then_some(EXTENDED_REACH_PENULTIMATE_SHARE)
-}
 
 /// The far bounds of the sun's shadow cascades (game units from the camera, nearest
 /// first) and their overlap, for `layout` and shadow maps `map` texels on a side. The last
@@ -2555,9 +2534,6 @@ fn penultimate_floor_share(reach: f32) -> Option<f32> {
 ///   bound of a twelfth of `distance`, as every count had it before #2843, so that
 ///   measurements of then still compare; overlap [`SHADOW_OVERLAP`].
 /// - One cascade (the moon's, Spaced(1)): `distance` × `reach`.
-/// - From a `reach` of [`EXTENDED_REACH_FROM`] on (Physical lighting's longer shadows),
-///   Performance and Quality hold the next-to-last bound at
-///   [`EXTENDED_REACH_PENULTIMATE_SHARE`] of the last or more (under its cap).
 ///
 /// At short distances (the Shadow distance row's least step above 0 % is a fifth of
 /// `--shadow-distance`, and `--shadow-distance` itself may be short; at 0 the sun casts
@@ -2604,13 +2580,7 @@ pub(crate) fn shadow_cascade_layout(distance: f32, reach: f32, layout: CascadeLa
         .chain(shares.iter().enumerate().skip(1).map(|(i, share)| {
             let cap = caps.get(i).map_or(f32::INFINITY, |c| c * last);
             let (low, high) = (first + i as f32 * step, last - (count - 1 - i) as f32 * step);
-            let mut bound = (distance * share).min(cap);
-            // Physical lighting's longer reach (28,000 units at 8,000): the next-to-last
-            // bound held at a share of the last, the ones before it left as they are [design].
-            if let Some(floor) = penultimate_floor_share(reach).filter(|_| i + 2 == count) {
-                bound = bound.max(last * floor).min(cap);
-            }
-            bound.min(high).max(low)
+            (distance * share).min(cap).min(high).max(low)
         }))
         .chain(std::iter::once(last))
         .collect();
@@ -4200,28 +4170,6 @@ mod tests {
         // The shares follow the distance (the Shadow distance slider).
         near(shadow_cascade_layout(16000.0, 1.0, Quality, 2048), &[1400.0, 4000.0, 10000.0, 16000.0], 0.2);
         near(shadow_cascade_layout(16000.0, 1.0, Performance, 2048), &[3000.0, 9000.0, 16000.0], 0.2);
-        // Physical lighting's longer reach (3.5): the last bound 28,000, the next-to-last
-        // held at 0.34 of it (9,520) where its share is less; the ones before it as at 1.5
-        // except where the least step lifts one (Quality 2048²'s second: its share 2,000
-        // under 700 + 0.05 × 27,300 = 2,065).
-        for map in [2048, 4096] {
-            near(shadow_cascade_layout(8000.0, 3.5, Performance, map), &[1500.0, 9520.0, 28000.0], 0.2);
-            near(shadow_cascade_layout(8000.0, 3.5, Spaced(3), map), &[666.7, 4320.5, 28000.0], 0.2);
-            near(shadow_cascade_layout(8000.0, 3.5, Spaced(1), map), &[28000.0], 0.2);
-        }
-        near(shadow_cascade_layout(8000.0, 3.5, Quality, 2048), &[700.0, 2065.0, 9520.0, 28000.0], 0.2);
-        near(shadow_cascade_layout(8000.0, 3.5, Quality, 4096), &[1500.0, 3500.0, 9520.0, 28000.0], 0.4);
-        assert_eq!(crate::graphics::FINE_SHADOW_REACH_PHYSICAL, 3.5);
-        for layout in [Quality, Performance, Spaced(3)] {
-            for map in [2048, 4096] {
-                let (b, _) = shadow_cascade_layout(8000.0, 3.5, layout, map);
-                assert!(b.windows(2).all(|w| w[1] > w[0]), "{layout:?} {map}: {b:?}");
-            }
-        }
-        // Only the Physical reach takes the held next-to-last bound: none at 1 or 1.5.
-        assert_eq!(EXTENDED_REACH_FROM, 2.5);
-        assert_eq!((penultimate_floor_share(1.0), penultimate_floor_share(crate::graphics::FINE_SHADOW_REACH)), (None, None));
-        assert_eq!(penultimate_floor_share(crate::graphics::FINE_SHADOW_REACH_PHYSICAL), Some(EXTENDED_REACH_PENULTIMATE_SHARE));
         // The counts.
         assert_eq!((Quality.count(), Performance.count(), Spaced(3).count(), Spaced(0).count()), (4, 3, 3, 1));
         // The config carries them with the layout's overlap and the minimum distance of before.
@@ -4243,7 +4191,7 @@ mod tests {
         let sweep = (0..=640).map(|k| k as f32 * 25.0);
         let steps = crate::settings::SHADOW_DISTANCES.map(|v| DEFAULT_SHADOW_DISTANCE * v);
         for distance in sweep.chain(steps).chain([DEFAULT_SHADOW_DISTANCE * crate::draw_distance::MIN, 10.0, 3.0, 0.5]) {
-            for reach in [1.0, 1.5, crate::graphics::FINE_SHADOW_REACH_PHYSICAL] {
+            for reach in [1.0, 1.5] {
                 for layout in layouts {
                     for map in [2048, 4096] {
                         let (b, _) = shadow_cascade_layout(distance, reach, layout, map);

@@ -397,6 +397,8 @@ the bullet and note the ruling in the spec it links to.
   stop, overriding repeat counts. This keeps attached chamber effects and pod glow;
   disabling it restores finite-idle fade-out. Review the generalization to other
   effect idles ([idles section 10.1](spec-notes/idles.md#101-chamber-effects-and-external-kf-controllers-2685)).
+  Now held only for idles a script or package asks for: a Securitron's own fidgets
+  (CLAMP, screen-keyed) froze its body when held.
 - **Terrain smoothing: which recipe by default (#2149, #2676).** [design, #2149]
   The default is the contributor's pick from nine variants compared in game and
   screenshots on 2026-11-15, for you to confirm or change: **detail, 4 × 4, bound 8,
@@ -702,7 +704,10 @@ the bullet and note the ruling in the spec it links to.
     rules stay. The race's flag, not the actor's name, says who is a child. Two calls
     of ours: the child flees even before it is hurt (children take no damage, so the "once hurt" rule would never start it), and a
     scripted UseWeapon on a child in a fight no longer draws its weapon either. Observer
-    check 178 asks what the original does. ([combat-ai §12.2](design/combat-ai.md))
+    check 178 asks what the original does. Since 2026-12-05 (#6084, your pick "scripted
+    fights only"): a child fights the target a script's StartCombat gave it, until
+    StopCombat (Fallout 3's birthday party, Butch against the young player).
+    ([combat-ai §12.2](design/combat-ai.md))
 71. **Armour only ever worn has no look on the ground (#2439).** The two floating
     backpacks at the Fort were not the slaves' packs. They are two placed references of
     the Slave Backpack armour (0x0013732C and 0x0013732D), 565 and 913 units up with

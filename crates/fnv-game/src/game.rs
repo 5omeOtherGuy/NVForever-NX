@@ -6795,6 +6795,9 @@ impl<'a> Game<'a> {
         }
         self.emit(EventKind::MenuClosed { menu: m });
         self.jip_menu_event("menuclose", m);
+        if m == crate::crafting::RECIPE_MENU && self.menu != Some(crate::crafting::RECIPE_MENU) {
+            self.set_recipe_menu(None);
+        }
         if !self.boxes.is_empty() {
             self.open_waiting_box();
         } else if let Some(&tutorial) = self.tutorial.first().filter(|_| m == menus::MESSAGE) {

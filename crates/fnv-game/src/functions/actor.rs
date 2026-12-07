@@ -1496,9 +1496,17 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
 
 /// The script package is dropped and the actor chooses from its own list again: with
 /// one slot, a package added before the last AddScriptPackage does not come back
-/// [observed: od_08_script_packages, owner-decision-captures.md item 8].
+/// [observed: od_08_script_packages, owner-decision-captures.md item 8]. It also ends a
+/// flight a function started (`ForceFlee`), with or without a script package, and the
+/// actor chooses its package again; the combat AI's own morale flights stay [documented:
+/// GECK wiki RemoveScriptPackage, schemas/script/notes.json: "it cancels one a function
+/// started"; that morale flights stay is [design]].
 pub fn remove_script_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
+    let ended_flee = g.awareness.tactics.flights.get(&r).is_some_and(|f| f.forced);
+    if ended_flee {
+        g.end_flight(r);
+    }
     if let Some(e) = g.extra.get_mut(&r) {
         if let Some(p) = e.script_package.take() {
             g.package_idle_stops.push((r, p));
@@ -1508,6 +1516,9 @@ pub fn remove_script_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value
         } else {
             g.evaluate_package(r);
         }
+    } else if ended_flee && g.runs_packages() {
+        // No extra entry yet (ForceFlee without AddScriptPackage): still choose again.
+        g.evaluate_package(r);
     }
     none()
 }

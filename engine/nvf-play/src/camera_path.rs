@@ -60,7 +60,8 @@ pub fn duration(keys: &[Waypoint]) -> f64 {
 }
 
 /// The camera's pose `elapsed` seconds into the path; past the end, the last key.
-/// `keys` holds at least one key. The pose's `duration_secs` is 0.
+/// `keys` holds at least one key. Between keys the pose's `duration_secs` is 0; at or past
+/// the end the last key is given as it is.
 pub fn pose(keys: &[Waypoint], motion: Motion, elapsed: f64) -> Waypoint {
     match motion {
         Motion::Eased => pose_eased(keys, elapsed),
@@ -141,7 +142,7 @@ pub fn pose_smooth(keys: &[Waypoint], elapsed: f64) -> Waypoint {
         x: channel(|w| w.x),
         y: channel(|w| w.y),
         z: channel(|w| w.z),
-        yaw: hermite(&headings, &times, at).rem_euclid(360.0),
+        yaw: wrap_heading(hermite(&headings, &times, at)),
         pitch: channel(|w| w.pitch).clamp(-MAX_PITCH, MAX_PITCH),
         duration_secs: 0.0,
     }
@@ -172,6 +173,13 @@ pub fn ease_ends(elapsed: f64, total: f64) -> f64 {
     } else {
         total - speed * (total - t) * (total - t) / (2.0 * ramp)
     }
+}
+
+/// A heading brought into `[0, 360)`: f32 `rem_euclid` gives 360.0 itself for a tiny
+/// negative value.
+fn wrap_heading(deg: f32) -> f32 {
+    let h = deg.rem_euclid(360.0);
+    if h >= 360.0 { 0.0 } else { h }
 }
 
 /// The turn from one heading to another the short way round, degrees in `[-180, 180)`.
@@ -314,6 +322,18 @@ mod tests {
             let unwound = if yaw > 180.0 { yaw - 360.0 } else { yaw };
             assert!(unwound >= last - 1e-3 && (-20.0..=20.0).contains(&unwound.round()), "step {step}: {yaw}");
             last = unwound;
+        }
+    }
+
+    #[test]
+    fn the_heading_never_reads_360() {
+        assert_eq!(wrap_heading(-1e-8), 0.0);
+        assert_eq!(wrap_heading(360.0), 0.0);
+        assert_eq!(wrap_heading(-10.0), 350.0);
+        let keys = [key(0.0, 0.0, 0.0, 0.0, 0.0), key(10.0, 0.0, 350.0, 0.0, 4.0)];
+        for step in 0..=400 {
+            let yaw = pose(&keys, Motion::Smooth, f64::from(step) * 0.01).yaw;
+            assert!((0.0..360.0).contains(&yaw), "step {step}: {yaw}");
         }
     }
 

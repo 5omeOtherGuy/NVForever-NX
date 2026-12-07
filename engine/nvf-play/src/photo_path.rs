@@ -48,6 +48,18 @@ const FOCUS_AUTO_BELOW: f32 = 0.5;
 /// How far from the player a key may be, game units: Photo Mode's free camera range
 /// (`photo_mode::MAX_FREE_RANGE`), which keeps a path inside the loaded cells.
 pub const REACH: f32 = 4000.0;
+/// Slack on [`REACH`] when a path is checked [our choice]: Photo Mode holds its camera at
+/// the range by scaling the offset to it, and in f32 that length can come out a hair over.
+const REACH_SLACK: f32 = 1.0;
+/// The steepest pitch, degrees: Photo Mode's camera limit (`photo_mode`'s 1.45 rad), so a
+/// replay never shows a view Photo Mode itself cannot.
+pub const MAX_PITCH: f32 = 1.45 * 180.0 / std::f32::consts::PI;
+/// Stems Windows keeps for devices, whatever the case and extension: a file of that name
+/// is never written [documented: Microsoft, "Naming Files, Paths, and Namespaces"].
+const RESERVED: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2",
+    "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
 /// Coordinates beyond this are refused, as the benchmark's keys are.
 const FAR: f32 = 10_000_000.0;
 
@@ -63,9 +75,9 @@ pub struct PathKey {
     pub z: f32,
     /// Compass heading, degrees in `[0, 360)`, 0 north, clockwise.
     pub yaw: f32,
-    /// Degrees in `[-89, 89]`; negative looks down.
+    /// Degrees within ±[`MAX_PITCH`]; negative looks down.
     pub pitch: f32,
-    /// Travel time from the key before. The first key's is 0.
+    /// Travel time from the key before. The first key's is 0 (as the benchmark's).
     pub duration_secs: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fov: Option<f32>,
@@ -84,7 +96,7 @@ impl PathKey {
             y: eye[1],
             z: eye[2],
             yaw: heading.to_degrees().rem_euclid(360.0) % 360.0,
-            pitch: pitch.to_degrees().clamp(-camera_path::MAX_PITCH, camera_path::MAX_PITCH),
+            pitch: pitch.to_degrees().clamp(-MAX_PITCH, MAX_PITCH),
             duration_secs: secs,
             fov,
             roll,
@@ -169,8 +181,11 @@ impl PathFile {
             if !(0.0..360.0).contains(&k.yaw) {
                 return Some(format!("key {n}: heading {} is outside 0 to 360", k.yaw));
             }
-            if !(-camera_path::MAX_PITCH..=camera_path::MAX_PITCH).contains(&k.pitch) {
-                return Some(format!("key {n}: pitch {} is outside -{m} to {m}", k.pitch, m = camera_path::MAX_PITCH));
+            if !(-MAX_PITCH..=MAX_PITCH).contains(&k.pitch) {
+                return Some(format!("key {n}: pitch {} is outside -{m:.1} to {m:.1}", k.pitch, m = MAX_PITCH));
+            }
+            if i == 0 && k.duration_secs != 0.0 {
+                return Some(format!("key 1: {} seconds; the first key starts the path and takes 0", k.duration_secs));
             }
             if i > 0 && !STEP_SECS.contains(&k.duration_secs) {
                 return Some(format!("key {n}: {} seconds; a step takes {} to {}", k.duration_secs, STEP_SECS.start(), STEP_SECS.end()));
@@ -213,15 +228,17 @@ pub fn paths_dir(home: &Path) -> PathBuf {
     home.join("Photo Mode").join("Paths")
 }
 
-/// A name a path may be saved under: 1 to [`NAME_CHARS`] letters, digits, spaces, `-` and
-/// `_`, not starting or ending with a space. Every such name is a file name on Windows,
-/// Linux and Android.
+/// A name a path may be saved under: 1 to [`NAME_CHARS`] ASCII letters, digits, spaces, `-`
+/// and `_`, not starting or ending with a space, and not a name Windows keeps for a device
+/// (`NUL`, `COM1`, ...). Such a name is a file name on Windows, Linux and Android; on Windows
+/// two names that differ only in case are the same file.
 pub fn name_ok(name: &str) -> bool {
     let n = name.chars().count();
     (1..=NAME_CHARS).contains(&n)
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'))
         && !name.starts_with(' ')
         && !name.ends_with(' ')
+        && !RESERVED.iter().any(|r| r.eq_ignore_ascii_case(name))
 }
 
 /// The file a path named `name` is in; `None` for a name [`name_ok`] refuses.
@@ -269,7 +286,8 @@ pub struct Here<'a> {
     pub world: Option<&'a str>,
     /// The cell inside (editor ID or name, as a path file records it).
     pub cell: Option<&'a str>,
-    /// The player's place, game units.
+    /// Photo Mode's pivot (the point its camera range is measured from: the player's eye,
+    /// or the body's pivot), game units.
     pub player: [f32; 3],
 }
 
@@ -284,7 +302,7 @@ pub fn refusal(path: &PathFile, here: Here) -> Option<String> {
     }
     let far = path.keys.iter().position(|k| {
         let d = [k.x - here.player[0], k.y - here.player[1], k.z - here.player[2]];
-        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() > REACH
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() > REACH + REACH_SLACK
     });
     far.map(|i| format!("key {} is more than {REACH:.0} units from the player", i + 1))
 }
@@ -317,13 +335,19 @@ pub fn pose_at(path: &PathFile, elapsed: f64) -> ReplayPose {
         if auto == 0 || auto == places.len() {
             camera_path::value(&places, &keys, path.motion, elapsed)
         } else {
-            places[key_reached(&keys, elapsed)]
+            // The key the camera has passed: on a smooth path, on the curve's own clock.
+            let at = match path.motion {
+                Motion::Smooth => camera_path::ease_ends(elapsed, path.duration()),
+                Motion::Eased => elapsed,
+            };
+            places[key_reached(&keys, at)]
         }
     });
     ReplayPose {
         eye: [w.x, w.y, w.z],
         heading: w.yaw.to_radians(),
-        pitch: w.pitch.to_radians(),
+        // A smooth curve may swing past its keys; Photo Mode's limit holds.
+        pitch: w.pitch.clamp(-MAX_PITCH, MAX_PITCH).to_radians(),
         fov: ride(|k| k.fov),
         roll: ride(|k| k.roll),
         focus,
@@ -368,7 +392,10 @@ impl Replay {
     /// give the pose there. A looping replay starts again at the first key after the last.
     pub fn advance(&mut self, path: &PathFile, dt: f64) -> ReplayStep {
         let total = path.duration();
-        self.elapsed += dt.max(0.0);
+        // A frame time that is not a number, or infinite, moves nothing.
+        if dt.is_finite() {
+            self.elapsed += dt.max(0.0);
+        }
         if self.looping && total > 0.0 {
             self.elapsed %= total;
         }
@@ -458,10 +485,17 @@ mod tests {
         assert!(p.problem().unwrap().starts_with("the move takes 400.00"));
         let p = PathFile::new(None, None, three().keys);
         assert!(p.problem().is_some());
-        // The first key's seconds are not checked, as the benchmark's are not.
+        // The first key takes no time, as the benchmark requires.
         let mut p = three();
         p.keys[0].duration_secs = 9.0;
-        assert_eq!(p.problem(), None);
+        assert!(p.problem().unwrap().starts_with("key 1: 9 seconds"));
+        let mut p = three();
+        p.keys[0].duration_secs = f64::NAN;
+        assert!(p.problem().is_some());
+        // Steeper than Photo Mode's camera goes.
+        let mut p = three();
+        p.keys[1].pitch = 85.0;
+        assert!(p.problem().unwrap().starts_with("key 2: pitch"));
         // A bad file is refused when read and when saved.
         let mut p = three();
         p.keys[1].yaw = -1.0;
@@ -476,6 +510,9 @@ mod tests {
         assert!(refusal(&three(), Here { world: None, cell: Some("GSProspectorSaloon"), ..HERE }).is_some());
         let far = Here { player: [-3700.0, 0.0, 100.0], ..HERE };
         assert_eq!(refusal(&three(), far).unwrap(), "key 2 is more than 4000 units from the player");
+        // A key flown to the edge of the range, a hair over in f32, still plays.
+        let edge = Here { player: [500.0 - 4000.0004, 0.0, 100.0], ..HERE };
+        assert_eq!(refusal(&path(vec![key(0.0, 0.0, 0.0), key(500.0, 0.0, 3.0)]), edge), None);
         // An interior path is checked by its cell, and only inside.
         let inside = PathFile::new(None, Some("GSProspectorSaloon".into()), three().keys);
         let saloon = Here { world: None, cell: Some("GSProspectorSaloon"), player: [400.0, 0.0, 0.0] };
@@ -513,10 +550,14 @@ mod tests {
         assert!(!step.done);
         assert!((round.elapsed - 1.0).abs() < 1e-9);
         assert_eq!(step.pose, pose_at(&p, 1.0));
-        // The clock never runs backwards.
+        // The clock never runs backwards, and a broken frame time moves nothing.
         let before = round.elapsed;
         round.advance(&p, -3.0);
         assert_eq!(round.elapsed, before);
+        for bad in [f64::INFINITY, f64::NAN] {
+            assert!(round.advance(&p, bad).pose.eye.iter().all(|c| c.is_finite()));
+            assert_eq!(round.elapsed, before);
+        }
     }
 
     #[test]
@@ -545,10 +586,16 @@ mod tests {
         for (k, f) in p.keys.iter_mut().zip([0.0, 40.0, 60.0]) {
             k.focus = Some(f);
         }
-        assert_eq!(pose_at(&p, 2.9).focus, Some(0.0));
-        assert_eq!(pose_at(&p, 3.0).focus, Some(40.0));
+        // Smooth: the step comes when the camera passes the key, on the curve's clock
+        // (key 2 at 2.9 s here: 1.25 x (2.9 - 0.5) = 3.0), not at the key's own second.
+        assert_eq!(pose_at(&p, 2.85).focus, Some(0.0));
+        assert_eq!(pose_at(&p, 2.95).focus, Some(40.0));
         assert_eq!(pose_at(&p, 4.0).focus, Some(40.0));
         assert_eq!(pose_at(&p, 9.0).focus, Some(60.0));
+        let mut eased = p.clone();
+        eased.motion = Motion::Eased;
+        assert_eq!(pose_at(&eased, 2.95).focus, Some(0.0));
+        assert_eq!(pose_at(&eased, 3.0).focus, Some(40.0));
         // All by hand: the place rides the path.
         p.keys[0].focus = Some(20.0);
         let f = pose_at(&p, 1.5).focus.unwrap();
@@ -561,7 +608,7 @@ mod tests {
         assert!((k.yaw - 270.0).abs() < 1e-3 && (k.pitch - 0.3f32.to_degrees()).abs() < 1e-4);
         assert_eq!((k.x, k.y, k.z, k.duration_secs, k.fov), (1.0, 2.0, 3.0, 2.0, Some(60.0)));
         assert!(PathKey::from_view([0.0; 3], std::f32::consts::TAU, 2.0, 0.0, None, None, None).yaw < 360.0);
-        assert_eq!(PathKey::from_view([0.0; 3], 0.0, 2.0, 0.0, None, None, None).pitch, camera_path::MAX_PITCH);
+        assert_eq!(PathKey::from_view([0.0; 3], 0.0, 2.0, 0.0, None, None, None).pitch, MAX_PITCH);
         // Back again: the pose at the key is the view it was taken from.
         let p = path(vec![k, PathKey { x: 50.0, ..k }]);
         let pose = pose_at(&p, 0.0);
@@ -571,10 +618,10 @@ mod tests {
 
     #[test]
     fn path_names() {
-        for good in ["Strip at dusk", "a", "take_2-wide", &"x".repeat(NAME_CHARS)] {
+        for good in ["Strip at dusk", "a", "take_2-wide", "console", "COM10", &"x".repeat(NAME_CHARS)] {
             assert!(name_ok(good), "{good}");
         }
-        for bad in ["", " lead", "trail ", "../up", "a/b", "c:d", "dot.toml", "naïve", &"x".repeat(NAME_CHARS + 1)] {
+        for bad in ["", " lead", "trail ", "../up", "a/b", "c:d", "dot.toml", "naïve", "NUL", "con", "Com1", "lpt9", &"x".repeat(NAME_CHARS + 1)] {
             assert!(!name_ok(bad), "{bad}");
         }
         let home = Path::new("H");

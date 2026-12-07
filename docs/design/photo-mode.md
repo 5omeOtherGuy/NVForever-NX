@@ -138,12 +138,15 @@ yet (`engine/nvf-play/src/photo_path.rs`).
   1"). A path made here moves on one smooth curve through its keys, eased only at the two
   ends, unless its file asks for the benchmark's ease at every key.
 - **The file**: `<NVForever home>\Photo Mode\Paths\<name>.toml`, read and written only
-  there. A name is 1 to 48 letters, digits, spaces, `-` and `_`. The file holds
+  there. A name is 1 to 48 ASCII letters, digits, spaces, `-` and `_`, neither starting
+  nor ending with a space, and not a name Windows keeps for a device (`NUL`, `COM1` and the
+  like). The file holds
   `schema_version = 1`, the worldspace an exterior path was made in (`world`) or the
   interior cell (`cell`; an exterior path keeps its cell as a note), an optional `motion`
   (`smooth`, the default, or `eased`), an optional `aperture` (an f-number from 1.4 to 16,
   held for the whole move) and its `keys`. A key has the benchmark key's fields (`x`, `y`,
-  `z`, `yaw`, `pitch`, `duration_secs`) and, optionally, the lens values that ride the path
+  `z`, `yaw`, `pitch`, `duration_secs`; the first key's seconds are 0, and the pitch stays
+  within Photo Mode's own camera limit of about 83 degrees) and, optionally, the lens values that ride the path
   beside the camera: `fov` (Zoom, 10 to 120), `roll` (-45 to 45) and `focus` (the Focus
   slider's place, 0 to 100, 0 Auto).
 - **Lens values**: one rides the path only when every key has it; otherwise the replay
@@ -154,7 +157,8 @@ yet (`engine/nvf-play/src/photo_path.rs`).
   with an unknown field, a value out of range or the wrong version is refused with the
   reason.
 - **Where a path plays**: only in the worldspace (or the interior cell) it was made in, and
-  only when every key is within the free camera's 4,000 units of the player, so the move
+  only when every key is within the free camera's 4,000 units of the point Photo Mode
+  measures its range from, so the move
   stays inside the loaded cells. Otherwise it is refused with a notice that says why. Walls
   do not stop a replay, as they do not stop the benchmark's camera.
 - **The replay's clock** is the real clock. A replay plays once (Photo Mode takes the camera

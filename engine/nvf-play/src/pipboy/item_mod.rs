@@ -294,6 +294,26 @@ pub fn effect_text(effect: Option<&str>, a: f32) -> Option<String> {
     })
 }
 
+/// True when `InventoryMenu` defines a non-vanilla `_PCButton_X` binding pointing to a
+/// custom tile, so `KeyX` must flow to `tiles::inventory_menu::feed` instead of opening
+/// the built-in `ItemModMenu` [design]. Returns `false` on unmodded vanilla
+/// (`_PCButton_X` absent or `"IM_ModButton"`).
+pub(crate) fn has_mod_pc_button_x(ui: &fnv_ui::Ui) -> bool {
+    let Some(menu) = ui.find_tile("InventoryMenu") else {
+        return false;
+    };
+    let Some(target) = ui.get_string("InventoryMenu/_PCButton_X") else {
+        return false;
+    };
+    let target = target.trim();
+    if target.is_empty() || target.eq_ignore_ascii_case("IM_ModButton") {
+        return false;
+    }
+    ui.resolve(menu, &fnv_ui::expr::Src::Named(target.to_string())).is_some_and(|t| t != menu)
+        || ui.find_tile(&format!("InventoryMenu/{target}")).is_some()
+        || ui.find_tile(target).is_some()
+}
+
 /// The keys of the mod menu and X on the ITEMS page; X on an item that is not a weapon
 /// with mod slots, and Shift+X, do nothing (dropping is a right click, `super::items`).
 /// The controller's LB presses X here (`IM_ModButton`'s `&xbuttonlb;` [documented:
@@ -332,7 +352,8 @@ pub fn keys(
         return;
     }
     let shift = keys.any_pressed([ShiftLeft, ShiftRight]);
-    if keys.just_pressed(KeyX) && !shift && !menu.is_open() {
+    let mod_x = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| has_mod_pc_button_x(&rt.game.ui_tree));
+    if keys.just_pressed(KeyX) && !shift && !menu.is_open() && !mod_x {
         steps.push((ModInput::Open, None, true));
     }
     if menu.is_open() {
@@ -784,5 +805,30 @@ mod tests {
         assert_eq!(resolve(Some(1), ModInput::Click(1)), ModInput::Use);
         assert_eq!(resolve(Some(0), ModInput::Click(0)), ModInput::Hover(0));
         assert_eq!(resolve(None, ModInput::Down), ModInput::Down);
+    }
+
+    #[test]
+    fn has_mod_pc_button_x_yields_for_custom_tile_and_keeps_vanilla() {
+        use fnv_ui::{MemSource, Ui};
+        let mut vanilla = Ui::new();
+        let src = MemSource::default().with("inv.xml", r#"<menu name="InventoryMenu"><_PCButton_X>IM_ModButton</_PCButton_X><hotrect name="IM_ModButton"/></menu>"#);
+        vanilla.load_menu(&src, "inv.xml").unwrap();
+        vanilla.update();
+        assert!(!has_mod_pc_button_x(&vanilla), "vanilla IM_ModButton must not yield");
+
+        let mut custom = Ui::new();
+        let custom_src = MemSource::default().with("inv.xml", r#"<menu name="InventoryMenu"><_PCButton_X> CustomTrigger </_PCButton_X><hotrect name="CustomTrigger"/></menu>"#);
+        custom.load_menu(&custom_src, "inv.xml").unwrap();
+        custom.update();
+        assert!(has_mod_pc_button_x(&custom), "custom _PCButton_X target must yield KeyX");
+
+        let mut nested = Ui::new();
+        let nested_src = MemSource::default().with(
+            "inv.xml",
+            r#"<menu name="InventoryMenu"><_PCButton_X>CustomTrigger</_PCButton_X><rect name="GLOW_BRANCH"><rect name="CustomContainer"><hotrect name="CustomTrigger"/></rect></rect></menu>"#,
+        );
+        nested.load_menu(&nested_src, "inv.xml").unwrap();
+        nested.update();
+        assert!(has_mod_pc_button_x(&nested), "nested descendant custom tile must resolve and yield KeyX");
     }
 }

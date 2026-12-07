@@ -920,6 +920,11 @@ pages]
   Explicit child indices retain each setter's counting rules. The new trait uses the
   ordinary tree write path so expressions that read it can reevaluate. The
   original-game single-setter creation rule remains open (item 4 below).
+- [design: #6345] `Ui` caches resolved trait paths in `crates/fnv-ui/src/tree.rs` with
+  scoped invalidation. The `Fixed` first-match path-cache guard relies on new tiles
+  being appended and leaf slot plus `traits_shape` catching removals, so any future tile
+  rename, reparent, or sibling reorder MUST call `bump_topology` to invalidate cached
+  paths.
 
 ## 6. Updates
 

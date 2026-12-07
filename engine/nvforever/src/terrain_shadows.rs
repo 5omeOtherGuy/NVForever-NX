@@ -449,7 +449,14 @@ pub fn texel_relief(heights: &[f32], valid: &[u8], side: usize, (col, row): (usi
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn produce_output(heights: &[f32], valid: &[u8], p: &MarchParams) -> Vec<Vec4> {
     let side = p.side as usize;
-    produce_map(heights, valid, p).into_iter().enumerate().map(|(i, (s, g))| Vec4::new(s, g, texel_relief(heights, valid, side, (i % side, i / side)), 0.0)).collect()
+    produce_map(heights, valid, p)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (s, g))| {
+            let h = if valid[i] != 0 { heights[i] } else { NO_SHADOW };
+            Vec4::new(s, g, texel_relief(heights, valid, side, (i % side, i / side)), h)
+        })
+        .collect()
 }
 
 /// The shader's `Params` bytes (little-endian, the WGSL uniform layout: offsets 0 dir, 8
@@ -1857,7 +1864,7 @@ mod tests {
         let p = march_params(Vec3::new(0.0, 0.8, 0.6), TEXEL, side as u32, 0.0, 900.0).unwrap();
         let out = produce_output(&cliff, &valid, &p);
         assert_eq!(out.len(), side * side);
-        assert!(out.iter().all(|t| t.z == 0.0 && t.w == 0.0));
+        assert!(out.iter().enumerate().all(|(i, t)| t.z == 0.0 && t.w == cliff[i]));
         let out = produce_output(&plane, &valid, &p);
         assert!((out[3 * side + 3].z - 0.15 * TEXEL).abs() < 1e-2);
     }

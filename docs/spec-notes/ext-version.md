@@ -221,10 +221,15 @@ low.
     speed-ups, a sharper local map) is the engine's own here, as UIO's lists are. Nuclear
     Sunset's start-up Script Runner check shows "Outdated xNVSE plugins detected!" without
     them.
+  - `"Plugins+"` [documented: §2a registered name `"Plugins+"`], along with the
+    `"ppNVSE"` and `"VanillaPluginsPlus"` aliases [hypothesis], at
+    `UNOBSERVED_VERSION` (`9999`) [design, #6411: NVForever implements the
+    catalogued ppNVSE functions and clean-room Devkit loader; exact original
+    registered version and alias coverage remain to be observed in §6].
   - Still not reported: `"yUI"` (its two ySI trait functions are built, its menus are
     not; a mod that finds it goes on to read its tiles [observed: JustAssortedMods.esp
     4.6 asks `IsPluginInstalled "yUI"` and then reads `HUDMainMenu/ySI/_ySI`]), and the
-    plugins whose registered name no page gives (ITR, One111, ppNVSE, vheyes-nvse, the
+    plugins whose registered name no page gives (ITR, One111, vheyes-nvse, the
     smaller ones; §6).
 - **GetIsLAA** (the 4 GB patch): 1 [design, 2026-11-08: NVForever is a 64-bit program with
   no 2 GB limit; the unpatched original answers 0, observed in the gaps4 set; TTW's check
@@ -293,5 +298,5 @@ testing beyond the synthetic clean-room E2E suite.
 
 The version/revision/beta split of 6.4.9; GetPluginVersion's name matching (case,
 spaces); plugins newer than the wiki's list; the versions of SUP, JIP PP LN, AnhNVSE, NX,
-UIO, CacheUI and hNVSE, the registered names and versions of ITR, One111, ppNVSE and
-vheyes-nvse, and IsDLLLoaded's file names for all of them (observer check 118).
+UIO, CacheUI, hNVSE and Plugins+ (ppNVSE), the registered names and versions of ITR,
+One111 and vheyes-nvse, and IsDLLLoaded's file names for all of them (observer check 118).

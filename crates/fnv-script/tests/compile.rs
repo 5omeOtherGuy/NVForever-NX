@@ -1157,6 +1157,32 @@ end",
 }
 
 #[test]
+fn ppnvse_plugin_aliases_report_installed_case_insensitively() {
+    let h = run(
+        "float i_pp
+float i_vp
+float i_pl
+float v_pp
+float v_vp
+float v_pl
+begin GameMode
+let i_pp := IsPluginInstalled \"ppNVSE\"
+let i_vp := IsPluginInstalled \"vanillapluginsplus\"
+let i_pl := IsPluginInstalled \"PLUGINS+\"
+let v_pp := GetPluginVersion \"ppnvse\"
+let v_vp := GetPluginVersion \"VanillaPluginsPlus\"
+let v_pl := GetPluginVersion \"Plugins+\"
+end",
+    );
+    assert_eq!(h.0[&1], Value::Num(1.0));
+    assert_eq!(h.0[&2], Value::Num(1.0));
+    assert_eq!(h.0[&3], Value::Num(1.0));
+    assert_eq!(h.0[&4], Value::Num(9999.0));
+    assert_eq!(h.0[&5], Value::Num(9999.0));
+    assert_eq!(h.0[&6], Value::Num(9999.0));
+}
+
+#[test]
 fn fatan_follows_the_games_approximation() {
     // [observed: jip-probes rules1 and rules2 (#1025), eight and ten decimals].
     let h = run(

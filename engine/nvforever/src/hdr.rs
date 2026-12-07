@@ -90,7 +90,7 @@ fn announce(mut last: Local<Option<(bool, bool)>>, messages: Option<ResMut<nvf_p
     if let Some(mut m) = messages {
         // At the start only when HDR was asked for; every change after it.
         if !first || now.0 {
-            m.push(nvf_play::script_events::Note { text, icon: None, seconds: Some(4.0) });
+            m.push(nvf_play::script_events::Note { text, seconds: Some(4.0), ..Default::default() });
         }
     }
 }

@@ -15,6 +15,13 @@
 //!   save could never go back in. A save that says the player has been inside
 //!   (`VStoryEventVisitsLucky38` ≥ 1) without the door's variable set gets the door
 //!   opened and the variable set, as Victor's lines do.
+//! - **Stopped MCM quest** (#3916, #6261, #6455) [design]. The Mod Configuration Menu's
+//!   start-enabled `MCM` quest is meant to remain running so it can register and drive
+//!   the pause-menu entry. An earlier build could leave `MCM` stopped in a saved game,
+//!   and nothing in the mod restarts it once stopped. When both `MCM` and `MCMMods` are
+//!   present in the load order, `MCM` is start-enabled, and the restored save has `MCM`
+//!   stopped, restore restarts `MCM` via `Game::start_quest` while preserving existing
+//!   quest script variables.
 
 use crate::game::{Game, InstKey};
 use fnv_script::vm::Value;
@@ -28,7 +35,30 @@ pub fn after_restore(g: &mut Game) -> Vec<FormId> {
         tracing::info!("save repair: {line}");
         changed.push(door);
     }
+    if let Some(line) = stopped_mcm_quest(g) {
+        tracing::info!("save repair: {line}");
+    }
     changed
+}
+
+/// Restart a stopped start-enabled `MCM` quest when The Mod Configuration Menu (`MCM` +
+/// `MCMMods`) is loaded, see the module notes. `None` when the mod is absent, `MCM` is not
+/// start-enabled, or `MCM` is already running.
+fn stopped_mcm_quest(g: &mut Game) -> Option<String> {
+    let mcm = g.data.by_edid("MCM")?;
+    g.data.by_edid("MCMMods")?;
+    if !g.data.quests.get(&mcm)?.start_enabled() {
+        return None;
+    }
+    if g.quest_state(mcm).running {
+        return None;
+    }
+    if !g.start_quest(mcm) {
+        return None;
+    }
+    Some(format!(
+        "restarted stopped start-enabled MCM quest {mcm}: an earlier build could leave The Mod Configuration Menu stopped on restore (#3916, #6261, #6455)"
+    ))
 }
 
 /// The Lucky 38's outer door, see the module notes. `None` when the load order has no

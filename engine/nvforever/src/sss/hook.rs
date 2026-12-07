@@ -227,7 +227,7 @@ fn directional_sss_text(physical: bool) -> String {
             nvf_skin_d_direct += nvf_skin_last_diffuse;
         }}
         @if(NVF_FOLIAGE_SSS)
-        let nvf_fol_has_shadow = (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::lights.directional_lights[i].flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u && (in.flags & NVF_MESH_FLAGS_NO_DIRECTIONAL_SHADOWS_BIT) == 0u;
+        let nvf_fol_has_shadow = (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::lights.directional_lights[i].flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
         @if(NVF_FOLIAGE_SSS)
         var nvf_fol_shadow = shadow;
         @if(NVF_FOLIAGE_SSS)

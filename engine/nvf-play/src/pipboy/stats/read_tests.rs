@@ -306,3 +306,21 @@ fn pipboy_stats_karma_alignment_reads_runtime_karma_globals() {
     let after = snapshot(&mut forms, &mut sim, Some(&mut script));
     assert_eq!(after.karma.as_ref().map(|(_, w, _)| *w), Some("Good"));
 }
+
+#[test]
+fn pipboy_stats_reads_growing_avs_from_av_damage_pool() {
+    let mut state = wearing(&[]);
+    let g = &mut state.rt.as_mut().unwrap().game;
+    gf::add_actor_value_damage(g, P, fnv_game::aid::RAD_LEVEL, 250.0);
+    gf::add_actor_value_damage(g, P, fnv_game::aid::DEHYDRATION, 300.0);
+    gf::add_actor_value_damage(g, P, fnv_game::aid::HUNGER, 175.0);
+    gf::add_actor_value_damage(g, P, fnv_game::aid::SLEEP_DEPRIVATION, 90.0);
+
+    assert_eq!(shown_and_permanent(g, fnv_game::aid::RAD_LEVEL), Some((250.0, 0.0)));
+    assert_eq!(shown_and_permanent(g, fnv_game::aid::DEHYDRATION), Some((300.0, 0.0)));
+    assert_eq!(shown_and_permanent(g, fnv_game::aid::HUNGER), Some((175.0, 0.0)));
+    assert_eq!(shown_and_permanent(g, fnv_game::aid::SLEEP_DEPRIVATION), Some((90.0, 0.0)));
+
+    gf::restore_actor_value_damage(g, P, fnv_game::aid::RAD_LEVEL, 100.0);
+    assert_eq!(shown_and_permanent(g, fnv_game::aid::RAD_LEVEL), Some((150.0, 0.0)));
+}

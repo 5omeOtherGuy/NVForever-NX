@@ -101,8 +101,12 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         "getactorvaluedamage" | "getavdamage" => {
             let (Some(a), Some(code)) = (subject, args.first().and_then(|v| av(g, v))) else { return Some(Ok(zero)) };
             let d = crate::functions::actor::damage(g, a, code);
-            let [b, m, _] = crate::functions::actor::actor_value_parts(g, a, code).unwrap_or([d, 0.0, d]);
-            XVal::Num(d.min((b + m).max(0.0)))
+            if crate::aid::grows(code) {
+                XVal::Num(d)
+            } else {
+                let [b, m, _] = crate::functions::actor::actor_value_parts(g, a, code).unwrap_or([d, 0.0, d]);
+                XVal::Num(d.min((b + m).max(0.0)))
+            }
         }
         // `code`: the actor value's script name [documented: GetActorValueName, 1 gives
         // "Confidence"; alias GetAVName; observed: showoff2, 25 PerceptionCondition, 76

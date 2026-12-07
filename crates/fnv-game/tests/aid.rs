@@ -1386,3 +1386,63 @@ fn temp_effects_hide_usage_monitor_and_inactive_and_report_scaled_magnitude() {
     let mag = run_q(&mut g, "array_var t\narray_var r\nlet t := Player.GetTempEffects\nlet r := t[0]\nSetFunctionValue (r[2])");
     assert_eq!(mag, 15.0, "GetTempEffects reports scaled magnitude");
 }
+#[test]
+fn growing_needs_and_rads_damage_restore_use_damage_pool_not_base() {
+    let f = fixture();
+    let mut g = game(&f);
+    let run_stmt = |g: &mut Game, body: &str| {
+        g.run_source(body, fnv_game::game::RunCtx::default()).unwrap();
+    };
+
+    // 1. DamageAV on Hardcore needs and rads writes to the damage pool while keeping base at 0.
+    run_stmt(
+        &mut g,
+        "Player.DamageAV Dehydration 100\n\
+         Player.DamageAV Hunger 80\n\
+         Player.DamageAV SleepDeprivation 60\n\
+         Player.DamageAV RadiationRads 50\n",
+    );
+    for (code, expected) in [
+        (DEHYDRATION, 100.0),
+        (HUNGER, 80.0),
+        (SLEEP_DEPRIVATION, 60.0),
+        (RAD_LEVEL, 50.0),
+    ] {
+        assert_eq!(av(&mut g, code), expected, "current AV {code}");
+        assert_eq!(
+            fnv_game::functions::actor_value_parts(&mut g, P, code).unwrap(),
+            [0.0, 0.0, expected],
+            "base must stay 0 while damage holds {expected} for AV {code}"
+        );
+    }
+
+    // 2. RestoreAV lowers only the damage pool, clamping at 0 without mutating base.
+    run_stmt(&mut g, "Player.RestoreAV Dehydration 40");
+    assert_eq!(av(&mut g, DEHYDRATION), 60.0);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, DEHYDRATION).unwrap(), [0.0, 0.0, 60.0]);
+    run_stmt(&mut g, "Player.RestoreAV Dehydration 200");
+    assert_eq!(av(&mut g, DEHYDRATION), 0.0);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, DEHYDRATION).unwrap(), [0.0, 0.0, 0.0]);
+
+    // 3. When SetAV wrote a non-zero base, DamageAV/RestoreAV only move the damage pool.
+    run_stmt(&mut g, "Player.SetAV Dehydration 120\nPlayer.DamageAV Dehydration 30");
+    assert_eq!(av(&mut g, DEHYDRATION), 150.0);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, DEHYDRATION).unwrap(), [120.0, 0.0, 30.0]);
+    run_stmt(&mut g, "Player.RestoreAV Dehydration 200");
+    assert_eq!(av(&mut g, DEHYDRATION), 120.0);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, DEHYDRATION).unwrap(), [120.0, 0.0, 0.0]);
+
+    // 4. Hardcore tick raises the damage pool and leaves base at 0.
+    set_actor_value_current(&mut g, P, DEHYDRATION, 0.0).unwrap();
+    g.set_hardcore(true);
+    g.frames(60 * 60);
+    let [base_after, perm_after, dmg_after] = fnv_game::functions::actor_value_parts(&mut g, P, DEHYDRATION).unwrap();
+    assert_eq!((base_after, perm_after), (0.0, 0.0));
+    assert!(dmg_after > 0.0, "Hardcore tick should raise damage pool, got {dmg_after}");
+
+    // 5. God mode still spares RadiationRads from DamageAV.
+    let rads_before = av(&mut g, RAD_LEVEL);
+    g.toggles.god_mode = true;
+    run_stmt(&mut g, "Player.DamageAV RadiationRads 100");
+    assert_eq!(av(&mut g, RAD_LEVEL), rads_before);
+}

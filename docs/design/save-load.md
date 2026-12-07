@@ -148,6 +148,11 @@ shot    u32 length + PNG/WebP  thumbnail for the load menu (optional, may be 0)
 body    u32 length + zstd(JSON or postcard) of SaveBody
 ```
 
+[design] The save container is limited to 1 GiB, with a 4 MiB header and a
+16 MiB thumbnail limit. Both save-list and full-load reads check container and
+section sizes before reading their contents. The header can list up to 256 code
+mods, with up to 1,024 UTF-8 bytes apiece for IDs and versions.
+
 - `SaveHeader` (serde): save format version, NVForever version and git hash, real time
   saved, play time, game date and hour, player name, level, karma title, location name,
   current cell/worldspace, the plugin list (file names and sizes or hashes) and a slot kind

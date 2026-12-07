@@ -553,7 +553,8 @@ _IT, _JG, _O1 = "ITR", "JohnnyGuitar", "One111"
 PAGELESS += [
     _x("GetActorCoverState", _IT, "int", ref="reference"), _x("GetActorCoverInfo", _IT, "array", ref="reference"),
     _x("GetCurrentDialogue", _IT, "int"), _x("GetEligiblePerksEx", _IT, "array", [_R("actor"), _I("flag", True)]),
-    _x("SetDismemberedLimbVelocity", _IT, "int", [_I("limb"), _F("x"), _F("y"), _F("z"), _I("a", True), _I("b", True)], ref="reference"),
+    _x("SetDismemberedLimbVelocity", _IT, "int", [_I("limb"), _F("x"), _F("y"), _F("z"), _I("a", True), _I("b", True)], ref="reference", aliases=["SetDismLimbVel"]),
+    _x("GetLimbGoneType", _IT, "int", [_I("limb")], ref="reference"),
     # ITR 2.3.0 opcode 0x40DE [observed: itr230.steps.json]; Nexus changelog states only
     # "a temporary particle NIF at a world position aligned to a surface normal".
     # Parameter list (nifPath x y z nx ny nz scale duration [opt]) is [hypothesis]

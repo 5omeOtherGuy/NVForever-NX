@@ -91,8 +91,9 @@ fn w4d_38_probe_fixture_parity() {
         "jaxn"
     );
 
-    // Unsupported/non-1 modes (e.g., mode 2 or 99) remain strict JSON [design].
-    assert_eq!(n(&mut g, r#"TestExpr (ReadFromJSON "nvseprobe_w4d_so_jaxn.json" "/a" 2)"#), 0.0);
+    // Mode 2 (TaoConfig) also accepts `//` comments and trailing commas, while unsupported
+    // non-0/1/2 modes (e.g., mode 99) remain strict JSON [design].
+    assert_eq!(n(&mut g, r#"TestExpr (ReadFromJSON "nvseprobe_w4d_so_jaxn.json" "/a" 2)"#), 1.0);
     assert_eq!(n(&mut g, r#"TestExpr (ReadFromJSON "nvseprobe_w4d_so_jaxn.json" "/a" 99)"#), 0.0);
 }
 

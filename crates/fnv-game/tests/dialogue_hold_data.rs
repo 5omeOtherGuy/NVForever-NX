@@ -18,7 +18,10 @@ use serde_json::Value as Json;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Sunny Smiles's reference and the line that sends her off, INFO 0x00105D09 [observed: FalloutNV.esm].
+/// Sunny Smiles's reference and the line that sends her off, INFO 0x00105D09 [observed: FalloutNV.esm; the
+/// INFO's begin result is run by `sunnys_sending_off_line_does_not_send_her_off_until_the_conversation_closes`
+/// below, which reads the package it sets; the reference is the placed reference 0x00104E85
+/// of the NPC Sunny Smiles, the one that test enables and gives the line to].
 const SUNNY_REF: FormId = FormId(0x0010_4E85);
 const SENDS_OFF: FormId = FormId(0x0010_5D09);
 const ADD_SCRIPT_PACKAGE: u16 = 0x1097;

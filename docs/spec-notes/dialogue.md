@@ -703,9 +703,12 @@ All of it is in `GameSnapshot`.
   `cargo test -p fnv-game --test integration conditions_that_read_a_package -- --nocapture` with
   `FNVLAB_DATA_DIR` set].
   The begin script of INFO 0x00105D09 (Ghost Town Gunfight, VMS16) gives Sunny Smiles a
-  travel package, and she walked off in the middle of her own line [observed: FalloutNV.esm
-  records, INFO 0x00105D09; the NVForever co-op playtest where she walked off is no source for
-  the original game]. Line scripts keep their own times: the begin result runs as
+  travel package, and she walked off in the middle of her own line [observed: FalloutNV.esm, INFO 0x00105D09,
+  by running the line's begin result in the engine's script interpreter against her reference
+  and reading which package it set: `cargo test -p fnv-game --test dialogue_hold_data
+  sunnys_sending_off_line_does_not_send_her_off_until_the_conversation_closes -- --nocapture`
+  with `FNVLAB_DATA_DIR` set; the NVForever co-op playtest where she walked off is no source
+  for the original game]. Line scripts keep their own times: the begin result runs as
   the line starts and the end result when its last response is over, so a stage or item a
   line sets is there for the next topic of the same conversation as in single player
   [design: the co-op rule is ours; hypothesis: the original's AI does not move an actor that is talking to the

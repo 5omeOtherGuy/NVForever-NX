@@ -133,6 +133,8 @@ pub struct ItrState {
     key_gestures: KeyGestures,
     /// SetEyeMesh's meshes by eyes form: left, right.
     pub eye_meshes: HashMap<FormId, (String, String)>,
+    /// Last audible track sent to ITR listeners, independent of broadcast scripts.
+    radio_track_event: Option<(FormId, FormId, String, bool)>,
     /// The injected radio queue (paths under Data\Sound\), at most 8, and its loop switch.
     pub radio_queue: VecDeque<String>,
     pub radio_loop: bool,
@@ -297,11 +299,35 @@ impl Game<'_> {
         r == FormId::PLAYER_REF || (r != b && matches!(self.data.sig(b).as_ref(), Some(b"NPC_" | b"CREA")))
     }
 
+    /// Whether any ITR handlers are listening for jump starts.
+    pub fn has_itr_jump_start_handlers(&self) -> bool {
+        self.handled("itr:onjumpstart")
+    }
+
+    /// Notify scripts when the character controller starts an actor's jump.
+    pub fn itr_jump_start(&mut self, actor: FormId) {
+        if self.has_itr_jump_start_handlers() {
+            self.dispatch_event("ITR:OnJumpStart", vec![XVal::Ref(actor.0)], Some(actor));
+        }
+    }
+
     /// The fall damage multiplier of an actor: its override, else the global one, 1 when
     /// neither was set [documented: GetFallDamageMult]. The engine's falls apply it.
     pub fn fall_damage_mult(&self, actor: FormId) -> f64 {
         let k = &self.other.itr.kept;
         k.fall_actors.get(&actor).copied().or(k.fall_global).unwrap_or(1.0)
+    }
+
+    /// Whether any ITR handlers are listening for a landing.
+    pub fn has_itr_actor_landed_handlers(&self) -> bool {
+        self.handled("itr:onactorlanded")
+    }
+
+    /// Notify scripts when an actor returns to the ground.
+    pub fn itr_actor_landed(&mut self, actor: FormId, air_time: f32) {
+        if self.has_itr_actor_landed_handlers() {
+            self.dispatch_event("ITR:OnActorLanded", vec![XVal::Ref(actor.0), XVal::Num(f64::from(air_time))], Some(actor));
+        }
     }
 
     /// Crouching as ITR rules it: `Some(true/false)` ForceCrouch's word, `Some(false)`
@@ -326,6 +352,24 @@ impl Game<'_> {
     /// file), `None` when it stops.
     pub fn set_radio_playing(&mut self, p: Option<RadioPlaying>) {
         self.other.itr.radio_playing = p;
+    }
+
+    /// Report what the player is listening to. With no handlers there is no
+    /// owned path or argument vector to build. Station and track forms identify
+    /// the playback for change detection. The handler receives the path and whether
+    /// it came from the injected queue.
+    pub fn report_itr_radio_track(&mut self, track: Option<(FormId, FormId, &str, bool)>) {
+        if !self.handled("itr:onradiotrackchange") {
+            self.other.itr.radio_track_event = None;
+            return;
+        }
+        let last = &mut self.other.itr.radio_track_event;
+        if last.as_ref().map(|(station, form, file, injected)| (*station, *form, file.as_str(), *injected)) == track {
+            return;
+        }
+        *last = track.map(|(station, form, file, injected)| (station, form, file.to_owned(), injected));
+        let (file, injected) = track.map_or(("", false), |(_, _, file, injected)| (file, injected));
+        self.dispatch_event("ITR:OnRadioTrackChange", vec![XVal::Str(file.to_owned()), XVal::Num(f64::from(u8::from(injected)))], None);
     }
 
     /// A station's line starts or ends (`crate::radio`): what GetPlayingRadioTrack reads
@@ -421,6 +465,30 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
     let zero = XVal::Num(0.0);
     let actor = subject.filter(|&a| g.itr_is_actor(a));
     let v = match name {
+        "getlimbgonetype" | "setdismemberedlimbvelocity" | "setdismlimbvel" => {
+            let location = match args.first() {
+                Some(XVal::Num(n)) if (0.0..=14.0).contains(n) && n.fract() == 0.0 => *n as i32,
+                _ => return Some(Ok(zero)),
+            };
+            let Some(actor) = subject.filter(|&r| g.itr_is_actor(r) || g.def_following(r, |_| false).is_some()) else {
+                return Some(Ok(zero));
+            };
+            let Some(extra) = g.extra.get_mut(&actor) else { return Some(Ok(zero)) };
+            let Some(&exploded) = extra.limbs_gone.get(&location) else { return Some(Ok(zero)) };
+            if name == "getlimbgonetype" {
+                XVal::Num(if exploded { 2.0 } else { 1.0 })
+            } else {
+                let [Some(XVal::Num(x)), Some(XVal::Num(y)), Some(XVal::Num(z))] = [args.get(1), args.get(2), args.get(3)] else {
+                    return Some(Ok(zero));
+                };
+                let velocity = [*x as f32, *y as f32, *z as f32];
+                if !velocity.iter().all(|v| v.is_finite()) {
+                    return Some(Ok(zero));
+                }
+                extra.dismembered_limb_velocity.insert(location, velocity);
+                one
+            }
+        }
         // ---- fall damage ----
         // `[actor]`: the actor's override, else the global multiplier, 1 when unset
         // [documented: GetFallDamageMult].

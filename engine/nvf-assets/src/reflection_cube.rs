@@ -5,8 +5,9 @@
 //!
 //! - The run's state ([`enabled`], fixed at the start by [`set_enabled`] from the settings'
 //!   Reflections on authored materials and Authored materials rows, nvforever main.rs; under
-//!   Physical lighting only where the mount has an authored set, since there the cube takes
-//!   the sky's image-based light's place: nvforever reflection_sky.rs `run_switch`). On,
+//!   Physical lighting only where the mount has an authored set, since there the cube's
+//!   specular takes the place of the sky's specular cube on the world camera, paired with the
+//!   sky's diffuse cube: nvforever reflection_sky.rs `run_switch`, physical_ibl.rs). On,
 //!   every NIF main-pass pipeline gets the opt-in def [`REFLECT_DEF`] (nif_material.rs) and
 //!   authored materials are built with metallic 1 (authored.rs `authored_metallic`);
 //!   nif_material.wesl holds metallic at 0 in a view without a cube, so such views shade as
@@ -405,24 +406,94 @@ fn write_cubes(mut uploads: ResMut<CubeUploads>, images: Res<RenderAssets<GpuIma
 
 /// Put the `EnvironmentMapLight` of each [`ReflectionCube`] on its entity once its last fill
 /// is in the texture and the reflection gate is installed (module notes). With the gate
-/// failed, never (one log line).
-pub fn attach_lights(mut commands: Commands, cubes: Query<(Entity, &ReflectionCube), Without<EnvironmentMapLight>>, mut told: Local<bool>) {
-    for (entity, cube) in &cubes {
-        match gate_state() {
-            GateState::Pending => return,
-            GateState::Failed => {
-                if !*told {
-                    *told = true;
-                    error!("reflection cube: the reflection gate is not installed; no cube is attached in this run");
-                }
-                return;
+/// failed, never (one log line). Under Physical lighting (#5367), when `PhysicalIblPlugin`
+/// already placed an `EnvironmentMapLight` on the camera, pair this cube's specular map with
+/// the existing physical diffuse irradiance map instead of overwriting `diffuse_map`, at the
+/// intensity [`light_unit`], which `update_physical_ibl` keeps on a paired view whatever the
+/// visual preset (nvforever physical_ibl.rs `view_ibl_intensity`). The
+/// camera's light is taken mutably only when it is written, so it is not marked changed on
+/// the frames that leave it as it is.
+pub fn attach_lights(
+    mut commands: Commands,
+    mut cubes: Query<(Entity, &ReflectionCube, Option<Mut<EnvironmentMapLight>>)>,
+    mut told: Local<bool>,
+) {
+    let gate = gate_state();
+    let physical = crate::authored::physical_pbr();
+    for (entity, cube, existing) in &mut cubes {
+        if !attach_one(entity, cube, existing, gate, physical, &mut commands, &mut told) {
+            return;
+        }
+    }
+}
+
+/// [`attach_lights`] for one cube; false when the gate is not installed (stop for this frame).
+pub(crate) fn attach_one(
+    entity: Entity,
+    cube: &ReflectionCube,
+    existing: Option<Mut<EnvironmentMapLight>>,
+    gate: GateState,
+    physical: bool,
+    commands: &mut Commands,
+    told: &mut bool,
+) -> bool {
+    match gate {
+        GateState::Pending => return false,
+        GateState::Failed => {
+            if !*told {
+                *told = true;
+                error!("reflection cube: the reflection gate is not installed; no cube is attached in this run");
             }
-            GateState::Installed => {}
+            return false;
         }
-        if cube.ready() {
-            commands.entity(entity).insert(cube.light());
-            info!("reflection cube: attached to {entity} (generation {}, intensity {:.4})", cube.generation(), light_unit());
+        GateState::Installed => {}
+    }
+    if !cube.ready() {
+        return true;
+    }
+    if let Some(mut env) = existing {
+        // The test reads through `Mut`'s shared deref; the writes below (`DerefMut`, which marks
+        // the light changed) happen only when the specular map differs.
+        if physical && env.specular_map != cube.specular {
+            env.specular_map = cube.specular.clone();
+            env.intensity = light_unit();
+            info!(
+                "reflection cube: attached to {entity} (generation {}, intensity {:.4}; paired with physical diffuse IBL)",
+                cube.generation(),
+                light_unit()
+            );
         }
+    } else {
+        commands.entity(entity).insert(cube.light());
+        info!("reflection cube: attached to {entity} (generation {}, intensity {:.4})", cube.generation(), light_unit());
+    }
+    true
+}
+
+/// For tests in other crates (nvforever physical_ibl.rs), which have no render world and
+/// must not depend on the run's process-wide switches: the render world's write of a cube's
+/// fill, and [`attach_one`] with the gate and lighting mode given.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support {
+    use super::*;
+
+    /// Mark the cube's last fill as in its texture, as [`write_cubes`] does once it wrote it.
+    pub fn mark_uploaded(cube: &ReflectionCube) {
+        cube.uploaded.store(cube.generation, Ordering::Release);
+    }
+
+    /// [`attach_one`](super::attach_one).
+    pub fn attach_one(
+        entity: Entity,
+        cube: &ReflectionCube,
+        existing: Option<Mut<EnvironmentMapLight>>,
+        gate: GateState,
+        physical: bool,
+        commands: &mut Commands,
+        told: &mut bool,
+    ) -> bool {
+        super::attach_one(entity, cube, existing, gate, physical, commands, told)
     }
 }
 

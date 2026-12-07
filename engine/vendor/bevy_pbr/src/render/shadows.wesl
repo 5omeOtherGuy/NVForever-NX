@@ -4,7 +4,7 @@ import package::render::{
     shadow_sampling::{
         SPOT_SHADOW_TEXEL_SIZE, sample_shadow_cubemap, sample_shadow_cubemap_pcss,
         sample_shadow_map, sample_shadow_map_pcss, nvf_spot_shadow_layer,
-        nvf_sample_shadow_cubemap_soft, nvf_point_texel_scale,
+        nvf_sample_shadow_cubemap_soft, nvf_sample_directional_pcss, nvf_point_texel_scale,
     }
 };
 
@@ -281,15 +281,37 @@ fn sample_directional_cascade(
     let array_index = i32((*light).depth_texture_base_index + cascade_index);
     let texel_size = (*cascade).texel_size;
 
-    // If soft shadows are enabled, use the PCSS path.
-    if ((*light).soft_shadow_size > 0.0) {
-        return sample_shadow_map_pcss(
+    // Physical lighting contact-hardening PCSS on Cascades 0 & 1 (world-unit orthographic
+    // blocker search + Vogel-disk PCF with receiver-plane depth bias); Cascades 2+ keep the
+    // standard filter [design: cost]. The Fast shadow filter (`Hardware2x2`, the settings
+    // page's "Fast" row) keeps the plain filter on every cascade, soft size or not [design,
+    // #6076]: the row is the cheap choice, and the soft path costs up to 25 taps a fragment.
+    @if(!SHADOW_FILTER_METHOD_HARDWARE_2X2)
+    if ((*light).soft_shadow_size > 0.0 && cascade_index < 2u) {
+        let m = (*cascade).clip_from_world;
+        let rx = vec3<f32>(m[0].x, m[1].x, m[2].x);
+        let ry = vec3<f32>(m[0].y, m[1].y, m[2].y);
+        let rz = vec3<f32>(m[0].z, m[1].z, m[2].z);
+        let z_per_unit = length(rz);
+        let lu = rx / max(length(rx), 1e-7);
+        let lv = -ry / max(length(ry), 1e-7);
+        let lz = rz / max(z_per_unit, 1e-7);
+        let n_dot_l = dot(surface_normal, lz);
+        var dz_dtexel = vec2<f32>(0.0);
+        if (n_dot_l > 0.05) {
+            let scale = -z_per_unit * texel_size / max(n_dot_l, 0.25);
+            dz_dtexel = vec2<f32>(dot(surface_normal, lu), dot(surface_normal, lv)) * scale;
+        }
+        return nvf_sample_directional_pcss(
             light_local.xy,
             light_local.z,
             array_index,
             frag_coord_xy,
             texel_size,
+            z_per_unit,
+            dz_dtexel,
             (*light).soft_shadow_size,
+            cascade_index,
         );
     }
 

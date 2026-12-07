@@ -4937,6 +4937,28 @@ impl<'a> Game<'a> {
         self.open_run();
         let ctx = RunCtx { self_ref, ..ctx };
         let mut ex = Exec { game: self, unit, locals, ctx, seconds };
+        // Preserve lambda parameter bindings across re-entrant/recursive calls into a shared
+        // capture slot while keeping non-parameter captured outer locals shared [design].
+        let saved_lambda_params = match (&callable, &ex.locals) {
+            (CallableBody::Lambda(expr), Locals::Shared(slot)) => {
+                if let fnv_script::ir::XExpr::Lambda { params, .. } = &**expr {
+                    let saved: Vec<_> = params
+                        .iter()
+                        .filter_map(|p| match (p.on.as_ref(), p.var) {
+                            (None, VarSlot::Local { index, .. }) => {
+                                let prev = ex.game.lambda_captures.get(*slot).and_then(|m| m.get(&index).copied());
+                                Some((index, prev))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    Some((*slot, saved))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
         let mut vm = Vm::new(&data.table, &mut ex, opts);
         let mut result = Ok(());
         let mut lambda_value = None;
@@ -4973,6 +4995,21 @@ impl<'a> Game<'a> {
                                     result = Err(e.to_string());
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+        drop(vm);
+        if let Some((slot, saved)) = saved_lambda_params {
+            if let Some(m) = ex.game.lambda_captures.get_mut(slot) {
+                for (index, prev) in saved.into_iter().rev() {
+                    match prev {
+                        Some(v) => {
+                            m.insert(index, v);
+                        }
+                        None => {
+                            m.remove(&index);
                         }
                     }
                 }

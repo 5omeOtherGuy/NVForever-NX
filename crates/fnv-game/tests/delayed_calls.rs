@@ -349,3 +349,33 @@ fn call_while_sibling_lambdas_share_captured_locals() {
     assert_eq!(glob(&g, G_MODE0), 1.0);
     assert_eq!(glob(&g, G_MODE2), 1.0, "nested CallAfterSeconds 0 dispatched event");
 }
+
+#[test]
+fn recursive_lambda_preserves_outer_param_while_sharing_outer_capture() {
+    let f = fixture();
+    let mut g = new_game(&f);
+    // Recursive lambda with parameter `iN` and shared outer capture `iSum`:
+    // inner calls must not clobber the outer frame's `iN`, while mutations to
+    // the captured outer `iSum` remain visible across all frames.
+    run(
+        &mut g,
+        r#"
+        int iSum
+        ref rRec
+        let iSum := 0
+        let rRec := (begin function {int iN}
+            let iSum += 1
+            if iN > 1
+                Call rRec (iN - 1)
+            endif
+            ; If the recursive call clobbered `iN`, this adds the wrong value.
+            set Mode0Hits to Mode0Hits + iN
+        end)
+        Call rRec 3
+        set Mode1Hits to iSum
+        "#,
+    );
+    // Expected: iN values after recursion unwind are 1 + 2 + 3 = 6; shared iSum = 3.
+    assert_eq!(glob(&g, G_MODE0), 6.0, "outer frame parameter preserved across recursion");
+    assert_eq!(glob(&g, G_MODE1), 3.0, "captured outer variable stayed shared across recursion");
+}

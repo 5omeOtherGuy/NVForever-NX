@@ -950,6 +950,10 @@ pub struct MenuModel {
     /// Respects Companion Carry Cap tweak, set by `crate::menu` before a store): the
     /// quantity asked stops at what it can still carry.
     pub companion_carry: Option<f32>,
+    /// Items went between the two lists since the menu opened (set by `crate::menu`):
+    /// closing a container menu on a living actor then has him review his equipment
+    /// (`fnv_game::functions::review_after_trade`, #6092).
+    pub moved_items: bool,
     /// The player's menu tweaks, set by `crate::tweaks`: Take All leaves the menu open;
     /// equipped items are left out of the player's side in barter and containers;
     /// category titles in title case.
@@ -1017,6 +1021,8 @@ pub struct MenuModel {
     pub title: String,
     /// The last command's result or error, shown in the menu.
     pub status: Option<String>,
+    /// The respawn subtitle resolved when an ordinary container opens.
+    pub(super) respawn_warning: Option<String>,
     /// References created by drops (the simulation has them; nothing renders them yet).
     pub dropped: Vec<FormId>,
     /// The barter menu's trade.
@@ -1079,6 +1085,9 @@ pub struct Applied {
     /// World references the player picked up from the menu (a corpse's dropped weapon,
     /// [`Row::reference`]): gone from the world, as a pick-up there would leave them.
     pub picked: Vec<FormId>,
+    /// World references the player bought from the merchant ([`buy_owned_loose`]): gone
+    /// from the world as [`Applied::picked`], but paid for, never theft (#5913).
+    pub bought: Vec<FormId>,
 }
 
 /// Take a corpse's dropped weapon from its loot menu: the player picks the reference up,
@@ -1188,8 +1197,9 @@ fn add_owned_loose(world: &World<'_>, merchant: FormId, l: &mut Listing) {
 
 /// Buy `left` units of `item` from the merchant's owned loose items ([`owned_loose`]):
 /// each reference goes into the player's inventory (owned by no one: bought, not
-/// stolen) and leaves the world, as a pick-up there would. Returns the units moved.
-fn buy_owned_loose(world: &mut World<'_>, merchant: FormId, item: FormId, mut left: i32, picked: &mut Vec<FormId>) -> Result<i32, SimError> {
+/// stolen) and leaves the world, as a pick-up there would ([`Applied::bought`]). Returns
+/// the units moved.
+fn buy_owned_loose(world: &mut World<'_>, merchant: FormId, item: FormId, mut left: i32, bought: &mut Vec<FormId>) -> Result<i32, SimError> {
     let mut moved = 0;
     for r in owned_loose(world, merchant) {
         if left <= 0 {
@@ -1208,7 +1218,7 @@ fn buy_owned_loose(world: &mut World<'_>, merchant: FormId, item: FormId, mut le
         if n == have {
             world.set_deleted(r, true)?;
         }
-        picked.push(r);
+        bought.push(r);
         (moved, left) = (moved + n, left - n);
     }
     Ok(moved)
@@ -1382,6 +1392,7 @@ impl MenuModel {
             hide_misc_quest: false,
             sort: SortBy::Name,
             companion_carry: None,
+            moved_items: false,
             take_all_stays: false,
             take_all_confirm: None,
             confirming_take_all: false,
@@ -1408,6 +1419,7 @@ impl MenuModel {
             encumbrance: Err(String::new()),
             title,
             status: None,
+            respawn_warning: None,
             dropped: Vec::new(),
             trade: None,
             quantity: None,
@@ -2602,7 +2614,7 @@ impl MenuModel {
             // From its stock first, then from its owned loose items (`owned_loose`).
             let moved = world.transfer_at(t.stock, PLAYER, u.0, n, units_pick(u))?;
             if moved < n && u.1.is_none() && u.2 == 0 {
-                buy_owned_loose(world, t.merchant, u.0, n - moved, &mut out.picked)?;
+                buy_owned_loose(world, t.merchant, u.0, n - moved, &mut out.bought)?;
             }
         }
         let paid = t.paid();

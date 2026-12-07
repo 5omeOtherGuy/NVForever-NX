@@ -590,6 +590,13 @@ pub(super) struct DeviceCaps {
     pub luid_valid: bool,
     /// The LUID itself when valid, to tell afterwards whether Bevy made its device on this GPU.
     pub luid: Option<[u8; 8]>,
+    /// A device of Microsoft's Vulkan-on-Direct3D 12 layer (Dozen): `driverID`
+    /// `VK_DRIVER_ID_MESA_DOZEN` [documented: Vulkan `VkDriverId`; ash 0.38
+    /// `vk::DriverId::MESA_DOZEN` = 23]. The layer adds one per Direct3D 12 adapter, under
+    /// that adapter's vendor ID, so the one on an RTX carries NVIDIA's ("Microsoft
+    /// Direct3D12 (NVIDIA GeForce RTX 4070)") [observed: report R-5AFN9F77, #6047]. It is
+    /// not NVIDIA's driver: [`native_nvidia`] leaves it out.
+    pub layered: bool,
 }
 
 impl DeviceCaps {
@@ -891,7 +898,7 @@ pub(super) fn pin(devices: &[DeviceCaps], checked: &[usize], user_name: Option<&
     if user_name.is_some() {
         return Pin::UserChose;
     }
-    let nvidia: Vec<usize> = checked.iter().copied().filter(|&i| devices.get(i).is_some_and(|d| d.vendor_id == NVIDIA_VENDOR)).collect();
+    let nvidia: Vec<usize> = checked.iter().copied().filter(|&i| devices.get(i).is_some_and(native_nvidia)).collect();
     let [only] = nvidia.as_slice() else {
         return Pin::Declined(if nvidia.is_empty() { "no checked GPU is NVIDIA's".to_string() } else { format!("{} checked GPUs are NVIDIA's", nvidia.len()) });
     };
@@ -925,24 +932,32 @@ pub(super) const NVIDIA_DRIVER_GLOB: &str = "*nv-vk64.json";
 
 /// Whether a second look with only NVIDIA's driver is worth taking: an NVIDIA GPU beside another
 /// maker's (a desktop CPU's integrated graphics, a laptop's), which fails the device check for
-/// the other one alone (#2921).
+/// the other one alone (#2921), or beside a layered device (#6047: Microsoft's
+/// Vulkan-on-Direct3D 12 devices, one of them under NVIDIA's vendor ID).
 pub(super) fn mixed_vendors(devices: &[DeviceCaps]) -> bool {
-    devices.iter().any(|d| d.vendor_id == NVIDIA_VENDOR) && devices.iter().any(|d| d.vendor_id != NVIDIA_VENDOR)
+    devices.iter().any(native_nvidia) && devices.iter().any(|d| !native_nvidia(d))
+}
+
+/// A GPU on NVIDIA's own driver: NVIDIA's vendor ID and not a layered device
+/// ([`DeviceCaps::layered`], which keeps the vendor ID of the GPU under it, #6047).
+pub(super) fn native_nvidia(device: &DeviceCaps) -> bool {
+    device.vendor_id == NVIDIA_VENDOR && !device.layered
 }
 
 /// Whether the snapshot taken with only NVIDIA's driver (`narrowed`) can stand in for the full
-/// one: it shows at least one GPU, every one NVIDIA's, and the same NVIDIA GPUs (name and LUID)
-/// the full snapshot shows; `Err` says why not, for the log.
+/// one: it shows at least one GPU, every one on NVIDIA's own driver ([`native_nvidia`]), and the
+/// same such GPUs (name and LUID) the full snapshot shows; `Err` says why not, for the log. A
+/// layered device in the full snapshot with NVIDIA's vendor ID is not one of them (#6047).
 pub(super) fn narrowed_usable(full: &Snapshot, narrowed: &Snapshot) -> Result<(), String> {
     let ids = |s: &Snapshot| -> Vec<(String, Option<[u8; 8]>)> {
-        let mut v: Vec<_> = s.devices.iter().filter(|d| d.vendor_id == NVIDIA_VENDOR).map(|d| (d.name.clone(), d.luid)).collect();
+        let mut v: Vec<_> = s.devices.iter().filter(|d| native_nvidia(d)).map(|d| (d.name.clone(), d.luid)).collect();
         v.sort();
         v
     };
     if narrowed.devices.is_empty() {
         return Err("the loader then showed no GPU".to_string());
     }
-    let others: Vec<String> = narrowed.devices.iter().filter(|d| d.vendor_id != NVIDIA_VENDOR).map(DeviceCaps::label).collect();
+    let others: Vec<String> = narrowed.devices.iter().filter(|d| !native_nvidia(d)).map(DeviceCaps::label).collect();
     if !others.is_empty() {
         return Err(format!("the loader still showed {} (a loader before 1.3.234 ignores the filter)", others.join(", ")));
     }
@@ -1027,8 +1042,15 @@ fn probe_devices(instance: &ash::Instance) -> Result<Vec<DeviceCaps>, String> {
                 .collect();
             let name = properties.device_name_as_c_str().map_or_else(|_| "unnamed GPU".to_string(), |n| n.to_string_lossy().into_owned());
             let mut id = vk::PhysicalDeviceIDProperties::default();
+            let mut driver = vk::PhysicalDeviceDriverProperties::default();
+            // The driver properties are core from 1.2 (before, VK_KHR_driver_properties).
+            let driver_known = api_version >= vk::API_VERSION_1_2 || extensions.contains("VK_KHR_driver_properties");
             let mut properties2 = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
+            if driver_known {
+                properties2 = properties2.push_next(&mut driver);
+            }
             instance.get_physical_device_properties2(physical, &mut properties2);
+            let layered = driver_known && driver.driver_id == vk::DriverId::MESA_DOZEN;
             let luid_valid = id.device_luid_valid == vk::TRUE;
             let mut v12 = vk::PhysicalDeviceVulkan12Features::default();
             let mut v13 = vk::PhysicalDeviceVulkan13Features::default();
@@ -1058,6 +1080,7 @@ fn probe_devices(instance: &ash::Instance) -> Result<Vec<DeviceCaps>, String> {
                 queue_families,
                 luid_valid,
                 luid: luid_valid.then_some(id.device_luid),
+                layered,
             });
         }
         Ok(devices)
@@ -1107,7 +1130,20 @@ mod tests {
             queue_families: vec![QueueFamily { graphics: true, compute: true, count: 16 }, QueueFamily { graphics: false, compute: true, count: 8 }],
             luid_valid: true,
             luid: Some([0x11, 0x22, 0, 0, 0, 0, 0, 0]),
+            layered: false,
         }
+    }
+
+    /// Microsoft's Vulkan-on-Direct3D 12 device on the RTX (#6047): NVIDIA's vendor ID, the
+    /// adapter's LUID, Vulkan 1.2 without NVIDIA's extensions.
+    fn dozen_on_rtx() -> DeviceCaps {
+        let mut d = rtx();
+        d.name = "Microsoft Direct3D12 (NVIDIA GeForce RTX 5070 Ti)".into();
+        d.api_version = vk::make_api_version(0, 1, 2, 359);
+        d.extensions = names(&["VK_KHR_swapchain"]);
+        d.features13.clear();
+        d.layered = true;
+        d
     }
 
     /// An integrated GPU without NVIDIA's extensions.
@@ -1391,6 +1427,34 @@ mod tests {
         let mut other = rtx();
         other.luid = Some([9; 8]);
         assert!(narrowed_usable(&both, &snapshot(vec![other])).is_err());
+    }
+
+    /// #6047: Microsoft's Vulkan-on-Direct3D 12 layer adds a device on the RTX under NVIDIA's
+    /// vendor ID (and one on the Basic Render Driver). It is not NVIDIA's driver: the second
+    /// look, which shows the RTX alone, stands in for the full one, and a full list of the RTX
+    /// and its layered twin alone still takes the second look.
+    #[test]
+    fn a_layered_device_with_nvidias_vendor_id_is_not_an_nvidia_gpu() {
+        let req = dlss_requirements();
+        let mut basic = dozen_on_rtx();
+        basic.name = "Microsoft Direct3D12 (Microsoft Basic Render Driver)".into();
+        basic.vendor_id = 0x1414;
+        basic.luid = Some([5; 8]);
+        let full = snapshot(vec![rtx(), dozen_on_rtx(), basic]);
+        assert!(judge(&full, &req).is_err(), "the full list fails on the layered devices");
+        assert!(mixed_vendors(&full.devices));
+        let only_rtx = snapshot(vec![rtx()]);
+        assert_eq!(narrowed_usable(&full, &only_rtx), Ok(()));
+        assert!(judge(&only_rtx, &req).is_ok());
+        // Only the RTX and its layered twin: still worth the second look.
+        let twins = snapshot(vec![rtx(), dozen_on_rtx()]);
+        assert!(mixed_vendors(&twins.devices));
+        assert_eq!(narrowed_usable(&twins, &only_rtx), Ok(()));
+        // A loader that ignores the filter still shows the layered device.
+        assert!(narrowed_usable(&twins, &twins).unwrap_err().contains("still showed Microsoft Direct3D12 (NVIDIA GeForce RTX 5070 Ti)"));
+        // The pin counts the RTX alone as NVIDIA's.
+        assert!(matches!(pin(&twins.devices, &[0, 1], None), Pin::Declined(why) if why.contains("would also pick")));
+        assert!(native_nvidia(&rtx()) && !native_nvidia(&dozen_on_rtx()));
     }
 
     #[test]

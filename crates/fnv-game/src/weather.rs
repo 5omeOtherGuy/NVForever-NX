@@ -163,6 +163,20 @@ pub fn is_raining(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, String> 
     yes(g.weather.raining)
 }
 
+/// Wind speed from the current WTHR record [documented: schemas/script/functions.json;
+/// <https://geckwiki.com/index.php?title=GetWindSpeed>]. During a fade, read the shown
+/// destination's authored byte [hypothesis: docs/spec-notes/get-wind-speed.md].
+pub fn get_wind_speed(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let speed = g.weather.shown
+        .and_then(|weather| g.data.record_field(weather, "DATA", "wind_speed"))
+        .and_then(|speed| speed.as_u64())
+        .unwrap_or(0);
+    Ok(Value::Num(speed as f64 / 255.0))
+}
+
+#[cfg(test)]
+mod wind_speed_tests;
+
 /// The last measured transition fraction. The public command's range and alias
 /// are documented by GECK GetCurrentWeatherPercent. When vanilla `NVDefaultWeather`
 /// (`0x00064609`) is present, cold start begins settled at `1.0` [observed:
@@ -245,6 +259,9 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[path = "climate_control.rs"]
+    mod climate_control;
+
     use super::*;
     use crate::game::{Game, GameConfig};
     use crate::GameData;
@@ -306,9 +323,9 @@ mod tests {
 
     fn build_game_data(with_nv_default: bool) -> (GameData, FormStore, RefTable) {
         let mut wthrs = wthr(0x0000_015E, "DefaultWeather", 1);
+        wthrs.extend(wthr(0x0012_37D7, "NVGoodspringsWeather", 1));
         if with_nv_default {
             wthrs.extend(wthr(NV_DEFAULT_WEATHER.0, "NVDefaultWeather", 1));
-            wthrs.extend(wthr(0x0012_37D7, "NVGoodspringsWeather", 1));
         }
         let bytes = [tes4(), top(b"WTHR", &wthrs)].concat();
         let plugins = [Plugin::parse(&bytes, "ColdWeather.esm".into()).unwrap()];

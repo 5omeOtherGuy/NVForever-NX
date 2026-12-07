@@ -2676,6 +2676,10 @@ already talking takes over at once, same topic or another; nothing is queued or 
      RamosWaitingMarker: record the player's position every frame, whether the controls
      are taken, the pace, and when the dialogue menu opens, relative to the box
      HVRamosTargetDialogTriggerREF (y from -6132 to -5408).
+     Also record whether the mouse still turns the view on either axis during the walk:
+     ours holds both, the heading turned to the point and the pitch eased to level
+     [design, #5604]. A player report saw only up-down free while walking to Sunny Smiles
+     (VCG02SunnySmilesDialogueSneakStart), so a second case is that walk on a new game.
 
 ## Added 2026-11-12 (the player's marker on the compass)
 

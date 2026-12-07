@@ -1,5 +1,6 @@
 // 1-bounce linear HDR Screen-Space Global Illumination (nvforever ssgi.rs; the `ssgi` row,
-// graphics-enhanced.md §3.27). Runs at half resolution after temporal upscaling and before
+// graphics-enhanced.md §3.27). Runs at half the drawn resolution (the render resolution under an
+// upscaler, not the picture's) after temporal upscaling and before
 // bloom, auto-exposure, and tonemapping: traces indirect diffuse bounce radiance from nearby
 // lit surfaces using horizon-based differential form factors, denoises with a reverse-Z
 // plane-aware bilateral filter, and composites onto world pixels using estimated diffuse
@@ -23,6 +24,11 @@ struct Ssgi {
 @group(0) @binding(2) var screen: texture_2d<f32>;
 @group(0) @binding(3) var screen_sampler: sampler;
 @group(0) @binding(4) var gi_tex: texture_2d<f32>;
+// The prefilter's half-resolution light (with its mips) and emitter normals, read by the trace.
+@group(0) @binding(5) var light_tex: texture_2d<f32>;
+@group(0) @binding(6) var normal_tex: texture_2d<f32>;
+// The level a light mip is made from.
+@group(0) @binding(7) var mip_src: texture_2d<f32>;
 
 const SKY: f32 = 60000.0;
 const SCREEN_MARK: f32 = 0.25;
@@ -39,6 +45,11 @@ const SPARSE_FULL: f32 = 3.0;
 const SPARSE_NONE: f32 = 8.0;
 const SOFT_TOLERANCE: f32 = 0.4;
 const SOFT_PULL: f32 = 0.65;
+// [engineering choice] The denoise stages skip pixels this far past the fade end (`fade_end()`):
+// the trace leaves no bounce from the fade end on and the composite draws none there, so only
+// the blur's reach across the fade band could still carry some into these pixels. 1.5 keeps
+// that reach (each stage's widest depth tolerance is under half the pixel's distance).
+const BEYOND_FADE: f32 = 1.5;
 
 @if(MULTISAMPLED) fn depth_samples() -> i32 { return i32(textureNumSamples(depth)); }
 @if(!MULTISAMPLED) fn depth_samples() -> i32 { return 1; }
@@ -53,6 +64,23 @@ fn is_first_person(raw_d: f32) -> bool {
 
 fn raw_depth_at(p: vec2<i32>) -> f32 {
     return textureLoad(depth, clamp(p, vec2(0), dims() - 1), 0);
+}
+
+// Picture pixels per drawn texel: 1 when native, the upscaling ratio under an upscaler.
+fn pitch() -> vec2<f32> {
+    return gi.render_scale.zw / gi.render_scale.xy;
+}
+
+// The picture pixel at the centre of half-resolution texel `half`'s first drawn texel. The
+// half-resolution targets cover the drawn texels (ssgi.rs `half_size`), two per texel each way,
+// so under an upscaler they hold the render resolution's half, not the picture's. Native, this
+// is `half * 2`.
+fn half_origin(half: vec2<i32>) -> vec2<i32> {
+    return vec2<i32>(floor((vec2<f32>(half * 2) + 0.5) * pitch()));
+}
+
+fn fade_end() -> f32 {
+    return max(gi.params.w, gi.proj.w + 1.0);
 }
 
 fn drawn_texel(p: vec2<f32>) -> vec2<f32> {
@@ -125,41 +153,90 @@ fn step_offset(p: vec2<i32>) -> f32 {
     return (f32((k * 7 + 5) & 15) + 0.5) / 16.0;
 }
 
-fn tap_emitter(pos_px: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
-    if any(pos_px < vec2(0.0)) || any(pos_px >= size) {
+// The light a drawn texel gives off, compressed as the trace has always taken it (1 / (1 + 0.3
+// luma)); none off the picture, without a surface, on a first-person shape or the Pip-Boy screen.
+fn emitter_light(t: vec2<f32>) -> vec3<f32> {
+    let c = texel_centre(t);
+    if any(c < vec2(0.0)) || any(c >= vec2<f32>(dims())) {
         return vec3(0.0);
     }
-    let d = raw_depth_at(vec2<i32>(floor(pos_px)));
+    let p = vec2<i32>(floor(c));
+    let d = raw_depth_at(p);
     if d <= 0.0 || is_first_person(d) {
         return vec3(0.0);
     }
-    let samp = textureSampleLevel(screen, screen_sampler, pos_px / size, 0.0);
-    if abs(samp.a - SCREEN_MARK) < 0.05 {
+    let s = textureLoad(screen, clamp(p, vec2(0), vec2<i32>(textureDimensions(screen)) - 1), 0);
+    if abs(s.a - SCREEN_MARK) < 0.05 {
         return vec3(0.0);
     }
-    let safe_l = select(vec3(0.0), max(samp.rgb, vec3(0.0)), samp.rgb == samp.rgb);
+    let safe_l = select(vec3(0.0), max(s.rgb, vec3(0.0)), s.rgb == s.rgb);
     let lum = dot(safe_l, vec3(0.2126, 0.7152, 0.0722));
     return safe_l / (1.0 + 0.30 * lum);
 }
 
-// 5-tap area-filtered radiance sample scaled to the ray step interval so thin neon strokes
-// and bulbs integrate smoothly instead of point-aliasing.
-fn sample_emitter_radiance(st: vec2<f32>, dir: vec2<f32>, step_px: f32, size: vec2<f32>) -> vec3<f32> {
-    let center_s = textureSampleLevel(screen, screen_sampler, st / size, 0.0);
-    if abs(center_s.a - SCREEN_MARK) < 0.05 {
-        return vec3(0.0);
+// #5222: the trace's emitter reads, made once per half texel instead of at every march step.
+// Target 0 is the mean light of the half texel's drawn texels (the light mips are made from it);
+// target 1 is the emitter normal of its first drawn texel (`emitter_normal_at`), zero without a
+// surface.
+struct Prefiltered {
+    @location(0) light: vec4<f32>,
+    @location(1) normal: vec4<f32>,
+}
+
+@fragment
+fn prefilter(in: FullscreenVertexOutput) -> Prefiltered {
+    let half = vec2<i32>(floor(in.position.xy));
+    let t0 = vec2<f32>(half * 2);
+    var light = vec3(0.0);
+    for (var y = 0; y < 2; y++) {
+        for (var x = 0; x < 2; x++) {
+            light += emitter_light(t0 + vec2(f32(x), f32(y)));
+        }
     }
-    let c_safe = select(vec3(0.0), max(center_s.rgb, vec3(0.0)), center_s.rgb == center_s.rgb);
-    let c_lum = dot(c_safe, vec3(0.2126, 0.7152, 0.0722));
-    let c_comp = c_safe / (1.0 + 0.30 * c_lum);
+    var out: Prefiltered;
+    out.light = vec4(light * 0.25, 1.0);
+    out.normal = vec4(0.0);
+    let c = texel_centre(t0);
+    let d = raw_depth_at(vec2<i32>(floor(c)));
+    if d > 0.0 && !is_first_person(d) {
+        out.normal = vec4(emitter_normal_at(c, view_pos(c, d)), 1.0);
+    }
+    return out;
+}
+
+// One light mip from the level above: the bilinear mean at the texel's centre.
+@fragment
+fn downsample(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    return textureSampleLevel(mip_src, screen_sampler, in.uv, 0.0);
+}
+
+// A picture point's place in the half-resolution targets, in half texels.
+fn half_coord(st: vec2<f32>) -> vec2<f32> {
+    return st / pitch() * 0.5;
+}
+
+// The emitter light around a march step at `st`, over about the step's length. The five
+// full-resolution taps this replaces (with the normal's four depth loads, 14 reads a step, #5222)
+// spread `clamp(step_px * 0.55, 2, 16)` pixels along the ray and 0.7 of that across, so that thin
+// neon strokes and bulbs integrate instead of point-aliasing. A light mip whose texel is about
+// 1.4 times that spread wide does the same in one read [engineering choice].
+fn prefiltered_light(st: vec2<f32>, step_px: f32) -> vec3<f32> {
     let spread = clamp(step_px * 0.55, 2.0, 16.0);
-    let along = dir * spread;
-    let perp = vec2(-dir.y, dir.x) * (spread * 0.70);
-    return c_comp * 0.36
-        + tap_emitter(st + along, size) * 0.16
-        + tap_emitter(st - along, size) * 0.16
-        + tap_emitter(st + perp, size) * 0.16
-        + tap_emitter(st - perp, size) * 0.16;
+    let p = pitch();
+    let top = f32(textureNumLevels(light_tex) - 1);
+    let level = clamp(log2(0.7 * spread / max(p.x, p.y)), 0.0, top);
+    let uv = half_coord(st) / vec2<f32>(textureDimensions(light_tex));
+    return textureSampleLevel(light_tex, screen_sampler, uv, level).rgb;
+}
+
+// The emitter normal at a march step, from the prefilter; facing the eye where it has none.
+fn emitter_normal(st: vec2<f32>, p: vec3<f32>) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(normal_tex));
+    let n = textureLoad(normal_tex, clamp(vec2<i32>(floor(half_coord(st))), vec2(0), size - 1), 0).xyz;
+    if dot(n, n) < 0.25 {
+        return normalize(-p);
+    }
+    return n;
 }
 
 // Marches one side (`side_sign` in {-1.0, +1.0}) of a slice and accumulates bounded
@@ -220,10 +297,10 @@ fn march_slice_side(
             let d_theta = clamp(step_world * inv_dist, 0.025, 0.32);
             let df = recv_cos * d_theta * vis;
             if df > 1e-5 {
-                let l_clamped = sample_emitter_radiance(st, dir, step_px, size);
+                let l_clamped = prefiltered_light(st, step_px);
                 let max_c = max(l_clamped.r, max(l_clamped.g, l_clamped.b));
                 if max_c > 1e-5 {
-                    let nq = emitter_normal_at(st, q_pos);
+                    let nq = emitter_normal(st, q_pos);
                     let emit_facing = smoothstep(-0.15, 0.25, dot(nq, -wi));
                     let emissive_omni = smoothstep(0.65, 2.0, max_c);
                     let eff_facing = mix(emit_facing, max(emit_facing, 0.78), emissive_omni);
@@ -254,7 +331,7 @@ fn resolve_depth(in: FullscreenVertexOutput) -> @builtin(frag_depth) f32 {
 @fragment
 fn trace(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let half = vec2<i32>(floor(in.position.xy));
-    let px = half * 2;
+    let px = half_origin(half);
     let raw_d = raw_depth_at(px);
     if raw_d <= 0.0 {
         return vec4(0.0, 0.0, 0.0, SKY);
@@ -265,7 +342,7 @@ fn trace(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let c = vec2<f32>(px) + 0.5;
     let centre = view_pos(texel_centre(drawn_texel(c)), raw_d);
     let dist = -centre.z;
-    let fade_end = max(gi.params.w, gi.proj.w + 1.0);
+    let fade_end = fade_end();
     if dist >= fade_end {
         return vec4(0.0, 0.0, 0.0, min(dist, SKY));
     }
@@ -334,7 +411,7 @@ fn karis_expand(c: vec3<f32>) -> vec3<f32> {
 @fragment
 fn denoise(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let half = vec2<i32>(floor(in.position.xy));
-    let px = half * 2;
+    let px = half_origin(half);
     let d = raw_depth_at(px);
     if d <= 0.0 {
         return vec4(0.0, 0.0, 0.0, SKY);
@@ -344,10 +421,14 @@ fn denoise(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     let near = gi.params.z;
     let z = near / d;
+    if z >= fade_end() * BEYOND_FADE {
+        return vec4(0.0, 0.0, 0.0, min(z, SKY));
+    }
     let dist_blur = smoothstep(160.0, 650.0, z);
     let grad = depth_gradient(px, d);
     let size = vec2<i32>(textureDimensions(gi_tex));
-    let first = (px >> vec2(1u)) - 2 + (px & vec2(1));
+    let first = half - 2;
+    let to_picture = 2.0 * pitch();
     var total = vec3(0.0);
     var weight = 0.0;
     var dist_total = vec3(0.0);
@@ -370,7 +451,7 @@ fn denoise(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 continue;
             }
             let tc = karis_compress(t.rgb);
-            let expected = d + dot(grad, vec2<f32>(q * 2 - px));
+            let expected = d + dot(grad, vec2<f32>(q - half) * to_picture);
             let plane = near / max(expected, 1e-7);
             let gap = select(3.4e38, abs(t.a - plane), expected > 0.0);
             let plane_tol = (DENOISE_TOLERANCE + 0.14 * dist_blur) * plane + 1.0 + 18.0 * dist_blur;
@@ -419,7 +500,7 @@ fn denoise(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 @fragment
 fn denoise_wide(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let half = vec2<i32>(floor(in.position.xy));
-    let px = half * 2;
+    let px = half_origin(half);
     let d = raw_depth_at(px);
     if d <= 0.0 {
         return vec4(0.0, 0.0, 0.0, SKY);
@@ -429,7 +510,11 @@ fn denoise_wide(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     let near = gi.params.z;
     let z = near / d;
+    if z >= fade_end() * BEYOND_FADE {
+        return vec4(0.0, 0.0, 0.0, min(z, SKY));
+    }
     let dist_blur = smoothstep(160.0, 650.0, z);
+    let to_picture = 2.0 * pitch();
     let stride = select(2, 3, z > 200.0) + select(0, 1, z > 500.0);
     let grad = depth_gradient(px, d);
     let size = vec2<i32>(textureDimensions(gi_tex));
@@ -451,7 +536,7 @@ fn denoise_wide(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 continue;
             }
             let tc = karis_compress(t.rgb);
-            let expected = d + dot(grad, vec2<f32>(q * 2 - px));
+            let expected = d + dot(grad, vec2<f32>(q - half) * to_picture);
             let plane = near / max(expected, 1e-7);
             let gap = select(3.4e38, abs(t.a - plane), expected > 0.0);
             let plane_tol = (0.045 + 0.22 * dist_blur) * plane + 1.5 + 30.0 * dist_blur;
@@ -486,13 +571,13 @@ fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         return src;
     }
     let dist = gi.params.z / raw_d;
-    let fade_end = max(gi.params.w, gi.proj.w + 1.0);
-    if dist >= fade_end {
+    if dist >= fade_end() {
         return src;
     }
 
     let gi_size = vec2<i32>(textureDimensions(gi_tex));
-    let t = vec2<f32>(px) * 0.5;
+    // This pixel's place in the half-resolution targets: drawn texels, then halves.
+    let t = vec2<f32>(px) * 0.5 / pitch();
     let center_q = vec2<i32>(round(t));
     let tolerance = 0.06 * dist + 1.5;
     var total = vec3(0.0);

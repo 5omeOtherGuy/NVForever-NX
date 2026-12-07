@@ -585,7 +585,7 @@ impl Parser {
 
     fn unary(&mut self) -> Result<E, Diag> {
         if let Some(T::Op(op)) = self.peek().cloned() {
-            if matches!(op.as_str(), "-" | "!" | "$" | "#" | "*" | "&") {
+            if matches!(op.as_str(), "-" | "!" | "$" | "#" | "*" | "&" | "~") {
                 self.i += 1;
                 let bp = if op == "!" { 27 } else { 25 };
                 let e = self.expr(bp)?;

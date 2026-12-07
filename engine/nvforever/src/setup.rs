@@ -45,10 +45,20 @@ fn validate(dir: &Path, home: &EngineHome) -> Result<GameInstall, String> {
 }
 
 /// The game install to run with (module notes). `cli` is `--data` / `NVFOREVER_DATA`.
-pub fn game_install(cli: Option<&Path>) -> Result<GameInstall, String> {
+pub fn game_install(cli: Option<&Path>, benchmark: bool) -> Result<GameInstall, String> {
     let home = EngineHome::user().ok_or("no folder for NVForever's settings and saves could be found (set NVFOREVER_HOME)")?;
-    home.create().map_err(|e| e.to_string())?;
-    if let Some(old) = EngineHome::legacy() {
+    if benchmark {
+        // A benchmark process makes only what it writes into: the home, its run log's and
+        // cache's folders. No saves or mods folder, and nothing brought over from an earlier
+        // home (that copies saves); the next start of the game does both (#5421).
+        for d in [home.root.clone(), home.logs(), home.cache()] {
+            fnv_install::guard_write(&d, None).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+    } else {
+        home.create().map_err(|e| e.to_string())?;
+    }
+    if let Some(old) = EngineHome::legacy().filter(|_| !benchmark) {
         match home.adopt_legacy(&old) {
             Ok(saves) if !saves.is_empty() => {
                 eprintln!("setup: copied {} save(s) from {} to {}", saves.len(), old.saves().display(), home.saves().display())

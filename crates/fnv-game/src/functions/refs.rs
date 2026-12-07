@@ -364,6 +364,13 @@ pub fn get_in_zone(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 pub fn get_in_same_cell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let t = a.form(0)?;
+    // A companion a co-op guest leads is with its leader, not the host: the followers
+    // quest's own wait-dismissal ("a waiting companion left in another cell from the
+    // player") asks about the host, and the roster's grace is what lets such a companion
+    // go (`crate::coop_companions`).
+    if t == FormId::PLAYER_REF && g.coop_led(r) {
+        return yes(true);
+    }
     let (c1, c2) = (g.cell_of(r), g.cell_of(t));
     yes(c1.is_some() && c1 == c2)
 }
@@ -612,7 +619,9 @@ pub fn get_is_lock_broken(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, S
 }
 
 /// `Ref.Activate [actor] [flag]`: with no actor the calling reference's action reference
-/// (inside OnActivate: whoever activated it) is used, and without one nothing happens;
+/// (inside OnActivate: whoever activated it) is used, and without one nothing happens
+/// (returns silently rather than failing the call) [documented: GECK wiki Activate;
+/// hypothesis / design: silent no-op matches the disabled-actor guard below];
 /// flag 0 runs the default action, bypassing OnActivate; flag 1 runs the OnActivate block
 /// instead [documented: GECK wiki Activate].
 ///
@@ -625,7 +634,9 @@ pub fn get_is_lock_broken(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, S
 pub fn activate(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let target = ctx.subject()?;
     let kept = || g.action_refs.get(&target).copied();
-    let actor = a.opt_form(0).or(ctx.action_ref).or_else(kept).ok_or("no action reference")?;
+    let Some(actor) = a.opt_form(0).or(ctx.action_ref).or_else(kept) else {
+        return none();
+    };
     // "Disabled actors cannot be forced to activate objects via Activate" [documented:
     // GECK wiki Disable notes].
     if matches!(base_sig(g, actor).as_ref(), Some(b"NPC_") | Some(b"CREA")) && !g.world.is_enabled(actor).unwrap_or(true) {

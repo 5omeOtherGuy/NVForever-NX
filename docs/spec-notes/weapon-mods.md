@@ -193,6 +193,13 @@ WeaponHasModType's list], with what the values do [documented: GECK wiki Weapon 
   the one it would take) draws the same model in its hand [hypothesis, as above]. Its
   shots use the plain figures (only the player's weapon is modded in combat yet), but
   for their sound and their loudness for detection, which take the unit's mods (§7).
+- **A combination model that is not there.** A record may name `MWD`/`WNM` models that no
+  archive or folder holds: the Classic Pack's Weathered 10mm Pistol (`WeapPreord10mmPistol`)
+  names all seven `10mmPistolPO*.nif`, and neither `ClassicPack - Main.bsa` nor the base
+  archives have any [observed: `fnvtool esm decode`, `fnvtool bsa list`, #6087]. NVForever
+  forgets such a model at the start, with one warning per path, so that combination draws
+  the plain model held, holstered, in first person and dropped [design; hypothesis: the
+  original shows the plain model too, not yet observed].
 
 ## 4. The ITEMS page's Mod hint and key
 

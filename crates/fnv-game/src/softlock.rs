@@ -105,9 +105,26 @@ pub struct Seen {
     /// How many lines were begun in all: a caller keeps the count to know which of
     /// [`Seen::lines`] are new to it ([`Seen::lines_since`]).
     pub lines_begun: u64,
+    /// Completed INFOs, kept in completion order after their end result scripts.
+    completed_lines: std::collections::VecDeque<FormId>,
+    /// The count used to mark completed lines at the start of a pilot campaign.
+    pub lines_completed: u64,
 }
 
 impl Seen {
+    pub(crate) fn complete_line(&mut self, info: FormId) {
+        if self.completed_lines.len() == LINES_KEPT {
+            self.completed_lines.pop_front();
+        }
+        self.completed_lines.push_back(info);
+        self.lines_completed += 1;
+    }
+
+    pub fn completed_lines_since(&self, mark: u64) -> impl Iterator<Item = FormId> + '_ {
+        let new = self.lines_completed.saturating_sub(mark).min(self.completed_lines.len() as u64) as usize;
+        self.completed_lines.iter().skip(self.completed_lines.len() - new).copied()
+    }
+
     /// The lines begun since the count was `mark` (the kept ones of them).
     pub fn lines_since(&self, mark: u64) -> impl Iterator<Item = FormId> + '_ {
         let new = self.lines_begun.saturating_sub(mark).min(self.lines.len() as u64) as usize;

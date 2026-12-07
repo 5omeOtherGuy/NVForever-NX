@@ -44,6 +44,16 @@ class DataFilesTests(unittest.TestCase):
         (self.data / "justassortedmods.ESP").write_bytes(b"")
         self.assertEqual(runner.missing_data_files(s, self.data), [])
 
+    def test_a_path_under_data_is_held_only_when_every_folder_is_whatever_its_case(self):
+        s = suite('["NVSE/user_defined_functions/MCMExtender/MenuLoop.gek", "MCM/a.json"]').scenarios[0]
+        self.assertEqual(runner.missing_data_files(s, self.data), ["NVSE/user_defined_functions/MCMExtender/MenuLoop.gek", "MCM/a.json"])
+        (self.data / "nvse" / "User_Defined_Functions" / "mcmextender").mkdir(parents=True)
+        (self.data / "mcm").mkdir()
+        (self.data / "mcm" / "A.JSON").write_bytes(b"")
+        self.assertEqual(runner.missing_data_files(s, self.data), ["NVSE/user_defined_functions/MCMExtender/MenuLoop.gek"])
+        (self.data / "nvse" / "User_Defined_Functions" / "mcmextender" / "menuloop.GEK").write_bytes(b"")
+        self.assertEqual(runner.missing_data_files(s, self.data), [])
+
     def test_no_data_folder_given_or_readable_is_not_a_skip_reason_by_itself(self):
         s = suite().scenarios[0]
         self.assertEqual(runner.missing_data_files(s, None), [])

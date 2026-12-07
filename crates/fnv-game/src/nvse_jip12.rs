@@ -74,6 +74,18 @@ pub struct ItemMenuView {
     pub lists: [MenuList; 2],
 }
 
+/// A category-filter step applied synchronously by a script click (`ClickMenuButton` /
+/// `ClickMenuTile`) on an open `ContainerMenu` (1008) or `BarterMenu` (1053), already
+/// reflected in [`Jip12State::item_menus`] / [`Jip12State::item_filters`] and queued for
+/// the engine's item-menu model to apply once without double-stepping [design].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingItemFilterStep {
+    pub menu: u16,
+    /// `0` = player list (`CM_Items*` / `BM_Items*`), `1` = container/merchant list (`CM_Container*` / `BM_Container*`).
+    pub side: u8,
+    pub delta: i32,
+}
+
 /// ShowTextInputMenu's menu: what the engine draws and how the typing is held.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextInput {
@@ -134,6 +146,11 @@ pub struct Jip12State {
     pub item_menus: BTreeMap<u16, ItemMenuView>,
     /// Each item menu's filters when it was last open, kept after it closes.
     pub item_filters: BTreeMap<u16, [u8; 2]>,
+    /// Synchronous script-click category steps awaiting engine `MenuModel` application.
+    pub pending_filter_steps: Vec<PendingItemFilterStep>,
+    /// Counts of queued `By::Script` clicks on item-menu filter controls already applied
+    /// synchronously, keyed by `(menu_code, tile)` so tile input does not double-advance.
+    pub consumed_script_filter_clicks: Vec<(u16, fnv_ui::TileId, usize)>,
     /// The recipe menu: its category and the recipe highlighted.
     pub recipe_menu: Option<(Option<FormId>, Option<FormId>)>,
     /// AddRecipeCondition's conditions.
@@ -597,8 +614,66 @@ impl Game<'_> {
                 self.other.jip12.item_filters.insert(code, v.filter);
                 self.other.jip12.item_menus.insert(code, v)
             }
-            None => self.other.jip12.item_menus.remove(&code),
+            None => {
+                self.other.jip12.pending_filter_steps.retain(|s| s.menu != code);
+                self.other.jip12.consumed_script_filter_clicks.retain(|e| e.0 != code);
+                self.other.jip12.item_menus.remove(&code)
+            }
         };
+    }
+
+    /// Synchronously step `ContainerMenu` (1008) / `BarterMenu` (1053) JIP filter state
+    /// when a script clicks one of their category headings or filter arrows (`ClickMenuButton`
+    /// / `ClickMenuTile`), so an immediate `GetMenuItemFilter` read in the same script
+    /// handler sees the updated category while queuing one engine-side model step without
+    /// double-advancing when the queued tile clicks drain [design].
+    pub(crate) fn apply_script_item_filter_click(&mut self, tile: fnv_ui::TileId, times: usize) -> bool {
+        if times == 0 {
+            return false;
+        }
+        let Some((code, side, step)) = item_menu_filter_target(&self.ui_tree, tile) else {
+            return false;
+        };
+        if self.menu != Some(code) {
+            return false;
+        }
+        let Some(view) = self.other.jip12.item_menus.get_mut(&code) else {
+            return false;
+        };
+        let delta = step * (times as i32);
+        let side_idx = usize::from(side);
+        let next = (i32::from(view.filter[side_idx]) + delta).rem_euclid(6) as u8;
+        view.filter[side_idx] = next;
+        if self.tweaks.sync_categories {
+            view.filter[1 - side_idx] = next;
+        }
+        let updated = view.filter;
+        self.other.jip12.item_filters.insert(code, updated);
+        self.other.jip12.pending_filter_steps.push(PendingItemFilterStep { menu: code, side, delta });
+        if let Some((_, _, count)) = self.other.jip12.consumed_script_filter_clicks.iter_mut().find(|(m, t, _)| *m == code && *t == tile) {
+            *count += times;
+        } else {
+            self.other.jip12.consumed_script_filter_clicks.push((code, tile, times));
+        }
+        true
+    }
+
+    /// Drain synchronous script-click category steps for the engine's item menu model.
+    pub fn take_pending_item_filter_steps(&mut self) -> Vec<PendingItemFilterStep> {
+        std::mem::take(&mut self.other.jip12.pending_filter_steps)
+    }
+
+    /// Consume one already-applied script filter click for `tile`, returning `true` if
+    /// the corresponding category step was already queued via [`Self::take_pending_item_filter_steps`].
+    pub fn take_consumed_script_filter_click(&mut self, tile: fnv_ui::TileId) -> bool {
+        let Some(pos) = self.other.jip12.consumed_script_filter_clicks.iter().position(|(_, t, count)| *t == tile && *count > 0) else {
+            return false;
+        };
+        self.other.jip12.consumed_script_filter_clicks[pos].2 -= 1;
+        if self.other.jip12.consumed_script_filter_clicks[pos].2 == 0 {
+            self.other.jip12.consumed_script_filter_clicks.remove(pos);
+        }
+        true
     }
 
     /// The recipe menu's category and highlighted recipe (`None`: closed).
@@ -1033,4 +1108,57 @@ impl Game<'_> {
     fn menu_top_item_menu(&self) -> Option<u16> {
         [1053u16, 1008, 1002].into_iter().find(|c| self.other.jip12.item_menus.contains_key(c))
     }
+}
+
+/// If `tile` is a category heading or filter arrow (or a child of one) in `ContainerMenu`
+/// (1008) or `BarterMenu` (1053), returns `(menu_code, side, step)` where `side` is `0`
+/// for the player list (`CM_Items*` / `BM_Items*`) and `1` for the container/merchant list
+/// (`CM_Container*` / `BM_Container*`), and `step` is `+1` or `-1` [documented:
+/// `menus\container_menu.xml`, `menus\barter_menu.xml`].
+fn item_menu_filter_target(ui: &fnv_ui::Ui, tile: fnv_ui::TileId) -> Option<(u16, u8, i32)> {
+    if !ui.is_live(tile) {
+        return None;
+    }
+    let root = ui.root_of(tile);
+    let menu = ui.tile(root).name.as_str();
+    let code = if menu.eq_ignore_ascii_case("ContainerMenu") {
+        crate::runner::CONTAINER_MENU
+    } else if menu.eq_ignore_ascii_case("BarterMenu") {
+        crate::game::menus::BARTER
+    } else {
+        return None;
+    };
+    let mut at = tile;
+    while at != root {
+        let name = ui.tile(at).name.as_str();
+        let hit = if code == crate::runner::CONTAINER_MENU {
+            if name.eq_ignore_ascii_case("CM_ItemsTitle") || name.eq_ignore_ascii_case("CM_Items_RightFilterArrow") {
+                Some((0, 1))
+            } else if name.eq_ignore_ascii_case("CM_Items_LeftFilterArrow") {
+                Some((0, -1))
+            } else if name.eq_ignore_ascii_case("CM_ContainerTitle") || name.eq_ignore_ascii_case("CM_Container_RightFilterArrow") {
+                Some((1, 1))
+            } else if name.eq_ignore_ascii_case("CM_Container_LeftFilterArrow") {
+                Some((1, -1))
+            } else {
+                None
+            }
+        } else if name.eq_ignore_ascii_case("BM_ItemsTitle") || name.eq_ignore_ascii_case("BM_Items_RightFilterArrow") {
+            Some((0, 1))
+        } else if name.eq_ignore_ascii_case("BM_Items_LeftFilterArrow") {
+            Some((0, -1))
+        } else if name.eq_ignore_ascii_case("BM_ContainerTitle") || name.eq_ignore_ascii_case("BM_Container_RightFilterArrow") {
+            Some((1, 1))
+        } else if name.eq_ignore_ascii_case("BM_Container_LeftFilterArrow") {
+            Some((1, -1))
+        } else {
+            None
+        };
+        if let Some((side, step)) = hit {
+            return Some((code, side, step));
+        }
+        let Some(parent) = ui.tile(at).parent else { break };
+        at = parent;
+    }
+    None
 }

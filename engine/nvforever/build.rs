@@ -12,6 +12,8 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
       <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
     </windowsSettings>
   </application>
 </assembly>
@@ -24,6 +26,12 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/nvforever.ico");
+        // Per-monitor DPI aware from the first instruction (`dpiAwareness` PerMonitorV2, the
+        // awareness winit asks for once the event loop is made; `dpiAware` true/pm for Windows
+        // before 10 1607) [documented: Microsoft Learn, "Application manifests", dpiAware and
+        // dpiAwareness]: the handoff cover reads the old window's place and copies the screen
+        // before winit runs, and a DPI-unaware process reads both scaled down (1707x960 for a
+        // 2560x1440 window at 150 %), so the cover showed a shrunken picture (#6166).
         // Common Controls 6, so the system's dialogs before the window (rfd's Task Dialog: the
         // reports popup's own button words) are the current ones. `heapType` SegmentHeap: the
         // default heap gave memory back to the system in one go under its lock, a 17-21 ms

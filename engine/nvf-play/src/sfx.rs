@@ -128,11 +128,14 @@ pub struct SfxSettings {
     pub volume: f32,
     /// World sounds through the acoustic space's reverb ([`crate::reverb`]).
     pub reverb: bool,
+    /// Placed sounds muffled by what stands between them and the listener
+    /// ([`crate::occlusion`]); off by default.
+    pub occlusion: bool,
 }
 
 impl Default for SfxSettings {
     fn default() -> Self {
-        SfxSettings { play: true, volume: 1.0, reverb: true }
+        SfxSettings { play: true, volume: 1.0, reverb: true, occlusion: false }
     }
 }
 
@@ -390,14 +393,26 @@ pub fn heard_pan(eye: [f32; 3], heading: f32, second: Option<&SecondListener>, a
     }
 }
 
-/// Left and right gains shared with the audio thread while a sound plays: the targets
-/// the main thread sets; the sound eases to them ([`PanEase`]).
+/// Left and right gains shared with the audio thread while a sound plays, and its muffle
+/// ([`crate::occlusion`]): the targets the main thread sets; the sound eases to them
+/// ([`PanEase`]).
 #[derive(Clone, Debug)]
-pub struct Pan(Arc<[AtomicU32; 2]>);
+pub struct Pan(Arc<[AtomicU32; 3]>);
 
 impl Pan {
+    /// Not muffled.
     pub fn new(gains: [f32; 2]) -> Pan {
-        Pan(Arc::new([AtomicU32::new(gains[0].to_bits()), AtomicU32::new(gains[1].to_bits())]))
+        Pan(Arc::new([AtomicU32::new(gains[0].to_bits()), AtomicU32::new(gains[1].to_bits()), AtomicU32::new(0f32.to_bits())]))
+    }
+
+    /// How muffled the sound is to be, 0 (as it is) to 1 (wholly behind something):
+    /// [`crate::occlusion`] sets it.
+    pub fn set_muffle(&self, muffle: f32) {
+        self.0[2].store(muffle.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn muffle(&self) -> f32 {
+        f32::from_bits(self.0[2].load(Ordering::Relaxed))
     }
 
     pub fn set(&self, gains: [f32; 2]) {
@@ -433,20 +448,75 @@ impl SoundAt {
 /// stretches it as it stretches the sound.
 pub const PAN_EASE: Duration = Duration::from_millis(20);
 
+/// How long a sound's muffle ([`Pan::muffle`], [`crate::occlusion`]) takes to move a
+/// whole unit [design: slower than the pan, so the rays' steps of a third, ten times a
+/// second, glide into one another and a sound passing a door frame fades].
+pub const MUFFLE_EASE: Duration = Duration::from_millis(150);
+/// The corner of the low-pass a wholly muffled sound plays through, Hz [design]: the
+/// muffled sound is the dry one blended toward its low-passed copy by the muffle.
+pub const MUFFLE_CUTOFF_HZ: f32 = 1000.0;
+/// The share of its level a wholly muffled sound loses (0.7: 10.5 dB) [design]; in
+/// between, that share times the muffle.
+pub const MUFFLE_LOSS: f32 = 0.7;
+
 /// The gains a panned sound plays at, its decoder's own (never the shared [`Pan`]'s):
 /// the first frame plays at the targets as they are, each one after moves each gain
 /// toward its target by at most `step` (a whole unit over [`PAN_EASE`] at the source's
 /// rate); one pair for both channels of a frame. A target that is not a number leaves
 /// its gain where it is (centred, 1, before the first frame). Nothing allocated, no lock.
+///
+/// The muffle eases the same way at its own pace ([`MUFFLE_EASE`]): its first frame takes
+/// the target, then it moves by at most `muffle_step` a frame ([`PanEase::muffled`]).
 #[derive(Clone, Debug)]
 struct PanEase {
     now: Option<[f32; 2]>,
     step: f32,
+    muffle: Option<f32>,
+    muffle_step: f32,
+    /// The one-pole low-pass's state and coefficient ([`MUFFLE_CUTOFF_HZ`]).
+    low: f32,
+    low_a: f32,
 }
 
 impl PanEase {
     fn new(rate: u32) -> PanEase {
-        PanEase { now: None, step: 1.0 / (rate.max(1) as f32 * PAN_EASE.as_secs_f32()) }
+        let rate = rate.max(1) as f32;
+        let cutoff = MUFFLE_CUTOFF_HZ.min(rate * 0.45);
+        PanEase {
+            now: None,
+            step: 1.0 / (rate * PAN_EASE.as_secs_f32()),
+            muffle: None,
+            muffle_step: 1.0 / (rate * MUFFLE_EASE.as_secs_f32()),
+            low: 0.0,
+            low_a: 1.0 - (-std::f32::consts::TAU * cutoff / rate).exp(),
+        }
+    }
+
+    /// The sample `x` muffled as far as the eased muffle has reached toward `target`
+    /// (0 to 1; one that is not a number leaves it where it is): unchanged at 0, else
+    /// blended toward its low-passed copy and made quieter (see [`MUFFLE_LOSS`]).
+    fn muffled(&mut self, x: Sample, target: f32) -> Sample {
+        let was = self.muffle.unwrap_or(0.0);
+        let t = if target.is_finite() { target.clamp(0.0, 1.0) } else { was };
+        let k = match self.muffle {
+            None => t,
+            Some(k) => k + (t - k).clamp(-self.muffle_step, self.muffle_step),
+        };
+        self.muffle = Some(k);
+        if k <= 0.0 {
+            return x;
+        }
+        // Coming out of no muffle: the low-pass starts at the sound as it is, not at an old
+        // state, so the blend does not step.
+        if was <= 0.0 {
+            self.low = x;
+        }
+        self.low += self.low_a * (x - self.low);
+        // No subnormal state through a long silence.
+        if self.low.abs() < 1e-30 {
+            self.low = 0.0;
+        }
+        (x + k * (self.low - x)) * (1.0 - MUFFLE_LOSS * k)
     }
 
     /// The gains of the next frame, for `target`.
@@ -477,6 +547,7 @@ fn pan_frame(frame: impl Iterator<Item = Sample>, channels: usize, pan: &Pan, ea
     if let Some(f) = filter {
         m = f.run(m);
     }
+    let m = ease.muffled(m, pan.muffle());
     let [l, r] = ease.next(pan.get());
     Some((m * l, m * r))
 }
@@ -2516,6 +2587,7 @@ impl Plugin for SfxPlugin {
             .add_systems(Last, (release_files, report));
         add_late_start(app);
         crate::reverb::build(app);
+        crate::occlusion::build(app);
     }
 }
 
@@ -2700,6 +2772,80 @@ mod tests {
             pan.set([f32::NAN, 1.0]);
             assert_eq!(frame(), (0.3, 1.0), "{name}");
         }
+    }
+
+    /// A 4 kHz tone (well above the muffle's corner) at `rate`, `n` frames.
+    fn tone(rate: u32, n: usize) -> Vec<f32> {
+        (0..n).map(|i| (std::f32::consts::TAU * 4000.0 * i as f32 / rate as f32).sin() * 0.5).collect()
+    }
+
+    fn peak(s: &[f32]) -> f32 {
+        s.iter().fold(0.0f32, |m, x| m.max(x.abs()))
+    }
+
+    #[test]
+    fn an_unmuffled_sound_plays_exactly_as_before() {
+        const RATE: u32 = 44_100;
+        let samples = tone(RATE, 2000);
+        let pan = Pan::new([1.0, 0.6]);
+        assert_eq!(pan.muffle(), 0.0, "a new pan is not muffled");
+        let sound = PcmSound { samples: samples.clone().into(), channels: 1, rate: RATE, pan: Some(pan), reverb: None, loop_region: None, looped: false };
+        let out: Vec<f32> = sound.decoder().collect();
+        let want: Vec<f32> = samples.iter().flat_map(|&x| [x, x * 0.6]).collect();
+        assert_eq!(out.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), want.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), "bit for bit");
+    }
+
+    #[test]
+    fn a_muffled_sound_is_quieter_and_duller_in_both_decoders() {
+        const RATE: u32 = 44_100;
+        let samples = tone(RATE, RATE as usize / 2);
+        let pcm_pan = Pan::new([1.0, 1.0]);
+        let other_pan = Pan::new([1.0, 1.0]);
+        let plain = PcmSound { samples: samples.clone().into(), channels: 1, rate: RATE, pan: None, reverb: None, loop_region: None, looped: false };
+        let decoders: Vec<(&str, Pan, Box<dyn Iterator<Item = Sample>>)> = vec![
+            ("pcm", pcm_pan.clone(), Box::new(PcmSound { pan: Some(pcm_pan.clone()), ..plain.clone() }.decoder())),
+            ("panned", other_pan.clone(), Box::new(Panned::new(plain.clone(), other_pan).decoder())),
+        ];
+        for (name, pan, mut d) in decoders {
+            // Wholly muffled from its first frame: no easing in from clear.
+            pan.set_muffle(1.0);
+            let left: Vec<f32> = (0..RATE as usize / 2).map(|_| { let l = d.next().unwrap(); d.next(); l }).collect();
+            let settled = peak(&left[1000..]);
+            // The level loss alone would leave 0.3 of 0.5; the low-pass takes much more of 4 kHz.
+            assert!(settled < 0.5 * (1.0 - MUFFLE_LOSS) * 0.5, "{name}: peak {settled}");
+            assert!(settled > 0.0, "{name}: still heard");
+            assert!(peak(&left[..3]) < 0.5 * (1.0 - MUFFLE_LOSS) + 1e-6, "{name}: muffled from the start");
+        }
+    }
+
+    #[test]
+    fn the_muffle_eases_and_a_broken_target_holds_it() {
+        const RATE: u32 = 48_000;
+        let step = 1.0 / (RATE as f32 * MUFFLE_EASE.as_secs_f32());
+        let mut ease = PanEase::new(RATE);
+        // A constant 1: the low-pass passes it whole, so a frame shows the level alone.
+        assert_eq!(ease.muffled(1.0, 0.0), 1.0);
+        let mut last = 1.0;
+        let mut frames = 0;
+        loop {
+            let y = ease.muffled(1.0, 1.0);
+            frames += 1;
+            assert!(y <= last && last - y <= MUFFLE_LOSS * step * 1.01 + 1e-6, "frame {frames}: {last} -> {y}");
+            last = y;
+            if (y - (1.0 - MUFFLE_LOSS)).abs() < 1e-5 {
+                break;
+            }
+            assert!(frames < RATE as usize, "never settles");
+        }
+        let expected = 1.0 / step;
+        assert!((frames as f32 - expected).abs() <= 2.0, "{frames} frames, about {expected} expected");
+        assert!((ease.muffled(1.0, f32::NAN) - (1.0 - MUFFLE_LOSS)).abs() < 1e-5, "NaN holds");
+        assert!((ease.muffled(1.0, 7.0) - (1.0 - MUFFLE_LOSS)).abs() < 1e-5, "past 1 is 1");
+        // Back to clear: exactly the sound again once there.
+        for _ in 0..RATE {
+            ease.muffled(0.25, 0.0);
+        }
+        assert_eq!(ease.muffled(0.25, 0.0), 0.25);
     }
 
     #[test]

@@ -31,7 +31,12 @@ The launcher's own text files, not a format read out of the original game:
   with `=` before a locked row and `% name` for a separator, is still read.
 - `locks.txt`: the locked mods, one name a line. MO2's list has no lock mark
   [design]. It is written with the three lists, copied by Duplicate, and kept
-  by Save backup and Load backup.
+  by Save backup and Load backup. After the names come the separators whose
+  colour or fold is not the page's own, one line each:
+  `sep:<name><TAB><#RRGGBB or -><TAB><0 or 1>`, the colour and then whether the
+  group is folded (`-` is the page's gold). A file from before this holds only
+  names and reads as it did; a `sep:` line with both fields is never read as a
+  lock on a mod.
 - `plugins.txt`: plugins that are on, one per line. A leading `*` marks one on
   and is not part of the file name.
 - `loadorder.txt`: every plugin on the page, one per line, the first loaded

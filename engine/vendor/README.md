@@ -1667,6 +1667,23 @@ checks the declaration. The copy is the crates.io package as published; its own
 `.gitignore` lists `Cargo.lock`, which is kept here all the same, as for the other copies.
 Drop it when a naga release declares `SampleMask` as an array (gfx-rs/wgpu#7311 fixed).
 
+**On Metal, for FSR 3.1's port (#4936).** The port's SPIR-V goes through naga's SPIR-V front
+end and MSL back end there (docs/design/fsr-upscaling.md, "On Metal (macOS) and MetalFX"):
+
+- `src/valid/interface.rs`: SPIR-V's `Coherent` on a storage image (HLSL `globallycoherent`,
+  FidelityFX SPD's mid mip) is accepted.
+- `src/back/msl/writer.rs`: such an image is written with MSL 3.2's
+  `memory_coherence::memory_coherence_device` template argument [documented: Metal Shading
+  Language Specification 3.2, textures' memory coherence]. Below MSL 3.2 there is no
+  coherent texture, and dropping the qualifier would compile but leave SPD's read of other
+  threadgroups' mips unsynchronised, so the writer returns an error there
+  (`TypedGlobalVariable::lang_version`) [design]. wgpu-hal asks Metal for MSL 3.2 from
+  macOS 15 on [documented: wgpu-hal `metal/adapter.rs`], and the engine does not offer FSR's
+  port on Metal below that (`fsr::FsrPortSupport`; MetalFX, which needs no SPD, stays).
+- `src/back/msl/writer.rs`, `keywords.rs`: `naga_f2i16` / `naga_f2u16`, the clamped
+  float-to-16-bit-integer helpers the FP16 accumulate pass needs (the writer had only the 32-
+  and 64-bit ones and panicked).
+
 ## wgpu-ffx 0.1.0 (MIT, the wgpu-ffx developers and Advanced Micro Devices)
 
 The FSR 3.1.4 upscaler (docs/design/fsr-upscaling.md) and, added here, FSR 3.1 frame
@@ -1693,6 +1710,13 @@ Changes:
   motion, as AMD's shader bindings declare. With them reversed, moving things left trails
   at every quality, Native AA included [observed]. A binding test covers both sharpening
   variants.
+- On Metal (#4936): `pass.rs` uses SPIR-V passthrough on Vulkan only (Metal reports
+  `PASSTHROUGH_SHADERS` for MSL) and creates the modules unchecked there too (naga's bounds
+  checks cost the port about a third of its time on Metal [observed]; `NVF_FSR_UNCHECKED=0`
+  keeps them); Metal has no read-write two-channel storage, so `resources.rs`
+  `widen_spd_mips` makes the SPD mips and the luma and shading-change pyramids
+  `Rgba16Float` off Vulkan and `pass.rs` `widen_rg16f_images` retags the SPIR-V's `Rg16f`
+  image declarations to match.
 - `wgpu-ffx/src/lib.rs`: the dispatch no longer pushes and pops a device-wide error scope,
   which raced Bevy's pipeline compilation on other threads.
 - `wgpu-ffx/src/lib.rs` (2026-11-08): `FsrView::configure` and `FsrConfigureKey`, the

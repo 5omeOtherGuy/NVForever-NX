@@ -143,6 +143,16 @@ impl SlResult {
         self == Self::OK
     }
 
+    /// `eWarnOutOfVRAM` (39): Streamline's VRAM budget read nothing left after an evaluate
+    /// that worked [documented: `source/plugins/sl.common/commonInterface.cpp`,
+    /// `slEvaluateFeatureInternal`, which sets it only where the result was `eOk`].
+    pub const WARN_OUT_OF_VRAM: Self = Self(39);
+
+    /// The evaluate drew: `eOk`, or the out-of-VRAM warning that follows only an `eOk` (#6612).
+    pub fn drew(self) -> bool {
+        self.is_ok() || self == Self::WARN_OUT_OF_VRAM
+    }
+
     /// The header's name for the value, for the log.
     pub fn name(self) -> String {
         usize::try_from(self.0).ok().and_then(|i| RESULT_NAMES.get(i)).map_or_else(|| format!("unknown result {}", self.0), |n| (*n).to_string())

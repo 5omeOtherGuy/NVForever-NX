@@ -36,6 +36,7 @@ still has to be re-run there (84/84 Layer 1 scenarios expected).
 | — | `sha2` 0.10 (MIT/Apache-2.0), the version fnv-util already builds; `getrandom` 0.3 (MIT/Apache-2.0), already in the lock; `tungstenite` 0.30 (MIT/Apache-2.0), `handshake` only, no TLS | co-op self-hosting (#3880, #3795 sections 6 and 9): `nvf-nat::hosted`'s relay session id (`sha2`); `nvf-signal-server`'s codes and lobby secrets from the system's random source (`getrandom`) and its lobby WebSocket, server side, blocking (`tungstenite`); docs/coop-self-hosting.md |
 | — | `same-file` 1 (Unlicense OR MIT) | `fnv-bsa` (#6420): verify a reopened archive handle refers to the same mounted file before serving independent BSA reads |
 | — | `zip` 9 (MIT), no default features (`deflate-flate2-zlib-rs` in `nvf-launcher`) | `nvf-launcher` extracts Windows update zip archives (deflate only, no AES/bzip2/lzma/zstd); `fnvtool` (#5964) writes stored `.zip` archives for `fnvtool codemod package` (docs/design/code-mods.md) |
+| — | `objc2-metal-fx` 0.3 and `objc2-metal` 0.3 (Zlib OR Apache-2.0 OR MIT), with `objc2` 0.6 (MIT), the versions wgpu-hal 30's Metal backend already uses; macOS only | nvforever `metalfx.rs` (#4936): the MetalFX Upscaler choice, Apple's `MTLFXTemporalScaler` on wgpu's raw Metal device and command buffer (`as_hal`); docs/design/fsr-upscaling.md |
 
 ## Engine layers (candidates, to evaluate when each layer starts)
 

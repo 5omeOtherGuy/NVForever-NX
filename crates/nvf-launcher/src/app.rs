@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::Duration;
@@ -285,21 +285,6 @@ pub struct App {
     find_focus: bool,
     /// The Log tab's text, read from `mods.log` when the tab opens or Reload is pressed.
     mod_log: Option<String>,
-    /// The Downloads tab's archives, from the home's `downloads` folder.
-    downloads_list: Option<Vec<(String, u64)>>,
-    /// The download the Downloads tab is asking to remove.
-    library_remove: Option<String>,
-    /// Archive copies into Downloads still running off the UI thread (`keep_download`).
-    keep_jobs: Vec<KeepJob>,
-    /// The window was closed while a Downloads copy ran: asking whether to quit anyway.
-    keep_quit_ask: bool,
-    /// The player chose to quit with a Downloads copy still running.
-    keep_quit_ok: bool,
-    /// The launcher's own close (`close_self`) held while a Downloads copy runs.
-    own_close: Option<OwnClose>,
-    /// Why an install's archive was not copied into Downloads, shown after the install's own
-    /// message (`keep_download` runs before `finish_import` writes that).
-    keep_note: Option<String>,
     /// Apply is asking before it writes the lists.
     apply_ask: bool,
     /// The name typed for a profile. It is saved under the launcher's profiles folder, next to mods.
@@ -509,7 +494,6 @@ type ModRow = fnv_install::mod_order::ModLine;
 /// The Mods page's tabs on the right.
 const TAB_PLUGINS: u8 = 0;
 const TAB_CONFLICTS: u8 = 1;
-const TAB_LIBRARY: u8 = 3;
 const TAB_PROFILE: u8 = 6;
 const TAB_FAQ: u8 = 7;
 const TAB_RESOURCES: u8 = 8;
@@ -518,7 +502,6 @@ const TAB_LOG: u8 = 9;
 const MOD_TABS: &[(u8, &str, &str)] = &[
     (TAB_PLUGINS, "Plugins", "Load order. An ESM should sit above the plugins that need it."),
     (TAB_CONFLICTS, "Conflicts", "Which mod wins each file two enabled mods both have."),
-    (TAB_LIBRARY, "Downloads", "Archives kept from installs."),
     (TAB_PROFILE, "Profile", "Switch, add, duplicate and back up profiles."),
     (TAB_FAQ, "FAQ", "Short answers."),
     (TAB_RESOURCES, "Resources", "Guides and tools."),
@@ -548,8 +531,6 @@ const MOD_COL_MARGIN: f32 = 6.0;
 const PROFILE_LOCKS: &str = "locks.txt";
 /// Each mod's tags, in the launcher home: the same file for every profile.
 const MOD_TAGS: &str = "mod-tags.txt";
-/// The Downloads tab's archives, in the launcher home: a copy of each installed archive.
-const DOWNLOADS: &str = "downloads";
 /// The side file of the home list's locked mods, beside `mod-order.txt`.
 const HOME_LOCKS: &str = "mod-locks.txt";
 
@@ -855,13 +836,6 @@ impl App {
             mods_split: MODS_SPLIT_DEFAULT,
             find_focus: false,
             mod_log: None,
-            downloads_list: None,
-            library_remove: None,
-            keep_jobs: Vec::new(),
-            keep_quit_ask: false,
-            keep_quit_ok: false,
-            own_close: None,
-            keep_note: None,
             apply_ask: false,
             profile_name: String::new(),
             profile_choices: Vec::new(),
@@ -1312,7 +1286,7 @@ impl App {
                 self.child = Some(c);
                 self.message = Some((STARTING.into(), false));
                 if self.launcher_flag("CloseOnPlay", false) {
-                    self.close_self(ctx, "The game started, and \"Close the launcher when the game starts\" is on.", false);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
             Err(e) => self.message = Some((format!("{}: {e}", exe.display()), true)),
@@ -1647,7 +1621,6 @@ impl eframe::App for App {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title));
         let ctx = &ui.ctx().clone();
         self.poll_news();
-        self.poll_keeps(ctx);
         #[cfg(windows)]
         self.poll_ffx();
         let running = self.running();
@@ -1655,19 +1628,10 @@ impl eframe::App for App {
         if self.upd.refuses_close() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.message = Some(("Installing the update: the launcher closes by itself when it is done.".into(), false));
-        } else if self.bench.is_some() && ctx.input(|i| i.viewport().close_requested()) {
-            // Before the Downloads copy's question: a "Quit anyway" would not quit while a
-            // benchmark runs.
+        }
+        if self.bench.is_some() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.message = Some((BENCH_NO_CLOSE.into(), true));
-        } else if !self.keep_jobs.is_empty() && !self.keep_quit_ok && ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            // While the launcher's own close is held, its window already offers Close now.
-            if self.own_close.is_none() {
-                self.keep_quit_ask = true;
-            } else {
-                self.message = Some(("The launcher closes when the copy into Downloads ends; Close now closes it sooner.".into(), false));
-            }
         }
         if self.bench.as_ref().is_some_and(|b| b.run.ended.is_some()) {
             ctx.request_repaint_after(Duration::from_millis(50));
@@ -1684,7 +1648,6 @@ impl eframe::App for App {
         #[cfg(windows)]
         self.ffx_licence_window(ctx);
         self.installer_window(ctx);
-        self.keep_quit_window(ctx);
         self.take_dropped(ctx);
         egui::CentralPanel::default().frame(Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(16, 8))).show(ui, |ui| match self.page {
             Page::Home => self.home_page(ui),
@@ -2090,126 +2053,6 @@ fn mod_file_keys(folder: &Path) -> Vec<String> {
     out.sort();
     out.dedup();
     out
-}
-
-/// One archive copy into the Downloads folder running off the UI thread (`keep_download`).
-struct KeepJob {
-    /// The mod the archive was installed as, for the message when the copy fails.
-    mod_name: String,
-    /// Where the copy goes: `<home>/downloads/<archive name>`.
-    dest: PathBuf,
-    /// A different archive of that name was there before.
-    replaced: bool,
-    /// The copy's result: true when copied, false when an archive of that size was there.
-    rx: Receiver<Result<bool, String>>,
-    /// Bytes copied so far, written by the copy's thread.
-    done: Arc<AtomicU64>,
-    /// The archive's size, for the progress shown while it copies.
-    total: u64,
-}
-
-impl KeepJob {
-    /// The archive's file name.
-    fn name(&self) -> String {
-        self.dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-    }
-
-    /// How far the copy is, from 0 to 1.
-    fn fraction(&self) -> f32 {
-        if self.total == 0 {
-            return 0.0;
-        }
-        (self.done.load(Ordering::Relaxed) as f64 / self.total as f64).clamp(0.0, 1.0) as f32
-    }
-}
-
-/// The launcher's own close held while a Downloads copy runs (`close_self`).
-enum OwnClose {
-    /// Asking the player: close now, or when the copy ends. The text says why it closes.
-    Ask { why: &'static str, other_open: bool },
-    /// Closing when the last copy ends; `other_open` when another launcher already runs.
-    Wait { other_open: bool },
-}
-
-/// `<dest>.part`: where a Downloads copy is written before it is renamed into place.
-fn part_path(dest: &Path) -> PathBuf {
-    let mut part = dest.as_os_str().to_owned();
-    part.push(".part");
-    PathBuf::from(part)
-}
-
-/// Copies `src` to `dest` through `<dest>.part`, renamed into place once the copy is whole,
-/// so a copy cut short is never taken for an archive; a failed copy's `.part` is removed.
-/// A kept file of the same size is taken as the same archive: nothing is copied and the
-/// result is false, even when its bytes differ. One of another size (a newer archive under
-/// the same name) is replaced, so Install… installs what was installed last. The copy goes
-/// 1 MiB at a time and adds each piece to `done`, so the window can show how far it is.
-fn keep_copy(src: &Path, dest: &Path, done: &AtomicU64) -> Result<bool, String> {
-    let same = dest.metadata().ok().zip(src.metadata().ok()).is_some_and(|(kept, new)| kept.len() == new.len());
-    if same {
-        return Ok(false);
-    }
-    let part = part_path(dest);
-    copy_counted(src, &part, done).and_then(|_| std::fs::rename(&part, dest)).map(|_| true).map_err(|e| {
-        let _ = std::fs::remove_file(&part);
-        format!("{}: {e}", dest.display())
-    })
-}
-
-/// Copies `src` to a new `dest`, 1 MiB at a time, adding each piece's size to `done`.
-fn copy_counted(src: &Path, dest: &Path, done: &AtomicU64) -> std::io::Result<()> {
-    use std::io::{Read, Write};
-    let mut from = std::fs::File::open(src)?;
-    let mut to = std::fs::File::create(dest)?;
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = match from.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        };
-        to.write_all(&buf[..n])?;
-        done.fetch_add(n as u64, Ordering::Relaxed);
-    }
-    to.sync_all()
-}
-
-/// Every file in a downloads folder, with its size, in name order. Only the folder itself is
-/// read: a subfolder there is not an archive.
-fn download_files(dir: &Path) -> Vec<(String, u64)> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut out: Vec<(String, u64)> = rd
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().to_str()?.to_string();
-            if name.to_ascii_lowercase().ends_with(".part") {
-                return None; // a copy cut short (`keep_copy`), not an archive
-            }
-            let size = entry.metadata().ok().filter(|m| m.is_file())?.len();
-            Some((name, size))
-        })
-        .collect();
-    out.sort_by_key(|(name, _)| name.to_ascii_lowercase());
-    out
-}
-
-/// The file a mod's install record names: `from <file> · <when>` ([`App::mod_source_line`]).
-fn source_file(source: &str) -> Option<&str> {
-    source.strip_prefix("from ")?.split(" · ").next()
-}
-
-/// A size in bytes, as the Overwrite and Downloads tabs show it.
-fn byte_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else if bytes < 1024 * 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
-    } else {
-        format!("{:.1} GB", bytes as f64 / 1_073_741_824.0)
-    }
 }
 
 /// The tags a mod's files suggest: `root` for files that sit beside the game's program,
@@ -3729,13 +3572,6 @@ impl App {
                 if ui.button("Refresh").on_hover_text("Picks up new mod folders. The load order is left as it is.").clicked() {
                     self.rescan_mods();
                 }
-                if let Some(job) = self.keep_jobs.first() {
-                    let more = if self.keep_jobs.len() > 1 { format!(" (+{} more)", self.keep_jobs.len() - 1) } else { String::new() };
-                    let words = format!("Keeping {} in Downloads… {:.0}%{more}", job.name(), job.fraction() * 100.0);
-                    if ui.add(egui::Label::new(RichText::new(words).small().color(WEAK)).truncate().sense(Sense::click())).on_hover_text("A copy of the installed archive, so it can be installed again. Click to open the Downloads tab.").clicked() {
-                        self.right_tab = TAB_LIBRARY;
-                    }
-                }
                 if self.apply_ask {
                     if ui.button("Cancel").clicked() {
                         self.apply_ask = false;
@@ -3805,10 +3641,6 @@ impl App {
                     if id == TAB_LOG {
                         self.mod_log = None;
                     }
-                    if id == TAB_LIBRARY {
-                        self.downloads_list = None;
-                        self.library_remove = None;
-                    }
                 }
             }
         });
@@ -3816,7 +3648,6 @@ impl App {
         match self.right_tab {
             TAB_CONFLICTS => self.conflicts_tab(ui),
             TAB_LOG => self.log_tab(ui),
-            TAB_LIBRARY => self.library_tab(ui),
             TAB_PROFILE => {
                 egui::ScrollArea::vertical().id_salt("profile-tab").auto_shrink([false, false]).show(ui, |ui| self.profile_row(ui));
             }
@@ -3911,300 +3742,6 @@ impl App {
                 ui.label(RichText::new(text).small().monospace());
             }
         });
-    }
-
-    /// The Downloads tab: the archives kept in the launcher's `downloads` folder (plan item 23).
-    /// A copy of each archive is kept after it installs; nothing is downloaded here.
-    fn library_tab(&mut self, ui: &mut egui::Ui) {
-        let Some(home) = self.home.clone() else {
-            ui.label(RichText::new("No launcher home folder, so no downloads.").small().color(WEAK));
-            return;
-        };
-        let dir = home.root.join(DOWNLOADS);
-        if self.downloads_list.is_none() {
-            self.downloads_list = Some(download_files(&dir));
-        }
-        let files = self.downloads_list.clone().unwrap_or_default();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Downloads").small().color(GOLD)).on_hover_text("Archives that were installed, kept so they can be installed again. Nothing is downloaded from the internet.");
-            let count = if files.len() == 1 { "1 archive".to_string() } else { format!("{} archives", files.len()) };
-            ui.label(RichText::new(count).small().color(WEAK));
-            if ui.small_button("Reload").clicked() {
-                self.downloads_list = None;
-                self.library_remove = None;
-            }
-            if ui.small_button("Open the folder").clicked() {
-                let _ = std::fs::create_dir_all(&dir);
-                launch::open_folder(&dir);
-            }
-        });
-        let copying: Vec<String> = self.keep_jobs.iter().map(KeepJob::name).collect();
-        for job in &self.keep_jobs {
-            let done = job.done.load(Ordering::Relaxed).min(job.total);
-            ui.label(RichText::new(format!("Copying {}… {} of {}", job.name(), byte_size(done), byte_size(job.total))).small().color(WEAK));
-            ui.add(egui::ProgressBar::new(job.fraction()).desired_height(4.0));
-        }
-        if files.is_empty() {
-            ui.add_space(6.0);
-            ui.label(RichText::new("Nothing kept yet. A copy of an archive is put here after it installs, so it can be installed again.").small().color(WEAK));
-            return;
-        }
-        // A mod's own record names the archive it came from (`note_install`).
-        let installed: Vec<(String, String)> = self.mod_sources.iter().map(|(name, source)| (name.clone(), source.clone())).collect();
-        let mut act: Option<(String, bool)> = None;
-        egui::ScrollArea::vertical().id_salt("downloads-list").auto_shrink([false, false]).show(ui, |ui| {
-            for (name, size) in &files {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(name).strong());
-                    ui.label(RichText::new(byte_size(*size)).small().color(WEAK));
-                    let from = installed.iter().find(|(_, source)| source_file(source).is_some_and(|file| file.eq_ignore_ascii_case(name)));
-                    match from {
-                        Some((mod_name, _)) => {
-                            ui.label(RichText::new(format!("installed as {mod_name}")).small().color(GOOD)).on_hover_text("Installing it again under the same name replaces that mod (the old one goes to recycle); under another name it adds a second one.");
-                        }
-                        None => {
-                            ui.label(RichText::new("not installed").small().color(WEAK));
-                        }
-                    }
-                    if ui.add_enabled(!self.running(), egui::Button::new("Install…")).on_hover_text("Opens the installer with this archive. Nothing is written to Data.").clicked() {
-                        act = Some((name.clone(), false));
-                    }
-                    if self.library_remove.as_deref() == Some(name.as_str()) {
-                        if ui.add_enabled(!copying.contains(name), egui::Button::new("Remove it?")).on_hover_text("Deletes this archive from the downloads folder. Mods made from it stay.").on_disabled_hover_text("A copy of this archive is still being made.").clicked() {
-                            act = Some((name.clone(), true));
-                        }
-                        if ui.small_button("Cancel").clicked() {
-                            self.library_remove = None;
-                        }
-                    } else if ui.add_enabled(!copying.contains(name), egui::Button::new("Remove")).on_disabled_hover_text("A copy of this archive is still being made.").clicked() {
-                        self.library_remove = Some(name.clone());
-                    }
-                });
-                ui.separator();
-            }
-        });
-        match act {
-            Some((name, true)) => self.remove_download(&dir, &name),
-            Some((name, false)) => self.begin_install(dir.join(&name)),
-            None => {}
-        }
-    }
-
-    /// Deletes one kept archive, after the row asked twice. Mods made from it are not touched.
-    fn remove_download(&mut self, dir: &Path, name: &str) {
-        let path = dir.join(name);
-        if self.keep_jobs.iter().any(|job| job.dest == path) {
-            self.message = Some((format!("{name} is still being copied into Downloads; remove it when the copy ends."), true));
-            return;
-        }
-        if guard_write(&path, self.game().as_ref()).is_err() {
-            self.message = Some((format!("{}: the launcher does not delete there.", path.display()), true));
-            return;
-        }
-        match std::fs::remove_file(&path) {
-            Ok(()) => {
-                self.library_remove = None;
-                self.downloads_list = None;
-                self.message = Some((format!("Removed {name} from Downloads. Mods made from it stay."), false));
-            }
-            Err(e) => self.message = Some((format!("{}: {e}", path.display()), true)),
-        }
-    }
-
-    /// Keeps a copy of an archive whose install succeeded, so the Downloads tab can install it
-    /// again. The copy runs off the UI thread, so a large archive does not freeze the window;
-    /// `poll_keeps` reports how it ended. A file already in the folder with the same size is
-    /// left as it is. While a copy of the same name still runs, this one is skipped.
-    fn keep_download(&mut self, mod_name: &str, path: &Path) {
-        let Some(home) = self.home.clone() else { return };
-        let dir = home.root.join(DOWNLOADS);
-        if path.starts_with(&dir) {
-            return;
-        }
-        let Some(name) = path.file_name() else { return };
-        let dest = dir.join(name);
-        if self.library_remove.as_deref() == name.to_str() {
-            self.library_remove = None; // a Remove asked for the archive this copy replaces
-        }
-        if self.keep_jobs.iter().any(|job| job.dest == dest) {
-            self.log_mod(&format!("{} not kept: a copy of that name is still running", name.to_string_lossy()));
-            self.keep_note = Some(format!("{} was not kept in Downloads: a copy of that name is still running.", name.to_string_lossy()));
-            return;
-        }
-        let replaced = dest.exists();
-        let total = path.metadata().map(|m| m.len()).unwrap_or(0);
-        let done = Arc::new(AtomicU64::new(0));
-        let (tx, rx) = channel();
-        let ready = guard_write(&dest, self.game().as_ref()).map_err(|e| e.to_string()).and_then(|_| std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display())));
-        match ready {
-            // Sent through the channel too, so the message comes after the install's own.
-            Err(e) => {
-                let _ = tx.send(Err(e));
-            }
-            Ok(()) => {
-                let (src, to, counter) = (path.to_path_buf(), dest.clone(), done.clone());
-                std::thread::spawn(move || {
-                    let _ = tx.send(keep_copy(&src, &to, &counter));
-                });
-            }
-        }
-        self.keep_jobs.push(KeepJob { mod_name: mod_name.to_string(), dest, replaced, rx, done, total });
-    }
-
-    /// Picks up the Downloads copies that ended (`keep_download`). A copy whose thread stopped
-    /// without an answer counts as failed, and its `.part` file is removed.
-    fn poll_keeps(&mut self, ctx: &egui::Context) {
-        use std::sync::mpsc::TryRecvError;
-        if let Some(note) = self.keep_note.take() {
-            self.message = Some(match self.message.take() {
-                Some((said, bad)) => (format!("{said} {note}"), bad),
-                None => (note, false),
-            });
-        }
-        if self.keep_jobs.is_empty() {
-            return;
-        }
-        let mut ended = Vec::new();
-        self.keep_jobs.retain(|job| match job.rx.try_recv() {
-            Ok(result) => {
-                ended.push((job.mod_name.clone(), job.dest.clone(), job.replaced, result));
-                false
-            }
-            Err(TryRecvError::Empty) => true,
-            Err(TryRecvError::Disconnected) => {
-                let _ = std::fs::remove_file(part_path(&job.dest));
-                ended.push((job.mod_name.clone(), job.dest.clone(), job.replaced, Err("the copy stopped before it finished".into())));
-                false
-            }
-        });
-        for (mod_name, dest, replaced, result) in ended {
-            let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            match result {
-                Ok(true) => {
-                    self.downloads_list = None;
-                    self.log_mod(&format!("{} {name} in downloads", if replaced { "replaced" } else { "kept" }));
-                }
-                Ok(false) => {}
-                Err(e) => {
-                    self.log_mod(&format!("{name} not kept in downloads: {e}"));
-                    self.message = Some((format!("Installed {mod_name}. Its archive was not kept in Downloads: {e}"), true));
-                }
-            }
-        }
-        if !self.keep_jobs.is_empty() {
-            // Nothing else wakes the window when a copy ends.
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
-        }
-    }
-
-    /// Closes the window for the launcher's own reasons (Close the launcher when the game
-    /// starts, an update or roll back that started the other launcher). With a Downloads copy
-    /// running, `keep_quit_window` asks first: close now and lose the copy, or close when it
-    /// ends. Without this the copy's question would cancel the launcher's own close (#3117).
-    /// `other_open`: another launcher on this home is already running (update, roll back).
-    fn close_self(&mut self, ctx: &egui::Context, why: &'static str, other_open: bool) {
-        if self.keep_jobs.is_empty() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if !matches!(self.own_close, Some(OwnClose::Wait { .. })) {
-            // Already waiting: the player chose, so a second own close keeps that choice.
-            self.keep_quit_ask = false;
-            self.own_close = Some(OwnClose::Ask { why, other_open });
-        }
-    }
-
-    /// Asks before the window closes while a Downloads copy runs (`keep_download`). The install
-    /// itself is done; quitting only loses the kept copy. The player's question goes away by
-    /// itself when the copies end; a held own close (`close_self`) then closes the window.
-    fn keep_quit_window(&mut self, ctx: &egui::Context) {
-        if self.keep_jobs.is_empty() {
-            self.keep_quit_ask = false;
-            if self.own_close.take().is_some() {
-                self.keep_quit_ok = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            return;
-        }
-        let progress = |ui: &mut egui::Ui, jobs: &[KeepJob]| {
-            for job in jobs {
-                ui.label(RichText::new(format!("{}: {:.0}%", job.name(), job.fraction() * 100.0)).small().color(WEAK));
-            }
-        };
-        let lost = "The mod stays installed. Its archive is not kept in Downloads, and a partly copied file is left in the downloads folder.";
-        let mut quit = false;
-        match self.own_close {
-            Some(OwnClose::Ask { why, other_open }) => {
-                let mut wait = false;
-                egui::Window::new("A copy is still running")
-                    .collapsible(false)
-                    .resizable(false)
-                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                    .show(ctx, |ui| {
-                        ui.set_min_width(340.0);
-                        ui.label(why);
-                        ui.label("A copy into Downloads is still running. If it ends before you choose, the launcher closes then.");
-                        progress(ui, &self.keep_jobs);
-                        ui.horizontal(|ui| {
-                            if ui.button("Close now").on_hover_text(lost).clicked() {
-                                quit = true;
-                            }
-                            if ui.button("Close when the copy ends").on_hover_text("This window stays open until then.").clicked() {
-                                wait = true;
-                            }
-                        });
-                    });
-                if wait {
-                    self.own_close = Some(OwnClose::Wait { other_open });
-                }
-            }
-            Some(OwnClose::Wait { other_open }) => {
-                egui::Window::new("Closing when the copy ends")
-                    .collapsible(false)
-                    .resizable(false)
-                    .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -12.0))
-                    .show(ctx, |ui| {
-                        ui.label(RichText::new("The launcher closes when the copy into Downloads ends.").small());
-                        if other_open {
-                            ui.label(RichText::new("The other launcher is open on this home: change nothing here, or one may write over the other.").small().color(BAD));
-                        }
-                        progress(ui, &self.keep_jobs);
-                        if ui.button("Close now").on_hover_text(lost).clicked() {
-                            quit = true;
-                        }
-                    });
-            }
-            None if self.keep_quit_ask => {
-                let mut open = true;
-                egui::Window::new("A copy is still running")
-                    .collapsible(false)
-                    .resizable(false)
-                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                    .open(&mut open)
-                    .show(ctx, |ui| {
-                        ui.set_min_width(340.0);
-                        ui.label("A copy into Downloads is still running. Quit anyway?");
-                        ui.label(RichText::new(lost).small().color(WEAK));
-                        progress(ui, &self.keep_jobs);
-                        ui.horizontal(|ui| {
-                            if ui.button("Quit anyway").clicked() {
-                                quit = true;
-                            }
-                            if ui.button("Keep the launcher open").clicked() {
-                                self.keep_quit_ask = false;
-                            }
-                        });
-                    });
-                if !open {
-                    self.keep_quit_ask = false;
-                }
-            }
-            None => {}
-        }
-        if quit {
-            self.keep_quit_ask = false;
-            self.own_close = None;
-            self.keep_quit_ok = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
     }
 
     fn mods_buttons(&mut self, ui: &mut egui::Ui, h: f32) {
@@ -5078,8 +4615,7 @@ impl App {
         }
     }
 
-    /// Opens Quick Install. OK and Manual are the only ways anything is copied; the archive is
-    /// kept in Downloads only once its install succeeds (`note_install`).
+    /// Opens Quick Install. OK and Manual are the only ways anything is copied.
     fn begin_install(&mut self, path: PathBuf) {
         if self.wizard.is_some() || self.quick.is_some() || self.manual.is_some() {
             self.message = Some(("Finish the open installer first.".into(), true));
@@ -6770,7 +6306,7 @@ impl App {
         Ok(recycle)
     }
 
-    fn note_install(&mut self, name: &str, source: &Path) {
+    fn note_install(&self, name: &str, source: &Path) {
         if Self::one_name(name).is_err() {
             return;
         }
@@ -6779,9 +6315,6 @@ impl App {
         let _ = std::fs::create_dir_all(&dir);
         let when = backup_stamp();
         let _ = std::fs::write(dir.join("source.txt"), format!("{}\n{when}\n", source.display()));
-        if source.is_file() {
-            self.keep_download(name, source);
-        }
     }
 
     fn prime_wizard(&self, wizard: &mut crate::fomod::Wizard) {
@@ -7824,7 +7357,7 @@ impl App {
         }
         match update::roll_back(&dir, version(), self.game().as_ref()) {
             Ok(v) => match update::restart(&dir, "--rolled-back") {
-                Ok(()) => self.close_self(ctx, "The older version is back and its launcher is open, so this one closes.", true),
+                Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Err(e) => self.message = Some((format!("Rolled back to v{v}; start the launcher again ({e})."), false)),
             },
             Err(e) => self.message = Some((format!("Roll back failed, nothing was changed: {e}"), true)),
@@ -7851,7 +7384,7 @@ impl App {
                     let restarted = install_dir(self.game().as_ref()).and_then(|d| update::restart(&d, "--updated").map_err(|e| e.to_string()));
                     self.upd = Upd::installed(&restarted);
                     match restarted {
-                        Ok(()) => self.close_self(ctx, "The update is in and the new launcher is open, so this one closes.", true),
+                        Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                         Err(e) => {
                             self.latest = None;
                             self.message = Some((format!("Updated to v{v}; start the launcher again ({e})."), false));
@@ -8223,15 +7756,6 @@ mod tests {
         assert_eq!(IniForm { news: false, ..was.clone() }.apply(&was, bare), "[Game]\nPath=F:\\FNV\n\n[Launcher]\nNews=0\n");
     }
 
-    /// A size reads in bytes below 1 KB, then KB, MB and GB with one decimal.
-    #[test]
-    fn a_size_reads_in_bytes_kb_mb_and_gb() {
-        assert_eq!(byte_size(3), "3 B");
-        assert_eq!(byte_size(1536), "1.5 KB");
-        assert_eq!(byte_size(2 * 1024 * 1024), "2.0 MB");
-        assert_eq!(byte_size(3 * 1024 * 1024 * 1024 + 512 * 1024 * 1024), "3.5 GB");
-    }
-
     /// A start before the Mods page was opened checks masters from disk: a master in the
     /// game's `Data` is found there, so the plugin is not left out; without the Data scan
     /// (the empty page caches a start used to check against) it would be.
@@ -8272,25 +7796,6 @@ mod tests {
         assert_eq!(check(&data_files), 0);
         assert_eq!(check(&HashMap::new()), 1);
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// The Downloads tab lists the archives kept in the folder, in name order, and reads an
-    /// install record's archive name back out of its line.
-    #[test]
-    fn the_library_lists_kept_archives() {
-        let dir = std::env::temp_dir().join(format!("nvforever-downloads-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        std::fs::write(dir.join("Two.7z"), b"seven").unwrap();
-        std::fs::write(dir.join("one.zip"), b"zip").unwrap();
-        std::fs::write(dir.join("sub/inner.zip"), b"nested").unwrap();
-        std::fs::write(dir.join("Big.7z.part"), b"cut").unwrap();
-        assert_eq!(download_files(&dir), vec![("one.zip".to_string(), 3), ("Two.7z".to_string(), 5)]);
-        assert!(download_files(&dir.join("missing")).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(source_file("from Quests.7z · 2026-11-27-101010"), Some("Quests.7z"));
-        assert_eq!(source_file("from a · b · c"), Some("a"));
-        assert_eq!(source_file("Quests.7z"), None);
     }
 
     /// #4313: the card's Save writes the new game's start only when it changed, as its other
@@ -8858,42 +8363,6 @@ mod tests {
         assert_eq!(only_in_off_folders(&home, &off, &on, elsewhere), HashSet::from(["oldonly.esp".to_string()]));
         // With nothing else serving them, every plugin of a folder that is off is unticked.
         assert_eq!(only_in_off_folders(&home, &off, &HashMap::new(), |_| false).len(), 4);
-    }
-
-    /// Review of #5315: a Downloads copy goes through `.part`, skips a kept file of the same
-    /// size, replaces one of another size, and leaves no `.part` when it fails.
-    #[test]
-    fn keep_copy_writes_through_part_and_cleans_up() {
-        let dir = crate::fomod::make_temp().unwrap();
-        let src = dir.join("Mod.7z");
-        let dest = dir.join("downloads").join("Mod.7z");
-        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
-        std::fs::write(&src, b"first").unwrap();
-        let done = AtomicU64::new(0);
-        assert_eq!(keep_copy(&src, &dest, &done), Ok(true), "a new archive is copied");
-        assert_eq!(done.load(Ordering::Relaxed), 5, "every byte copied is counted");
-        assert_eq!(std::fs::read(&dest).unwrap(), b"first");
-        assert!(!part_path(&dest).exists());
-        std::fs::write(&src, b"again").unwrap();
-        assert_eq!(keep_copy(&src, &dest, &done), Ok(false), "same size: taken as the same archive");
-        assert_eq!(std::fs::read(&dest).unwrap(), b"first");
-        std::fs::write(&src, b"a newer one").unwrap();
-        assert_eq!(keep_copy(&src, &dest, &done), Ok(true), "another size replaces it");
-        assert_eq!(std::fs::read(&dest).unwrap(), b"a newer one");
-        let missing = dir.join("gone.7z");
-        let gone_dest = dir.join("downloads").join("gone.7z");
-        assert!(keep_copy(&missing, &gone_dest, &done).is_err());
-        assert!(!part_path(&gone_dest).exists(), "a failed copy leaves no .part");
-        assert!(!gone_dest.exists());
-        let big: Vec<u8> = (0..(3 << 20) + 17).map(|i| (i % 251) as u8).collect();
-        let big_src = dir.join("Big.7z");
-        let big_dest = dir.join("downloads").join("Big.7z");
-        std::fs::write(&big_src, &big).unwrap();
-        let counted = AtomicU64::new(0);
-        assert_eq!(keep_copy(&big_src, &big_dest, &counted), Ok(true), "an archive of several pieces is copied");
-        assert_eq!(std::fs::read(&big_dest).unwrap(), big, "piece by piece, byte for byte");
-        assert_eq!(counted.load(Ordering::Relaxed), big.len() as u64);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// TOCTOU-001: dropped bytes go into a new private folder, not one whose name another user

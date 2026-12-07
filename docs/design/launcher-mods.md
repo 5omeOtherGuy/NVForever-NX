@@ -45,17 +45,6 @@ come from MO2; its code does not. Only this page changes.
 - **Tabs.**
   - Plugins: the load order and backups.
   - Conflicts: which mod wins each file.
-  - Downloads: the archives kept in the launcher home's `downloads` folder, with their size
-    and the mod each one made. A copy of an archive (or of a single file installed by itself,
-    such as a plugin) is put there after its install succeeds; one of another size under the
-    same name replaces the kept one, and one of the same size is taken as the same archive.
-    The copy runs off the UI thread: the tab shows how far it is with a bar, the Mods toolbar
-    shows its percentage, and closing the window while it runs asks first. When the launcher
-    closes itself meanwhile (Close the launcher when the game starts, or the other launcher
-    started by an update or a roll back), it asks whether to close now, losing the copy, or
-    when the copy ends. Nothing is downloaded from the internet. **Install…** opens the
-    installer with it again, and **Remove** deletes the kept copy after a second click (the
-    mods it made stay).
   - Profile: the name box and Add profile, then the profiles as a list: a left click picks
     one, a double click loads it, and Load, Open folder, Duplicate, Rename and Delete act on
     the picked one (right-click a profile for the same menu).

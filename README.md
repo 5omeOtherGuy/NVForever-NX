@@ -80,9 +80,7 @@ used. Reading another program's instance with `--mo2` stays read-only.
 You can still drop an archive onto the Mods page. **Quick Install** opens.
 OK uses the archive as it is. Manual lists the files, and `<data>` is the
 folder that becomes the mod. Nothing is copied until OK, and it is not copied
-into Data. After an install, a copy of the archive (or of a single file installed by
-itself, such as a plugin) is kept in the launcher's `downloads` folder (the **Downloads**
-tab).
+into Data.
 
 Script extenders (xNVSE, JIP LN, JohnnyGuitar and several smaller ones) are built into the
 engine: their script functions run without the plugin `.dll` files, which NVForever never

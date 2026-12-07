@@ -776,16 +776,19 @@ pub fn add_to_faction(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String
 
 /// `SetFactionRank`: sets the calling actor's rank in the faction on both the reference
 /// (when called on a reference) and its base factions source (`FormChanges::base_faction_ranks`),
-/// so sibling references and newly spawned actors from that base inherit the rank across saves
-/// [documented: `schemas/script/notes.json` `SetFactionRank`, "The rank is written to the actor's
-/// base object as well as the reference, so later actors spawned from that base already carry
-/// the faction and rank."]. Any negative rank leaves `GetInFaction == 0` on the reference while
-/// preserving the signed i8 rank for `GetFactionRank` [observed: 2026-11-25, FNV 1.4.0.525,
-/// `w6d8_27_faction_rank_bounds_mod_remove_samefaction`: `rkNeg=-5 inNeg=0`]; writing
-/// `rank.max(-1)` to the saved base override (guarded on `FACT` forms) and clearing any stale
-/// session `SetBaseFactionRank` entry matches `SetBaseFactionRank`'s negative-rank removal
-/// while letting `SetFactionRank` override an earlier `SetBaseFactionRank` in the same session
-/// [design].
+/// so later actors spawned from that base inherit the rank across saves [documented:
+/// `schemas/script/notes.json` `SetFactionRank`, "The rank is written to the actor's base
+/// object as well as the reference, so later actors spawned from that base already carry the
+/// faction and rank."]. Propagating the base override to already-placed existing sibling
+/// references is unverified against FNV [hypothesis]; applying the base override to unique
+/// non-player actors as well while keeping `PlayerRef` per-reference (via `extra` precedence)
+/// is a deliberate choice [design]. Any negative rank leaves `GetInFaction == 0` on the
+/// reference while preserving the signed i8 rank for `GetFactionRank` [observed: 2026-11-25,
+/// FNV 1.4.0.525, `w6d8_27_faction_rank_bounds_mod_remove_samefaction`: `rkNeg=-5 inNeg=0`];
+/// writing `rank.max(-1)` to the saved base override (guarded on `FACT` forms) and clearing
+/// any stale session `SetBaseFactionRank` entry matches `SetBaseFactionRank`'s negative-rank
+/// removal while letting `SetFactionRank` override an earlier `SetBaseFactionRank` in the
+/// same session [design].
 pub fn set_faction_rank(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let (f, rank) = parse_faction_and_rank(a)?;

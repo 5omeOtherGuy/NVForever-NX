@@ -650,9 +650,12 @@ pub struct FormChanges {
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub faction_reactions: BTreeMap<FormId, BTreeMap<FormId, i64>>,
     /// SetFactionRank: actor base (or its "Factions" template source) → faction → rank
-    /// (`rank.max(-1)`), overriding the record's SNAM list across sibling and newly
-    /// spawned references (`functions::actor::set_faction_rank`). Saved, unlike JIP's
-    /// session-only `SetBaseFactionRank` (`other.jip11.base_ranks`).
+    /// (`rank.max(-1)` [design]), overriding the record's SNAM list for newly spawned
+    /// references [documented: `schemas/script/notes.json` `SetFactionRank`] and
+    /// already-placed existing sibling references [hypothesis], including unique non-player
+    /// actors while `PlayerRef` remains per-reference via `extra` precedence [design]
+    /// (`functions::actor::set_faction_rank`). Saved, unlike JIP's session-only
+    /// `SetBaseFactionRank` (`other.jip11.base_ranks`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub base_faction_ranks: BTreeMap<FormId, BTreeMap<FormId, i8>>,
     /// SetEssential on actor bases.

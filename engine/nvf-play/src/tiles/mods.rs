@@ -94,11 +94,16 @@ pub const WAIT_FOR: u64 = 180;
 /// MCM's list of the mods registered with it [observed: The Mod Configuration Menu.esp].
 pub const MCM_MODS: &str = "MCMMods";
 
-/// StartMenu mod search-focus trait: `1` while the player is typing into a mod search bar
-/// [design, #6376].
+/// StartMenu mod search-focus trait: `0` inactive, `1` typing into the search bar, `2` submitted
+/// after Enter [observed: MCM Extender 1.6.3 (Nexus mod 93642):
+/// Menus\Prefabs\MCMExtender\StartMenu.xml declares <_MCMExt+Search> 0 </_MCMExt+Search>;
+/// NVSE\user_defined_functions\MCMExtender\OnMenuClick.gek sets StartMenu\_MCMExt+Search to 1 on
+/// search-box click; MenuSearchInput.gek guards typing on == 1 and sets 2 on Enter;
+/// MenuRefresh.gek resets it to 0].
 pub const MCM_SEARCH_ACTIVE: &str = "StartMenu/_MCMExt+Search";
 
-/// Whether a StartMenu mod currently holds keyboard focus for text entry [design, #6376].
+/// Whether a StartMenu mod currently holds keyboard focus for text entry (`MCM_SEARCH_ACTIVE == 1`,
+/// used to suppress Pause Backspace and tile hotkeys while typing [design, #6376]).
 pub fn text_input_active(ui: &Ui) -> bool {
     ui.get_float(MCM_SEARCH_ACTIVE) == Some(1.0)
 }

@@ -1898,7 +1898,6 @@ pub fn drive(
     if let Some(p) = pi.first.playing().or(pi.third.playing()) {
         now.insert(player_ref, p.idle);
     }
-    include_waiting_script_idles(&st.waiting, &mut now);
     for (actor, idle) in &now {
         if st.told.get(actor) != Some(idle) {
             game.set_idle_playing(FormId(*actor), Some(FormId(*idle)));
@@ -1908,6 +1907,7 @@ pub fn drive(
         game.set_idle_playing(FormId(*actor), None);
     }
     st.told = now;
+    game.set_waiting_script_idles(waiting_script_idles(&st.waiting));
     for a in holding.difference(&holds.held) {
         info!("idle hold: {} ({a:08X}) stands while its idle shows", game.data.name(FormId(*a)));
     }
@@ -1958,15 +1958,12 @@ fn drop_stale_gesture_waits(waiting: &mut Vec<(IdleRequest, std::time::Instant)>
     waiting.retain(|(r, _)| !(r.source == IdleSource::Gesture && stale.contains(&r.actor.0)));
 }
 
-/// Include script-requested idles still waiting on async worker-thread `.kf` reads in the
-/// active-idle map so `IsIdlePlayingEx` does not dip to `0` between `game.idle_requests`
-/// draining and the clip finishing its background read [design].
-fn include_waiting_script_idles(waiting: &[(IdleRequest, std::time::Instant)], now: &mut HashMap<u32, u32>) {
-    for (r, _) in waiting {
-        if r.source == IdleSource::Script {
-            now.insert(r.actor.0, r.idle.0);
-        }
-    }
+/// Collect script-requested idles still waiting on async worker-thread `.kf` reads for
+/// `Game::set_waiting_script_idles`, scoped to `IsIdlePlayingEx` without modifying
+/// `Game::set_idle_playing` (`IsIdlePlaying` / `IsLastIdlePlayed` / `IsPlayerIdlePlaying`)
+/// [design].
+fn waiting_script_idles(waiting: &[(IdleRequest, std::time::Instant)]) -> impl Iterator<Item = (FormId, FormId)> + '_ {
+    waiting.iter().filter(|(r, _)| r.source == IdleSource::Script).map(|(r, _)| (r.actor, r.idle))
 }
 
 /// Whether a fidget with the weapon away ends: its actor moves, its weapon is no longer
@@ -2962,7 +2959,7 @@ mod tests {
     }
 
     #[test]
-    fn waiting_script_idles_keep_active_map_populated_during_async_clip_read() {
+    fn waiting_script_idles_publish_only_script_waits_and_clear_when_empty() {
         let t = std::time::Instant::now();
         let req = |a: u32, idle: u32, source: IdleSource| (IdleRequest { actor: FormId(a), idle: FormId(idle), source, pov: None }, t);
         let waiting = vec![
@@ -2970,10 +2967,14 @@ mod tests {
             req(0x2002, 0x0000_0100, IdleSource::Fidget),
             req(0x2003, 0x0000_0200, IdleSource::Gesture),
         ];
-        let mut active = HashMap::new();
-        include_waiting_script_idles(&waiting, &mut active);
-        assert_eq!(active.get(&FormId::PLAYER_REF.0), Some(&0xFF00_0001));
-        assert_eq!(active.get(&0x2002), None, "non-script waiting fidgets stay absent");
-        assert_eq!(active.get(&0x2003), None, "non-script waiting gestures stay absent");
+
+        let published: HashMap<FormId, FormId> = waiting_script_idles(&waiting).collect();
+        assert_eq!(published.get(&FormId::PLAYER_REF), Some(&FormId(0xFF00_0001)));
+        assert_eq!(published.get(&FormId(0x2002)), None, "non-script waiting fidgets stay absent");
+        assert_eq!(published.get(&FormId(0x2003)), None, "non-script waiting gestures stay absent");
+
+        // Clearing the wait list produces an empty snapshot for Game::set_waiting_script_idles.
+        let cleared: Vec<(FormId, FormId)> = waiting_script_idles(&[]).collect();
+        assert!(cleared.is_empty());
     }
 }

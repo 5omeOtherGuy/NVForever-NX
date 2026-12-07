@@ -1952,6 +1952,11 @@ pub struct Game<'a> {
     /// The idle animations actors were asked to play (`crate::idles::IdleRequest`), for
     /// the layer that animates actors to take.
     pub idle_requests: Vec<crate::idles::IdleRequest>,
+    /// Script-requested special idles currently waiting on async `.kf` loading in the
+    /// animating layer (`idles::drive`) [design]. Read only by `IsIdlePlayingEx` so
+    /// vanilla `IsIdlePlaying`, `IsLastIdlePlayed`, and `IsPlayerIdlePlaying` remain
+    /// scoped to actually-playing clips. Not saved.
+    pub waiting_script_idles: BTreeMap<FormId, FormId>,
     /// Script packages RemoveScriptPackage took off an actor (actor, package), for the
     /// layer that animates actors: an idle that package asked for stops now (#6148).
     /// Not saved.
@@ -3458,6 +3463,7 @@ impl<'a> Game<'a> {
             knockout_news: Vec::new(),
             magic_news: Vec::new(),
             idle_requests: Vec::new(),
+            waiting_script_idles: BTreeMap::new(),
             package_idle_stops: Vec::new(),
             idle_picks: Vec::new(),
             activate_idles: Vec::new(),

@@ -2600,10 +2600,14 @@ fn v2_observed_decoder_fixes_round_trip_cleanly() {
     assert_eq!(restored.player.perks.get(&FormId(PERK_ID)), Some(&1));
     assert_eq!(pe.actor_values.get(&11), Some(&9.0));
     assert_eq!(restored.player.skill_points.get(&38), Some(&20.0));
-    assert_eq!(pe.actor_values.get(&54), Some(&125.0));
-    assert_eq!(pe.actor_values.get(&73), Some(&150.0));
-    assert_eq!(pe.actor_values.get(&74), Some(&175.0));
-    assert_eq!(pe.actor_values.get(&75), Some(&200.0));
+    assert_eq!(pe.av_damage.get(&54), Some(&125.0));
+    assert_eq!(pe.av_damage.get(&73), Some(&150.0));
+    assert_eq!(pe.av_damage.get(&74), Some(&175.0));
+    assert_eq!(pe.av_damage.get(&75), Some(&200.0));
+    assert!(!pe.actor_values.contains_key(&54));
+    assert!(!pe.actor_values.contains_key(&73));
+    assert!(!pe.actor_values.contains_key(&74));
+    assert!(!pe.actor_values.contains_key(&75));
     assert!(!pe.av_permanent.contains_key(&54));
     assert!(!pe.av_permanent.contains_key(&73));
     assert!(restored.radio.pipboy.on);

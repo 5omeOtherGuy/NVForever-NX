@@ -396,8 +396,8 @@ impl<'a> Game<'a> {
 
     /// The current value of an actor value as the formulas read it: within its range, 0
     /// when it cannot be read.
-    fn formula_input(&mut self, r: FormId, code: u16) -> f64 {
-        capped(code, actor::actor_value(self, r, code).unwrap_or(0.0))
+    fn formula_input(&self, r: FormId, code: u16) -> f64 {
+        capped(code, actor::inspect_actor_value(self, r, code).unwrap_or(0.0))
     }
 
     /// The skill formula for a value of the skill's attribute and of Luck: the skill's
@@ -414,7 +414,7 @@ impl<'a> Game<'a> {
     }
 
     /// A skill from the actor's attribute and Luck.
-    pub(crate) fn derived_skill(&mut self, r: FormId, skill: u16) -> f64 {
+    pub(crate) fn derived_skill(&self, r: FormId, skill: u16) -> f64 {
         let attribute = self.formula_input(r, GOVERNING[(skill - BARTER) as usize]);
         let luck = self.formula_input(r, LUCK);
         self.skill_formula(skill, attribute, luck)
@@ -425,7 +425,7 @@ impl<'a> Game<'a> {
         if self.player.tag_skills.contains(&skill) { setting(self, "fAVDTagSkillBonus", 15.0) } else { 0.0 }
     }
 
-    fn base_skill(&mut self, r: FormId, skill: u16) -> f64 {
+    fn base_skill(&self, r: FormId, skill: u16) -> f64 {
         let i = (skill - BARTER) as usize;
         if r == FormId::PLAYER_REF {
             let tag = self.tag_bonus(skill);
@@ -451,6 +451,13 @@ impl<'a> Game<'a> {
     /// before SetActorValue, the modifiers and damage (see the module notes). `Err` for
     /// an attribute of something that has none.
     pub fn base_actor_value(&mut self, r: FormId, code: u16) -> Result<f64, String> {
+        if code == INVENTORY_WEIGHT && self.stats_def(r).is_some() {
+            return Ok(self.world.carried_weight(r).unwrap_or(0.0));
+        }
+        self.inspect_base_actor_value(r, code)
+    }
+
+    pub(crate) fn inspect_base_actor_value(&self, r: FormId, code: u16) -> Result<f64, String> {
         if SPECIALS.contains(&code) {
             let i = (code - STRENGTH) as usize;
             return match self.stats_def(r).and_then(|d| d.attributes) {
@@ -530,7 +537,7 @@ impl<'a> Game<'a> {
             }
             // What the actor carries [documented: GECK wiki GetCalculatedMaxCarryWeight,
             // "CarryWeight and InventoryWeight are both Actor Values"].
-            INVENTORY_WEIGHT => self.world.carried_weight(r).unwrap_or(0.0),
+            INVENTORY_WEIGHT => self.world.inspect_carried_weight(r).unwrap_or(0.0),
             // An ability's Damage Resistance is in the base value as well as in its
             // effect, so it counts twice: a nightkin (NightkinToughness, +15) read 30
             // with a base of 15, and its hits lost 30 % [observed 2026-11-21, #3219:

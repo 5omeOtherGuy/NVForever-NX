@@ -37,6 +37,7 @@ mod console_call_words_nested_error;
 mod container_anim_playing;
 mod container_sound_getters;
 mod crime;
+mod itr_crime_events;
 mod critical_player_state;
 mod csty_session;
 mod crippled_limbs_data;

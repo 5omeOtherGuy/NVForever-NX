@@ -5653,6 +5653,10 @@ impl<'a> Game<'a> {
         self.handlers.iter().any(|h| h.event == event)
     }
 
+    pub(crate) fn handling_event(&self, event: &str) -> bool {
+        self.event_names.iter().any(|name| name.eq_ignore_ascii_case(event))
+    }
+
     pub(crate) fn ext_event(&mut self, ev: u16, on: FormId, other: Option<Value>) {
         if self.handlers.is_empty() || matches!(ev, event::GAME_MODE | event::MENU_MODE | event::ON_DEATH | event::ON_ACTIVATE) {
             return;

@@ -643,8 +643,10 @@ rules; what NVForever decides where they are open is tagged here.
   same lambda is the same unit and the same lambda of it, numbered by the compiler,
   not where its expression happens to be in memory (#1088; a user-defined function
   runs from a copy of its body). One made again by a maker with no instance (a
-  function or result script) keeps its name and reads the variables of the run that
-  made it last [hypothesis]. The
+  function, script runner, or result script) keeps its name and reads the variables of
+  the run that made it last; sibling lambdas created in the same stateless invocation
+  share one mutable captured variable store with each other and with their maker so
+  mutations by one are visible to the others [hypothesis]. The
   values start at 0xFE800000, in a `ref` slot [decision: a FormID that high would need a
   255th plugin]. `Call f args` runs it; the `{params} => expr` form returns its
   expression's value [documented: Lambda]. A lambda made by a result script has fresh

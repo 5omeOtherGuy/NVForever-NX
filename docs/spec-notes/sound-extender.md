@@ -105,10 +105,11 @@ rules in §3 and exact native DLL slot/case rules in §4) remain `[hypothesis]`.
 
 ## 4. Dedicated interior weapon firing sounds (`*INTERIOR`)
 
-- `[observed: 2026-12-07, fnvtool esm inventory]` Inspecting audio mod plugins built for
-  Sound Extender shows paired `SOUN` records whose EditorID appends `INTERIOR` or
-  mixed-case `Interior` to a weapon's exterior firing sound EditorID across 2D, 3D, and
-  distant slots:
+- `[observed: 2026-12-07, fnvtool esm inventory]` Inspecting weapon audio mod plugins
+  shows paired `SOUN` records whose EditorID appends `INTERIOR` or mixed-case `Interior`
+  to a weapon's exterior firing sound EditorID across 2D, 3D, and distant slots
+  (whether Sound Extender is the plugin that dispatches these `*INTERIOR` pairs at
+  runtime is `[hypothesis]`):
   - **JSRS Sound Mod 2.0** v2.21 (Nexus mod 81585, `JSRS.esp`): 685 `SOUN` records, 335
     ending in `INTERIOR` (0 mixed-case `Interior`), all 335 paired with a matching
     same-plugin base `SOUN` EditorID (for example `JSRS2wpnBrowningHPFire2DINTERIOR`,
@@ -116,17 +117,21 @@ rules in §3 and exact native DLL slot/case rules in §4) remain `[hypothesis]`.
   - **Hit - Explosives** v1.03 (Nexus mod 89503, `HitExplosives.esp`): 42 `SOUN` records,
     4 ending in mixed-case `Interior` (0 uppercase `INTERIOR`), all 4 paired with a
     matching same-plugin base `SOUN` EditorID (for example `WPNBazookaFire2DInterior`).
-  - `FalloutNV.esm`: 3,190 `SOUN` records, 0 ending in `INTERIOR` or `Interior`. Neither SoundExtender's
-  compiled DLL binary nor its source was consulted. Exact native DLL matching rules (such
-  as case sensitivity and which slots are checked) have not been captured in the original
-  game (`[hypothesis]`).
+  - Official masters: `FalloutNV.esm` (3,190 `SOUN`), `DeadMoney.esm` (129),
+    `HonestHearts.esm` (62), `OldWorldBlues.esm` (163), `LonesomeRoad.esm` (111), and
+    `GunRunnersArsenal.esm` (21) — 0 `SOUN` records ending in `INTERIOR` or `Interior`
+    across all six masters.
+  - Neither SoundExtender's compiled DLL binary nor its source was consulted. Exact
+    native DLL matching rules (such as case sensitivity and which slots are checked) have
+    not been captured in the original game (`[hypothesis]`).
 - `[design]` `SoundExtenderTable` pairs every winning live (non-deleted) `SOUN` record
   whose trimmed EditorID ends with `"INTERIOR"` (case-insensitive ASCII suffix check over
   raw UTF-8 bytes, matching both `*INTERIOR` and `*Interior` mod conventions) with the
   winning live `SOUN` record matching the stripped base EditorID, falling back to the
   unmodified base `SOUN` when no live pair exists. When no live `SOUN` EditorID ends with
-  `"INTERIOR"` (unmodded vanilla `FalloutNV.esm` and official DLC/TTW base masters have
-  zero), a zero-allocation pre-scan short-circuits without building a `SOUN` EditorID
+  `"INTERIOR"` (unmodded vanilla `FalloutNV.esm` and the five official DLC masters listed
+  above have zero), a zero-allocation pre-scan short-circuits without building a `SOUN`
+  EditorID
   index.
 - `[design]` In `nvf_play::combat::fire` (player shots: Shoot 2D/3D `own` and Shoot 3D
   Looping `shoot_loop`) and `nvf_play::combat::actor_attacks` (NPC/scripted shots:

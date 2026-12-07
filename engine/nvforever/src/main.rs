@@ -2293,7 +2293,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         info!(
             "authored reflections: {}",
             match (reflections, authored) {
-                (true, true) if physical_pbr && reflection_run => "on (authored materials reflect the world camera's cube once the reflection gate is in; under Physical lighting the cube then takes the sky's image-based light's place and every surface takes flat ambient)",
+                (true, true) if physical_pbr && reflection_run => "on (authored materials reflect the world camera's cube; under Physical lighting every surface keeps the sky's diffuse image-based light and the rest reflect the sky's diffuse cube)",
                 (true, true) if physical_pbr => "on, but no authored set in the mount reads a cube (Physical lighting: the sky's image-based light reaches every surface)",
                 (true, true) => "on (authored materials reflect the world camera's cube where the mount has authored sets)",
                 (true, false) => "off (Authored materials is off)",

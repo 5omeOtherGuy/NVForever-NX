@@ -1798,8 +1798,14 @@ pub(crate) fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVa
             // on disk, `Roots::disk_roots`); then the disk roots, in any case and never
             // outside the root (`find_dir`, `find_file`).
             let hosted = if folder { r.hosted() && !host_listing(&r, &p).is_empty() } else { r.lookup.as_ref().is_some_and(|f| f(&p) == 1) };
+            let written_root_data = !folder && g.mod_files.written.contains_key(&format!("<root>\\data\\{}", norm(&p)));
+            let in_game_root_data = r.write.as_ref().and_then(|w| find_dir(&w.join(GAME_ROOT), "Data")).is_some_and(|data_dir| {
+                if folder { find_dir(&data_dir, &p).is_some() } else { find_file(&data_dir, &p).is_some() }
+            });
             let loose = hosted
                 || (!folder && g.mod_files.written.contains_key(&norm(&p)))
+                || written_root_data
+                || in_game_root_data
                 || (if folder { r.disk_roots() } else { r.disk_roots_for(&p) }).into_iter().any(|root| if folder { find_dir(root, &p).is_some() } else { find_file(root, &p).is_some() });
             if loose {
                 XVal::Num(1.0)

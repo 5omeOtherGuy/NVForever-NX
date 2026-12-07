@@ -227,6 +227,7 @@ mod fos_power_armor_training;
 mod improved_console;
 mod is_in_air;
 mod is_in_kill_cam;
+mod jip_ccc;
 mod no_unequip;
 mod nvse_cosave_convert;
 mod nvse_stubs_batch2;

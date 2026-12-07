@@ -548,18 +548,34 @@ fn activate_zero_arg_without_action_ref_is_a_silent_no_op() {
     assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::Activated { reference, by, .. } if reference == FormId(ACTI_REF) && by == FormId(PLAYER))));
 }
 
-/// `AddItem` (`0x1002`) and `AddItemHealthPercent` (`0x11BC`) with a non-positive count
-/// (`0` or negative) add nothing, emit no `ItemAdded` event, and do not fail the call,
-/// while positive counts continue to add items normally.
+/// `AddItem` (`0x1002`) and `AddItemHealthPercent` (`0x11BC`) with `count == 0` add
+/// nothing, emit no `ItemAdded` event, and do not fail the call; negative counts still
+/// fail with `BadCount` unchanged, and positive counts continue to add items normally.
 #[test]
-fn add_item_non_positive_count_is_a_silent_no_op() {
+fn add_item_zero_count_is_a_silent_no_op_and_negative_fails_bad_count() {
     let f = fixture();
     let mut g = game(&f);
     // `call` panics on a failed call.
     call(&mut g, 0x1002, Some(ADULT_REF), &[r(MISC), n(0.0)]);
-    call(&mut g, 0x1002, Some(ADULT_REF), &[r(MISC), n(-3.0)]);
     call(&mut g, 0x11BC, Some(ADULT_REF), &[r(MISC), n(0.0), n(0.5)]);
-    call(&mut g, 0x11BC, Some(ADULT_REF), &[r(MISC), n(-2.0), n(0.5)]);
+    assert_eq!(call(&mut g, 0x102F, Some(ADULT_REF), &[r(MISC)]), 0.0);
+    assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::ItemAdded { .. })));
+
+    // Negative counts keep failing with `SimError::BadCount`.
+    let before = g.events.len();
+    call_as(&mut g, "test", 0x1002, Some(ADULT_REF), &[r(MISC), n(-3.0)]);
+    assert!(
+        g.events[before..].iter().any(|e| matches!(&e.kind, EventKind::CallFailed { error, .. } if error == &fnv_sim::world::SimError::BadCount(-3).to_string())),
+        "expected BadCount(-3) for AddItem -3, got {:?}",
+        &g.events[before..]
+    );
+    let before = g.events.len();
+    call_as(&mut g, "test", 0x11BC, Some(ADULT_REF), &[r(MISC), n(-2.0), n(0.5)]);
+    assert!(
+        g.events[before..].iter().any(|e| matches!(&e.kind, EventKind::CallFailed { error, .. } if error == &fnv_sim::world::SimError::BadCount(-2).to_string())),
+        "expected BadCount(-2) for AddItemHealthPercent -2, got {:?}",
+        &g.events[before..]
+    );
     assert_eq!(call(&mut g, 0x102F, Some(ADULT_REF), &[r(MISC)]), 0.0);
     assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::ItemAdded { .. })));
 

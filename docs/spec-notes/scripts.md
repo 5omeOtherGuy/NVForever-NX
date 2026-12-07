@@ -650,9 +650,21 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   ```
 
   Applying the observed result to other Start Game Enabled quests, including the
-  installed MCM quest in #3916, remains [hypothesis]. NVForever leaves a stopped Start
-  Game Enabled quest stopped on reset [design]. Original-game behavior for that case
-  remains open in the
+  installed MCM quest in #3916, remains [hypothesis]. A stopped Start Game Enabled quest
+  runs again after an external reset, in NVForever (`functions::quest::reset_quest`) as in
+  the original
+  [observed: capture o36e_reset_stopped_3916, 2026-12-06, from `coc
+  GSProspectorSaloonInterior`]: `StopQuest` on `VDeadSea` and `VFreeformGoodsprings`
+  read 0 at once, 2 and 62 loops later; an external `ResetQuest` on each then read 1
+  immediately, and 2, 62 and 362 loops later.
+
+  ```text
+  PROBE|r1_stopped_f62|vdeadsea=0 vffgs=0
+  PROBE|r2_reset_imm|vdeadsea=1 vffgs=1
+  PROBE|r3_after_f362|vdeadsea=1 vffgs=1
+  ```
+
+  The MCM case stays open in the
   [external reset observer check](../handoff/observer-checks/3916-external-reset-quest.md).
   MCM Extender's
   `OnPauseMenuClose.gek` resets the Start Game Enabled quest `MCM` (`docs/spec-notes/mcm.md`
@@ -1230,6 +1242,10 @@ quests ran, §10.1–10.2]. Which pack box opens first varies in the game; here 
 quests run in FormID order, 5 s (their quest delay 0) after the game starts: Classic,
 Mercenary, Caravan, Tribal. In the game the next box came 0.45–1.4 s after a close
 [observed, §10.2]; here 1 frame (they were all due) — a difference.
+
+[design, #5265] NVForever's Pip-Boy is an exception to the queueing rule above.
+A scripted message can open over the current page and own its input while the page
+stays open. See [message-menu.md §4](message-menu.md#4-what-nvforever-does).
 
 **Dialogue lines** (`Game::say`, `Game::speech`). `speaker.SayTo target topic` and
 `speaker.Say topic` say the topic's first line the speaker can say. SayTo's

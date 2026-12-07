@@ -37,7 +37,7 @@ pub mod capture;
 pub(crate) mod device;
 pub mod resolver;
 pub mod pointer;
-pub use device::{ActionButtons, ActionPads, InputSwitchPlugin, InputSwitchSystems, SwitchingInput, TouchDeviceSwitch, PlatformInputGate, PlatformInputSystems};
+pub use device::{ActionButtons, LiveKeys, PageKeys, ActionPads, InputSwitchPlugin, InputSwitchSystems, SwitchingInput, TouchDeviceSwitch, PlatformInputGate, PlatformInputSystems};
 
 /// A controller input a control can be bound to: a button, or the left stick pushed one
 /// way (the movement controls).
@@ -1265,13 +1265,20 @@ const STICK_ARROWS: [(StickDir, KeyCode); 4] =
 /// - The trait menu (1084): up / down the rows, left / right the description's scroll,
 ///   as the D-pad [design: `trait_menu.xml` names no stick; it stands for the
 ///   questionnaire the opening does not open, chargen.md §1].
+/// - A terminal (1057: up / down the rows) and its hacking game (1055: the cursor over the
+///   dump, all four ways, as the arrow keys): the issue's player on a controller reached
+///   the words only up and down [design, #5768: `computers_menu.xml`'s stick is not
+///   checked; the D-pad does the same].
 ///
 /// A push counts past [`STICK_PRESS`] (the dead zone [`STICK_DEAD`] first), one step a
 /// push, no repeat while held, as the D-pad [design: the files' `repeathorizontal` is not
 /// followed for either].
 pub fn menu_stick(at: MenuAt) -> bool {
     use fnv_game::game::menus;
-    at.tab != HELP_PAGE && matches!(at.code, Some(menus::LOVE_TESTER | menus::TAG_SKILLS | menus::TRAITS))
+    at.tab != HELP_PAGE && matches!(
+        at.code,
+        Some(menus::LOVE_TESTER | menus::TAG_SKILLS | menus::TRAITS | crate::terminal::MENU_HACKING | crate::terminal::MENU_TERMINAL)
+    )
 }
 
 /// Add to `want` the arrow keys the left stick `s` holds down ([`menu_keys`]): a key goes
@@ -1512,6 +1519,11 @@ impl Plugin for PadPlugin {
             // The binding kinds (docs/design/controller.md §2a): after the switching filter,
             // before every reader (Update).
             .add_systems(PreUpdate, resolver::resolve.after(update_stick_buttons).after(device::automatic))
+            // A screen's hints name its controls as bound (`crate::bindings::mode_key`).
+            .add_systems(PreUpdate, crate::bindings::publish_mode_names.after(sync_labels))
+            .init_resource::<crate::bindings::AskHold>()
+            .init_resource::<crate::bindings::AskTake>()
+            .add_systems(PreUpdate, crate::bindings::settle_ask_hold.after(update_stick_buttons).after(device::automatic))
             // The pointer sleeps with the controller (#2310): before UI focus and picking read it.
             .add_systems(PreUpdate, pointer::follow.after(InputSystems).after(device::automatic).before(bevy::ui::UiSystems::Focus).before(bevy::picking::PickingSystems::ProcessInput))
             .add_systems(Update, (log_pads, load_pad_glyphs.before(crate::PlaySet::Ui)));
@@ -1576,7 +1588,8 @@ mod tests {
     #[test]
     fn the_left_stick_is_the_d_pad_in_the_special_menus() {
         use fnv_game::game::menus;
-        for code in [menus::LOVE_TESTER, menus::TAG_SKILLS, menus::TRAITS] {
+        // #5768: the terminal and its hacking game too.
+        for code in [menus::LOVE_TESTER, menus::TAG_SKILLS, menus::TRAITS, crate::terminal::MENU_HACKING, crate::terminal::MENU_TERMINAL] {
             assert!(menu_stick(at_menu(code)), "menu {code}");
         }
         // Menus that read the stick themselves, or have no file naming it, and a help

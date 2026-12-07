@@ -51,6 +51,12 @@ pub enum ScriptEffect {
     /// OnActivate blocks end in `Activate` on every branch [observed: FalloutNV.esm SCPT
     /// 0x001746C1 on Lucky38MrHouseTerminal]; before, nothing opened (#1532).
     OpenTerminal(u32),
+    /// A script's `Activate` with the player as action ref found its reference locked
+    /// and the player without the key: the lockpicking menu, or the line saying why not,
+    /// as pressing the activate key does (`crate::lockpick`, docs/spec-notes/
+    /// lockpicking.md §4). Doors whose OnActivate ends in `Activate` (TTW's Overseer's
+    /// office door, #6146) only said they were locked before.
+    OpenLockpick(u32),
 }
 
 /// A short line for the top left of the view (`crate::corner_messages`). A message
@@ -80,11 +86,11 @@ impl From<&str> for Note {
 /// What the quest area at the left of the view shows (docs/spec-notes/quest-messages.md).
 #[derive(Debug, Clone, PartialEq)]
 pub enum QuestNotice {
-    /// "New quest" over the quest's name: its first objective was shown.
+    /// "Quest added" over the quest's name: its first objective was shown.
     Added(String),
     Completed(String),
     Failed(String),
-    /// "Place found" over a map marker's name: the player came within its radius
+    /// "You have discovered" over a map marker's name: the player came within its radius
     /// (`crate::compass`).
     Discovered(String),
     /// Objectives shown or completed, in the order it happened.
@@ -363,6 +369,12 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
                 // A terminal's default activation, as by hand (`activate.rs`).
                 if *by == player && matches!(a.outcome, Outcome::Activated) && ctx.is_terminal(*reference) {
                     out.push(ScriptEffect::OpenTerminal(reference.0));
+                    continue;
+                }
+                // Locked, without the key: the lockpicking menu or its refusal, as by hand
+                // (`activate.rs`, #6146).
+                if *by == player && matches!(a.outcome, Outcome::Locked { .. }) {
+                    out.push(ScriptEffect::OpenLockpick(reference.0));
                     continue;
                 }
                 for eff in ctx.activation_effects(&a, *reference) {
@@ -1084,10 +1096,15 @@ mod tests {
         assert_eq!(e, vec![ScriptEffect::DoorTravel(Travel { world: Some(WORLD), interior: None, feet: [1004.3, 8722.3, 1024.0], heading_deg: 0.0, pitch_deg: None })]);
         // Another actor going through the same door does not move the player.
         assert!(run(vec![EventKind::Activated { reference: DOOR, by: FormId(0x99), outcome: o }]).is_empty());
-        // A locked door says so.
-        let locked = Activation { outcome: Outcome::Locked { level: 255 }, unlocked_with: None, script: None };
-        let e = run(vec![EventKind::Activated { reference: DOOR, by: FormId::PLAYER_REF, outcome: Some(serde_json::to_value(&locked).unwrap()) }]);
-        assert_eq!(e, vec![ScriptEffect::Notify("Gate is locked (Requires Key)".into())]);
+        // A locked door goes to the lockpicking menu, which picks it or says why not
+        // (here: Requires Key), as by hand (#6146); not for another actor.
+        for level in [0, 255] {
+            let locked = Activation { outcome: Outcome::Locked { level }, unlocked_with: None, script: None };
+            let o = Some(serde_json::to_value(&locked).unwrap());
+            let e = run(vec![EventKind::Activated { reference: DOOR, by: FormId::PLAYER_REF, outcome: o.clone() }]);
+            assert_eq!(e, vec![ScriptEffect::OpenLockpick(DOOR.0)]);
+            assert!(run(vec![EventKind::Activated { reference: DOOR, by: FormId(0x99), outcome: o }]).is_empty());
+        }
     }
 
     #[test]
@@ -1124,7 +1141,7 @@ mod tests {
                 ScriptEffect::Notify(Note { text: "To jump, press Space.".into(), icon: Some("icons\\pain.dds".into()), seconds: Some(10.0) }),
                 ScriptEffect::MessageBox(BoxMessage { message: 0xBB, text: "Old World Blues has been loaded.".into(), buttons: vec![], hidden: vec![] }),
                 ScriptEffect::MessageBox(BoxMessage { message: 0xCC, text: "Hardcore?".into(), buttons: vec!["No".into(), "Yes".into()], hidden: vec![] }),
-                // The quest was listed already: no "New quest".
+                // The quest was listed already: no "Quest added".
                 ScriptEffect::Quest(QuestNotice::Objectives(vec![Objective { quest: QUEST.0, text: "Use the Vit-o-matic Vigor Tester".into(), completed: false }])),
                 ScriptEffect::Quest(QuestNotice::Objectives(vec![Objective { quest: QUEST.0, text: "Talk to Sunny Smiles.".into(), completed: true }])),
                 ScriptEffect::Quest(QuestNotice::Completed("Back in the Saddle".into())),
@@ -1146,7 +1163,7 @@ mod tests {
     #[test]
     fn the_first_objective_shown_adds_the_quest() {
         let objective = |text: &str, completed| ScriptEffect::Quest(QuestNotice::Objectives(vec![Objective { quest: QUEST.0, text: text.into(), completed }]));
-        // Objective 10 is the quest's first: "New quest" comes before it, once, though
+        // Objective 10 is the quest's first: "Quest added" comes before it, once, though
         // two are shown in the same frame. Objectives without text and quests without a
         // name show nothing.
         let e = run(vec![
@@ -1157,7 +1174,7 @@ mod tests {
             EventKind::QuestFailed { quest: FormId(0x77) },
         ]);
         assert_eq!(e, vec![ScriptEffect::Quest(QuestNotice::Added("Back in the Saddle".into())), objective("Talk to Sunny Smiles.", false), objective("Follow Sunny.", false)]);
-        // Shown again later, with 10 listed before: no "New quest".
+        // Shown again later, with 10 listed before: no "Quest added".
         let e = run(vec![EventKind::ObjectiveDisplayed { quest: QUEST, index: 35, on: true }, EventKind::QuestFailed { quest: QUEST }]);
         assert_eq!(e, vec![objective("Follow Sunny.", false), ScriptEffect::Quest(QuestNotice::Failed("Back in the Saddle".into()))]);
     }

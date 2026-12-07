@@ -705,11 +705,14 @@ impl Plugin for TerrainPlugin {
 
 /// The terrain switches' systems: each flips the folded materials in place, all before the
 /// asset events are sent ([`bevy::asset::AssetEventSystems`]), so a frame's edits reach the
-/// mesh terrain blend's capture refresh (after the events) that same frame.
+/// mesh terrain blend's capture refresh (after the events) that same frame. Anti-tiling runs
+/// before the parallax and the alpha heights, which follow it (anti-tiling keeps both off):
+/// without the order Bevy may run them either way round, a different way per build, and the
+/// smoke scenario `terrain-alpha-height-anti-tiling` checks the heights come after the flip.
 fn add_switch_systems(app: &mut App) {
     app.init_resource::<ParallaxEdits>()
         .init_resource::<AlphaHeightSync>()
-        .add_systems(PostUpdate, (sync_height_blend, sync_anti_tiling, (sync_parallax, alpha_heights_system()).chain()).before(bevy::asset::AssetEventSystems))
+        .add_systems(PostUpdate, (sync_height_blend, (sync_anti_tiling, sync_parallax, alpha_heights_system()).chain()).before(bevy::asset::AssetEventSystems))
         .add_systems(Last, (|mut edits: ResMut<ParallaxEdits>| edits.0.clear(), release_terrain_materials));
 }
 
@@ -911,8 +914,7 @@ pub fn sync_alpha_heights(mut sync: ResMut<AlphaHeightSync>, mut tm: TerrainMate
 pub fn ground_pack_diffuses(plugins: &[fnv_esm::Plugin], schema_dir: &std::path::Path) -> Result<Vec<String>, String> {
     let schema = EsmSchema::load_dir(schema_dir).map_err(|e| format!("{}: {e}", schema_dir.display()))?;
     let lo = LoadOrder::new(plugins).map_err(|e| e.to_string())?;
-    let ltex = lo.index.iter().filter(|(_, defs)| defs.last().is_some_and(|d| &lo.records[d.plugin as usize][d.ordinal as usize].header.sig == b"LTEX")).map(|(&id, _)| id);
-    Ok(ground_pack_list(ltex.map(|id| land_texture(&lo, &schema, id).and_then(|t| t.diffuse))))
+    Ok(ground_pack_list(fnv_world::land::ltex_diffuses(&lo, &schema).into_iter()))
 }
 
 /// [`ground_pack_diffuses`]' list from the LTEX records' diffuses (`None`: no texture set or

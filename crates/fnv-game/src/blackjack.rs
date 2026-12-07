@@ -11,6 +11,8 @@ pub use crate::casino::{add_earnings, opening, winnings_level, CasinoDef, Closed
 use rand_chacha::ChaCha8Rng;
 use rand_core::RngCore;
 
+pub mod shared;
+
 /// The help message shown the first time the menu opens (blackjack.md §5) [observed:
 /// FalloutNV.esm MESG `HelpBlackjack`, flags Message Box and Auto Display].
 pub const HELP_MESSAGE: FormId = FormId(0x0017_2094);
@@ -146,7 +148,11 @@ impl Shoe {
         self.stacked.extend(cards.iter().rev());
     }
 
-    fn draw(&mut self, rng: &mut ChaCha8Rng) -> Card {
+    pub fn clear_stack(&mut self) {
+        self.stacked.clear();
+    }
+
+    pub fn draw(&mut self, rng: &mut ChaCha8Rng) -> Card {
         if let Some(c) = self.stacked.pop() {
             return c;
         }
@@ -333,13 +339,18 @@ pub struct Table {
     pub dealer: Vec<Card>,
     pub hole_shown: bool,
     pub rounds: u32,
+    /// A seat of a shared table (`shared`): when its hands are done the round waits for
+    /// the dealer's turn, which [`Table::settle`] takes once every seat is done [design].
+    pub hold_dealer: bool,
+    /// Every hand is done and the dealer's turn has not come (shared table only).
+    pub waiting: bool,
     rng: ChaCha8Rng,
 }
 
 impl Table {
     pub fn new(rules: Rules, decks: u32, share: f32, mut rng: ChaCha8Rng) -> Table {
         let shoe = Shoe::new(decks, share, &mut rng);
-        Table { rules, shoe, phase: Phase::Betting, hands: Vec::new(), active: 0, dealer: Vec::new(), hole_shown: false, rounds: 0, rng }
+        Table { rules, shoe, phase: Phase::Betting, hands: Vec::new(), active: 0, dealer: Vec::new(), hole_shown: false, rounds: 0, hold_dealer: false, waiting: false, rng }
     }
 
     /// The bet one step up or down from `bet` (blackjack.md §5: 1 under 10, 5 under 50, 25
@@ -392,13 +403,14 @@ impl Table {
         self.dealer.clear();
         self.active = 0;
         self.hole_shown = false;
+        self.waiting = false;
         self.phase = Phase::Playing;
         for (seat, up) in [(Seat::Hand(0), true), (Seat::Dealer, true), (Seat::Hand(0), true), (Seat::Dealer, false)] {
             self.give(seat, up, &mut ev);
         }
         // A natural: the hole card is turned at once and the round settles.
         if self.hands[0].natural() {
-            self.finish(&mut ev);
+            self.end_hands(&mut ev);
         }
         Ok(ev)
     }
@@ -420,7 +432,7 @@ impl Table {
 
     /// The choices the active hand has; `chips` the chips carried beyond those staked.
     pub fn legal(&self, chips: u32) -> Legal {
-        if self.phase != Phase::Playing {
+        if self.phase != Phase::Playing || self.waiting {
             return Legal::default();
         }
         let Some(h) = self.hands.get(self.active) else { return Legal::default() };
@@ -493,22 +505,52 @@ impl Table {
                 self.active = next;
                 ev.push(Event::Active(next));
             } else {
-                self.finish(&mut ev);
+                self.end_hands(&mut ev);
             }
         }
         Ok(ev)
     }
 
-    /// The dealer's turn and the paying out.
-    fn finish(&mut self, ev: &mut Vec<Event>) {
+    /// Every hand is done: the dealer's turn now, or at a shared table when the others'
+    /// hands are done too ([`Table::settle`]).
+    fn end_hands(&mut self, ev: &mut Vec<Event>) {
+        if self.hold_dealer {
+            self.waiting = true;
+        } else {
+            self.finish(ev, None);
+        }
+    }
+
+    /// Whether the dealer must draw against this seat's hands: one stands (is not bust or
+    /// surrendered) and the seat is not a natural alone.
+    pub fn needs_dealer(&self) -> bool {
+        let natural = self.hands.len() == 1 && self.hands[0].natural();
+        self.hands.iter().any(|h| !h.bust() && !h.surrendered) && !natural
+    }
+
+    /// A shared table's dealer turn for this seat: the dealer draws (the cards stacked
+    /// before, the same for every seat) when `dealer_plays`, then the hands are paid.
+    pub fn settle(&mut self, dealer_plays: bool) -> Result<Vec<Event>, Refusal> {
+        if !self.waiting {
+            return Err(Refusal::NotNow);
+        }
+        self.waiting = false;
+        let mut ev = Vec::new();
+        self.finish(&mut ev, Some(dealer_plays));
+        // Cards stacked for a draw that did not come must not reach the next round.
+        self.shoe.clear_stack();
+        Ok(ev)
+    }
+
+    /// The dealer's turn and the paying out; `draws` fixes whether the dealer draws (the
+    /// shared table's), else it draws against a hand standing.
+    fn finish(&mut self, ev: &mut Vec<Event>, draws: Option<bool>) {
         self.hole_shown = true;
         if let Some(&hole) = self.dealer.get(1) {
             ev.push(Event::Reveal(hole));
         }
-        let player_natural = self.hands.len() == 1 && self.hands[0].natural();
-        let live = self.hands.iter().any(|h| !h.bust() && !h.surrendered);
         // The dealer draws only against a hand still standing, and not against a natural.
-        if live && !player_natural {
+        if draws.unwrap_or_else(|| self.needs_dealer()) {
             while self.dealer.len() < MAX_CARDS && !dealer_stands(&self.dealer, self.rules.stay_soft17) {
                 self.give(Seat::Dealer, true, ev);
             }
@@ -551,9 +593,14 @@ impl Table {
         ev.push(Event::Settled { outcomes, dealer, net });
     }
 
-    /// Cards that come out next (the test aid).
+    /// Cards that come out next (the test aid; a shared table's seats).
     pub fn stack(&mut self, cards: &[Card]) {
         self.shoe.stack(cards);
+    }
+
+    /// Drop the cards stacked and not drawn.
+    pub fn clear_stack(&mut self) {
+        self.shoe.clear_stack();
     }
 }
 

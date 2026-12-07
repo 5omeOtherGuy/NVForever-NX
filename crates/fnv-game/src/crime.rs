@@ -388,6 +388,10 @@ pub struct Crimes {
     pub no_alarm_cell: Option<FormId>,
     /// The current crime victim (IsActorAVictim).
     pub victim: Option<FormId>,
+    /// A drink from owned water has been counted as a crime in the hold of Activate that
+    /// is going on (#5911, [`Game::player_drinks_owned_water`]); the engine clears it when
+    /// Activate comes up or a new press starts ([`Game::end_drink_hold`]).
+    pub drink_hold_counted: bool,
 }
 
 impl Crimes {
@@ -570,6 +574,8 @@ impl Game<'_> {
     /// the crime's line (`crate::pickpocket`). Whether it turned now.
     pub(crate) fn crime_turn(&mut self, actor: FormId, kind: Kind) -> bool {
         self.count_crime(actor, kind);
+        let against = factions_of(self, actor);
+        self.crime_blows_disguise(&against, &[actor]);
         self.turn_on_player(actor, kind)
     }
 
@@ -696,6 +702,48 @@ impl Game<'_> {
         Some(o)
     }
 
+    /// The owner of `r` by its own record or by a script (XOWN, `SetOwnership`), never its
+    /// cell's, when that is someone other than the player: whom an activator, a switch or
+    /// a water valve answers to [design: the owned prompt of activators, #5911; a cell's
+    /// owner is left out, as every door, switch and talker in the cell would turn red
+    /// without a source saying they do: hypothesis].
+    pub fn own_owner_in(&self, world: &World<'_>, r: FormId) -> Option<Ownership> {
+        self.ownership_in(world, r).filter(|o| !o.from_cell && !self.counts_as_owner(FormId::PLAYER_REF, o))
+    }
+
+    /// The player drinks from `reference`, a water activator (ACTI WNAM), before its script
+    /// runs. When someone other than the player owns it (its own owner,
+    /// [`Game::own_owner_in`]) the drink is a theft from that owner: the owner's people who
+    /// see it turn on the player and add infamy, and an unseen one is counted against the
+    /// owner as any minor crime is, with **no karma** [observed: the original's seen and
+    /// unpaid drinks at the Kings' pump cost no karma, though a theft from the same faction
+    /// would, docs/handoff/observer-checks/5911-owned-water-valve.md]. It is judged before
+    /// the script because the valve's own script gives the valve back to the Kings after a
+    /// paid drink. That it is a theft and not another kind, and that an unseen drink is
+    /// counted against the owner, are [hypothesis]. Returns the owner when it was a crime.
+    ///
+    /// **One crime per hold of Activate** [hypothesis: how many crimes a held drink counts
+    /// in the original was not measured; chosen so that holding the button is not a crime
+    /// a second]: Activate held on the water drinks again every sip (#5896), and only the
+    /// first sip of a hold that is a crime counts. A sip that is no crime (paid for) does
+    /// not use the hold's crime up, so an unpaid sip later in the same hold still counts.
+    /// [`Game::end_drink_hold`] starts the next hold.
+    pub fn player_drinks_owned_water(&mut self, reference: FormId) -> Option<Ownership> {
+        self.drink_water(reference)?;
+        let o = self.own_owner_in(&self.world, reference)?;
+        if std::mem::replace(&mut self.crimes.drink_hold_counted, true) {
+            return None;
+        }
+        self.witnessed(Kind::Theft, &o);
+        Some(o)
+    }
+
+    /// A hold of Activate on water ended, or a new press began: the next crime-worthy drink
+    /// counts again ([`Game::player_drinks_owned_water`]).
+    pub fn end_drink_hold(&mut self) {
+        self.crimes.drink_hold_counted = false;
+    }
+
     /// A minor crime against `o`: every witness that speaks for the owner turns on the
     /// player; the crime counts against each of them (or the owner when none saw it).
     fn witnessed(&mut self, kind: Kind, o: &Ownership) {
@@ -722,6 +770,10 @@ impl Game<'_> {
                 self.say_no_crime(w, kind);
             }
         }
+        // Seen by the owner's people, it ends a disguise as theirs (`crime_blows_disguise`):
+        // an NPC owner's factions, or a faction owner's witnesses' own.
+        let against: Vec<FormId> = if self.is_faction(o.owner) { owners.iter().flat_map(|&w| factions_of(self, w)).collect() } else { factions_of(self, o.owner) };
+        self.crime_blows_disguise(&against, &owners);
         let seen = !seen_by.is_empty();
         self.crimes.notes.push(Note::Crime { kind, victim: Some(o.owner), seen_by, hostile });
         self.crime_infamy(kind, o.owner, seen);
@@ -764,6 +816,13 @@ impl Game<'_> {
         let fights_player = self.awareness.get(victim).is_some_and(|a| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF));
         let aggressor = self.awareness.forced.contains(&(victim, FormId::PLAYER_REF)) || (!grudge && (fights_player || self.would_attack(victim, FormId::PLAYER_REF)));
         let murder = npc && !alignment.evil() && (!aggressor || self.player.crime_enemies.contains(&victim));
+        // Killing one of a disguise's people seen by another ends the disguise, whatever
+        // its alignment (`crime_blows_disguise`); self-defence does not.
+        if !aggressor {
+            let seen_by: Vec<FormId> = self.crime_witnesses().into_iter().filter(|&w| w != victim).collect();
+            let against = factions_of(self, victim);
+            self.crime_blows_disguise(&against, &seen_by);
+        }
         let name = self.data.name(victim);
         // Karma by the victim's own record (§4.1): murder stays judged by its alignment
         // as scripts read it (GetIsAlignment) [design].
@@ -814,6 +873,34 @@ impl Game<'_> {
         }
         self.crimes.notes.push(Note::Crime { kind: Kind::Murder, victim: Some(victim), seen_by, hostile });
         change
+    }
+
+    /// A crime against the factions `against` seen by `seen_by` ends the player's disguise:
+    /// every one of them that is the player's ally or friend (faction armour's SetAlly
+    /// PlayerFaction ArmorVCaesarsLegionFaction, docs/spec-notes/disguises.md §2) and that
+    /// one of the witnesses is a member of makes the player its enemy, as a crime it
+    /// tracks would ([`Game::make_player_enemy_of`]). The flag on the friendly faction
+    /// itself outranks its friendship (`player_enemy_of_factions`), so its members that
+    /// are no friends of the player otherwise attack [design: owner 2026-12-02, "any crime
+    /// against the faction the player is disguised as, seen by a member of the same
+    /// disguise, ends the disguise"; the original not probed]. The player's own factions
+    /// are left out. Returns how many factions it flagged.
+    pub(crate) fn crime_blows_disguise(&mut self, against: &[FormId], seen_by: &[FormId]) -> usize {
+        if seen_by.is_empty() || against.is_empty() {
+            return 0;
+        }
+        let mine = factions_of(self, FormId::PLAYER_REF);
+        let blown: Vec<FormId> = against
+            .iter()
+            .copied()
+            .filter(|f| !mine.contains(f) && !self.player.enemy_of.contains(f))
+            .filter(|&f| mine.iter().any(|&p| matches!(crate::functions::actor::reaction(self, f, p), ALLY | FRIEND)))
+            .filter(|&f| seen_by.iter().any(|&w| w != FormId::PLAYER_REF && factions_of(self, w).contains(&f)))
+            .collect();
+        for &f in &blown {
+            self.make_player_enemy_of(f);
+        }
+        blown.len()
     }
 
     /// The player is an enemy of `faction` from now on (a crime against it it tracks,
@@ -999,6 +1086,13 @@ impl Game<'_> {
         }
         self.count_crime(victim, Kind::Assault);
         self.crimes.notes.push(Note::Crime { kind: Kind::Assault, victim: Some(victim), seen_by: Vec::new(), hostile: vec![victim] });
+        // The victim saw who hit it; so did those who see the player (`crime_blows_disguise`).
+        let mut seen_by = self.crime_witnesses();
+        if !seen_by.contains(&victim) {
+            seen_by.push(victim);
+        }
+        let against = factions_of(self, victim);
+        self.crime_blows_disguise(&against, &seen_by);
     }
 
     /// The player ate `victim`'s corpse (Cannibal, `crate::activate_choices`): "a crime

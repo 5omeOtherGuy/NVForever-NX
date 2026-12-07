@@ -88,6 +88,21 @@ A sequence not driving the morph leaves the previous geometry in place.
 meshes on the game's `Time::elapsed_secs` clock when weights change; skinned free
 morphs update both prepared copies. Normals remain stored. The existing
 `vertex morphs: <model> <shape> running (...)` log covers free playback.
+[design, #5231; morph.rs::play_vertex_morphs, mark_morph_user] A free-morph mesh is
+written only in a frame where it is in use: an entity drawing it (marked `MorphUser`
+when its `Mesh3d` is inserted with a registered mesh) is visible in the hierarchy
+(`InheritedVisibility`). The model cache keeps a model's meshes after its cells are
+unloaded; before this, every morphing mesh of every place visited was rewritten and
+uploaded every frame for the rest of the session, drawn or not. A mesh out of use
+forgets its last weights, so the first frame it is in use again writes the pose for the
+current clock (the weights are a pure function of the shared clock). The system runs in
+`PostUpdate` after `VisibilitySystems::VisibilityPropagate` (this frame's visibility,
+including shapes spawned or shown this frame) and before `AssetEventSystems` (the write
+reaches this frame's render). Visibility in a view (`ViewVisibility`) is not used: it is
+computed after the asset events, so a shape turned into view would be drawn one frame
+with an old pose. A shape off screen but loaded and shown is therefore still written
+(its shadow or reflection can be seen). An entry whose mesh asset is gone is dropped,
+in use or not.
 [design, #2685; morph.rs::play_sequence_morphs] Manager morphs log
 `vertex morphs: <source> <shape> plays <sequence> on rig clock` after writing a
 sample, once per sequence per instance. Smoke `house-chamber-fx` requires this

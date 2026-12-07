@@ -20,11 +20,29 @@ are known by name only; no memory layout of the original is used (extender-compa
   starts at its skeleton's root node, `Scene Root` [observed: GetNifBlockParentNodes of
   `Bip01 Head` ends there, #2132]; actors' skeleton node names come from the rig (their
   entities carry no `Name`), their parts' shapes are named as their models spell them.
-  Once scripts use these functions, the player's tree and those of references scripts
-  created (actors placed with PlaceAtMe, dropped items) are told every frame, watched or
-  not, so a first read finds them [observed: the original reads the player's tree, Doc's
-  copy and a pistol placed six frames before at once]; a game whose scripts never use
-  them walks no tree. An actor a script creates in view is drawn the frame after, its
+  When the load order's scripts use these functions, the player's tree and those of
+  references scripts created (actors placed with PlaceAtMe, dropped items) are told every
+  frame from the game's first frame, watched or not and before any script has called
+  one, so a first read finds them [observed: the original reads the player's tree, Doc's
+  copy and a pistol placed six frames before at once]. Whether they do is decided from
+  the load order when the game is made (`GameData::scripts_use_nif_blocks`, kept in
+  `SceneMirror::tells_created_trees`): every compiled unit (object, quest and effect
+  scripts, user-defined functions, result scripts, the lambdas inside them) is searched
+  for a call of one of `nif_blocks::NIF_BLOCK_FUNCTIONS`, the functions here and the
+  others that read or change a tree by node name (AttachLight, RemoveLight,
+  SynchronizePosition, MoveToNode,
+  FireWeaponEx, PlaySound3DNode, AttachFormModel and the runtime-node functions, SUP's
+  NifBlockInterpolate… and vertex reads, JohnnyGuitar's NiNode distances, bounds,
+  particle, alpha and stencil property and switch-node functions); a unit compiled while
+  the game runs (a Script Runner file, CompileScript, the console) that calls one counts
+  from then on [design: #5247]: such a unit is compiled when it first runs, so its own
+  first read of a created reference in that frame still answers as if the tree were
+  absent, and it is told from the frame after. A load order with none walks no created reference's tree
+  [design: #5247]; the player's tree is still told from the start (`SceneMirror::watch`,
+  for a new game's first question). FireWeapon, which reads its shooter's
+  `ProjectileNode`, does not count [design]: shipped scripts call it [documented: 15
+  scripts, the use counts in `schemas/script/functions.json`], and it asks only of its own
+  shooter, read from its next shot (fighting.rs `fire_weapon`). An actor a script creates in view is drawn the frame after, its
   parts read then rather than by the read-ahead (residents.rs `at_once`, #2133). Any
   other reference is told from the frame after a script first asks about it: a first
   read of it gives ar_Null or 0 [hypothesis: the original's reads it at once]. A created item drawn

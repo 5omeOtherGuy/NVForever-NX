@@ -23,7 +23,8 @@ struct NvfAmbientOcclusion {
     params: vec4<f32>,
     // x: the strength the factor was made with; y: the weight of the factor on the light of
     // lamps that cast no shadow (0..1, ssao_lighting.rs `LAMPS`; 0 leaves them whole); z: 1
-    // for the multi-bounce fit on the ambient (`nvf_ao_multibounce`, ssao_lighting.rs
+    // for the multi-bounce fit on the ambient (`nvf_ao_multibounce_linear` and
+    // `nvf_ao_multibounce_display`, ssao_lighting.rs
     // `MULTIBOUNCE`), 0 for the factor alone; w: 1 when the texture also holds Physical
     // lighting's sky visibility (.b) and sun contact shadow (.a) (ssao.rs, ssao.wesl), else 0.
     extra: vec4<f32>,
@@ -51,10 +52,13 @@ fn nvf_ao_debug() -> bool {
 }
 
 // The factor on the ambient light of the fragment at `frag` (its position, pixel centres at
-// .5) and view distance `dist` (game units, from its own world position): the 2 x 2 texels
-// around it, each weighed bilinearly and by how near its distance is to `dist`, so a
-// fragment never takes the factor of another surface across a depth edge. 1 beyond the
-// fade, and where no texel matches.
+// .5) and view distance `dist` (game units, from its own world position): the 3 x 3 texels
+// centred on the nearest half-resolution texel, weighed by squared distance in texel space
+// and by how near each texel's distance is to `dist`, so even pixels whose sample-0 texel
+// belongs to the other side of an MSAA cut-out edge still match surrounding same-surface
+// texels without bleeding across depth edges. 1 beyond the fade, and where no texel matches.
+// The 3 x 3 footprint and the Gaussian weight exp2(-2 |offset|^2) in texels are
+// [design: engineering choice].
 fn nvf_ambient_visibility(frag: vec2<f32>, dist: f32) -> f32 {
     // `dist > 0.0` is false for NaN too.
     if !(dist > 0.0) || dist >= nvf_ao.params.z {
@@ -63,20 +67,20 @@ fn nvf_ambient_visibility(frag: vec2<f32>, dist: f32) -> f32 {
     let size = vec2<i32>(textureDimensions(nvf_ao_texture));
     // In texels: the pixel centred at 2q + 0.5 sits on texel q.
     let t = (frag - 0.5) * 0.5;
-    let base = floor(t);
-    let f = t - base;
-    let first = vec2<i32>(base);
+    let center = vec2<i32>(floor(t + 0.5));
     let tolerance = nvf_ao.params.w * dist + 1.0;
     var total = 0.0;
     var weight = 0.0;
-    for (var y = 0; y < 2; y++) {
-        for (var x = 0; x < 2; x++) {
-            let q = clamp(first + vec2(x, y), vec2(0), size - 1);
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let offset = center + vec2(dx, dy);
+            let q = clamp(offset, vec2(0), size - 1);
             let texel = textureLoad(nvf_ao_texture, q, 0);
-            let bilinear = select(1.0 - f.x, f.x, x == 1) * select(1.0 - f.y, f.y, y == 1);
+            let dxy = vec2<f32>(offset) - t;
+            let spatial = exp2(-2.0 * dot(dxy, dxy));
             // A texel with no distance (never written) matches nothing.
             let surface = select(0.0, max(1.0 - abs(texel.g - dist) / tolerance, 0.0), texel.g > 0.0);
-            let w = bilinear * surface;
+            let w = spatial * surface;
             total += texel.r * w;
             weight += w;
         }
@@ -91,13 +95,18 @@ fn nvf_ambient_visibility(frag: vec2<f32>, dist: f32) -> f32 {
 }
 
 // The ambient's factor per colour channel with the light the surface bounces back into its
-// own creases: the multi-bounce fit of Jimenez, Wu, Pesce and Jarabo [documented: "Practical
-// Real-Time Strategies for Accurate Indirect Occlusion", SIGGRAPH 2016 course, the cubic fit
-// of the visibility after several bounces against the one-bounce visibility, per albedo],
-// so a light surface's creases stay lighter than a dark one's and colours do not go muddy.
-// Never below the factor itself; exactly the factor while the uniform's `extra.z` is 0, and
-// where the factor is 1 (open surface), 1. `albedo` is the surface's diffuse colour.
-fn nvf_ao_multibounce(visibility: f32, albedo: vec3<f32>) -> vec3<f32> {
+// own creases, on linear light: the multi-bounce fit of Jimenez, Wu, Pesce and Jarabo
+// [documented: "Practical Real-Time Strategies for Accurate Indirect Occlusion", SIGGRAPH
+// 2016 course, the cubic fit of the visibility after several bounces against the one-bounce
+// visibility, per albedo], applied to `visibility` as it is, so a light surface's creases
+// stay lighter than a dark one's and colours do not go muddy. `albedo` is the surface's
+// diffuse colour (`apply_pbr_lighting`'s `diffuse_color`, linear). Never below the factor
+// itself; exactly the factor while the uniform's `extra.z` is 0, and where the factor is 1
+// (open surface), 1. For factors that scale linear light: Physical lighting's lamps, sky
+// light and fallback ambient (ssao_lighting/hook.rs `PHYSICAL_HOOK_EDITS`, #4287) and the
+// RTGI volume's bounce (rtgi_volume/hook.rs). The display-value sum takes
+// `nvf_ao_multibounce_display`.
+fn nvf_ao_multibounce_linear(visibility: f32, albedo: vec3<f32>) -> vec3<f32> {
     let x = visibility;
     if !(nvf_ao.extra.z > 0.5) {
         return vec3(x);
@@ -107,6 +116,38 @@ fn nvf_ao_multibounce(visibility: f32, albedo: vec3<f32>) -> vec3<f32> {
     let k1 = -4.7951 * a + 0.6417;
     let k0 = 2.7552 * a + 0.6903;
     return clamp(max(vec3(x), ((x * k2 + k1) * x + k0) * x), vec3(0.0), vec3(1.0));
+}
+
+// The sRGB transfer (IEC 61966-2-1), both ways: the same pair, constant for constant, as
+// the display-value sum's `nvf_display_to_linear` / `nvf_linear_to_display`
+// (lights/display_shader.rs `DISPLAY_HELPERS`; a unit test holds them equal). Those live in
+// the patched bevy_pbr `pbr_functions`, which imports this module, so they cannot be
+// imported here; this module imports nothing.
+fn nvf_ao_display_to_linear(c: f32) -> f32 {
+    let x = max(c, 0.0);
+    return select(pow((x + 0.055) / 1.055, 2.4), x / 12.92, x <= 0.04045);
+}
+
+fn nvf_ao_linear_to_display(c: vec3<f32>) -> vec3<f32> {
+    let x = max(c, vec3(0.0));
+    return select(1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3(0.0031308));
+}
+
+// `nvf_ao_multibounce_linear` for a factor that scales the display-value sum (the ambient
+// term and the lamps' part, ssao_lighting/hook.rs `HOOK_EDITS`): the factor is taken as
+// display-encoded, decoded to linear light by the sRGB curve the sum is shown through
+// (world.md §8 "Dark values of the sum"), given the fit there with the linear `albedo`, and
+// encoded back [design: treating the factor as a display value is NVForever's assumption,
+// not the paper's; the fit itself is the paper's, on linear light]. Never below the factor
+// itself; exactly the factor while the uniform's `extra.z` is 0; 1 where the factor is 1,
+// 0 where it is 0.
+fn nvf_ao_multibounce_display(visibility: f32, albedo: vec3<f32>) -> vec3<f32> {
+    if !(nvf_ao.extra.z > 0.5) {
+        return vec3(visibility);
+    }
+    let x = clamp(visibility, 0.0, 1.0);
+    let lin = nvf_ao_multibounce_linear(nvf_ao_display_to_linear(x), albedo);
+    return select(clamp(max(vec3(x), nvf_ao_linear_to_display(lin)), vec3(0.0), vec3(1.0)), vec3(1.0), x >= 1.0);
 }
 
 // The factor on the light of lamps (point and spot lights) that cast no shadow at this

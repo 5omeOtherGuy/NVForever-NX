@@ -1406,6 +1406,9 @@ fn apply_engine(world: &mut World) {
     if let Some(q) = e.active_quest {
         crate::pipboy::data::DataState::restore_active_quest(world, q);
     }
+    if let Some(mut falls) = world.get_resource_mut::<crate::falls::Falls>() {
+        falls.reset_landing_airtime();
+    }
     let hooks = world.resource::<SaveHooks>().0.clone();
     for h in hooks {
         if let Some(v) = e.extra.get(h.key) {
@@ -1428,6 +1431,16 @@ fn apply_engine(world: &mut World) {
             c.push(crate::script_events::Note { text, seconds: Some(6.0), ..Default::default() });
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn restore_engine_for_test(world: &mut World) {
+    world.init_resource::<SaveHooks>();
+    world.init_resource::<SaveLog>();
+    let engine = EngineSnapshot { format: ENGINE_FORMAT.into(), ..default() };
+    world.insert_resource(PendingEngine(engine, PathBuf::from("restore.nvfsave"), None));
+    apply_engine(world);
+    assert!(!world.contains_resource::<PendingEngine>());
 }
 
 /// What the player is told when a save's plugins are missing (design §4.1).
@@ -1832,6 +1845,32 @@ mod tests {
             assert!(e.contains(why) && e.contains(&format!("{name}.nvfsave")), "{name}: {e}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn itr_actor_landed_load_preserves_vanilla_fall_apex_without_listener() {
+        let mut physics = fnv_phys::PhysWorld::new(Default::default());
+        let mut character = physics.add_character(0, Default::default(), [0.0, 0.0, 900.0]);
+        let mut step = physics.move_character(&mut character, Default::default());
+        let mut falls = crate::falls::Falls::default();
+        falls.note_player(character.id);
+        assert!(falls.step(character.id, 900.0, &step, physics.params.dt).is_none());
+        assert_eq!(falls.player_top(), Some(900.0));
+
+        let mut world = World::new();
+        let script = ScriptState::over_no_plugins();
+        assert!(!script.rt.as_ref().unwrap().game.has_itr_actor_landed_handlers());
+        world.insert_resource(script);
+        world.insert_resource(falls);
+        restore_engine_for_test(&mut world);
+
+        let mut falls = world.resource_mut::<crate::falls::Falls>();
+        assert_eq!(falls.player_top(), Some(900.0));
+        let start = step.feet[2];
+        step.feet[2] = 0.0;
+        step.grounded = true;
+        step.landed_speed = Some(100.0);
+        assert_eq!(falls.step(character.id, start, &step, physics.params.dt), Some((900.0, 0.0)));
     }
 
     /// A restore refused late leaves no runtime: the engine part stays unapplied, its

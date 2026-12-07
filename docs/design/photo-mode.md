@@ -137,7 +137,8 @@ yet (`engine/nvf-play/src/photo_path.rs`).
   (`engine/nvf-play/src/camera_path.rs`; docs/design/benchmark-mode.md "Camera path schema
   1"). A path made here moves on one smooth curve through its keys, eased only at the two
   ends, unless its file asks for the benchmark's ease at every key.
-- **The file**: `<NVForever home>\Photo Mode\Paths\<name>.toml`, read and written only
+- **The file**: `<NVForever home>\Photos\Paths\<name>.toml` (inside the photos' folder:
+  the maintainer's decision, 2026-12-07), read and written only
   there. A name is 1 to 48 ASCII letters, digits, spaces, `-` and `_`, neither starting
   nor ending with a space, and not a name Windows keeps for a device (`NUL`, `COM1` and the
   like). The file holds

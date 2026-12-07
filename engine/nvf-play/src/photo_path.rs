@@ -15,7 +15,7 @@
 //!   made elsewhere or with a key out of Photo Mode's reach from where the player stands
 //!   ([`refusal`]).
 //!
-//! Files live in `<NVForever home>\Photo Mode\Paths\<name>.toml` ([`paths_dir`]) and are
+//! Files live in `<NVForever home>\Photos\Paths\<name>.toml` ([`paths_dir`]) and are
 //! read and written only there. Nothing here touches Photo Mode's state: `photo_mode.rs`
 //! adds the keys, plays the path and saves it (the stages of #6182).
 
@@ -223,9 +223,10 @@ pub fn to_text(file: &PathFile) -> Result<String, String> {
     toml::to_string(file).map_err(|e| e.to_string())
 }
 
-/// `<home>\Photo Mode\Paths`, beside the photos' folder.
+/// `<home>\Photos\Paths`, a folder inside the photos' folder (`photo_mode::photos_dir`)
+/// [the maintainer's decision, #6191, 2026-12-07].
 pub fn paths_dir(home: &Path) -> PathBuf {
-    home.join("Photo Mode").join("Paths")
+    home.join("Photos").join("Paths")
 }
 
 /// A name a path may be saved under: 1 to [`NAME_CHARS`] ASCII letters, digits, spaces, `-`
@@ -625,7 +626,7 @@ mod tests {
             assert!(!name_ok(bad), "{bad}");
         }
         let home = Path::new("H");
-        assert_eq!(file_for(home, "Dusk"), Some(home.join("Photo Mode").join("Paths").join("Dusk.toml")));
+        assert_eq!(file_for(home, "Dusk"), Some(home.join("Photos").join("Paths").join("Dusk.toml")));
         assert_eq!(file_for(home, "../x"), None);
     }
 

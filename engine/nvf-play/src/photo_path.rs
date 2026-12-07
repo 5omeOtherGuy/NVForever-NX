@@ -56,8 +56,8 @@ const REACH_SLACK: f32 = 1.0;
 pub const MAX_PITCH: f32 = 1.45 * 180.0 / std::f32::consts::PI;
 /// Stems Windows keeps for devices, whatever the case and extension: a file of that name
 /// is never written [documented: Microsoft, "Naming Files, Paths, and Namespaces"].
-const RESERVED: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2",
+const RESERVED: [&str; 24] = [
+    "CON", "PRN", "AUX", "NUL", "COM0", "LPT0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2",
     "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 /// Coordinates beyond this are refused, as the benchmark's keys are.
@@ -621,7 +621,7 @@ mod tests {
         for good in ["Strip at dusk", "a", "take_2-wide", "console", "COM10", &"x".repeat(NAME_CHARS)] {
             assert!(name_ok(good), "{good}");
         }
-        for bad in ["", " lead", "trail ", "../up", "a/b", "c:d", "dot.toml", "naïve", "NUL", "con", "Com1", "lpt9", &"x".repeat(NAME_CHARS + 1)] {
+        for bad in ["", " lead", "trail ", "../up", "a/b", "c:d", "dot.toml", "naïve", "NUL", "con", "Com1", "lpt9", "com0", "LPT0", &"x".repeat(NAME_CHARS + 1)] {
             assert!(!name_ok(bad), "{bad}");
         }
         let home = Path::new("H");

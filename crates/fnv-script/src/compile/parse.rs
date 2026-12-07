@@ -296,19 +296,28 @@ pub fn statement(l: &Line) -> Result<Statement, ParseError> {
 /// README, inline `int` declarations with `let` compiled]. An inline expression is an
 /// NVSE expression, so it declares too (`SetUIFloatAlt "…" (int i = GetPCDetectionState)`)
 /// [documented: Inline variable declaration, "NVSE expressions can now declare variables";
-/// Inline Expression], and so does a type and a name alone in parentheses, where a
-/// function writes its result into the variable (`GetNifRotAlt "Node" (float fX) (float
-/// fY) (float fZ)`) [hypothesis: the owner's mods' Script Runner files are written so,
-/// #1470; the pages show only `=`, `:=` and `<-`]. A lambda's typed parameters
-/// (`{int a, ref b} =>`) are followed by `,` or `}`, so they stay.
+/// Inline Expression], and so does a type and a name inside parentheses before `)` or an
+/// operator/subscript (`GetNifRotAlt "Node" (float fX) (float fY) (float fZ)` [#1470],
+/// `If Eval (Short bDone == 0)` [hypothesis: the pages show only `=`, `:=` and `<-`;
+/// mod scripts also write typed conditions/expressions inside parentheses]). A lambda's
+/// typed parameters (`{int a, ref b} =>`) are preceded by `{` or `,` and followed by `,`
+/// or `}`, so they stay.
 pub fn inline_decls(x: &mut Vec<XTok>) -> Vec<(DeclType, String)> {
     let mut decls = Vec::new();
     let mut i = 0;
     while i + 2 < x.len() {
-        let assigned = x[i + 2].kind == XKind::Op && [":=", "=", "<-"].contains(&x[i + 2].text.as_str())
-            || i > 0 && x[i - 1].kind == XKind::Open && x[i + 2].kind == XKind::Close;
+        let assigned = x[i + 2].kind == XKind::Op && [":=", "=", "<-"].contains(&x[i + 2].text.as_str());
+        let in_parens = i > 0
+            && x[i - 1].kind == XKind::Open
+            && matches!(x[i + 2].kind, XKind::Close | XKind::Op | XKind::LBracket);
         match DeclType::from_word(&x[i].text.to_ascii_lowercase()) {
-            Some(ty) if x[i].kind == XKind::Word && x[i + 1].kind == XKind::Word && assigned => {
+            Some(ty)
+                if x[i].kind == XKind::Word
+                    && x[i + 1].kind == XKind::Word
+                    && !x[i + 1].text.contains('.')
+                    && DeclType::from_word(&x[i + 1].text).is_none()
+                    && (assigned || in_parens) =>
+            {
                 decls.push((ty, x[i + 1].text.clone()));
                 x.remove(i);
             }

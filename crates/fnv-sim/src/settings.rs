@@ -57,6 +57,26 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     ("fSandboxDurationMultWandering", Setting::Float(0.5)),
     ("iMinSandboxRescanSeconds", Setting::Int(3)),
     ("iMaxSandboxRescanSeconds", Setting::Int(6)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings;
+    // hypothesis: unprobed in running original]
+    // Weapon condition jam curve slots 5..10 (slots 1..4 are in FalloutNV.esm) and
+    // reload-jam curve slots 1..10 omitted from FalloutNV.esm.
+    ("fWeaponConditionJam5", Setting::Float(0.0)),
+    ("fWeaponConditionJam6", Setting::Float(0.0)),
+    ("fWeaponConditionJam7", Setting::Float(0.0)),
+    ("fWeaponConditionJam8", Setting::Float(0.0)),
+    ("fWeaponConditionJam9", Setting::Float(0.0)),
+    ("fWeaponConditionJam10", Setting::Float(0.0)),
+    ("fWeaponConditionReloadJam1", Setting::Float(1.0)),
+    ("fWeaponConditionReloadJam2", Setting::Float(0.75)),
+    ("fWeaponConditionReloadJam3", Setting::Float(0.5)),
+    ("fWeaponConditionReloadJam4", Setting::Float(0.25)),
+    ("fWeaponConditionReloadJam5", Setting::Float(0.1)),
+    ("fWeaponConditionReloadJam6", Setting::Float(0.0)),
+    ("fWeaponConditionReloadJam7", Setting::Float(0.0)),
+    ("fWeaponConditionReloadJam8", Setting::Float(0.0)),
+    ("fWeaponConditionReloadJam9", Setting::Float(0.0)),
+    ("fWeaponConditionReloadJam10", Setting::Float(0.0)),
 ];
 
 /// Look up a built-in engine-default GMST by Editor ID (ASCII case-insensitive).
@@ -140,7 +160,74 @@ mod tests {
         assert_eq!(builtin_default("fCharacterDefaultTurningSpeed"), Some(&Setting::Float(90.0)));
         assert_eq!(builtin_default("iAntiCheatDuration"), Some(&Setting::Int(60)));
         assert_eq!(builtin_default("fSeenDataUpdateRadius"), Some(&Setting::Float(1024.0)));
+        assert_eq!(builtin_default("fWeaponConditionJam5"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fweaponconditionjam6"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("FWEAPONCONDITIONJAM7"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fWeaponConditionJam8"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fWeaponConditionJam9"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fWeaponConditionJam10"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fWeaponConditionReloadJam1"), Some(&Setting::Float(1.0)));
+        assert_eq!(builtin_default("fweaponconditionreloadjam2"), Some(&Setting::Float(0.75)));
+        assert_eq!(builtin_default("FWEAPONCONDITIONRELOADJAM3"), Some(&Setting::Float(0.5)));
+        assert_eq!(builtin_default("fWeaponConditionReloadJam4"), Some(&Setting::Float(0.25)));
+        assert_eq!(builtin_default("fWeaponConditionReloadJam5"), Some(&Setting::Float(0.1)));
+        assert_eq!(builtin_default("fWeaponConditionReloadJam6"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fweaponconditionreloadjam7"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("FWEAPONCONDITIONRELOADJAM8"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fWeaponConditionReloadJam9"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fWeaponConditionReloadJam10"), Some(&Setting::Float(0.0)));
         assert_eq!(builtin_default("uSyntheticUnknownSetting"), None);
         assert_eq!(builtin_default("fOwnedUnknownSetting"), None);
+    }
+
+    #[test]
+    fn weapon_condition_jam_defaults_yield_to_plugin_overrides() {
+        let mut forms = crate::FormStore::default();
+        let refs = crate::RefTable::default();
+        let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        for slot in 5..=10 {
+            let name = format!("fWeaponConditionJam{slot}");
+            assert_eq!(world.setting_value(&name), Some(&Setting::Float(0.0)));
+            assert_eq!(world.setting_value(&name.to_ascii_lowercase()), Some(&Setting::Float(0.0)));
+            assert_eq!(world.setting_value(&name.to_ascii_uppercase()), Some(&Setting::Float(0.0)));
+        }
+
+        forms.settings.insert("fweaponconditionjam5".into(), Setting::Float(0.15));
+        let overridden = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(overridden.setting_value("fWeaponConditionJam5"), Some(&Setting::Float(0.15)));
+        assert_eq!(overridden.setting_value("fweaponconditionjam5"), Some(&Setting::Float(0.15)));
+        assert_eq!(overridden.setting_value("fWeaponConditionJam6"), Some(&Setting::Float(0.0)));
+    }
+
+    #[test]
+    fn weapon_condition_reload_jam_defaults_yield_to_plugin_overrides() {
+        let mut forms = crate::FormStore::default();
+        let refs = crate::RefTable::default();
+        let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        let expected = [
+            (1, 1.0),
+            (2, 0.75),
+            (3, 0.5),
+            (4, 0.25),
+            (5, 0.1),
+            (6, 0.0),
+            (7, 0.0),
+            (8, 0.0),
+            (9, 0.0),
+            (10, 0.0),
+        ];
+        for (slot, val) in expected {
+            let name = format!("fWeaponConditionReloadJam{slot}");
+            assert_eq!(world.setting_value(&name), Some(&Setting::Float(val)));
+            assert_eq!(world.setting_value(&name.to_ascii_lowercase()), Some(&Setting::Float(val)));
+            assert_eq!(world.setting_value(&name.to_ascii_uppercase()), Some(&Setting::Float(val)));
+        }
+
+        forms.settings.insert("fweaponconditionreloadjam1".into(), Setting::Float(0.8));
+        forms.settings.insert("fweaponconditionreloadjam6".into(), Setting::Float(0.05));
+        let overridden = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(overridden.setting_value("fWeaponConditionReloadJam1"), Some(&Setting::Float(0.8)));
+        assert_eq!(overridden.setting_value("fWeaponConditionReloadJam6"), Some(&Setting::Float(0.05)));
+        assert_eq!(overridden.setting_value("fWeaponConditionReloadJam7"), Some(&Setting::Float(0.0)));
     }
 }

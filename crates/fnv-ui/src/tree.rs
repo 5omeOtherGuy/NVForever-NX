@@ -1614,10 +1614,24 @@ impl Ui {
     /// The live tile and missing user trait named by a path with exactly one complete
     /// tile match under a menu root [design: menu-xml.md §5]. This does not check the menu's game lifetime.
     pub fn missing_user_trait_target<'a>(&self, path: &'a str, count: Count) -> Option<(TileId, &'a str)> {
+        self.unique_missing_trait_target(path, count, |name| name.starts_with('_') && name.len() > 1)
+    }
+
+    /// The live tile and missing standard numeric tile trait (such as `alpha`, `depth`,
+    /// `x`, `y`, `width`, `height`, `user0`..`user29`) named by a path with exactly one
+    /// complete tile match under a menu root [design: menu-xml.md §5]. Excludes `visible`
+    /// and does not check the menu's game lifetime.
+    pub fn missing_builtin_numeric_trait_target<'a>(&self, path: &'a str, count: Count) -> Option<(TileId, &'a str)> {
+        self.unique_missing_trait_target(path, count, is_builtin_numeric_trait)
+    }
+
+    fn unique_missing_trait_target<'a>(
+        &self, path: &'a str, count: Count, accepts: impl FnOnce(&str) -> bool,
+    ) -> Option<(TileId, &'a str)> {
         let mut stack = [""; 16];
         let mut heap = Vec::new();
         let (name, tiles) = split_slice(path, &mut stack, &mut heap).split_last()?;
-        if !name.starts_with('_') || name.len() < 2 {
+        if !accepts(name) {
             return None;
         }
         let (root, children) = tiles.split_first()?;
@@ -2710,6 +2724,24 @@ fn parse_seg(seg: &str) -> (&str, Option<usize>) {
     }
 }
 
+fn is_builtin_numeric_trait(name: &str) -> bool {
+    const BUILTIN_NUMERIC_TRAITS: &[&str] = &[
+        "alpha", "depth", "x", "y", "width", "height",
+        "red", "green", "blue", "brightness",
+        "zoom", "rotateangle", "rotateaxisx", "rotateaxisy", "cropx", "cropy",
+        "locus", "clips", "clipwindow", "target", "wheelable", "wheelmoved",
+        "systemcolor", "justify", "font", "wrapwidth", "wraplines", "wraplimit",
+        "id", "listindex", "listclip", "clicked", "mouseover", "tile",
+        "dragstartx", "dragstarty", "dragx", "dragy", "dragoffsetx", "dragoffsety",
+    ];
+    if BUILTIN_NUMERIC_TRAITS.iter().any(|t| name.eq_ignore_ascii_case(t)) {
+        return true;
+    }
+    let bytes = name.as_bytes();
+    bytes.len() > 4
+        && bytes[..4].eq_ignore_ascii_case(b"user")
+        && bytes[4..].iter().all(u8::is_ascii_digit)
+}
 fn split_slice<'a, 'b>(path: &'a str, stack: &'b mut [&'a str; 16], heap: &'b mut Vec<&'a str>) -> &'b [&'a str] {
     let mut len = 0usize;
     for s in path.split(['/', '\\']).map(str::trim).filter(|s| !s.is_empty()) {

@@ -53,7 +53,11 @@ fn set_float(g: &mut Game<'_>, path: &str, count: fnv_ui::Count, value: f64) -> 
     if g.ui_tree.set_by_script(path, count, Value::Num(value)) {
         return true;
     }
-    let Some((tile, name)) = g.ui_tree.missing_user_trait_target(path, count) else { return false };
+    let Some((tile, name)) = g.ui_tree.missing_user_trait_target(path, count)
+        .or_else(|| g.ui_tree.missing_builtin_numeric_trait_target(path, count))
+    else {
+        return false;
+    };
     if !crate::ui_loading::accepts_new_user_traits(g, g.ui_tree.root_of(tile)) {
         return false;
     }

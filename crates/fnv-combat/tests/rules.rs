@@ -74,9 +74,10 @@ fn a_damage_type_takes_its_resistance_as_well_as_dr() {
     // No resistance of that kind: DR alone.
     let d = hit(&laser, 1, &skilled(), &Target { dt: 5.0, dr: 50.0, ..Target::default() }, &[], HitPart::default(), 0.99);
     assert!(close(d.dealt, 7.5));
-    // Named resistance caps at 100% (full immunity), bypassing fMaxArmorRating and dt_floor.
+    // Named resistance caps at 100% (full immunity), bypassing fMaxArmorRating and dt_floor,
+    // while `armour_penetrated` still reflects the DT/DR check (observed ap100=1 at DT=0, DR=0).
     let d = hit(&laser, 1, &skilled(), &Target { resist: 100.0, ..Target::default() }, &[], HitPart::default(), 0.99);
-    assert!(close(d.dr, 0.0) && close(d.dealt, 0.0) && !d.armour_penetrated, "{d:?}");
+    assert!(close(d.dr, 0.0) && close(d.dealt, 0.0) && d.armour_penetrated, "{d:?}");
     // None and Damage Resistance keep DR.
     for r in ["None", "Damage Resistance"] {
         let w = WeaponStats { resist: Some(r.into()), ..gun(20) };
@@ -91,23 +92,38 @@ fn named_resistance_caps_at_100_and_bypasses_dt_floor_while_dr_stays_capped_at_8
     let emp = WeaponStats { resist: Some("EMP Resistance".into()), ..gun(5) };
     let emp_piercing = WeaponStats { flags: vec!["Ignores Normal Weapon Resistance".into()], ..emp.clone() };
     let fire = WeaponStats { resist: Some("Fire Resistance".into()), ..gun(20) };
+    let fire_piercing = WeaponStats { flags: vec!["Ignores Normal Weapon Resistance".into()], ..fire.clone() };
     let ballistic = gun(20);
 
-    // EMP Resistance 999% and 100% deal 0 HP and 0 limb damage, even on a 2x headshot
-    // or with Ignores Normal Weapon Resistance set.
+    // Named resistance at 100%, 120%, and 999% clamps at 100% (0 HP and 0 limb damage,
+    // no negative damage/healing), even on a 2x headshot or with Ignores Normal Weapon
+    // Resistance set; armour_penetrated remains true at DT=0, DR=0 (observed ap100=1).
     for w in [&emp, &emp_piercing] {
-        for resist in [100.0, 999.0] {
+        for resist in [100.0, 120.0, 999.0] {
             let d = hit(w, 1, &skilled(), &Target { resist, ..Target::default() }, &[], head.clone(), 0.99);
             assert!(close(d.dealt, 0.0), "resist={resist}: {d:?}");
             assert!(close(d.limb_damage(1.0), 0.0), "resist={resist}: {d:?}");
-            assert!(!d.armour_penetrated, "resist={resist}: {d:?}");
+            assert!(d.armour_penetrated, "resist={resist}: {d:?}");
         }
     }
 
+    // 85% named resistance scales below the 20% DT/DR floor (0.15 * 20 = 3.0 < 4.0;
+    // observed fr85=1.800 on 12.000 base, er85=2.475 on 16.500 base).
+    let d_fire85 = hit(&fire, 1, &skilled(), &Target { resist: 85.0, ..Target::default() }, &[], HitPart::default(), 0.99);
+    assert!(close(d_fire85.dealt, 3.0) && d_fire85.armour_penetrated, "{d_fire85:?}");
+
+    // Named resistance applies AFTER the 20% DT floor (DT=50 -> floor 4.0, then * 0.5 = 2.0;
+    // observed dt50_fr50=1.200 on 12.000, dt50_er50=1.650 on 16.500), with armour_penetrated=false.
+    let d_dt_floor = hit(&fire, 1, &skilled(), &Target { dt: 50.0, resist: 50.0, ..Target::default() }, &[], HitPart::default(), 0.99);
+    assert!(close(d_dt_floor.dealt, 2.0) && !d_dt_floor.armour_penetrated, "{d_dt_floor:?}");
+
     // Partial named resistance (50% Fire Resistance) scales post-armour damage cleanly
-    // and stacks multiplicatively with DR (matching w6d6_01_energy_fire_emp_resist_and_dr).
+    // and is not bypassed by Ignores Normal Weapon Resistance (observed ign_fr50, ign_er50),
+    // while Ignores Normal Weapon Resistance still bypasses DT=50 (observed ign_dt50).
     let d_fire = hit(&fire, 1, &skilled(), &Target { resist: 50.0, ..Target::default() }, &[], HitPart::default(), 0.99);
     assert!(close(d_fire.dealt, 10.0) && d_fire.armour_penetrated, "{d_fire:?}");
+    let d_fire_ign = hit(&fire_piercing, 1, &skilled(), &Target { dt: 50.0, resist: 50.0, ..Target::default() }, &[], HitPart::default(), 0.99);
+    assert!(close(d_fire_ign.dealt, 10.0) && d_fire_ign.armour_penetrated, "{d_fire_ign:?}");
     let d_fire_dr = hit(&fire, 1, &skilled(), &Target { dr: 30.0, resist: 50.0, ..Target::default() }, &[], HitPart::default(), 0.99);
     assert!(close(d_fire_dr.dealt, 7.0) && d_fire_dr.armour_penetrated, "{d_fire_dr:?}");
 

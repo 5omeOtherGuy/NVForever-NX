@@ -400,18 +400,19 @@ pub fn hit(
     // A named damage-type resistance other than DR (EMP, Fire, Poison, Energy, Electric):
     // scales post-armour damage up to full immunity (100%), bypassing fMaxArmorRating (85%)
     // and the normal DT/DR 20% floor, and is not bypassed by "Ignores Normal Weapon
-    // Resistance" (matching `Game::resisted` and `pickpocket` blast resistance;
-    // docs/spec-notes/weapon-data-fields.md §3) [design].
+    // Resistance" [observed 2026-12-07: tools/capture/nvse/catalogs/wave6d14_named_resist_cap.json,
+    // w6d14_named_resist_cap & w6d14_energy_resist_cap; docs/spec-notes/weapon-data-fields.md §3].
     let resist = if resistance_of(w).is_none() { 0.0 } else { target.resist.clamp(0.0, 100.0) };
     // DT subtracts, DR scales what is left; normal armour (DT + DR) never deals less than
     // the floor's share of its damage before the ammunition's Damage Mod, and DR does not
     // cut the floor [observed 2026-11-21, docs/spec-notes/damage-armour.md §1-2; observed:
     // w6d6_02_pure_dr_85_floor_and_armour_penetrated]. Named resistance applies after the
-    // armour floor so >= 100% resistance deals 0 damage, and the body part's multiplier
-    // comes last.
+    // armour floor so >= 100% resistance deals 0 damage, while `armour_penetrated` still
+    // reflects the DT/DR check (`ap100=1` at DT=0, DR=0, Resist=100) [observed 2026-12-07:
+    // w6d14_named_resist_cap, w6d14_energy_resist_cap]. The body part's multiplier comes last.
     let through_armour = (raw - dt) * (1.0 - dr / 100.0);
     let floor = before_ammo * t.dt_floor;
-    let armour_penetrated = !target.child && !miss && resist < 100.0 && through_armour > floor;
+    let armour_penetrated = !target.child && !miss && through_armour > floor;
     let after_resist = through_armour.max(floor) * (1.0 - resist / 100.0);
     let dealt = if target.child || miss { 0.0 } else { after_resist * part_mult };
     Damage { kind, base, modified, sneak_mult, part_mult, crit_chance, critical, crit_bonus, raw, dt, dr, dealt, armour_penetrated, miss }

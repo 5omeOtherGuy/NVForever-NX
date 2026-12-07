@@ -1870,6 +1870,10 @@ pub struct Game<'a> {
     /// The idle animations actors were asked to play (`crate::idles::IdleRequest`), for
     /// the layer that animates actors to take.
     pub idle_requests: Vec<crate::idles::IdleRequest>,
+    /// Script packages RemoveScriptPackage took off an actor (actor, package), for the
+    /// layer that animates actors: an idle that package asked for stops now (#6148).
+    /// Not saved.
+    pub package_idle_stops: Vec<(FormId, FormId)>,
     /// Actors a script's `PickIdle` asked to choose an idle from the idle tree
     /// (`crate::idles::pick_idle`), for the layer that animates actors to take: it knows
     /// their animation folder. Each actor once. Not part of the saved state.
@@ -3362,6 +3366,7 @@ impl<'a> Game<'a> {
             knockout_news: Vec::new(),
             magic_news: Vec::new(),
             idle_requests: Vec::new(),
+            package_idle_stops: Vec::new(),
             idle_picks: Vec::new(),
             activate_idles: Vec::new(),
             activate_walk: None,

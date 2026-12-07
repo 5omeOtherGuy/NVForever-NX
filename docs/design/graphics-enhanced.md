@@ -4985,6 +4985,11 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     the archetype map took the layers' slot whenever its bake was in, also while the refined march or
     the flat layers drew. The aids `volume`, `share` and `depth` read the light volume, which has nothing
     under the archetype march (no shadow); `weather` reads the slot.
+    The table is for the Cloud shadows row on. With it off the surfaces take no cloud shadow, and the
+    light in the air (#6130, medium_air_grid.rs `prepare_air_volume`) reads the light volume directly
+    under Physical lighting when it has a front; under the archetype march it has none, so the air
+    then takes no cloud shadow either, rather than the lean model's. medium_air_local.rs binds the
+    same published image as the grid (`AirState::cloud_view`), so it follows the same choice.
   - *Developer aid*: `NVF_CLOUD_LAB="key=value,..."` sets the look's values without a rebuild (`dens`,
     `light`, `shadow`, `phase`, the lobes and gains; cloud_archetypes.rs `CloudLab`). It is read only through
     `dev_aids::var`, so like the aids above it exists in tests, debug builds and a build with the

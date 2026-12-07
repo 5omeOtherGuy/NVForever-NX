@@ -1660,6 +1660,15 @@ impl Ui {
         self.unique_missing_trait_target(path, count, |name| name.starts_with('_') && name.len() > 1)
     }
 
+    /// The live tile and missing standard numeric tile trait named by a path with exactly
+    /// one complete tile match under a menu root [design: sourced from
+    /// `docs/spec-notes/menu-xml.md` §3 (`user0`..`user23`), §3.1, §3.1.1 (`clipwindow`),
+    /// §3.1.3 (`tile`), §3.1.4 (`rotateangle`, `rotateaxisx`, `rotateaxisy`), §3.2
+    /// (`clicked`, `mouseover`, `wheelmoved`), and §10.1 (`listindex`)]. Excludes `visible`
+    /// and does not check the menu's game lifetime.
+    pub fn missing_builtin_numeric_trait_target<'a>(&self, path: &'a str, count: Count) -> Option<(TileId, &'a str)> {
+        self.unique_missing_trait_target(path, count, is_builtin_numeric_trait)
+    }
     fn unique_missing_trait_target<'a>(
         &self, path: &'a str, count: Count, accepts: impl FnOnce(&str) -> bool,
     ) -> Option<(TileId, &'a str)> {
@@ -2802,6 +2811,38 @@ fn parse_seg(seg: &str) -> (&str, Option<usize>) {
     }
 }
 
+/// Built-in numeric trait names explicitly sourced in `docs/spec-notes/menu-xml.md`:
+/// - §3.1 (stock menu XML census): `alpha`, `depth`, `x`, `y`, `width`, `height`, `red`,
+///   `green`, `blue`, `brightness`, `zoom`, `cropx`, `cropy`, `locus`, `clips`, `target`,
+///   `wheelable`, `systemcolor`, `justify`, `font`, `wrapwidth`, `id`, `tile`
+/// - §3.1.1 (stock menu XML): `clipwindow`
+/// - §3.1.4 (GECK wiki "Rotation UI directives", rev 39961 & `menus\main\map_menu.xml`):
+///   `rotateangle`, `rotateaxisx`, `rotateaxisy`
+/// - §3.2 (GECK wiki Target/Mouseover/Clicked/Wheelmoved pages, export of 2026-10-28):
+///   `clicked`, `mouseover`, `wheelmoved`
+/// - §10.1 (original-game capture `mcm976*`): `listindex`
+/// - §3 (stock menu XML comments): `user0`..`user23`
+fn is_builtin_numeric_trait(name: &str) -> bool {
+    const BUILTIN_NUMERIC_TRAITS: &[&str] = &[
+        "alpha", "depth", "x", "y", "width", "height",
+        "red", "green", "blue", "brightness",
+        "zoom", "rotateangle", "rotateaxisx", "rotateaxisy", "cropx", "cropy",
+        "locus", "clips", "clipwindow", "target", "wheelable", "wheelmoved",
+        "systemcolor", "justify", "font", "wrapwidth",
+        "id", "listindex", "clicked", "mouseover", "tile",
+    ];
+    if BUILTIN_NUMERIC_TRAITS.iter().any(|t| name.eq_ignore_ascii_case(t)) {
+        return true;
+    }
+    let bytes = name.as_bytes();
+    if bytes.len() > 4 && bytes[..4].eq_ignore_ascii_case(b"user") {
+        let rest = &name[4..];
+        if (rest.len() == 1 || !rest.starts_with('0')) && rest.bytes().all(|b| b.is_ascii_digit()) {
+            return rest.parse::<u8>().is_ok_and(|n| n <= 23);
+        }
+    }
+    false
+}
 fn split_slice<'a, 'b>(path: &'a str, stack: &'b mut [&'a str; 16], heap: &'b mut Vec<&'a str>) -> &'b [&'a str] {
     let mut len = 0usize;
     for s in path.split(['/', '\\']).map(str::trim).filter(|s| !s.is_empty()) {

@@ -87,7 +87,7 @@ pub(crate) fn request(game: &mut Game, list: Option<&ListId>) {
         return;
     }
     let Some(merchant) = merchant(game) else { return };
-    game.barter_requests.push(fnv_game::game::BarterRequest { merchant, discount: 0 });
+    game.barter_requests.push(fnv_game::game::BarterRequest { merchant, discount: 0, opened_in_game: true });
     game.open_menu(fnv_game::game::menus::BARTER);
 }
 

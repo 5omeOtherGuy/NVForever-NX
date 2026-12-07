@@ -71,6 +71,15 @@ pub fn av_code(g: &Game, name: &str) -> Result<u16, String> {
     AV_NAMES.iter().position(|n| squash(n) == want).map(|i| i as u16).ok_or_else(|| format!("no actor value named {name:?}"))
 }
 
+/// While the host runs a guest's companion line or command, the guest's own value stands for
+/// the player's where the guest told it (`crate::coop_companions::Traits`).
+fn acting_value(g: &Game, actor: FormId, code: u16) -> Option<f64> {
+    if actor != FormId::PLAYER_REF {
+        return None;
+    }
+    g.coop_party.acting_stats()?.get(&code).copied()
+}
+
 /// The permanent modifier of an actor value (ModActorValue, ForceActorValue).
 fn modifier(g: &Game, actor: FormId, code: u16) -> f64 {
     g.extra.get(&actor).and_then(|e| e.av_permanent.get(&code)).copied().unwrap_or(0.0)
@@ -83,13 +92,34 @@ fn world_special(g: &Game, actor: FormId, code: u16) -> Option<f64> {
 
 /// The base value: SetActorValue's number, else the record's or the formula's.
 fn base(g: &mut Game, actor: FormId, code: u16) -> Result<f64, String> {
-    if let Some(v) = world_special(g, actor, code) {
-        return Ok(v - modifier(g, actor, code));
-    }
-    match g.extra.get(&actor).and_then(|e| e.actor_values.get(&code)).copied() {
+    match base_override(g, actor, code) {
         Some(v) => Ok(v),
         None => g.base_actor_value(actor, code),
     }
+}
+
+fn base_override(g: &Game, actor: FormId, code: u16) -> Option<f64> {
+    world_special(g, actor, code)
+        .map(|v| v - modifier(g, actor, code))
+        .or_else(|| g.extra.get(&actor)?.actor_values.get(&code).copied())
+}
+
+pub fn inspect_actor_value_base(g: &Game, actor: FormId, code: u16) -> Result<f64, String> {
+    match base_override(g, actor, code) {
+        Some(v) => Ok(v),
+        None => g.inspect_base_actor_value(actor, code),
+    }
+}
+
+pub fn inspect_actor_value(g: &Game, actor: FormId, code: u16) -> Result<f64, String> {
+    if let Some(v) = acting_value(g, actor, code) {
+        return Ok(v);
+    }
+    if actor == FormId::PLAYER_REF && code == crate::actor_values::XP {
+        return Ok(g.player.xp);
+    }
+    Ok(inspect_actor_value_base(g, actor, code)? + modifier(g, actor, code)
+        + temporary(g, actor, code) - damage(g, actor, code))
 }
 
 /// The permanent value of an actor value (GetPermanentActorValue): base plus permanent
@@ -100,12 +130,22 @@ pub(crate) fn permanent_value(g: &mut Game, actor: FormId, code: u16) -> Result<
 
 /// The permanent value: the base plus the permanent modifier.
 fn permanent(g: &mut Game, actor: FormId, code: u16) -> Result<f64, String> {
+    if let Some(v) = acting_value(g, actor, code) {
+        return Ok(v);
+    }
     Ok(base(g, actor, code)? + modifier(g, actor, code))
 }
 
 /// The permanent value of an actor value, 0 when it cannot be read.
 pub(crate) fn actor_value_base(g: &mut Game, actor: FormId, code: u16) -> f64 {
     permanent(g, actor, code).unwrap_or(0.0)
+}
+
+pub(crate) fn inspect_permanent_actor_value(g: &Game, actor: FormId, code: u16) -> f64 {
+    if let Some(v) = acting_value(g, actor, code) {
+        return v;
+    }
+    inspect_actor_value_base(g, actor, code).map(|v| v + modifier(g, actor, code)).unwrap_or(0.0)
 }
 
 /// Add `d` to an actor value's damage part (as DamageActorValue).
@@ -128,15 +168,28 @@ pub fn damage(g: &Game, actor: FormId, code: u16) -> f64 {
 /// SetOnActorValueChangeEventHandler, "limited to Player's actor value changes"; the
 /// derived skills, which do not dispatch it, are worked out on reading here and never
 /// stored]. A change a handler itself makes is not told again [our choice: no loop].
+/// ITR frenzy detection shares this write boundary so base values, permanent
+/// modifiers, temporary effects and damage all use the same effective value.
 fn told<R>(g: &mut Game, actor: FormId, code: u16, change: impl FnOnce(&mut Game) -> R) -> R {
-    if actor != FormId::PLAYER_REF || g.gaps.av_handlers.is_empty() || g.gaps.av_telling {
+    let tell_jg = actor == FormId::PLAYER_REF && !g.gaps.av_handlers.is_empty() && !g.gaps.av_telling;
+    let tell_frenzy = code == crate::actor_values::BRAIN_CONDITION
+        && g.handled("itr:onfrenzy")
+        && !g.frenzy_handlers_running.contains(&actor)
+        && (actor == FormId::PLAYER_REF || super::base_of(g, actor).is_some_and(|base| crate::ai::is_actor_base(g.world.forms, base)));
+    if !tell_jg && !tell_frenzy {
         return change(g);
     }
     let before = actor_value(g, actor, code).ok();
     let out = change(g);
     if let (Some(old), Ok(new)) = (before, actor_value(g, actor, code)) {
-        if new != old {
+        // Report this change before a frenzy callback can write another value.
+        if tell_jg && new != old {
             g.av_event(actor, code, old, new);
+        }
+        if tell_frenzy && old > 0.0 && new <= 0.0 {
+            g.frenzy_handlers_running.insert(actor);
+            g.dispatch_event("ITR:OnFrenzy", vec![fnv_script::vm::XVal::Ref(actor.0)], None);
+            g.frenzy_handlers_running.remove(&actor);
         }
     }
     out
@@ -211,9 +264,22 @@ pub fn temporary(g: &Game, actor: FormId, code: u16) -> f64 {
     g.extra.get(&actor).and_then(|e| e.av_temporary.get(&code)).copied().unwrap_or(0.0)
 }
 
-/// Add `d` to the temporary modifier.
-pub(crate) fn add_temporary(g: &mut Game, actor: FormId, code: u16, d: f64) {
-    told(g, actor, code, |g| add_temporary_untold(g, actor, code, d));
+/// Change an effect's modifier and commit its bookkeeping before notifying scripts.
+pub(crate) fn change_effect_modifier(
+    g: &mut Game,
+    actor: FormId,
+    change: crate::aid::ValueChange,
+    delta: f64,
+    commit: impl FnOnce(&mut Game),
+) {
+    told(g, actor, change.code, |g| {
+        if change.permanent_pool {
+            let _ = add_modifier_untold(g, actor, change.code, delta);
+        } else {
+            add_temporary_untold(g, actor, change.code, delta);
+        }
+        commit(g);
+    });
 }
 
 fn add_temporary_untold(g: &mut Game, actor: FormId, code: u16, d: f64) {
@@ -237,6 +303,9 @@ pub fn restore(g: &mut Game, actor: FormId, code: u16, amount: f64) {
 /// The player's XP is the experience the game keeps [observed: data3, GetActorValue XP
 /// reads RewardXPExact's 5 at once].
 pub fn actor_value(g: &mut Game, actor: FormId, code: u16) -> Result<f64, String> {
+    if let Some(v) = acting_value(g, actor, code) {
+        return Ok(v);
+    }
     if actor == FormId::PLAYER_REF && code == crate::actor_values::XP {
         return Ok(g.player.xp);
     }
@@ -433,6 +502,7 @@ pub fn mod_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
         return none();
     }
     add_modifier(g, r, code, d)?;
+    crate::revision::note_ability_mod(g, ctx, r, code, d);
     none()
 }
 
@@ -474,6 +544,11 @@ pub fn damage_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
     {
         return none();
     }
+    let amount = if code == crate::actor_values::HEALTH {
+        g.itr_health_damage(r, None, amount)
+    } else {
+        amount
+    };
     let is_limb = crate::actor_values::LIMB_CONDITIONS.contains(&code);
     let limb_before = if is_limb { Some(actor_value(g, r, code)?) } else { None };
     let mut d = damage(g, r, code) + amount;
@@ -539,7 +614,7 @@ pub fn get_dead(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
 /// `actor.KillActor [killer] [limb] [cause]`: the actor dies at once; its OnDeath blocks
 /// run when the calling script has finished [hypothesis: `Game::on_death`], and the kill counts for GetDeadCount of its base (`Game::kill`,
 /// shared with combat deaths). The cause is what GetCauseofDeath then reads [documented:
-/// GECK wiki KillActor, "See GetCauseofDeath for death values"]. A limb given (≥ 0) is
+/// GECK wiki KillActor, "See GetCauseofDeath for death values"]. A valid body-part index is
 /// dismembered, on a dead actor too ("KillActor can be called on dead actors to dismember
 /// limbs" [documented: GECK wiki KillActor notes]); the engine, which knows the actor's
 /// body parts, does it (docs/spec-notes/dismemberment.md §5).
@@ -551,15 +626,17 @@ pub fn kill_actor(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
         g.knock_out(r, crate::unconscious::Cause::Essential, a.opt_form(0));
         return none();
     }
-    if g.kill(r, a.opt_form(0)) {
-        if let Ok(cause) = a.int(2) {
+    let killer = a.opt_form(0);
+    // BodyPart::location and GECK KillActor use indices 0 (torso) through 14 (weapon).
+    let limb = a.int(1).ok().filter(|location| (0..=14).contains(location) && r != FormId::PLAYER_REF);
+    let cause = a.int(2).ok();
+    if g.kill_scripted(r, killer, limb, cause) {
+        if let Some(cause) = cause {
             g.extra.entry(r).or_default().death_cause = Some(cause);
         }
     }
-    if let Ok(location) = a.int(1) {
-        if location >= 0 && g.is_dead(r) && r != FormId::PLAYER_REF {
-            g.combat_requests.push(crate::combat::CombatRequest::Dismember { actor: r, location, by: a.opt_form(0), explode: None });
-        }
+    if let Some(location) = limb.filter(|_| g.is_dead(r)) {
+        g.combat_requests.push(crate::combat::CombatRequest::Dismember { actor: r, location, by: killer, explode: None });
     }
     none()
 }
@@ -671,8 +748,14 @@ pub fn resurrect_actor(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
     none()
 }
 
-pub fn get_dead_count(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+pub fn get_dead_count(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let b = a.form(0)?;
+    // A co-op guest's world reads the host's deaths (`crate::coop::HostStory`).
+    if !ctx.in_condition {
+        if let Some(n) = g.host_story(ctx.inst).and_then(|h| h.dead.get(&b)) {
+            return Ok(Value::Num(f64::from(*n)));
+        }
+    }
     Ok(Value::Num(g.dead_count(b) as f64))
 }
 
@@ -759,6 +842,15 @@ pub fn get_pc_is_sex(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String
     yes(is_female(g, FormId::PLAYER_REF) == (a.code(0)? == 1))
 }
 
+/// `GetPCInFaction faction`: 1 if the player is a member of the faction, else 0
+/// [documented: GECK wiki GetPCInFaction; `schemas/script/functions.json`, condition 132].
+/// The player's side of GetInFaction, whatever the calling reference, so a condition
+/// on any subject can ask about the player's factions; membership as GetInFaction
+/// reads it (a negative rank is no member) [hypothesis: the same check].
+pub fn get_pc_in_faction(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    yes(faction_rank(g, FormId::PLAYER_REF, a.form(0)?) >= 0)
+}
+
 /// `SexChange [sex] [resetAppearance]`: without a calling reference it changes the
 /// player; without a sex it flips [documented: catalogue summary]; any actor
 /// (`crate::appearance`).
@@ -783,6 +875,42 @@ pub fn get_is_race(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     // The character creator's choice and AgeRace stand for the record's.
     yes(g.actor_race(r) == Some(a.form(0)?))
 }
+
+/// Playable flag on the calling NPC's effective race [documented: schemas/script/functions.json;
+/// <https://geckwiki.com/index.php?title=GetIsPlayableRace>].
+pub fn get_is_playable_race(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let Some(npc) = ctx.subject().ok().filter(|&r| {
+        r == FormId::PLAYER_REF || (r.0 != 0 && g.def_following(r, |_| false).is_some_and(|d| &d.sig == b"NPC_"))
+    }) else {
+        return yes(false);
+    };
+    let flags = g.actor_race(npc)
+        .filter(|&race| g.data.sig(g.unclone(race)) == Some(*b"RACE"))
+        .and_then(|race| crate::nvse::record_value(g, race, "DATA", "flags"))
+        .and_then(|flags| flags.num().ok())
+        .unwrap_or(0.0) as u32;
+    yes(flags & 1 != 0)
+}
+
+#[cfg(test)]
+mod playable_race_tests;
+
+/// Calling actor's walk speed in units per second [documented: schemas/script/functions.json;
+/// <https://geckwiki.com/index.php?title=GetWalkSpeed>; hypothesis: docs/spec-notes/get-walk-speed.md].
+pub fn get_walk_speed(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let Some(actor) = ctx.subject().ok().filter(|&r| {
+        r == FormId::PLAYER_REF || (r.0 != 0 && g.def_following(r, |_| false).is_some())
+    }) else {
+        return Ok(Value::Num(0.0));
+    };
+    let base = crate::combat::setting(g, "fMoveBaseSpeed", 77.0);
+    let base = if base.is_finite() { base.max(0.0) } else { 0.0 };
+    let speed = base * g.move_speed_mult(actor) * g.leg_speed_mult(actor);
+    Ok(Value::Num(if speed.is_finite() && speed > 0.0 { speed } else { 0.0 }))
+}
+
+#[cfg(test)]
+mod walk_speed_tests;
 
 pub fn get_is_class(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
@@ -1120,6 +1248,12 @@ pub(crate) fn forget_relations(g: &Game) {
     }
 }
 
+/// Whether `id` (or its uncloned original) is an actor base form (`NPC_` / `CREA` / player).
+pub(crate) fn is_actor_base(g: &Game, id: FormId) -> bool {
+    let orig = g.unclone(id);
+    orig == FormId::PLAYER_BASE || g.data.actors.contains_key(&orig)
+}
+
 /// How the factions `mine` together stand towards actor `o`, combined as
 /// [`faction_relation`] does (0 neutral, 1 enemy, 2 ally, 3 friend). A media location
 /// controller's conditional faction asks this of the player (docs/spec-notes/audio.md §13).
@@ -1389,6 +1523,7 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
     // still runs changes nothing, so a script adding it every frame does not restart it.
     if e.current_package == Some(p) && e.package_goal_met {
         e.package_goal_met = false;
+        e.package_reached = false;
         e.ai_reset = true;
     }
     e.script_package = Some(p);
@@ -1402,16 +1537,29 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
 
 /// The script package is dropped and the actor chooses from its own list again: with
 /// one slot, a package added before the last AddScriptPackage does not come back
-/// [observed: od_08_script_packages, owner-decision-captures.md item 8].
+/// [observed: od_08_script_packages, owner-decision-captures.md item 8]. It also ends a
+/// flight a function started (`ForceFlee`), with or without a script package, and the
+/// actor chooses its package again; the combat AI's own morale flights stay [documented:
+/// GECK wiki RemoveScriptPackage, schemas/script/notes.json: "it cancels one a function
+/// started"; that morale flights stay is [design]].
 pub fn remove_script_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
+    let ended_flee = g.awareness.tactics.flights.get(&r).is_some_and(|f| f.forced);
+    if ended_flee {
+        g.end_flight(r);
+    }
     if let Some(e) = g.extra.get_mut(&r) {
-        e.script_package = None;
+        if let Some(p) = e.script_package.take() {
+            g.package_idle_stops.push((r, p));
+        }
         if !g.runs_packages() {
             g.extra.entry(r).or_default().current_package = None;
         } else {
             g.evaluate_package(r);
         }
+    } else if ended_flee && g.runs_packages() {
+        // No extra entry yet (ForceFlee without AddScriptPackage): still choose again.
+        g.evaluate_package(r);
     }
     none()
 }

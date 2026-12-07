@@ -133,6 +133,14 @@ fn locks_of(bits: u8) -> [bool; 7] {
     std::array::from_fn(|i| bits & 1 << i != 0)
 }
 
+/// The groups the host's scene holds on a guest: only a guest in the host's place is held
+/// (`with_host`) [design]. A host's script lock (a casino guard's weapon check holds the
+/// host while its greeting plays) is the host's own business to those elsewhere; held
+/// everywhere it stopped every player, in places the scene is not in.
+fn held_here(bits: u8, with_host: bool) -> [bool; 7] {
+    if with_host { locks_of(bits) } else { [false; 7] }
+}
+
 /// A host's scene now: its scripts' locks, and its screen's modifiers while one is held.
 /// (A host holds nothing for another: `coop_host_locks` is clear.)
 pub(super) fn scene_view(g: &fnv_game::Game) -> SceneView {
@@ -257,7 +265,9 @@ pub(super) fn share_scene(
     }
     let view = heard.unwrap_or_default();
     let g = &mut rt.game;
-    let held = locks_of(view.locks);
+    // A guest loading into the host's place (a summon's travel) stays held through the gap
+    // where its own place is not known.
+    let held = held_here(view.locks, with_host || loading.as_deref().is_some_and(|l| l.active()));
     if held != s.held {
         if held.iter().any(|h| *h) {
             info!("co-op: the host's scene holds this player (controls {held:?})");
@@ -267,7 +277,7 @@ pub(super) fn share_scene(
         s.held = held;
     }
     g.coop_host_locks = held;
-    let mods: &[(u32, f32)] = if view.locks != 0 || with_host { &view.mods } else { &[] };
+    let mods: &[(u32, f32)] = if with_host { &view.mods } else { &[] };
     let (on, off) = follow_mods(&mut s.mods, mods);
     for m in on {
         info!("co-op: the host's scene: image space modifier {m:#010X} on this screen");
@@ -699,6 +709,14 @@ mod tests {
         c = Default::default();
         c.translate_override = Some([0.0, -200.0, 50.0]);
         assert!(script_camera(&c));
+    }
+
+    #[test]
+    fn a_scene_holds_only_the_guests_in_the_hosts_place() {
+        let bits = lock_bits([true, true, true, false, false, false, false]);
+        assert_eq!(held_here(bits, true), [true, true, true, false, false, false, false]);
+        assert_eq!(held_here(bits, false), [false; 7], "a guest elsewhere walks free");
+        assert_eq!(held_here(0, true), [false; 7]);
     }
 
     #[test]

@@ -159,6 +159,18 @@ back over the prepass depth (upscaler/prep.rs `expand_depth`), visible rocks, po
 plants were culled. The culling stays an experiment behind `NVF_OCCLUSION_CULLING=1`
 (nvforever gpu_occlusion.rs).
 
+Sectional colour grading (#6072), marked `NVForever patch (#6072)`: `src/tonemapping.wesl`
+`sectional_color_grading`, the band where shadows blend into midtones (the branch
+`level < midtone_range.x + LEVEL_MARGIN`). 0.20.1 gives what the midtones do not take there
+to the highlights (`levels.z = 1.0 - levels.y`); it belongs to the shadows (`levels.x`).
+With the three sections graded alike the picture is the same either way, so the default
+look is unchanged; a preset that grades the highlights differently put that grade on a band
+of dark tones, with a hard step at its lower edge. Upstream reported it as bevy#26460 and
+fixed it in bevy#26477 (merged 2026-11-10), which is not in 0.20.1: drop this patch when
+the vendored crate is upgraded to a release that has it. The test
+`sectional_color_grading_blends_shadows_into_midtones` (nvforever `tone_presets.rs`) guards
+the line.
+
 Source: crates.io `bevy_core_pipeline` 0.20.1, archive SHA-256
 `2463cf477b683bfe8567c43142295d00ed980f8e2a293c0a69e2f9e10e9c0aaf`.
 
@@ -1056,6 +1068,25 @@ directional/spot shadow texture, each camera contributes the sum of the configur
 cascade counts for its layer-matched shadowed directional lights, even if it opts out.
 The largest per-view sum, capped by the texture limits, sets the starting layer for
 spot shadows.
+
+The fourth (directional shadow only, 2026-12-07, the grass shadows under Physical lighting:
+nvforever grass.rs `GrassChunk`, #6075), marked `NVForever directional shadow only`, in
+`src/lib.rs`:
+
+- The component `NvfDirectionalShadowOnly`. `check_point_light_mesh_visibility`'s caster
+  query takes `Without<NvfDirectionalShadowOnly>`, so a mesh with it is no point or spot
+  light's caster: not in the search of every caster (the flashlight, the menu scenes'
+  lights, every lamp with `NVF_LIGHT_SHADOW_CASTER_GRID=0`) and not when a candidate list
+  names it (the same query skips it). `check_dir_light_mesh_visibility` is unchanged, so
+  directional lights cast it as any other caster.
+- The game puts it on every grass chunk (a required component of `GrassChunk`): grass casts
+  for the sun and the moon only. Grass on the world's layer 0 cannot be told apart from
+  other casters by render layers, and moving it to a layer of its own would mean adding that
+  layer to every camera that draws the world.
+
+Bevy inserts no such component; without it nothing changes. Upstream can keep a mesh out of
+every light's shadows (`NotShadowCaster`) but not out of only the point and spot lights';
+drop this if it gains a per-light-kind caster filter.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 

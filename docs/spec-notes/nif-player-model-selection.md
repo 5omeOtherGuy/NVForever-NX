@@ -48,6 +48,14 @@ Part of #2387. The initial contract preceded the provisional implementation.
 - [design] The renderer publishes both built player rigs, including the hidden one,
   using each rig's own skeleton names. Explicit selection does not require the
   selected model to be visible. A rig disappearing removes only its own mirror.
+- [design, #5524] `ProjectExtraCamera` considers material-bearing surfaces in its
+  geometry name search. A same-named transform remains available to camera
+  anchoring, and the named mesh receives the projected feed.
+- [design, #5524] Equipped weapon transform nodes carry their exact authored NIF
+  names on their own entities, so each player's model tree publishes the nodes
+  under its own weapon holder. Traversal retains hierarchy and duplicate-name
+  order. Script renames still take precedence, and despawning the holder removes
+  its nodes from the next publication.
 - [design] Keep the existing unselected mirror API for ordinary references and
   authored fixtures. Player trees explicitly published by the backend use the
   model-specific API. This state is session-only and is not serialized.

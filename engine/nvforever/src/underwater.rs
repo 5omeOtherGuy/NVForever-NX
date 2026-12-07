@@ -158,8 +158,12 @@ pub fn underwater_fog(
     mut types: Local<WaterTypes>,
     mut placed_types: Local<HashMap<u32, Option<u32>>>,
     mut was_under: Local<bool>,
-    screen: Option<Res<crate::imagespace::ScreenModifiers>>,
-    tweaks: Option<Res<nvf_play::tweaks::TweakSettings>>,
+    (screen, tweaks, presets, creator): (
+        Option<Res<crate::imagespace::ScreenModifiers>>,
+        Option<Res<nvf_play::tweaks::TweakSettings>>,
+        Option<Res<crate::tone_presets::TonePresets>>,
+        Option<Res<nvf_play::creator::CreatorMenu>>,
+    ),
 ) {
     let Ok((gt, mut fog)) = cam.single_mut() else { return };
     let enhanced = graphics.is_some_and(|g| g.water_effects);
@@ -181,7 +185,18 @@ pub fn underwater_fog(
             // without forcing an unrelated sky refresh.
             info!("underwater: the camera is out of the water, the cell's fog again");
             let emissive = screen.as_deref().map_or(1.0, |s| s.hdr_ratio(fnv_world::imagespace::HDR_EMISSIVE_MULT));
-            crate::sky::apply_cell_fog(&sky, &mut fog, emissive, tweaks.as_ref().is_some_and(|t| t.no_interior_fog));
+            let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+            let preset_vals = presets.as_deref().map_or_else(crate::tone_presets::SceneVisualValues::default, |t| t.effective_values(in_studio));
+            let sky_scale = preset_vals.lighting.resolve(sky.interior.is_some(), sky.sun_elevation()).sky;
+            crate::sky::apply_cell_fog_scaled(
+                &sky,
+                &mut fog,
+                emissive,
+                tweaks.as_ref().is_some_and(|t| t.no_interior_fog),
+                preset_vals.atmosphere.fog_density,
+                sky_scale,
+                preset_vals.atmosphere.sky_saturation,
+            );
         }
         return;
     };

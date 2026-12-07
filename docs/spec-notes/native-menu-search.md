@@ -108,7 +108,36 @@ When enabled, `publish_for_menu` follows this precedence:
 to `0` and `visible` to `0` when no prefab file is installed is a clean-room fallback
 not separately observed in the original game without Stewie's prefabs.
 `ui_search_bar::write_query` and `ui_search_bar::read_offsets` provide the core bridge
-for engine search-bar sync; physical Control-F/text input, renderer wiring, foreign UI
-write ownership, repair key routing and original-mod startup remain separate
-integration work. No replacement barter UI, provider-version increase, parser or
+for engine search-bar sync. The tiled inventory's physical input and rendering are
+described below. Other menus' input and rendering, foreign UI write ownership,
+repair key routing and original-mod startup remain separate integration work.
+No replacement barter UI, provider-version increase, parser or
 compiler change, native numeric admission or full Stewie/mod support is claimed.
+
+## Tiled inventory input
+
+[design, #5837] With `bMenuSearch` enabled, either Control key plus F focuses
+`InventoryMenu/IM_SearchBar` on the tiled Pip-Boy Items page in Device and flat
+views. An empty focused tile shows a caret while its script-visible query
+stays empty. Focus owns the keyboard through the frame that releases it, including
+the ordinary inventory shortcuts. Modal menus, quantity prompts, the console,
+pause, other text fields and a live tiled HUD cursor take precedence. On
+focus loss or takeover, the tile stays visible only if its retained query
+is nonempty.
+
+[design, #5837] The shortcut uses the order of physical key events, including
+a complete press and release within one frame. A press of the configured
+console binding takes precedence on the same frame. Captured keys stay
+suppressed through their physical release frame, including after leaving Items.
+
+[design, #5837] Printable text appends up to the model's limit, and Backspace
+removes the last scalar. Control, Super and plain Alt shortcuts do not enter
+text. Shift and AltGr can produce text. Edits refresh the model and publish
+the query to the tile. Enter releases focus and keeps the filter, while the
+fullscreen chord keeps search focused. The fullscreen handler ignores repeat-only
+Alt+Enter and Alt+NumpadEnter edges only while Menu Search is suppressing that
+Enter key after resetting it. Fresh presses still switch fullscreen. With
+`bMenuSearch = 0` and no search-captured keys, fullscreen keeps its existing
+behavior, including during loading screens. Escape clears the filter and releases
+focus without closing the Pip-Boy. Leaving Items or closing the Pip-Boy clears the
+transient query.

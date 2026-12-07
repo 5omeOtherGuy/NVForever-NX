@@ -406,6 +406,7 @@ pub struct Input<'w, 's> {
     time: crate::pause::AidTime<'w>,
     asks: MessageWriter<'w, UseHint>,
     tiles: Option<Res<'w, crate::tiles::stats_menu::StatsTiles>>,
+    taken: Option<Res<'w, super::KeysTaken>>,
 }
 
 /// What [`prepare`] keeps between frames.
@@ -453,10 +454,10 @@ pub fn prepare(
     // holds the view's keys and the wheel on every tab, by the rule the Pip-Boy's own keys
     // follow (`super::takes_keys`), and for the frame it closes in too: the press that closed
     // it was the box's, so A closing a tutorial over Status > RAD uses no RadAway.
-    let menu = src.script.as_ref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.menu);
-    let boxed = super::box_holds_keys(menu, input.tiles.as_deref());
+    let game = src.script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+    let boxed = super::box_holds_keys(game, input.tiles.as_deref());
     let was = std::mem::replace(&mut mem.boxed, boxed);
-    let held = boxed || was;
+    let held = boxed || was || input.taken.as_ref().is_some_and(|t| t.held_for_message());
     let Some(mut view) = view else {
         commands.init_resource::<StatsView>();
         return;

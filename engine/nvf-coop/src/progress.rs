@@ -244,6 +244,11 @@ pub fn encode_story(entries: &[StoryEntry]) -> Vec<u8> {
                     b.extend_from_slice(t.as_bytes());
                 }
             }
+            StoryEntry::Dead { base, count } => {
+                b.push(3);
+                b.extend_from_slice(&base.to_le_bytes());
+                b.extend_from_slice(&count.to_le_bytes());
+            }
         }
     }
     b
@@ -428,6 +433,7 @@ fn get_story(r: &mut Reader) -> Option<Vec<StoryEntry>> {
                 let texture = String::from_utf8_lossy(r.take(n)?).into_owned();
                 StoryEntry::Swap { reference, shape, texture }
             }
+            3 => StoryEntry::Dead { base: r.u32()?, count: r.u32()? },
             _ => return None,
         });
     }
@@ -747,6 +753,8 @@ mod tests {
             StoryEntry::Var { quest: 7, index: 2, value: StoryValue::Num(1.5) },
             StoryEntry::Var { quest: 7, index: 3, value: StoryValue::Ref(0x0001_2345) },
             StoryEntry::Swap { reference: 9, shape: "Screen".into(), texture: "a\\b.dds".into() },
+            StoryEntry::Var { quest: 0x0011_85D4, index: 1, value: StoryValue::Num(1.0) },
+            StoryEntry::Dead { base: 0x0011_8374, count: 2 },
         ];
         assert_eq!(decode(&encode_story(&page)), Some(Item::Story(page)));
     }

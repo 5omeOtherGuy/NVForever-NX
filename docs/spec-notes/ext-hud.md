@@ -28,6 +28,12 @@ Plain-language notes for `crates/fnv-game/src/nvse_hud.rs` and the control funct
   spot is not valid [documented]. In game, aimed at the ground or sky, it had 3 entries
   [observed: hud1]. NVForever takes the point from the engine's crosshair ray; a headless run
   has no ray and gives ar_Null.
+- [design] `GetReticleRange [filter:int] [maxRange:float]` accepts the call shape
+  reported in #3580. The published crosshair reading supplies the distance. A positive
+  second argument caps that distance. The first argument is accepted for compatibility
+  and the published reading is shared across filter values. Omitted or nonpositive
+  limits use the uncapped reading. A missing hit still returns `-1`.
+  The GECK Wiki export listed zero parameters.
 - `GetReticleTargetLimb [maxRange]` reads -1 with no actor in the crosshair [observed:
   hud1; observed: 2026-11-23, `GSDocMitchellHouse` (`0x00103DF9`), Fallout: New Vegas
   1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 10 official base masters, `#3678` / PR `#3679`

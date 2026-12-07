@@ -4,6 +4,8 @@
 //! scripts on a synthetic plugin and made-up files (no game data).
 
 mod common;
+#[path = "small_libs/stewie_get_value_whitespace.rs"]
+mod stewie_get_value_whitespace;
 
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};

@@ -79,6 +79,16 @@ python -m unittest discover -s tools/profile/tests
 python -m unittest discover -s tools/release/tests
 ```
 
+**Scope the run to the change** (owner decision 2026-12-04): the suites above are what CI
+runs on the pull request; on your machine run only what the branch touched. For each crate
+you changed, its own tests and clippy: `cargo test --release --locked -p <crate>` (while
+iterating, narrower: `--lib <module>`) and `cargo clippy --release --locked -p <crate>
+--all-targets -- -D warnings`. For what depends on it, one compile and no tests:
+`cargo check --workspace --all-targets --release --locked`, and
+`(cd engine && cargo check --release --locked --all-targets)` when `crates/` changed. A
+Python suite only when its folder changed. Never run a whole workspace's tests to confirm a
+change in one crate; leave that to CI.
+
 With game data available (owner's install, read-only): build `fnvtool`, set
 `parity-lab/lab.local.json`, run `python -m fnvlab run` and report the summary.
 

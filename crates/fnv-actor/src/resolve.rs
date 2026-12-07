@@ -209,6 +209,10 @@ impl std::fmt::Display for ResolveError {
     }
 }
 
+/// Effective male and female worn-model paths for records changed by the session.
+/// Each entry already includes the authored and sex fallback for that record.
+pub type BipedModels = BTreeMap<FormId, [Option<String>; 2]>;
+
 /// Archive path of a model given relative to `meshes\` (or already under it).
 pub fn mesh_path(p: &str) -> String {
     archive_path("meshes\\", p)
@@ -406,6 +410,11 @@ impl<'a> Resolver<'a> {
     /// the game, `fnv_sim::zones`; docs/spec-notes/encounter-zones.md §3) instead of the
     /// display level.
     pub fn resolve_changed_at(&self, base: FormId, reference: FormId, wearing: Option<&[FormId]>, look: Option<&Look>, change: Change, at: LevelAt) -> Result<Appearance, ResolveError> {
+        self.resolve_with_biped_models(base, reference, wearing, look, (change, at), &BipedModels::new())
+    }
+
+    /// Resolve worn models with the player's session paths, including armour addons.
+    pub fn resolve_with_biped_models(&self, base: FormId, reference: FormId, wearing: Option<&[FormId]>, look: Option<&Look>, (change, at): (Change, LevelAt), biped_models: &BipedModels) -> Result<Appearance, ResolveError> {
         let mut ch = Choices { rng: rng_for(reference), at, picks: HashMap::new(), random: false };
         let npc = self.actor_base(base, &mut ch, 0)?;
         let traits = self.template_source(npc, template::TRAITS, &mut ch)?;
@@ -478,10 +487,14 @@ impl<'a> Resolver<'a> {
         //   no addon for them (below, #1523).
         let own_slots = |id: &FormId| self.actors.armors.get(id).map_or(0, |a| a.slots);
         let race_hands: Vec<String> = race.body[sex].iter().filter(|p| matches!(p.index, 1 | 2)).filter_map(|p| p.model.as_deref().map(mesh_path)).collect();
-        let bare_hand = |id: &FormId| {
-            let a = self.actors.armors.get(id);
-            a.and_then(|a| a.worn[sex].as_ref().or(a.worn[0].as_ref())).is_some_and(|m| race_hands.contains(&mesh_path(m)))
+        let armor_model = |id: &FormId| {
+            if let Some(paths) = biped_models.get(id) {
+                return paths[sex].as_deref();
+            }
+            let armor = self.actors.armors.get(id)?;
+            armor.worn[sex].as_deref().or(armor.worn[0].as_deref())
         };
+        let bare_hand = |id: &FormId| armor_model(id).is_some_and(|m| race_hands.contains(&mesh_path(m)));
         // (piece, the worn item naming it when it is an addon)
         let mut pieces: Vec<(FormId, Option<FormId>)> = Vec::new();
         for w in &worn {
@@ -611,10 +624,7 @@ impl<'a> Resolver<'a> {
             }
         }
         for &w in &drawn {
-            let Some(a) = self.actors.armors.get(&w) else { continue };
-            // A female actor wears MOD3, falling back to the male model when the item has
-            // none.
-            if let Some(m) = a.worn[sex].as_ref().or(a.worn[0].as_ref()) {
+            if let Some(m) = armor_model(&w) {
                 parts.push(Part { role: "armor".into(), form: w, model: mesh_path(m), texture: None });
             }
         }

@@ -3665,7 +3665,18 @@ not the original's behaviour; the code is `engine/nvforever/src/distant_objects.
   models while the next four cells' models are asked for. What the 1 ms bounds: starting
   lists, the scan for cells to judge again, and the cells planned and spawned stop at the
   deadline between items; one cell's plan and one reference's spawn (every shape of its
-  model) are never split, so a frame can pass by one of them. Taking finished lists in is
+  model) are never split, so a frame can pass by one of them. Starting lists, planning and
+  spawning each take at least one item a frame even past the deadline, which counts from
+  the system's start [design, #5229]: before, each checked it ahead of its first item, so
+  when the frame's earlier work (the fades of a few hundred cells drawn) used the whole
+  1 ms on a slow processor, a reach grown from 8 to 12 cells started no list and spawned
+  nothing, frame after frame [observed: 2026-12-04, the benchmark's settings sweep on a
+  Ryzen 7 5700X virtual machine, three runs alike; after the change the same step came to
+  rest in all three runs]. **In play** this changes slow machines too: a frame there can
+  now pass the 1 ms by one list started, one cell planned and one reference spawned, where
+  before it did none of them and the cells beyond 8 never came [hypothesis: the same
+  starvation in play, at 12 cells on a slow processor such as the Steam Deck's; not
+  measured in play]. Taking finished lists in is
   bounded by the eight in flight; the override check is one pass over the overrides. A
   settled frame (nothing under way, every loaded and ring cell at rest, the re-judge scan
   through a whole lap for the current block revision, centre, reach and ratio table,
@@ -4770,6 +4781,18 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
 
 **Carried over** from #3828's branch (its split, part 5, #4199): the light loop, lamps, fog, the sky and its image-based light, exposure and tone, bloom and the materials below. The rest of that branch's physical work comes in its own pull requests, each stacked on this one: the ambient occlusion's physical channels and its place inside the physical light loop (part 2, #4287, below), the canopy shading (part 3b, #4266), and skin, eyes and hair (part 6, #4262, §3.26). Not measured or pictured yet.
 
+**The weather's grade outdoors** (imagespace.rs `effective_grade_base`, #5502): the
+grade runs after the tonemapper on display values under either lighting, so the weather's
+tint, saturation and contrast apply under this row as in vanilla; only its brightness is
+set aside, the physical sun, sky and exposure setting how bright the scene is. Without the
+tint and saturation, clear midday came out grey under a deep blue sky where the original is
+warm brown under a pale one [observed: Goodsprings at 12:06, NVWastelandClear, the lab's
+frame `goodsprings_noon`: the ground's saturation 0.24 against the original's 0.53, 0.54
+with them]; with the clear weather's brightness 1.30 too it overshot the original's noon by
+about 60 % [observed, same frame]. Not matched yet: the ground is still about a fifth
+brighter than the original's and the sky darker than its pale haze (the physical exposure
+and sky) [observed, same frame].
+
 **With the volumetric rows** [design: agreed with the volumetric work, 2026-11-26]: Volumetric
 clouds and Volumetric light run under Physical lighting. The clouds are lit as the physical
 dome they lie on is drawn, by the surfaces' sun colour and the physical sky's colours, in
@@ -4790,24 +4813,49 @@ picture as display values (medium_air_compose.wesl); how it meets linear light i
 its author.
 
 **With authored reflections** (#2981; a material pack and its Reflections row on) [design:
-spooknik's review of #3828, which switched them off]: Bevy gives a view one environment map,
-and both want it. In such a run the reflection cube keeps it: authored materials keep their
-cube, `metal_gain` and room fill through the reflection gate, which goes in after the
-physical light loop (lights/reflection_gate.rs `PHYSICAL_GATE_EDITS`), and every surface
-takes the light loop's flat physical ambient in place of the sky's image-based light
-(physical_ibl.rs makes none in such a run). Every surface means every NIF shape too,
-authored or not: the opt-in def is on every NIF main pass and the cube's diffuse light is
-black, so under the gate the two ambient paths are one and do not ask for the environment
-map (#5131); a fragment that reads the cube takes its highlight from it instead of from the
-flat ambient's. Such a run is one whose mount has an authored set with an `_orm` (the
-only kind a NIF reads the cube through; a height-only pack makes no reader): the run's
-reflections state is fixed at the start, under Physical lighting only where the mount has
-one (reflection_sky.rs `run_switch`, the predicate `decide` asks too), so without a pack
-the run lights as with the row off, the sky's light reaching every surface (log lines
-"authored reflections: on, but no authored set in the mount reads a cube ..." and
-"physical PBR: the sky's image-based light is attached to a world camera"). With the row off, authored metals keep the hold in views without a cube and
-`metal_gain` against the sky's light (nif_material.rs `METAL_DEF`). Two cubes at once (the
-sky's for all, the room's for authored materials) are a follow-up.
+spooknik's review of #3828, which switched them off; #5367]: Bevy gives a view one
+environment map, a diffuse cube and a specular cube, and both want it [documented:
+engine/vendor/bevy_pbr/src/light_probe/environment_map.wesl, `compute_radiances` reads one
+view cube of each kind]. In such a run they share it [design]: physical_ibl.rs makes the
+sky's image-based light as in any other physical run and puts the sky's diffuse cube on every
+world camera, and on the world camera (the one that carries the reflection cube) the
+reflection cube's specular cube takes the specular slot (physical_ibl.rs
+`select_specular_map`, nvf_assets reflection_cube.rs `attach_one`). The sky's own specular
+cube is then not bound on that view, and the view's light keeps the cube's unit intensity
+(`light_unit()`) under every visual preset: Bevy's `EnvironmentMapLight` has one intensity
+for both cubes, so a preset's `sky` and `ambient` reach neither cube on that view
+(physical_ibl.rs `view_ibl_intensity`; docs/design/tonemapping-presets.md). The reflection pairing goes in after the physical light
+loop and its hooks (lights/reflection_gate.rs `PHYSICAL_PAIR_EDITS`), and only then is the
+cube paired; if its anchor is missing no cube is paired and the sky's light reaches every
+surface as without a pack. With the pairing:
+- every surface (terrain, trees, grass, every NIF shape, authored or not) takes the sky's
+  directional diffuse light from the sky's diffuse cube, never flat ambient;
+- an authored material (the opt-in def `NVF_PBR_REFLECT`, on every NIF main pass in such a
+  run, and a reflection weight above 0: the authored mark times the ORM's occlusion, which
+  nif_material.wesl sets in `specular_occlusion`, 0 for every material that is not authored,
+  as under display-value lighting) reads the reflection cube's specular, with its
+  `metal_gain` and its room fill indoors;
+- every other fragment (terrain, trees, grass, water, a NIF without an authored material)
+  takes its reflection from the sky's linear diffuse cube read along the reflected
+  direction, with Bevy's split-sum weight and the occlusion the sky's light takes. The
+  diffuse cube is the sky's light averaged over a cosine lobe; it stands for the sky's
+  specular light at full roughness. Rough surfaces lose little by it; an un-authored metal
+  or glass surface reflects a blurred sky instead of a sharp one. It never reads the
+  reflection cube, which is built in display values (below).
+The water mirror and the scope (ReflectionCamera, LensCamera) keep the sky's own specular
+cube; in such a run the pairing's text is in their shaders too, so their un-authored
+surfaces also take the diffuse-cube reflection there. Such a run is one whose mount has an
+authored set with an `_orm` (the only kind a NIF reads the cube through; a height-only pack
+makes no reader): the run's reflections state is fixed at the start, under Physical lighting
+only where the mount has one (reflection_sky.rs `run_switch`, the predicate `decide` asks
+too), so without a pack the run lights as with the row off, the sky's light (its diffuse and
+its specular cube) reaching every surface (log lines "authored reflections: on, but no
+authored set in the mount reads a cube ..." and "physical PBR: the sky's image-based light is
+attached to a world camera"). With the row off, authored metals keep the hold in views
+without a cube and `metal_gain` against the sky's light (nif_material.rs `METAL_DEF`). The
+sky's sharp specular light on un-authored surfaces next to the reflection cube on authored
+ones needs a second specular cube on the view (a second binding beside Bevy's, or the sky's
+specular in the authored materials' own bind group); that is a follow-up.
 
 The reflection cube (reflection_sky.rs) is built in display values, as in the display-value
 look: its sun lobe, its ground and its room mix the directional light with the weather's or
@@ -4886,7 +4934,10 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   on top; the environment map is weighted by its Fresnel term; blended unlit colours are
   scaled before the fog and multiply decals fade with it. A normal-mapped shape without the
   specular flag takes a faint reflectance (0.32, F0 about 0.016) and a roughness of at
-  least 0.86, so it never reads as polished (nif_spawn.rs `specular`); an authored set's
+  least 0.86, so it never reads as polished (nif_spawn.rs `specular`); unflagged game LOD
+  terrain chunks and LOD object blocks match loaded and generated terrain at reflectance 0.2
+  (grazing f90 about 0.32) and roughness at least 0.95 (lod.rs `apply_lod_matte_surface`,
+  #6158); an authored set's
   metallic channel counts. #3828's branch changed the shade light's return, the unlit
   colours' place before the fog and the decals' fade for every view; here they are under
   this row only, so the default look is unchanged.
@@ -4911,6 +4962,31 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 
   Still to come: canopy normals on placed plants, which need the foliage detection of
   §3.24 (#4193).
+- *Ground relief, grass shadows and backlit scrub* (#6075) [design, tuned by eye; not
+  measured or pictured yet]:
+  - *Terrain self-shadow* (terrain.wesl `parallax_self_shadow`): where the terrain parallax
+    march runs (Terrain parallax on, docs/spec-notes/pbr-materials.md "Terrain layers:
+    parallax"; Terrain anti-tiling off, §3.13; a layer with a height map),
+    five steps from the surface toward the brightest directional light over the blended
+    layer heights darken the lee side of stones and ruts, down to 0.28 of the sun's light,
+    fading in as the sun rises from a tangent-space height of 0.02 to 0.14 and out with the
+    parallax's own fade distance. It multiplies the surface's directional shadow factor, so
+    it acts only where the sun's shadows are on and the ground receives them.
+  - *Grass shadows* (grass.rs, sky.rs `sun_casters_over_slice`): grass, a non-caster in the
+    display-value look, casts shadows for the sun and the moon, into the first cascade only
+    (its cost stays bounded to the ground near the player). Its shadow pass skips the
+    distance sink (the cascade's camera is not the player's). It casts for no lamp, for the
+    flashlight in no case (bevy_light `NvfDirectionalShadowOnly`, engine/vendor/README.md)
+    and not for the first-person arms' shade light (player_body.rs `near_shade_casters`),
+    the way the land is left out there (#1374).
+  - *Backlit scrub* (grass.wesl): with Skin, eyes and hair on (§3.26) grass takes the
+    foliage transmission in the light loop (`NVF_FOLIAGE_SSS`); without it a cheaper
+    stand-in adds, for each directional light, light through the blade (a wrapped back
+    lobe, a Henyey-Greenstein forward phase with g 0.58, a Beer-Lambert tint toward warm
+    yellow) and a grazing sheen, more at the tips. Its sun is shaded as the surface's own:
+    the cascade shadow read past the blade, the occlusion pass's sun contact (with Ambient
+    occlusion on, §3.1), Bevy's contact shadow where the view has it, then the sun
+    visibility (clouds and terrain, docs/design/sun-visibility.md).
 - *Ambient occlusion* (with Ambient occlusion on, §3.1; part 2, #4287): under
   this row the occlusion pass also writes a long-range sky visibility for architecture
   (about 3 m, foliage counted only by its thickness so a crown does not act as a wall)
@@ -4953,6 +5029,7 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | `PHYSICAL_ATTENUATION` (display_shader.rs) | `w² · 0.22 / (u + 0.09)` | [design] core of 0.30 R, matched at 0.35 R |
 | roughness floor (`ROUGHNESS_FLOOR_EDIT`) | 0.045 | [documented: Filament] |
 | unflagged shapes' reflectance and roughness (nif_spawn.rs) | 0.32, at least 0.86 | [design] |
+| unflagged LOD terrain & object block reflectance and roughness (lod.rs, #6158) | at most 0.2, at least 0.95 | [design] matches loaded and generated terrain |
 | `PHYSICAL_SUN_GAIN`, `PHYSICAL_MOON_GAIN`, `PHYSICAL_INTERIOR_DIR_GAIN` (sky.rs) | 6.8, 1.2, 0.85 | [design] the display-value shares (world.md §8) carried into linear light |
 | `ATMO_RE`, `ATMO_RA` (sky.rs, sky.wesl) | 6360, 6460 km | [documented: Bruneton and Neyret 2008; Hillaire 2020] |
 | `ATMO_H0` | 1.1 km | [hypothesis] the Mojave floor's height above the sea |
@@ -5121,32 +5198,83 @@ lit picture onto nearby surfaces (`ssgi.rs`, `ssgi.wesl`), on the world camera a
 temporal upscaler and before bloom and tonemapping:
 
 1. a multisampled depth is resolved once (its first sample);
-2. a half-resolution horizon march gathers the light of nearby lit surfaces [documented:
+2. a prefilter makes, per half-resolution texel, the light its drawn texels give off,
+   leaving out the sky, first-person shapes and the Pip-Boy's screen, with up to five
+   levels, and an emitter normal [design, #5222];
+3. a half-resolution horizon march gathers the light of nearby lit surfaces [documented:
    the horizon-based form of Jimenez et al. 2016, "Practical Real-Time Strategies for
-   Accurate Indirect Occlusion", as in §3.1.1], leaving out the sky, first-person shapes
-   and the Pip-Boy's screen;
-3. a half-resolution plane-aware bilateral denoise, as the ambient occlusion's;
-4. a depth-aware upsample weighted by the surface's estimated diffuse colour, added to the
+   Accurate Indirect Occlusion", as in §3.1.1]: at each step one depth, one sample of the
+   prefilter's light at the level as wide as the step's footprint, and one normal;
+4. a half-resolution plane-aware bilateral denoise, which skips pixels past 1.5 times the
+   fade end [design, #5222]: a first stage as the ambient occlusion's, then a wide stage
+   (see "The wide denoise" below);
+5. a depth-aware upsample weighted by the surface's estimated diffuse colour, added to the
    linear picture.
+
+"Half resolution" is half the drawn texels: under an upscaler, half the render size, not
+half the picture's [design, #5222]. Every pass writes its whole target, so none loads or
+clears it (`DontCare`, as §3.25's passes).
 
 The view is HDR while the row is on. Only what is on the screen bounces, and less indoors.
 It does not need Physical lighting, though it was tuned under it [design, decided on #4264].
 It is not to run together with the interior bounce light of #3009. RTGI has no settings row
 yet (only the developer aid `NVF_PLAY_DEBUG_RTGI_MADE`), so the exclusion goes in with that
-row. Its four pipelines (resolve, trace, both denoise stages) are queued the first time a
-view has the row on, so with the row off (every preset) nothing is compiled.
+row. Its seven pipelines (resolve, prefilter, downsample, trace, the first denoise stage and
+the wide stage's two passes) are queued the first time a view has the row on, so with the
+row off (every preset) nothing is compiled.
+
+**The wide denoise** [design, #6077]. Until #6077 the wide stage was one 2D pass of 7 x 7 =
+49 taps (binomial weights 1, 6, 15, 20, 15, 6, 1 on each axis, a distance-adaptive stride).
+#6077 makes it separable: a horizontal pass of 7 taps, then a vertical pass of 7 taps on its
+result, 14 taps in all, with the same weights, stride and tolerances. It is not the same
+filter as the 2D pass. Its two stops, the plane test (the tap's depth against the plane
+through the centre) and the depth test (the tap's depth against the centre's), now run per
+axis: a tap off both axes is no longer tested against the centre itself, only against the
+horizontal pass's result at its column, so an edge that only a diagonal tap would have
+stopped can let a little more light through. The blend between the plane-aware and the
+depth-only sum moves with it: `planar = smoothstep(lo, hi, plane weight)`, from 400..1,600
+(out of a 2D weight sum of at most 4,096, about 10 % to 39 %) to 20..48 (out of a 1D sum of
+at most 64, about 31 % to 75 %) [design, #6077]. In fractions of the full weight the new
+range is higher, so a pass falls back to the depth-only sum sooner. The wide denoise
+applies in both lighting modes: display values as well as Physical lighting. The two passes
+are timed together under the one `denoise_wide` span.
+
+**Under Physical lighting** [design, #6077; owner decision 2026-12-06, #6129].
+#6077 gives SSGI its own strengths and shadow-keeping values when Physical lighting (§3.25)
+is on, carried to the shader as a flag (`flags.x` of the uniform); with it off (display
+values) every value stays as #4264 decided. Under Physical lighting the strengths go from
+2.40 outdoors and 0.75 indoors (decided on #4264) to 0.90 and 0.60. The values are in the
+table below.
+
+**With RTGI** [design, #6077]. When a solved interior RTGI volume shows (its share above
+0.01, `rtgi_volume::is_active`), SSGI is narrowed to close contact bounce: its strength times
+0.55 and its radius times 0.30, so the two bounces do not light the room twice. RTGI has no
+settings row yet (only the developer aid above), so this scaling acts only in developer runs
+that turn RTGI on; no player's game reaches it until RTGI gets its row.
 
 | Constant | Value | Tag and basis |
 |---|---|---|
 | `SSGI_RADIUS`, `SSGI_MAX_SCREEN_RADIUS` (ssgi.rs) | 900 units, 260 px | [design] |
 | `SSGI_FADE_START`, `SSGI_FADE_END` | 3,500, 6,500 units | [design] |
-| `SSGI_STRENGTH_OUTDOORS`, `SSGI_STRENGTH_INDOORS` | 2.40, 0.75 | [design] |
+| `SSGI_STRENGTH_OUTDOORS`, `SSGI_STRENGTH_INDOORS` | 2.40, 0.75 | [design]; 2.40 outdoors decided on #4264; display values, and Physical lighting before #6077 |
+| `SSGI_PHYSICAL_OUTDOORS`, `SSGI_PHYSICAL_INDOORS` (ssgi.rs) | 0.90, 0.60 under Physical lighting (were 2.40, 0.75) | [design, #6077; owner decision 2026-12-06, #6129] |
+| `SSGI_RTGI_STRENGTH_SCALE`, `SSGI_RTGI_RADIUS_SCALE` (ssgi.rs) | x 0.55 strength, x 0.30 radius (900 -> 270 units) while an RTGI volume shows | [design, #6077]; developer runs only (RTGI has no row) |
 | ssgi.wesl: slices, steps, horizon bias, denoise tolerances, plane weights, sparse limits, soft pull | 4, 8, 0.04, 0.03 / 0.05, 1.0 / 2.0, 3 / 8, 0.4 / 0.65 | [design] |
+| ssgi.wesl horizon test, display values / Physical lighting: visibility window below / above the horizon, step angle cap, horizon decay / rise | 0.38 / 0.02 -> 0.12 / 0.04; 0.32 -> 0.26; 0.55 / 0.40 -> 0.35 / 0.72 | [design]; the Physical values [design, #6077] |
+| ssgi.wesl composite black guard, display values / Physical lighting: luminance knee, guard ramp, reflectance scale | 0.006 -> 0.028; 0.0008..0.006 -> 0.004..0.035; 0.68 -> 0.52 | [design]; the Physical values [design, #6077] |
+| ssgi.wesl wide denoise: taps; planar blend on the plane weight | 7 + 7 separable (was 7 x 7); 20..48 of 64 (was 400..1,600 of 4,096) | [design, #6077]; both lighting modes |
+| `LIGHT_MIPS` (ssgi.rs); ssgi.wesl `BEYOND_FADE` | 5 levels; 1.5 x the fade end | [design, #5222] |
 
 - **Cost** [observed, 2026-11-27, #4264]: within the run-to-run noise at 1920 x 1080 on an
   AMD Radeon RX 9070 XT (the Prospector Saloon 2.67-2.68 ms a frame with the row and
   without, Goodsprings at noon about 3.85-3.95 ms), frames the CPU bounds; the pass's own
   GPU time is not measured yet. Indoors, at 0.75, the bounce barely shows.
+- **Cost after #5222**: `--log-frame-times` logs each stage (`gpu time in SSGI:`, the
+  `nvf_ssgi/…` spans). [observed 2026-12-02, RTX 4080 SUPER (Vulkan), 3 alternated runs a
+  build, medians of the 5 s periods] `nvf_ssgi` before -> after: Goodsprings at noon,
+  1920 x 1080, FSR Quality 1.61 -> 0.46 ms; the Strip at night, 1920 x 1080, TAA 2.20 ->
+  1.15 ms; Goodsprings at noon, 3840 x 2160, FSR Quality 6.73 -> 1.36 ms (GPU wall 12.08 ->
+  6.49 ms). The trace was 87-89 % of the cost before, 60-65 % after.
 - **Screenshots**: before and after, posted on #4264.
 
 ## 4. Tried and dropped

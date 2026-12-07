@@ -170,7 +170,10 @@ low.
   implements that plugin's functions (C2's per-plugin modules), with the version that
   module claims; otherwise 0 and -1 [decision: claiming a plugin whose functions are
   missing would let mods take paths that then fail]. The names in §2 are the keys.
-  Reported (`fnv_script::vm::jip::PLUGINS`): JIP LN 57.3, ShowOff 184, kNVSE 37,
+  Reported (`fnv_script::vm::jip::PLUGINS`): JIP LN 57.3 (and its legacy `"lutana_nvse"`
+  alias at `19`, the final standalone Lutana version before JIP LN v40+ absorbed Lutana,
+  so legacy JIP/Lutana mods that gate on `IsPluginInstalled "lutana_nvse"` before
+  checking `GetLNVersion` succeed [design]), ShowOff 184, kNVSE 37,
   JohnnyGuitar 528, MCM Extensions 1 [observed: the owner's install], and since
   2026-11-08 `"lStewieAl's Tweaks"` 941 and `"ttw_nvse"` 1 [design, owner: "technically
   the dll is present, just in engine"]: Tale of Two Wastelands' start-up checks

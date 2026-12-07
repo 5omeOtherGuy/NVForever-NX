@@ -142,9 +142,13 @@ pub const JIP_NAMES: [&str; 1] = ["JIP NVSE Plugin"];
 /// functions are built, its menus are not, and a mod that finds it goes on to read its
 /// tiles), and the plugins whose registered name no page gives (ITR, One111, ppNVSE,
 /// vheyes-nvse and the smaller ones): ext-version.md §6.
-pub const PLUGINS: [(&str, f64); 19] = [
+pub const PLUGINS: [(&str, f64); 20] = [
     ("JIP NVSE Plugin", JIP_VERSION),
     ("JIP LN NVSE", JIP_VERSION),
+    // Legacy Lutana NVSE alias (merged into JIP LN NVSE v40+; final standalone Lutana
+    // version was 19). Legacy JIP/Lutana mods gate on `IsPluginInstalled "lutana_nvse"`
+    // before checking `GetLNVersion` [design].
+    ("lutana_nvse", 19.0),
     ("ShowOffNVSE Plugin", 184.0),
     ("kNVSE", 37.0),
     ("JohnnyGuitarNVSE", 528.0),

@@ -4908,8 +4908,10 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     layered behind the cloud layer while the cloud's transmittance is over 0.02.
   - *The cloud shadow field* [documented: Bauer 2019, slides 33-36, as cited in cloud_shadow_field.wesl;
     the values design]: a 256x256 RGBA16Float texture in map space (it moves with the clouds and repeats
-    with the maps; about 1,100 units a texel), made every frame the archetype clouds are active by one
-    compute pass (`nvf_cloud_shadow_field`: a march dispatch and two blur dispatches). R, G and B are the
+    with the maps; about 1,100 units a texel), made once a frame while the archetype clouds are active
+    and their amount is over 0.002 (under it the march and the sky IBL never read it), by one compute
+    pass in the first 3D camera's graph (`nvf_cloud_shadow_field`: a march dispatch and two blur
+    dispatches; it depends on no view, so the views after it read the same field). R, G and B are the
     optical depth toward the light from 0.06, 0.36 and 0.68 of the layer up (16, 12 and 8 steps, the light
     held to at least 0.10 up and the path to 150,000 units); A the depth straight up from 0.06 (10 steps)
     for the sky's occlusion. The density is the maps and the height table with the noises at their means

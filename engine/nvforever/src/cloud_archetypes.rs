@@ -2300,16 +2300,23 @@ pub(crate) fn prepare_cloud_archetype(
     }
 }
 
+/// The field is world-anchored (it depends on the uniform alone, not on the view), so it is
+/// computed once a frame, by the first 3D camera's graph; the views after it read that one. Under
+/// [`MIN_DRAWN_AMOUNT`] nothing reads it (the march and cloud_ibl.wesl return before sampling
+/// it), so nothing is computed.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_cloud_shadow_field(
     extracted: Res<ExtractedCloudArchetype>,
     gpu: Option<Res<CloudArchetypeGpu>>,
     gpu_images: Res<RenderAssets<GpuImage>>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
+    frame: Res<bevy::diagnostic::FrameCount>,
+    mut computed: Local<Option<u32>>,
     mut ctx: RenderContext,
 ) {
     let Some(gpu) = gpu.as_deref() else { return };
-    if !extracted.active || !gpu.ready {
+    if !extracted.active || !gpu.ready || *computed == Some(frame.0) || !drawn_amount(extracted.uniform.map_xform.w) {
         return;
     }
     let (Some(arr_h), Some(lut_h)) = (extracted.archetype_array.as_ref(), extracted.height_lut.as_ref()) else {
@@ -2370,6 +2377,7 @@ pub(crate) fn compute_cloud_shadow_field(
     pass.set_bind_group(0, &blur_v_bg, &[]);
     pass.dispatch_workgroups(wg, wg, 1);
     span.end(&mut pass);
+    *computed = Some(frame.0);
 }
 
 #[cfg(test)]

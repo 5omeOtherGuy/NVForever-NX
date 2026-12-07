@@ -62,7 +62,7 @@ pub struct ItemsTaken {
 
 #[derive(Resource, Default)]
 struct CrimeStats {
-    /// Picked-up references already judged.
+    /// Reference changes that can no longer imply a new pickup on their own.
     picked: HashSet<u32>,
     last_tick: f64,
     crimes: std::collections::BTreeMap<Kind, (u32, u32)>,
@@ -91,8 +91,9 @@ fn report_deeds(
         return;
     }
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
+    let committed: HashSet<_> = picked.iter().filter(|change| !change.restored && change.transfer.is_some()).map(|change| change.form_id).collect();
     let mut items = Vec::new();
-    for RefChanged { form_id: id, restored, taker, bought } in picked {
+    for RefChanged { form_id: id, restored, taker, transfer, bought } in picked {
         let Some(s) = sim.world.peek(FormId(id)) else { continue };
         // In the save as picked up: judged before it, as `picked` would say had this
         // process seen it.
@@ -111,24 +112,40 @@ fn report_deeds(
         }
         // Picked up by another actor (a script's `ref.Activate actor`): not the player's
         // theft, though the player carries some of the same item (#3918).
-        if let Some(t) = taker {
+        if let Some(t) = taker.filter(|&t| t != FormId::PLAYER_REF.0) {
             if s.deleted() {
                 stats.picked.insert(id);
             }
             debug!("crime: {} picked up by {}, not the player", FormId(id), FormId(t));
             continue;
         }
+        // Every confirmed activation is its own transfer, even for a reference
+        // already picked up or when Quick Use consumed the last copy.
+        if let Some((item, count)) = transfer {
+            stats.picked.insert(id);
+            items.push((FormId(id), item, count, true));
+            continue;
+        }
+        // A reference-change notice may accompany the confirmed transfer.
+        if committed.contains(&id) {
+            continue;
+        }
         let item = matches!(sim.forms.get(s.base).map(|b| &b.data), Some(BaseData::Item(_)));
         // Gone into the player's inventory, not removed by a script.
         let carried = sim.world.peek(FormId::PLAYER_REF).and_then(|p| p.inventory.as_ref()).is_some_and(|inv| inv.count(s.base) > 0);
         if item && s.deleted() && carried && stats.picked.insert(id) {
-            items.push((FormId(id), s.base, s.count.max(1)));
+            items.push((FormId(id), s.base, s.count.max(1), false));
         }
     }
     with_world(rt, &mut sim, |rt| {
         let g = &mut rt.game;
-        for (r, base, count) in items {
-            if g.player_stole(Some(r), None, base, count) {
+        for (r, base, count, confirmed) in items {
+            let theft = if confirmed {
+                g.player_transferred_theft(Some(r), None, base, count)
+            } else {
+                g.player_stole(Some(r), None, base, count)
+            };
+            if theft {
                 info!("crime: the player took {} ({r}) x{count}, owned by someone else", g.data.name(base));
             }
         }
@@ -139,7 +156,7 @@ fn report_deeds(
                 continue;
             }
             for (item, count) in t.items {
-                if g.player_stole(None, Some(t.container), item, count) {
+                if g.player_transferred_theft(None, Some(t.container), item, count) {
                     info!("crime: the player took {} x{count} out of {}, owned by someone else", g.data.name(item), t.container);
                 }
             }
@@ -285,6 +302,9 @@ fn summary(mut exit: MessageReader<AppExit>, stats: Res<CrimeStats>) {
 
 #[cfg(test)]
 mod tests {
+    #[path = "scripted_pickup_tests.rs"]
+    mod scripted_pickup_tests;
+
     use super::*;
     use crate::sim::test_world::{item_base, placed, sim};
     use bevy::ecs::message::Messages;
@@ -373,6 +393,46 @@ mod tests {
         tell(&mut app, &[RefChanged::new(JUST_TAKEN)]);
         app.update();
         assert_eq!(judged(&mut app), (1, 1), "the one taken without paying");
+    }
+
+    #[test]
+    fn itr_quick_use_reports_an_owned_pickup_after_consuming_its_last_copy() {
+        const AID: FormId = FormId(0x100);
+        let mut app = crate::activate::tests::scene(&[(IN_THE_SAVE, 60.0)]);
+        {
+            let mut sim = app.world_mut().resource_mut::<SimState>();
+            let item = sim.world.get(FormId(IN_THE_SAVE)).unwrap();
+            item.extra.owner = Some(FormId(OWNER));
+            item.count = 1;
+        }
+        let mut script = ScriptState::over_no_plugins();
+        let game = &mut script.rt.as_mut().unwrap().game;
+        game.tweaks.quick_use = true;
+        game.run_source(r#"SetEventHandler "ITR:OnSteal" (Begin Function {ref thief, ref target, ref item, ref owner, int count}
+PrintC "%i|%g" item count
+End)"#, Default::default()).unwrap();
+        app.insert_resource(script)
+            .init_resource::<CrimeStats>()
+            .add_message::<ItemsTaken>()
+            .add_message::<LockOpened>()
+            .add_message::<crate::ItemUsed>()
+            .add_systems(Update, report_deeds.after(crate::activate::activate));
+        app.update();
+        {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.press(KeyCode::ShiftLeft);
+            keys.press(KeyCode::KeyE);
+        }
+        app.update();
+        let mut sim = app.world_mut().resource_mut::<SimState>();
+        assert!(sim.world.peek(FormId(IN_THE_SAVE)).unwrap().deleted());
+        assert_eq!(sim.world.item_count(FormId::PLAYER_REF, AID).unwrap(), 0);
+        let game = &app.world().resource::<ScriptState>().rt.as_ref().unwrap().game;
+        assert_eq!(game.console_out, ["00000100|1"]);
+        tell(&mut app, &[RefChanged::new(IN_THE_SAVE)]);
+        app.update();
+        let game = &app.world().resource::<ScriptState>().rt.as_ref().unwrap().game;
+        assert_eq!(game.console_out, ["00000100|1"]);
     }
 
     #[test]

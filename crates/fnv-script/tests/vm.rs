@@ -519,3 +519,278 @@ fn a_wait_stops_the_run_and_resume_goes_on_after_it() {
     assert_eq!(run(&body, &mut h).unwrap(), Exit::Finished);
     assert_eq!(h.locals[&2], Value::Num(2.0));
 }
+
+#[test]
+fn duplicate_label_loops_jump_to_latest_seen_label() {
+    // Consecutive loops reusing the same `Label 7` / `Goto 7` inside nested `If` arms:
+    // each loop must jump to its own most-recently-executed `Label 7` instead of
+    // looping back to the first `Label 7` and exhausting the step budget.
+    let loop_block = |count_var: u16, limit: f64| -> Vec<Stmt> {
+        vec![
+            Stmt::Label { n: 7 },
+            if_(
+                vec![(
+                    vec![var(short(1)), num(limit), op(Op::Lt)],
+                    vec![
+                        set(short(count_var), vec![var(short(count_var)), num(1.0), op(Op::Add)]),
+                        set(short(1), vec![var(short(1)), num(1.0), op(Op::Add)]),
+                        Stmt::GoTo { n: 7 },
+                    ],
+                )],
+                Some(vec![set(short(1), vec![num(0.0)])]),
+            ),
+        ]
+    };
+
+    let mut inner = vec![set(short(1), vec![num(0.0)])];
+    inner.extend(loop_block(2, 3.0));
+    inner.extend(loop_block(3, 4.0));
+    inner.extend(loop_block(4, 2.0));
+    inner.push(set(short(5), vec![num(1.0)])); // bUpdated = 1
+
+    let body = vec![if_(vec![(vec![var(short(5)), num(0.0), op(Op::Le)], inner)], None)];
+    let t = table();
+    let mut h = TestHost::default();
+    let mut vm = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 500 });
+    assert_eq!(vm.run(&body).unwrap(), Exit::Finished);
+    assert!(vm.steps() < 500, "unexpected step count: {}", vm.steps());
+    assert_eq!(h.locals[&2], Value::Num(3.0));
+    assert_eq!(h.locals[&3], Value::Num(4.0));
+    assert_eq!(h.locals[&4], Value::Num(2.0));
+    assert_eq!(h.locals[&5], Value::Num(1.0));
+}
+
+#[test]
+fn forward_goto_jumps_ahead_to_unseen_label() {
+    let body = vec![
+        set(short(1), vec![num(1.0)]),
+        Stmt::GoTo { n: 7 },
+        set(short(1), vec![num(99.0)]), // skipped by forward Goto 7
+        Stmt::Label { n: 7 },
+        set(short(2), vec![num(2.0)]),
+        // Second Label 7 loop still binds to this later Label 7 once executed.
+        Stmt::Label { n: 7 },
+        if_(
+            vec![(
+                vec![var(short(3)), num(2.0), op(Op::Lt)],
+                vec![
+                    set(short(3), vec![var(short(3)), num(1.0), op(Op::Add)]),
+                    Stmt::GoTo { n: 7 },
+                ],
+            )],
+            None,
+        ),
+    ];
+    let mut h = TestHost::default();
+    assert_eq!(run(&body, &mut h).unwrap(), Exit::Finished);
+    assert_eq!(h.locals[&1], Value::Num(1.0));
+    assert_eq!(h.locals[&2], Value::Num(2.0));
+    assert_eq!(h.locals[&3], Value::Num(2.0));
+}
+
+#[test]
+fn nested_udf_call_reusing_same_label_does_not_corrupt_caller() {
+    struct NestedUdfHost {
+        caller_locals: BTreeMap<u16, Value>,
+        udf_runs: u32,
+        table: FunctionTable,
+    }
+    impl Host for NestedUdfHost {
+        fn get_var(&mut self, var: &VarRef) -> Result<Value, String> {
+            match var.var {
+                VarSlot::Local { index, .. } => Ok(self.caller_locals.get(&index).copied().unwrap_or_default()),
+                _ => Ok(Value::default()),
+            }
+        }
+        fn set_var(&mut self, var: &VarRef, value: Value) -> Result<(), String> {
+            if let VarSlot::Local { index, .. } = var.var {
+                self.caller_locals.insert(index, value);
+            }
+            Ok(())
+        }
+        fn ref_value(&mut self, r: RefIndex) -> Result<Value, String> {
+            Ok(Value::Ref(r.0 as u32))
+        }
+        fn call(&mut self, _opcode: u16, _on: Option<Value>, _args: &[ArgValue]) -> Result<Value, String> {
+            // Simulate a nested UDF invocation that also executes two `Label 7` / `Goto 7` loops.
+            let mut sub_host = TestHost::default();
+            let sub_body = vec![
+                Stmt::Label { n: 7 },
+                if_(
+                    vec![(vec![var(short(1)), num(2.0), op(Op::Lt)], vec![set(short(1), vec![var(short(1)), num(1.0), op(Op::Add)]), Stmt::GoTo { n: 7 }])],
+                    None,
+                ),
+                Stmt::Label { n: 7 },
+                if_(
+                    vec![(vec![var(short(2)), num(2.0), op(Op::Lt)], vec![set(short(2), vec![var(short(2)), num(1.0), op(Op::Add)]), Stmt::GoTo { n: 7 }])],
+                    None,
+                ),
+            ];
+            let exit = Vm::new(&self.table, &mut sub_host, RunOpts { strict: true, max_steps: 200 })
+                .run(&sub_body)
+                .map_err(|e| e.to_string())?;
+            assert_eq!(exit, Exit::Finished);
+            assert_eq!(sub_host.locals[&1], Value::Num(2.0));
+            assert_eq!(sub_host.locals[&2], Value::Num(2.0));
+            self.udf_runs += 1;
+            Ok(Value::Num(1.0))
+        }
+    }
+
+    let caller_body = vec![
+        // First Label 7 (decoy)
+        Stmt::Label { n: 7 },
+        set(short(9), vec![var(short(9)), num(1.0), op(Op::Add)]),
+        // Second Label 7 (active loop)
+        Stmt::Label { n: 7 },
+        call(DISABLE, vec![]),
+        if_(
+            vec![(
+                vec![var(short(1)), num(2.0), op(Op::Lt)],
+                vec![set(short(1), vec![var(short(1)), num(1.0), op(Op::Add)]), Stmt::GoTo { n: 7 }],
+            )],
+            None,
+        ),
+    ];
+    let t = table();
+    let mut host = NestedUdfHost { caller_locals: BTreeMap::new(), udf_runs: 0, table: table() };
+    let exit = Vm::new(&t, &mut host, RunOpts { strict: true, max_steps: 500 }).run(&caller_body).unwrap();
+    assert_eq!(exit, Exit::Finished);
+    assert_eq!(host.caller_locals[&9], Value::Num(1.0), "caller must not jump back to the first Label 7");
+    assert_eq!(host.caller_locals[&1], Value::Num(2.0));
+    assert_eq!(host.udf_runs, 3);
+}
+
+#[test]
+fn script_wait_resume_in_duplicate_label_loop_jumps_back_not_forward() {
+    // Two consecutive `Label 7` / `GoTo 7` loops where loop 1 hits `ScriptWait` on its
+    // first iteration before `GoTo 7`. On resume (`seen` starts empty), `GoTo 7` must
+    // resolve to loop 1's preceding `Label 7` rather than jumping forward to loop 2's
+    // `Label 7`.
+    let body = vec![
+        // Loop 1: count var 1 from 0 to 3, waiting once on iteration 1.
+        Stmt::Label { n: 7 },
+        set(short(1), vec![var(short(1)), num(1.0), op(Op::Add)]),
+        if_(
+            vec![(vec![var(short(1)), num(1.0), op(Op::Eq)], vec![call(DISABLE, vec![])])],
+            None,
+        ),
+        if_(
+            vec![(vec![var(short(1)), num(3.0), op(Op::Lt)], vec![Stmt::GoTo { n: 7 }])],
+            None,
+        ),
+        // Loop 2: also uses `Label 7`, counts var 2 from 0 to 2.
+        Stmt::Label { n: 7 },
+        set(short(2), vec![var(short(2)), num(1.0), op(Op::Add)]),
+        if_(
+            vec![(vec![var(short(2)), num(2.0), op(Op::Lt)], vec![Stmt::GoTo { n: 7 }])],
+            None,
+        ),
+        set(short(3), vec![num(1.0)]),
+    ];
+    let t = table();
+    let mut h = TestHost { waits_on: Some(DISABLE), ..TestHost::default() };
+    let mut vm = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 500 });
+    assert_eq!(vm.run(&body).unwrap(), Exit::Waiting);
+    let (_cycles, at) = vm.take_wait().expect("wait in loop 1");
+    assert_eq!(h.locals[&1], Value::Num(1.0));
+    assert!(!h.locals.contains_key(&2));
+
+    let mut vm = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 500 });
+    assert_eq!(vm.resume(&body, &at).unwrap(), Exit::Finished);
+    assert_eq!(h.locals[&1], Value::Num(3.0), "resume must finish loop 1 instead of jumping forward to loop 2");
+    assert_eq!(h.locals[&2], Value::Num(2.0), "loop 2 must still run cleanly after loop 1");
+    assert_eq!(h.locals[&3], Value::Num(1.0));
+}
+
+#[test]
+fn goto_escapes_while_and_foreach_to_enclosing_label() {
+    use fnv_script::vm::{ExtStore, VarKind};
+
+    struct ExtHost {
+        locals: BTreeMap<u16, Value>,
+        ext: ExtStore,
+    }
+    impl Host for ExtHost {
+        fn get_var(&mut self, var: &VarRef) -> Result<Value, String> {
+            match var.var {
+                VarSlot::Local { index, .. } => Ok(self.locals.get(&index).copied().unwrap_or_default()),
+                _ => Ok(Value::default()),
+            }
+        }
+        fn set_var(&mut self, var: &VarRef, value: Value) -> Result<(), String> {
+            if let VarSlot::Local { index, .. } = var.var {
+                self.locals.insert(index, value);
+            }
+            Ok(())
+        }
+        fn ref_value(&mut self, r: RefIndex) -> Result<Value, String> {
+            Ok(Value::Ref(r.0 as u32))
+        }
+        fn call(&mut self, _opcode: u16, _on: Option<Value>, _args: &[ArgValue]) -> Result<Value, String> {
+            Ok(Value::ZERO)
+        }
+        fn ext(&mut self) -> Option<&mut ExtStore> {
+            Some(&mut self.ext)
+        }
+        fn var_kind(&mut self, var: &VarRef) -> VarKind {
+            match var.var {
+                VarSlot::Local { index: 9, .. } => VarKind::String,
+                _ => VarKind::Value,
+            }
+        }
+    }
+
+    let xvar = |index: u16| XExpr::Var { var: short(index), form: false };
+    let body = vec![
+        // Part 1: `GoTo 1` escapes `Stmt::While` back to the enclosing `Label 1` twice.
+        Stmt::Label { n: 1 },
+        set(short(1), vec![var(short(1)), num(1.0), op(Op::Add)]),
+        Stmt::While {
+            cond: XExpr::Binary {
+                op: XOp::Lt,
+                l: Box::new(xvar(1)),
+                r: Box::new(XExpr::Num { value: 3.0, text: "3".into() }),
+            },
+            body: vec![
+                set(short(2), vec![var(short(2)), num(1.0), op(Op::Add)]),
+                Stmt::GoTo { n: 1 },
+            ],
+        },
+        // Part 2: `GoTo 2` escapes `Stmt::ForEach` forward to the enclosing `Label 2`.
+        Stmt::ForEach {
+            head: XForEach {
+                var: XExpr::Var { var: short(9), form: false },
+                source: XExpr::Str { s: "abcd".into() },
+            },
+            body: vec![
+                set(short(3), vec![var(short(3)), num(1.0), op(Op::Add)]),
+                if_(
+                    vec![(vec![var(short(3)), num(2.0), op(Op::Eq)], vec![Stmt::GoTo { n: 2 }])],
+                    None,
+                ),
+            ],
+        },
+        set(short(4), vec![num(99.0)]), // skipped by forward GoTo 2 out of ForEach
+        Stmt::Label { n: 2 },
+        set(short(5), vec![num(1.0)]),
+    ];
+    let t = table();
+    let mut h = ExtHost { locals: BTreeMap::new(), ext: ExtStore::default() };
+    let mut vm = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 500 });
+    assert_eq!(vm.run(&body).unwrap(), Exit::Finished);
+    assert_eq!(h.locals[&1], Value::Num(3.0));
+    assert_eq!(h.locals[&2], Value::Num(2.0), "While escaped via GoTo 1 on iterations 1 and 2");
+    assert_eq!(h.locals[&3], Value::Num(2.0), "ForEach escaped via GoTo 2 on the 2nd character");
+    assert!(!h.locals.contains_key(&4), "statement between ForEach and Label 2 must be skipped");
+    assert_eq!(h.locals[&5], Value::Num(1.0));
+}
+
+#[test]
+fn infinite_label_goto_hits_step_budget() {
+    let body = vec![Stmt::Label { n: 1 }, Stmt::GoTo { n: 1 }];
+    let t = table();
+    let mut h = TestHost::default();
+    let mut vm = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 50 });
+    assert!(matches!(vm.run(&body), Err(VmError::Budget(_))));
+}

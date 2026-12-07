@@ -66,29 +66,8 @@ pub fn builtin_default(edid: &str) -> Option<&'static Setting> {
     static LEVEL_ABBREV: std::sync::LazyLock<Setting> =
         std::sync::LazyLock::new(|| Setting::Str("Level".into()));
 
-    static STRING_DEFAULTS: std::sync::LazyLock<[(&'static str, Setting); 4]> =
-        std::sync::LazyLock::new(|| [
-            // Vanilla sneak-state string GMSTs omitted from FalloutNV.esm
-            // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
-            // "sSneakCaution, [CAUTION]", "sSneakDanger, [DANGER]",
-            // "sSneakDetected, [DETECTED]", "sSneakHidden, [HIDDEN]"].
-            ("sSneakCaution", Setting::Str("[CAUTION]".into())),
-            ("sSneakDanger", Setting::Str("[DANGER]".into())),
-            ("sSneakDetected", Setting::Str("[DETECTED]".into())),
-            ("sSneakHidden", Setting::Str("[HIDDEN]".into())),
-        ]);
-
-    BUILTIN_DEFAULTS
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(edid))
-        .map(|(_, value)| value)
+    BUILTIN_DEFAULTS.iter().find(|(name, _)| name.eq_ignore_ascii_case(edid)).map(|(_, value)| value)
         .or_else(|| edid.eq_ignore_ascii_case("sLevelAbbrev").then(|| &*LEVEL_ABBREV))
-        .or_else(|| {
-            STRING_DEFAULTS
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(edid))
-                .map(|(_, value)| value)
-        })
 }
 
 impl Setting {
@@ -161,30 +140,34 @@ mod tests {
         assert_eq!(builtin_default("fCharacterDefaultTurningSpeed"), Some(&Setting::Float(90.0)));
         assert_eq!(builtin_default("iAntiCheatDuration"), Some(&Setting::Int(60)));
         assert_eq!(builtin_default("fSeenDataUpdateRadius"), Some(&Setting::Float(1024.0)));
-        assert_eq!(builtin_default("sSneakCaution"), Some(&Setting::Str("[CAUTION]".into())));
-        assert_eq!(builtin_default("ssneakdanger"), Some(&Setting::Str("[DANGER]".into())));
-        assert_eq!(builtin_default("SSNEAKDETECTED"), Some(&Setting::Str("[DETECTED]".into())));
-        assert_eq!(builtin_default("sSneakHidden"), Some(&Setting::Str("[HIDDEN]".into())));
+        assert_eq!(builtin_default("sLevelAbbrev"), Some(&Setting::Str("Level".into())));
         assert_eq!(builtin_default("uSyntheticUnknownSetting"), None);
         assert_eq!(builtin_default("fOwnedUnknownSetting"), None);
     }
 
     #[test]
-    fn sneak_string_gmst_override_enforces_string_kind() {
+    fn apply_setting_override_accepts_builtin_defaults_and_enforces_kind() {
         let mut forms = crate::FormStore::default();
-        assert!(!forms.apply_setting_override("sSneakHidden", Setting::Int(1)));
-        assert!(!forms.apply_setting_override("sSneakHidden", Setting::Float(1.0)));
-        assert!(forms.apply_setting_override("sSneakHidden", Setting::Str("[UNSEEN]".into())));
-        assert_eq!(forms.settings.get("ssneakhidden"), Some(&Setting::Str("[UNSEEN]".into())));
+        assert!(!forms.apply_setting_override("sLevelAbbrev", Setting::Int(1)));
+        assert!(!forms.apply_setting_override("sLevelAbbrev", Setting::Float(1.0)));
+        assert!(forms.apply_setting_override("sLevelAbbrev", Setting::Str("Lvl".into())));
+        assert_eq!(forms.settings.get("slevelabbrev"), Some(&Setting::Str("Lvl".into())));
+
+        assert!(!forms.apply_setting_override("iAntiCheatDuration", Setting::Float(30.0)));
+        assert!(forms.apply_setting_override("iAntiCheatDuration", Setting::Int(30)));
+        assert_eq!(forms.settings.get("ianticheatduration"), Some(&Setting::Int(30)));
+
+        assert!(!forms.apply_setting_override("fOwnedUnknownSetting", Setting::Float(1.0)));
+        assert!(!forms.settings.contains_key("fownedunknownsetting"));
     }
 
     #[test]
-    fn plugin_gmst_record_overrides_builtin_sneak_default() {
+    fn plugin_gmst_record_overrides_builtin_default() {
         let mut forms = crate::FormStore::default();
-        forms.settings.insert("ssneakhidden".into(), Setting::Str("[CUSTOM]".into()));
+        forms.settings.insert("slevelabbrev".into(), Setting::Str("LVL".into()));
         let refs = crate::RefTable::default();
         let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
-        assert_eq!(world.setting_value("sSneakHidden"), Some(&Setting::Str("[CUSTOM]".into())));
-        assert_eq!(world.setting_value("sSneakCaution"), Some(&Setting::Str("[CAUTION]".into())));
+        assert_eq!(world.setting_value("sLevelAbbrev"), Some(&Setting::Str("LVL".into())));
+        assert_eq!(world.setting_value("iAntiCheatDuration"), Some(&Setting::Int(60)));
     }
 }

@@ -567,7 +567,7 @@ impl FormStore {
     /// Override an existing load-order or built-in engine-default game setting's value
     /// when `edid` exists in `self.settings` (or [`crate::settings::builtin_default`])
     /// and `value` matches its kind (`Float`, `Int`, or `Str`). Unknown keys and kind
-    /// mismatches are ignored and return `false`.
+    /// mismatches are ignored and return `false` [design].
     pub fn apply_setting_override(&mut self, edid: &str, value: Setting) -> bool {
         let k = edid.to_ascii_lowercase();
         let kind_matches = |existing: &Setting, next: &Setting| {

@@ -109,8 +109,10 @@ any controller button (but the sticks' movement) stops it where the camera is, a
 press does nothing else: Esc and B do not close Photo Mode then, Enter takes no photo
 [our choice, #6182: a screen recorder's hotkey works mid-move]. Media and volume keys are
 keys too and stop it. The mouse, the wheel and the sticks do not stop it. While the console
-is open over Photo Mode the replay holds still and no key stops it; the Console binding opens
-the console over a replay without stopping it.
+is open over Photo Mode the replay holds still and no key stops it. In co-op (where the
+console can open over Photo Mode) the Console binding opens it over a replay without
+stopping it; alone the console does not open there, and the binding stops the replay as
+any key does.
 
 ## Lights [design]
 

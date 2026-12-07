@@ -65,7 +65,8 @@
 //! `path=motion=smooth|eased`, `path=stop`, `path=clock=<seconds>` (a replay moves this
 //! much each frame instead of the real frame time) and `path=samples=<s>:<s>...` (the
 //! camera is logged at these seconds of every replay, and each replay compared with the one
-//! before), `path=poke=<seconds>` (at that second of the next replay the hands press the
+//! before; `path=stop` stops only a loop, so one with no loop to stop logs "no replay to
+//! stop"), `path=poke=<seconds>` (at that second of the next replay the hands press the
 //! lock, bump the mouse and fly, to show the replay ignoring them). While a replay runs, or
 //! is starting, the panel's actions wait for it to end and are then done in the order set,
 //! ahead of later ones; `path=stop` stops a loop that has begun and waits for a `path=play`
@@ -79,8 +80,8 @@
 //! Screen and the modifiers alone, any mouse button and any controller button
 //! ([`photo_path_tab::STOP_BUTTONS`]) stop it where it is; that press does nothing else
 //! (Esc and B do not close Photo Mode then), and a camera a smooth curve swung beyond the
-//! free camera's range is brought back within it. While the console is over Photo Mode the
-//! replay holds still and no key stops it.
+//! free camera's range is brought back within it. While the console is over Photo Mode (in
+//! co-op, where it can open) the replay holds still and no key stops it.
 
 use crate::bindings::{Bindings, Control, InputDevice};
 use crate::pad::PadInput;
@@ -1428,7 +1429,8 @@ fn close_photo(photo: &mut PhotoMode, control: &mut PlayerControl, next: &mut Ne
 /// `photo_path_tab::STOP_BUTTONS`); mouse and stick movement and the wheel do not. After
 /// the scripts and before `toggle` and `adjust`, which then leave the press alone. While
 /// photo mode is not active (the console over it) the replay holds still and no key stops
-/// it; the Console binding opens the console over a replay without stopping it.
+/// it. In co-op the Console binding opens the console over a replay without stopping it;
+/// alone, where photo mode holds the world and the console does not open, it stops it.
 fn stop_path(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -1443,7 +1445,7 @@ fn stop_path(
     if photo.path_play.is_none() || !photo.active || console.is_some_and(|c| c.open) {
         return;
     }
-    if crate::bindings::binding_just_pressed(bindings.as_deref(), Control::Console, |k| keys.just_pressed(k), |m| mouse.just_pressed(m)) {
+    if photo.coop && crate::bindings::binding_just_pressed(bindings.as_deref(), Control::Console, |k| keys.just_pressed(k), |m| mouse.just_pressed(m)) {
         return;
     }
     let key = keys.get_just_pressed().any(|&k| photo_path_tab::stops_replay(k));
@@ -1852,11 +1854,20 @@ impl PhotoMode {
     /// runs, or a press stopped one this frame, every action waits for it to end, but
     /// `path=stop`, which stops a loop that has begun. A `path=stop` with a `path=play` or
     /// `path=loop` after it waits for that replay too, and one with no replay to stop does
-    /// nothing. Also the path actions done, in order (for the tests).
+    /// nothing. A path action runs only at the head of the batch: after an action given back
+    /// to be done now, it and every action after it wait for the next frame, so the order
+    /// set is kept (the one exception: `path=stop` goes ahead of actions waiting for the loop
+    /// it stops). Also the path actions done, in order (for the tests).
     fn sort_aid(&mut self, acts: Vec<String>, aid: &mut PhotoAid, path_aid: &mut PathAid, here: Here) -> (Vec<String>, Vec<String>) {
-        let (mut now, mut done, mut waiting) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut now, mut done, mut waiting) = (Vec::new(), Vec::new(), Vec::<String>::new());
         let mut queue: std::collections::VecDeque<String> = acts.into();
         while let Some(a) = queue.pop_front() {
+            // A path action after one done now: the rest wait, in their order.
+            if !now.is_empty() && a.starts_with("path=") {
+                waiting.push(a);
+                waiting.extend(queue.drain(..));
+                break;
+            }
             if !self.takes_input() {
                 // A loop that has begun (not one starting this frame) stops on request.
                 let stops_loop = !self.path_swallow && self.path_play.is_some_and(|p| p.replay.looping && p.started);
@@ -3113,8 +3124,12 @@ mod tests {
         wait(aid, passed);
         let acts = due(aid, t);
         let (n, d) = f.sort_aid(acts, aid, path_aid, HERE);
-        done.extend(d);
-        now.extend(n);
+        done.extend_from_slice(&d);
+        // `adjust` does the others after the path actions, unless a replay began.
+        if f.takes_input() {
+            done.extend_from_slice(&n);
+            now.extend(n);
+        }
     }
 
     /// A slow replay (2 s at 0.05 s a frame, frames 0.25 s apart: 10 s): the actions that
@@ -3122,13 +3137,15 @@ mod tests {
     #[test]
     fn waiting_aid_actions_keep_their_order() {
         let mut f = with_path();
-        let mut aid = PhotoAid(parse_aid("1:path=play,2:path=play,3:path=loop,3.5:hide,4:path=stop,4.5:set=roll=5").unwrap());
+        let set = "1:path=play,2:set=roll=5,2.5:path=play,3:path=loop,4:path=stop,4.5:hide,5:set=roll=7";
+        let mut aid = PhotoAid(parse_aid(set).unwrap());
         let (mut path_aid, mut done, mut now) = (PathAid::default(), Vec::new(), Vec::new());
         for frame in 0..400 {
             aid_frame(&mut f, &mut aid, &mut path_aid, frame as f32 * 0.25, &mut done, &mut now);
         }
-        assert_eq!(done, ["path=play", "path=play", "path=loop", "path=stop"]);
-        assert_eq!(now, ["hide", "set=roll=5"]);
+        // Done as `adjust` does them: every action once, in the order set.
+        assert_eq!(done, set.split(',').map(|a| a.split_once(':').unwrap().1).collect::<Vec<_>>());
+        assert_eq!(now, ["set=roll=5", "hide", "set=roll=7"]);
         assert!(f.path_play.is_none() && aid.0.is_empty());
         assert_eq!(f.path_replays, 3);
         // A stop set before the loop it is for waits for it, and stops it once it has begun.
@@ -3138,7 +3155,7 @@ mod tests {
         for frame in 0..3 {
             aid_frame(&mut f, &mut aid, &mut path_aid, 1.0 + frame as f32 * 0.25, &mut done, &mut now);
         }
-        assert_eq!(done, ["path=loop", "path=stop"]);
+        assert_eq!(done, ["path=loop", "path=stop", "hide"]);
         assert!(f.path_play.is_none());
         assert_eq!(now, ["hide"], "an action after a replay started waits for it");
     }
@@ -3155,6 +3172,21 @@ mod tests {
         let mut g = with_path();
         g.start_replay(false, HERE);
         assert!(!g.path_settle);
+    }
+
+    /// The Console binding: in co-op it opens the console over a replay; alone, where the
+    /// console does not open over photo mode, it stops the replay as any key does.
+    #[test]
+    fn the_console_key_stops_a_replay_only_where_the_console_cannot_open() {
+        for coop in [false, true] {
+            let mut app = App::new();
+            app.init_resource::<ButtonInput<KeyCode>>().init_resource::<ButtonInput<MouseButton>>().init_resource::<PathAid>().init_resource::<Bindings>().insert_resource(with_path()).add_systems(Update, stop_path);
+            app.world_mut().resource_mut::<PhotoMode>().coop = coop;
+            app.world_mut().resource_mut::<PhotoMode>().start_replay(true, HERE);
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Backquote);
+            app.update();
+            assert_eq!(app.world().resource::<PhotoMode>().path_play.is_some(), coop, "co-op {coop}");
+        }
     }
 
     #[test]

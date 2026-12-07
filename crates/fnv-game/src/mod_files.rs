@@ -1123,7 +1123,11 @@ fn json_set(root: &mut serde_json::Value, pointer: &str, value: serde_json::Valu
     let Some(rest) = pointer.strip_prefix('/') else { return false };
     let parts: Vec<String> = rest.split('/').map(|p| p.replace("~1", "/").replace("~0", "~")).collect();
     if root.is_null() {
-        *root = J::Object(serde_json::Map::new());
+        *root = if parts.first().is_some_and(|p| p == "-") {
+            J::Array(Vec::new())
+        } else {
+            J::Object(serde_json::Map::new())
+        };
     }
     let mut cur = root;
     let mut value = Some(value);

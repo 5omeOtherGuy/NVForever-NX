@@ -14,6 +14,7 @@ use serde_json::Value as Json;
 const COMP_BASE: u32 = 0x810;
 const UNLISTED_BASE: u32 = 0x811;
 const CELL: u32 = 0x200;
+const OTHER_CELL: u32 = 0x201;
 const COMP_REF: u32 = 0x300;
 const UNLISTED_REF: u32 = 0x301;
 const FAC_TASK: u32 = 0x820;
@@ -142,6 +143,7 @@ fn fixture() -> Fixture {
 fn game(f: &Fixture) -> Game<'_> {
     let world = World::new(&f.forms, &f.refs, SimConfig::default());
     let mut g = Game::new(&f.data, world, GameConfig::default());
+    g.world.get(FormId::PLAYER_REF).unwrap().cell = Some(FormId(CELL));
     g.player_entered(Some(FormId(CELL)));
     let src = MemSource::default().with("menus\\main\\hud_main_menu.xml", HUD_XML);
     g.ui_tree.load_menu(&src, "menus\\main\\hud_main_menu.xml").unwrap();
@@ -169,19 +171,43 @@ fn ccc_hud_bridge_drives_avatar_bar_commands_settings_and_crosshair_tiles() {
     assert_eq!(g.ui_tree.get_float("HUDMainMenu\\JIPCCCHUDDisplay\\AvatarsBar\\_NumHired"), Some(1.0));
     assert_eq!(g.ui_tree.get_float("HUDMainMenu\\JIPCCCHUDDisplay\\AvatarsBar\\visible"), Some(1.0));
 
-    // Companion identity (CCCSetTrait 40 slot) and dynamic health/action (CCCSetTrait 0 slot).
-    query(&mut g, "CompRef.CCCSetTrait 40 0\nCompRef.CCCSetFollowState 0\nCompRef.CCCSetTrait 0 0");
+    // Companion identity (CCCSetTrait 40 slot) and dynamic health/distance/action (CCCSetTrait 0 slot).
+    // Without an active task (7..=13) or combat (5), CCCSetTrait 0 leaves _Action unchanged,
+    // and CCCSetFollowState returns 0 cleanly without modifying _Action.
+    query(&mut g, "CCCSetFloat 30 99\nCompRef.CCCSetTrait 40 0");
+    assert_eq!(query(&mut g, "SetFunctionValue (CompRef.CCCSetFollowState 0)"), XVal::Num(0.0));
+    query(&mut g, "CompRef.CCCSetTrait 0 0");
     assert_eq!(g.ui_tree.get_string("HUDMainMenu\\JIPCCCHUDDisplay\\AvatarsBar\\AvatarBox0\\CompName\\string").as_deref(), Some("Boone"));
     assert_eq!(
         g.ui_tree.get_string("HUDMainMenu\\JIPCCCHUDDisplay\\AvatarsBar\\AvatarBox0\\CompAvatar\\filename").as_deref(),
         Some("jazzisparis\\ccc\\avatar_boone.dds")
     );
     assert_eq!(g.ui_tree.get_float("HUDMainMenu\\JIPCCCHUDDisplay\\AvatarsBar\\AvatarBox0\\_HealthFill"), Some(64.0));
-    assert_eq!(g.ui_tree.get_float("HUDMainMenu\\JIPCCCHUDDisplay\\AvatarsBar\\AvatarBox0\\_Action"), Some(2.0));
+    assert_eq!(g.ui_tree.get_float("HUDMainMenu\\JIPCCCHUDDisplay\\AvatarsBar\\AvatarBox0\\_Distance"), Some(0.0));
+    assert_eq!(g.ui_tree.get_float("HUDMainMenu\\JIPCCCHUDDisplay\\AvatarsBar\\AvatarBox0\\_Action"), Some(99.0));
 
-    // CommandsBar slot, formatted Crosshair string, and SettingsStats values.
+    // Companion in combat writes _Action = 5.0; task rank 7..=13 takes precedence and updates _Action.
+    g.start_combat(FormId(COMP_REF), FormId(UNLISTED_REF));
+    query(&mut g, "CompRef.CCCSetTrait 0 0");
+    assert_eq!(g.ui_tree.get_float("HUDMainMenu\\JIPCCCHUDDisplay\\AvatarsBar\\AvatarBox0\\_Action"), Some(5.0));
+
+    query(&mut g, "CompRef.SetFactionRank JIPCCCCurrentTask 7\nCompRef.CCCSetTrait 0 0");
+    assert_eq!(g.ui_tree.get_float("HUDMainMenu\\JIPCCCHUDDisplay\\AvatarsBar\\AvatarBox0\\_Action"), Some(7.0));
+
+    // Companion in a different cell writes _Distance = 1.0.
+    g.world.get(FormId::PLAYER_REF).unwrap().cell = Some(FormId(OTHER_CELL));
+    query(&mut g, "CompRef.CCCSetTrait 0 0");
+    assert_eq!(g.ui_tree.get_float("HUDMainMenu\\JIPCCCHUDDisplay\\AvatarsBar\\AvatarBox0\\_Distance"), Some(1.0));
+    g.world.get(FormId::PLAYER_REF).unwrap().cell = Some(FormId(CELL));
+
+    // Dead actor writes _HealthFill = 0.0.
+    query(&mut g, "CompRef.Kill\nCompRef.CCCSetTrait 0 0");
+    assert_eq!(g.ui_tree.get_float("HUDMainMenu\\JIPCCCHUDDisplay\\AvatarsBar\\AvatarBox0\\_HealthFill"), Some(0.0));
+
+    // CommandsBar slot, formatted Crosshair string, SettingsStats values, and plain HUDMainMenu tiles (114..=118).
     query(&mut g, "CCCSetTrait 69 0 7\nCCCSetString 74 \"Attack Target\"\nCCCSetFloat 111 4\nCCCSetString 112 \"Attack %n (%g ft.)\" CompRef 15");
     query(&mut g, "CCCSetFloat 84 8\nCCCSetFloat 104 95\nCCCSetString 82 \"%g\" 12\nCCCSetFloat 114 150");
+    query(&mut g, "CCCSetFloat 115 2115\nCCCSetFloat 116 2116\nCCCSetFloat 117 2117\nCCCSetFloat 118 2118");
     assert_eq!(g.ui_tree.get_float("HUDMainMenu\\JIPCCCHUDDisplay\\CommandsBar\\Command0\\_CmdType"), Some(7.0));
     assert_eq!(g.ui_tree.get_string("HUDMainMenu\\JIPCCCHUDDisplay\\CommandsBar\\CommandLabel\\string").as_deref(), Some("Attack Target"));
     assert_eq!(g.ui_tree.get_float("HUDMainMenu\\JIPCCCHUDDisplay\\Crosshair\\_Targeting"), Some(4.0));
@@ -190,6 +216,10 @@ fn ccc_hud_bridge_drives_avatar_bar_commands_settings_and_crosshair_tiles() {
     assert_eq!(g.ui_tree.get_float("HUDMainMenu\\JIPCCCHUDDisplay\\SettingsMenu\\SettingsStats\\HeadLimb\\_Value"), Some(95.0));
     assert_eq!(g.ui_tree.get_string("HUDMainMenu\\JIPCCCHUDDisplay\\SettingsMenu\\SettingsStats\\CompLevel\\string").as_deref(), Some("12"));
     assert_eq!(g.ui_tree.get_float("HUDMainMenu\\SneakMeter\\y"), Some(150.0));
+    assert_eq!(g.ui_tree.get_float("HUDMainMenu\\QuestReminder\\x"), Some(2115.0));
+    assert_eq!(g.ui_tree.get_float("HUDMainMenu\\XPMeter\\x"), Some(2116.0));
+    assert_eq!(g.ui_tree.get_float("HUDMainMenu\\Info\\y"), Some(2117.0));
+    assert_eq!(g.ui_tree.get_float("HUDMainMenu\\EnemyHealth\\y"), Some(2118.0));
 }
 
 #[test]

@@ -221,6 +221,7 @@ mod no_unequip;
 mod nvse_cosave_convert;
 mod nvse_stubs_batch2;
 mod pc_toddler_young;
+mod itr_pre_damage_death;
 mod preactivation_events;
 mod preactivation_mutation;
 mod stewie_945_960_970_qualification;

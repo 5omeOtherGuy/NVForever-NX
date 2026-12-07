@@ -216,7 +216,7 @@ fn show_notes(
                 };
                 let line = setting(text).unwrap_or_else(|| if change > 0.0 { "You gained Karma".into() } else { "You lost Karma".into() });
                 if let Some(c) = corner.as_deref_mut() {
-                    c.push(Corner { text: line, icon: setting(image).map(|i| i.to_ascii_lowercase()), seconds: None });
+                    c.push(Corner { text: line, icon: setting(image).map(|i| i.to_ascii_lowercase()), ..Corner::default() });
                 }
                 // A SOUN record: among the sound records, not the form store's Editor IDs
                 // (which index no SOUN, so the karma sound never played, #3095).

@@ -134,6 +134,7 @@ mod showoff4;
 mod showoff5;
 mod showoff_combat_events;
 mod showoff_impact_explosion_events;
+mod showoff_json_jaxn;
 mod itr_pre_hit_damage;
 mod showoff_on_add;
 mod showoff_quest_imod_events;

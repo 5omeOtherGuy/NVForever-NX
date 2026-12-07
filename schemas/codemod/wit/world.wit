@@ -135,11 +135,63 @@ interface storage {
   use types.{error};
   get: func(key: string) -> option<list<u8>>;
   set: func(key: string, data: list<u8>) -> result<_, error>;   // §6.2 size limit
-  remove: func(key: string);
+  remove: func(key: string) -> result<_, error>;
   keys: func() -> list<string>;
 }
 
-world code-mod {
+interface events {
+    use types.{ref-id, form-id, error};
+    enum kind {
+        game-loaded, new-game, before-save, cell-attached, cell-detached,
+        load-3d, unload-3d, equip, unequip, item-added, item-removed,
+        hit, death, activate, combat-start, combat-end, quest-stage,
+        menu-open, menu-close, message-box-answer, tick,
+    }
+    record filter { kind: kind, subject: option<ref-id>, form: option<form-id> }
+    subscribe: func(f: filter) -> result<_, error>;
+    unsubscribe: func(f: filter) -> result<_, error>;
+    record equip-info { actor: ref-id, item: form-id }
+    // Positive count for additions, negative count for removals.
+    record item-info { holder: ref-id, item: form-id, count: s32, %from: option<ref-id> }
+    record hit-info {
+        target: ref-id, attacker: option<ref-id>, weapon: option<form-id>,
+        projectile: option<ref-id>, damage: f32, body-part: option<string>,
+        critical: bool, sneak: bool,
+    }
+    record death-info { actor: ref-id, killer: option<ref-id> }
+    record activate-info { target: ref-id, by: ref-id }
+    variant event {
+        game-loaded, new-game, before-save, cell(tuple<kind, form-id>),
+        load-3d(ref-id), unload-3d(ref-id), equip(equip-info), unequip(equip-info),
+        item(item-info), hit(hit-info), death(death-info), activate(activate-info),
+        combat(tuple<kind, ref-id, option<ref-id>>), quest-stage(tuple<form-id, u16>),
+        menu(tuple<kind, string>), message-box-answer(tuple<u32, u32>), tick(f32),
+    }
+}
+
+interface hooks {
+    use types.{error};
+    enum hook { damage, hit-chance, barter-price, xp-reward, loot-roll, fall-damage }
+    register: func(h: hook) -> result<_, error>;
+}
+
+interface config {
+    get-float: func(key: string) -> option<f64>;
+    get-int: func(key: string) -> option<s64>;
+    get-bool: func(key: string) -> option<bool>;
+    get-text: func(key: string) -> option<string>;
+}
+
+interface ui {
+    use types.{error};
+    show-message: func(text: string) -> result<_, error>;
+    show-message-box: func(text: string, buttons: list<string>) -> result<u32, error>;
+    set-float: func(path: string, v: f32) -> result<_, error>;
+    get-float: func(path: string) -> result<f32, error>;
+    set-text: func(path: string, v: string) -> result<_, error>;
+}
+
+world code-mod-base {
     import types;
     import log;
     import game-time;
@@ -156,14 +208,39 @@ world code-mod {
 
     export init: func() -> result<_, string>;
     export on-visual-tick: func(dt: f32);
-    export on-config-changed: func(key: string);
     export on-shutdown: func();
 }
 
-// Existing components can continue to export the base lifecycle alone.
+// The original guest world keeps its source-level lifecycle API.
+world code-mod {
+    include code-mod-base;
+    export on-config-changed: func(key: string);
+}
+
 world code-mod-with-functions {
     include code-mod;
     use types.{value};
     use script.{call-ctx};
     export call-function: func(id: u32, args: list<value>, ctx: call-ctx) -> result<value, string>;
+}
+
+world code-mod-gameplay {
+    include code-mod;
+    import events;
+    import hooks;
+    import config;
+    import ui;
+    use events.{event};
+    use hooks.{hook};
+    export on-event: func(e: event);
+    export on-hook: func(h: hook, input: list<u8>) -> list<u8>;
+}
+
+// Host link surface. Optional exports are resolved separately.
+world code-mod-host {
+    include code-mod-base;
+    import events;
+    import hooks;
+    import config;
+    import ui;
 }

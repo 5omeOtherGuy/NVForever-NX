@@ -55,7 +55,8 @@
 //! join's on the Join screen), `browse` (the Browse tab), `refresh`, `search=<text>`,
 //! `sort=<column>` (Name, Location, Players, Ping or Region; again: the other way),
 //! `row=<n>` (open the n-th row shown, from 0), `join-row`, `favourite`, `report`,
-//! `report-yes`, `report-no`; `lobby` (the pause menu's Lobby entry, which opens the Lobby
+//! `report-yes`, `report-no`, `last` (the last button chosen: a page taller than the view
+//! scrolls to it); `lobby` (the pause menu's Lobby entry, which opens the Lobby
 //! menu), `tab=gameplay|progression|social` (a tab of that menu) and `setting=<key>=<value>`
 //! (a row of the Lobby menu set as a press sets it, kept in `coop-lobby.ini`); for the host,
 //! `admit` / `turn-away` (the first player asking to join; nothing when none asks) and
@@ -76,6 +77,8 @@ use nvf_assets::GameData;
 const WIDTH: f32 = 1040.0;
 const TOP: f32 = 150.0;
 const PAD: f32 = 24.0;
+/// The room kept under the panel when the screen is taller than the view [design].
+const BOTTOM: f32 = 24.0;
 /// Small print's line step.
 const STEP: f32 = 30.0;
 /// Players a lobby takes: the host and `nvf_coop::net::MAX_GUESTS` guests (nvforever's
@@ -465,6 +468,11 @@ pub struct LobbyScreen {
     descending: bool,
     row: Option<String>,
     reporting: bool,
+    /// The first piece shown when the screen is taller than the view (the title stays), moved
+    /// by the wheel and by choosing a button out of sight, and the button the window last
+    /// followed.
+    scroll: usize,
+    followed: Option<Act>,
 }
 
 impl LobbyScreen {
@@ -479,6 +487,8 @@ impl LobbyScreen {
         self.tab = Tab::Code;
         self.row = None;
         self.reporting = false;
+        self.scroll = 0;
+        self.followed = None;
         if mode == Mode::Join {
             self.selected = CODE_AT;
         }
@@ -1073,6 +1083,11 @@ fn input(
                 }
                 // Split screen's button (Add Player 2, or End Split Screen while it is on).
                 "split" => Some(Act::Split),
+                // The last button chosen: a page taller than the view scrolls to it.
+                "last" => {
+                    screen.selected = usize::MAX;
+                    None
+                }
                 "leave" => Some(Act::Leave),
                 "back" => Some(Act::Back),
                 "quest-sync" => Some(Act::QuestSync),
@@ -1095,6 +1110,11 @@ fn input(
     // The frame it opened in, the keys were the menu's.
     if screen.frame <= screen.opened + 1 {
         return;
+    }
+    // The wheel moves a screen taller than the view (drawn by [`window`]).
+    // (Whole rows, kept by [`wheel_steps`]; up is positive.)
+    if wheel_steps != 0 {
+        screen.scroll = screen.scroll.saturating_add_signed(-(wheel_steps as isize));
     }
     let list = acts(&screen, &state);
     if list.is_empty() {
@@ -1997,25 +2017,28 @@ fn place(pieces: &[Piece], inner: f32, height: impl Fn(&Piece) -> f32, width: im
     (out, y)
 }
 
+/// What was drawn last: the pieces, the button chosen and the window's first row.
+type Drawn = (Vec<Piece>, Option<Act>, usize);
+
 #[allow(clippy::too_many_arguments)]
 fn draw(
     mut commands: Commands,
-    screen: Res<LobbyScreen>,
+    mut screen: ResMut<LobbyScreen>,
     state: Res<LobbyState>,
     look: Option<Res<LobbyLook>>,
     data: Option<Res<GameData>>,
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
     roots: Query<Entity, With<LobbyRoot>>,
-    mut last: Local<Option<(Vec<Piece>, Option<Act>)>>,
+    mut last: Local<Option<Drawn>>,
 ) {
     let now = pieces(&screen, &state);
     let list = acts(&screen, &state);
     let chosen = list.get(screen.selected).copied();
-    if last.as_ref().is_some_and(|(p, c)| *p == now && *c == chosen) {
+    if last.as_ref().is_some_and(|(p, c, s)| *p == now && *c == chosen && *s == screen.scroll) {
         return;
     }
-    *last = Some((now.clone(), chosen));
+    *last = Some((now.clone(), chosen, screen.scroll));
     for e in &roots {
         commands.entity(e).despawn();
     }
@@ -2031,6 +2054,21 @@ fn draw(
     };
     let f = &look.0;
     let inner = WIDTH - 2.0 * PAD;
+    let measure = |v: &[Piece]| place(v, inner, |p| height(p, |t| f.small.font.lines(t, Some(inner)).len()), |t| f.entry.font.width(t)).1;
+    // Taller than the view: a window of the pieces, the rest scrolled.
+    let follow = screen.followed != chosen;
+    let room = 960.0 / crate::interface::unit_scale() - TOP - BOTTOM - 2.0 * PAD - 2.0 * LINE;
+    let (now, first, marker) = window(now, room, &measure, chosen, follow, screen.scroll);
+    if screen.scroll != first {
+        if marker.is_some() {
+            info!("lobby: the page is taller than the view: showing from row {first}");
+        }
+        screen.scroll = first;
+    }
+    screen.followed = chosen;
+    if let Some(l) = last.as_mut() {
+        l.2 = first;
+    }
     let (slots, used) = place(&now, inner, |p| height(p, |t| f.small.font.lines(t, Some(inner)).len()), |t| f.entry.font.width(t));
     let total = used + 2.0 * PAD;
     commands.spawn((LobbyRoot, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(120))).with_children(|root| {
@@ -2137,8 +2175,85 @@ fn draw(
                     }
                 }
             }
+            // A thin marker down the panel's right edge when the pieces are windowed: where the
+            // window stands among the screen's rows [design].
+            if let Some((at, len)) = marker {
+                let track = used;
+                p.spawn(Node { position_type: PositionType::Absolute, left: u(WIDTH - 2.0 * LINE - 14.0), top: u(PAD), width: u(4.0), height: u(track), ..default() }).with_children(|t| {
+                    t.spawn((Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(color(Shade::Bright).with_alpha(0.2))));
+                    t.spawn((Node { position_type: PositionType::Absolute, top: Val::Percent(at * 100.0), width: Val::Percent(100.0), height: Val::Percent(len * 100.0), ..default() }, BackgroundColor(color(Shade::Bright))));
+                });
+            }
         });
     });
+}
+
+/// Whether `p` is the button (row, box) for `act`.
+fn is_for(p: &Piece, act: Act) -> bool {
+    match p {
+        Piece::Button(a, _) | Piece::Row(a, _) | Piece::Input(a, _) | Piece::Cells(a, ..) => *a == act,
+        Piece::Bar(items) => items.iter().any(|(a, ..)| *a == act),
+        Piece::Heads(items) => items.iter().any(|(a, ..)| *a == act),
+        _ => false,
+    }
+}
+
+/// The pieces that fit in `room` interface units when the screen is taller [design]: the title
+/// stays, then a window of the rest from `first`, with a dim line above and below saying
+/// how many are out of sight (the Browse list's and the Questlines menu's). `follow` moves the
+/// window to keep `chosen` in it; otherwise it stays where the wheel put it. Returns the
+/// pieces, the first one shown, and the marker's start and length as parts of its track
+/// (none when everything fits). `measure` is the height of a run of pieces.
+fn window(pieces: Vec<Piece>, room: f32, measure: &dyn Fn(&[Piece]) -> f32, chosen: Option<Act>, follow: bool, first: usize) -> (Vec<Piece>, usize, Option<(f32, f32)>) {
+    if measure(&pieces) <= room {
+        return (pieces, 0, None);
+    }
+    let head = pieces.iter().take(1).filter(|p| matches!(p, Piece::Title(_))).count();
+    let (title, body) = pieces.split_at(head);
+    let n = body.len();
+    let build = |f: usize, l: usize| {
+        let mut v = title.to_vec();
+        if f > 0 {
+            v.push(Piece::Line(trf("  ({n} more above: Up and Down scroll)", &[("n", &f)]), Shade::Dim));
+        }
+        v.extend_from_slice(&body[f..l]);
+        if l < n {
+            v.push(Piece::Line(trf("  ({n} more below: Up and Down scroll)", &[("n", &(n - l))]), Shade::Dim));
+        }
+        v
+    };
+    // The end of the window from `f`: as many pieces as fit, at least one.
+    let end = |f: usize| {
+        let mut l = f + 1;
+        while l < n && measure(&build(f, l + 1)) <= room {
+            l += 1;
+        }
+        // Reaching the end needs no "more below" line (and a button grid's rows depend on where
+        // the window starts), so everything to the end may fit when one piece fewer did not.
+        if l < n && measure(&build(f, n)) <= room {
+            l = n;
+        }
+        l
+    };
+    let mut f = first.min(n - 1);
+    if follow {
+        // Back has no piece of its own on a page: chosen, it shows the bottom.
+        let at = chosen.and_then(|a| body.iter().position(|p| is_for(p, a)).or((a == Act::Back).then_some(n - 1)));
+        if let Some(w) = at {
+            if w < f {
+                f = w;
+            }
+            while f < w && end(f) <= w {
+                f += 1;
+            }
+        }
+    }
+    // No empty room at the end: a window that reaches the last piece takes more above.
+    while f > 0 && end(f) == n && measure(&build(f - 1, n)) <= room {
+        f -= 1;
+    }
+    let l = end(f);
+    (build(f, l), f, Some((f as f32 / n as f32, (l - f) as f32 / n as f32)))
 }
 
 /// A piece's height, interface units; `lines` counts a text's lines of small print.
@@ -2569,6 +2684,60 @@ mod tests {
         assert!(pieces(&screen, &state).contains(&Piece::Line("Quest sync is off: these apply once it is on.".into(), Shade::Dim)));
         // And sitting a line out while off asks no box (nothing follows the host then).
         assert_eq!(sync_press(&mut screen, &state, Act::Line(0)), Some(Some(LobbyRequest::SitOut { line: 0, out: true })));
+    }
+    /// A full lobby's page (the host and five guests, each with Kick and Ban) is taller than
+    /// the view: the title stays, a window of the rest fits the room and says how many are out
+    /// of sight, it follows the chosen button, and the wheel moves it. A page that fits is
+    /// shown whole.
+    #[test]
+    fn a_full_lobbys_page_scrolls_in_a_window() {
+        let measure = |v: &[Piece]| place(v, 992.0, |p| height(p, |t| 1 + t.len() / 90), |t| t.len() as f32 * 12.0).1;
+        let screen = opened(Mode::Host);
+        let names: Vec<String> = (1..=5).map(|i| format!("Guest {i} (direct, {} ms)", 30 + i)).collect();
+        let state = LobbyState {
+            hosting: Hosting::Open { code: "ABCD-EFGH".into(), note: None },
+            players: std::iter::once("Cass (host, you)".to_string()).chain(names.clone()).collect(),
+            guests: names.iter().enumerate().map(|(i, n)| (i as u8 + 1, n.clone())).collect(),
+            ..default()
+        };
+        let all = pieces(&screen, &state);
+        let tall = measure(&all);
+        assert!(all.iter().filter(|p| matches!(p, Piece::Line(t, _) if t.starts_with("  Guest"))).count() == 5);
+        // Room for it all: the same pieces, no marker.
+        let (whole, first, marker) = window(all.clone(), tall, &measure, None, true, 0);
+        assert_eq!((whole, first, marker), (all.clone(), 0, None));
+        // Less room: the title, a window that fits, a line for what is below.
+        let room = tall / 2.0;
+        let list = acts(&screen, &state);
+        let (top, first, marker) = window(all.clone(), room, &measure, None, true, 0);
+        assert_eq!(first, 0);
+        assert_eq!(top[0], all[0]);
+        assert!(measure(&top) <= room, "fits: {} of {room}", measure(&top));
+        assert!(matches!(top.last(), Some(Piece::Line(t, Shade::Dim)) if t.contains("more below")), "{top:?}");
+        assert!(!top.iter().any(|p| matches!(p, Piece::Line(t, _) if t.contains("more above"))));
+        let (at, len) = marker.expect("a marker");
+        assert!(at == 0.0 && len > 0.0 && len < 1.0);
+        // The last button chosen (Back, which has no piece: the window shows the bottom), with a
+        // line for what is above.
+        let last = *list.last().unwrap();
+        assert_eq!(last, Act::Back);
+        let (end, first, _) = window(all.clone(), room, &measure, Some(last), true, 0);
+        assert!(first > 0 && end.last() == all.last(), "{end:?}");
+        assert!(measure(&end) <= room);
+        assert!(matches!(end.get(1), Some(Piece::Line(t, Shade::Dim)) if t.contains("more above")), "{end:?}");
+        assert!(!end.iter().any(|p| matches!(p, Piece::Line(t, _) if t.contains("more below"))), "the end is reached: {end:?}");
+        // Without following (the wheel), the window stays where it was put, and past the end
+        // it comes back to the last full window.
+        let (_, at, _) = window(all.clone(), room, &measure, Some(last), false, 2);
+        assert_eq!(at, 2);
+        let (far, at, _) = window(all.clone(), room, &measure, Some(last), false, 999);
+        assert_eq!(at, first, "scrolled past the end: the last window");
+        assert_eq!(far, end);
+        // Every button is reachable by choosing it in turn.
+        for a in list.iter().filter(|a| all.iter().any(|p| is_for(p, **a))) {
+            let (w, ..) = window(all.clone(), room, &measure, Some(*a), true, 0);
+            assert!(w.iter().any(|p| is_for(p, *a)), "{a:?} out of sight");
+        }
     }
 
     /// The rows as the settings store shows them, for the menu tests.

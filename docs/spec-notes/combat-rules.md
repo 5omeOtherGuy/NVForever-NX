@@ -2229,3 +2229,9 @@ PROBE|w6d6p2_09_ammo_effects_equipped|dmg(std,hp,jhp)=0.00,0.00,0.00|spr(std,hp,
 PROBE|w6d6p2_11_explosion_perks_radius_and_defenses|n=6|b0=0.00|d0=0.00|tgh=75.00|htd=75.00|d100=75.00
 PROBE|w6d6_43_limb_damage_formula_and_small_frame|torso(loc=0,h=16.50,l=0.37,ec=99.6)|sf(h=16.50,l=0.37,ec=99.6)|head(loc=0,h=16.50,l=0.37,pc=100.0)
 ```
+
+
+### Code mod damage hook
+[design] After difficulty, immunity and conversation checks, before health and hit
+processing, `DamageInput { target: u32, attacker: option<u32>, weapon: option<u32>,
+base: f64 }` yields `DamageOutput { damage: f64 }`. Damage is nonnegative health points.

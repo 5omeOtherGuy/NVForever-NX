@@ -2465,6 +2465,94 @@ fn missing_user_trait_target_requires_a_menu_root() {
 }
 
 #[test]
+fn same_name_sibling_resolves_preceding_row_without_cycle_drift() {
+    let src = MemSource::default().with(
+        "m.xml",
+        r#"<menu name="ListMenu">
+          <rect name="ListBox"/>
+          <template name="RowTpl">
+            <hotrect name="RowTpl">
+              <_height>36</_height>
+              <_total_height>
+                <copy src="me()" trait="_height"/>
+                <add src="sibling(Entry)" trait="_total_height"/>
+              </_total_height>
+              <y>
+                <copy src="sibling(Entry)" trait="y"/>
+                <add src="sibling(Entry)" trait="_height"/>
+                <max>0</max>
+              </y>
+            </hotrect>
+          </template>
+        </menu>"#,
+    );
+    let mut ui = Ui::new();
+    ui.load_menu(&src, "m.xml").unwrap();
+    for _ in 0..4 {
+        ui.add_from_template(&src, "ListMenu/ListBox", "RowTpl", Some("Entry")).unwrap();
+    }
+    // Multiple update passes must converge stably to 0, 36, 72, 108 (never cycle-diverge).
+    for _ in 0..8 {
+        ui.update();
+    }
+    let lb = ui.find_tile("ListMenu/ListBox").unwrap();
+    let kids = ui.tile(lb).children.clone();
+    assert_eq!(kids.len(), 4);
+    let ys: Vec<f64> = kids.iter().map(|&k| ui.tile(k).get("y").unwrap().num()).collect();
+    let totals: Vec<f64> = kids.iter().map(|&k| ui.tile(k).get("_total_height").unwrap().num()).collect();
+    assert_eq!(ys, vec![0.0, 36.0, 72.0, 108.0]);
+    assert_eq!(totals, vec![36.0, 72.0, 108.0, 144.0]);
+    assert_eq!(ui.get_float("ListMenu/ListBox/Entry:0/_total_height"), Some(144.0));
+}
+
+#[test]
+fn same_name_sibling_skips_interleaved_siblings_and_keeps_different_name_lookup() {
+    let src = MemSource::default().with(
+        "m.xml",
+        r#"<menu name="ListMenu">
+          <rect name="ListBox">
+            <rect name="Entry">
+              <_idx>1</_idx>
+              <_prev><copy src="sibling(Entry)" trait="_idx"/></_prev>
+              <_other><copy src="sibling(Footer)" trait="_tag"/></_other>
+            </rect>
+            <rect name="Separator">
+              <_idx>99</_idx>
+            </rect>
+            <rect name="Entry">
+              <_idx>2</_idx>
+              <_prev><copy src="sibling(Entry)" trait="_idx"/></_prev>
+              <_other><copy src="sibling(Footer)" trait="_tag"/></_other>
+            </rect>
+            <rect name="Separator">
+              <_idx>100</_idx>
+            </rect>
+            <rect name="Entry">
+              <_idx>3</_idx>
+              <_prev><copy src="sibling(Entry)" trait="_idx"/></_prev>
+              <_other><copy src="sibling(Footer)" trait="_tag"/></_other>
+            </rect>
+            <rect name="Footer">
+              <_tag>42</_tag>
+            </rect>
+          </rect>
+        </menu>"#,
+    );
+    let mut ui = Ui::new();
+    ui.load_menu(&src, "m.xml").unwrap();
+    ui.update();
+    let lb = ui.find_tile("ListMenu/ListBox").unwrap();
+    let entries: Vec<_> = ui.tile(lb).children.iter().copied().filter(|&k| ui.tile(k).name == "Entry").collect();
+    assert_eq!(entries.len(), 3);
+    // First Entry has no preceding Entry (resolves to None -> 0.0); later entries skip Separator.
+    let prevs: Vec<f64> = entries.iter().map(|&k| ui.tile(k).get("_prev").unwrap().num()).collect();
+    assert_eq!(prevs, vec![0.0, 1.0, 2.0]);
+    // Different-name sibling(Footer) still resolves forward to Footer even though it appears later.
+    let others: Vec<f64> = entries.iter().map(|&k| ui.tile(k).get("_other").unwrap().num()).collect();
+    assert_eq!(others, vec![42.0, 42.0, 42.0]);
+}
+
+#[test]
 fn missing_builtin_numeric_trait_target_matches_standard_omitted_traits_only() {
     let mut ui = Ui::new();
     let source = MemSource::default().with(

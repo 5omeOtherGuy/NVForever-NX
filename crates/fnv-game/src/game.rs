@@ -1615,6 +1615,10 @@ pub struct Game<'a> {
     /// The lambdas scripts made: the unit, the lambda, the instance whose variables it
     /// shares. Returned handles are kept separately from vector positions.
     lambdas: Vec<LambdaDef<'a>>,
+    /// Shared captured variable stores for lambdas created by stateless runs (function
+    /// scripts, script runner scripts, result scripts). All lambdas created within one
+    /// invocation share the same slot so sibling mutations are visible across calls [design].
+    lambda_captures: Vec<BTreeMap<u16, Value>>,
     lambda_slots: std::collections::HashMap<u32, usize>,
     next_lambda: u32,
     /// Extender handlers and queued calls whose function cannot run, by (where, error),
@@ -3000,6 +3004,10 @@ enum Locals {
     Instance(InstKey),
     /// A result script (stage, dialogue, package): locals live for one run.
     Temp(BTreeMap<u16, Value>),
+    /// Stateless run promoted on first lambda creation: locals live in
+    /// `Game::lambda_captures[slot]` so the parent run and every sibling lambda
+    /// created by it share one mutable variable store.
+    Shared(usize),
     /// Interactive console lines: locals live in `Game::console_locals` across lines.
     Console,
 }
@@ -3048,10 +3056,11 @@ struct LambdaDef<'a> {
     key: String,
     lambda: std::sync::Arc<fnv_script::ir::XExpr>,
     inst: Option<InstKey>,
-    /// The variables of a maker that has no instance (a function script, a result
-    /// script) when the lambda was made: the lambda reads them [observed: jip-events
-    /// ev.this, a handler lambda compares GetSelf with the query's own variable].
-    captured: Option<BTreeMap<u16, Value>>,
+    /// Index into `Game::lambda_captures` for a maker that has no instance (a function
+    /// script, script runner script, or result script): sibling lambdas created in the
+    /// same invocation share this slot so mutations by one are visible to the others
+    /// and to the maker [documented: Lambda].
+    capture_slot: Option<usize>,
 }
 
 /// What lasts for the session across a load ([`Game::take_session`]).
@@ -3250,6 +3259,7 @@ impl<'a> Game<'a> {
             ext: Default::default(),
             udf: Vec::new(),
             lambdas: Vec::new(),
+            lambda_captures: Vec::new(),
             lambda_slots: Default::default(),
             next_lambda: LAMBDA_BASE,
             unusable_reported: Default::default(),
@@ -4901,8 +4911,17 @@ impl<'a> Game<'a> {
             }
             let locals = match d.inst {
                 Some(k) => Locals::Instance(k),
-                None => Locals::Temp(d.captured.clone().unwrap_or_default()),
+                None => match d.capture_slot {
+                    Some(slot) => Locals::Shared(slot),
+                    None => {
+                        let slot = self.lambda_captures.len();
+                        self.lambda_captures.push(BTreeMap::new());
+                        self.lambdas[index].capture_slot = Some(slot);
+                        Locals::Shared(slot)
+                    }
+                },
             };
+            let d = &self.lambdas[index];
             (unit, CallableBody::Lambda(std::sync::Arc::clone(&d.lambda)), locals)
         } else {
             let unit = self.callable_script(id).ok_or_else(|| {
@@ -4959,20 +4978,9 @@ impl<'a> Game<'a> {
                 }
             }
         }
-        // A lambda made by a run with no instance keeps what it wrote in that run's
-        // variables, for its next call and for the maker's run (`Exec::call_function`)
-        // [documented: Lambda, its variables are its maker's; observed: the High and Dry
-        // session's repro, `({x} => c += x)` called in its maker's query left `c` 1, #2275].
-        if let Some(index) = lambda {
-            if let Locals::Temp(m) = &ex.locals {
-                let m = m.clone();
-                if let Some(d) = ex.game.lambdas.get_mut(index).filter(|d| d.inst.is_none()) {
-                    d.captured = Some(m);
-                }
-            }
-        }
         // A function script's own strings and arrays go with it (a lambda's variables are
-        // its maker's).
+        // its maker's, and a maker that created lambdas promoted its locals to
+        // `Locals::Shared` so captured strings and arrays remain live for those lambdas).
         if let (true, Locals::Temp(m)) = (lambda.is_none(), &ex.locals) {
             for (&index, v) in m {
                 match unit.var_type(index) {
@@ -8926,7 +8934,7 @@ impl<'a> Game<'a> {
             if let Some(u) = unit.filter(|u| unit_lambda(u, &l.lambda).is_some_and(|now| now == l.lambda)) {
                 g.lambda_ids.entry(lambda_key(u, &l.lambda, l.inst)).or_insert(handle);
             }
-            g.lambdas.push(LambdaDef { handle, unit, key: l.unit.clone(), lambda: std::sync::Arc::new(l.lambda.clone()), inst: l.inst, captured: None });
+            g.lambdas.push(LambdaDef { handle, unit, key: l.unit.clone(), lambda: std::sync::Arc::new(l.lambda.clone()), inst: l.inst, capture_slot: None });
         }
         g.nx = s.nx.clone();
         g.other.persistent_overrides = s.persistent_overrides.iter().map(|(&id, &on)| (id, on)).collect();
@@ -9208,7 +9216,7 @@ impl Exec<'_, '_> {
     fn inst_key(&self) -> Option<InstKey> {
         match self.locals {
             Locals::Instance(k) => Some(k),
-            Locals::Temp(_) | Locals::Console => None,
+            Locals::Temp(_) | Locals::Shared(_) | Locals::Console => None,
         }
     }
 
@@ -9383,6 +9391,7 @@ impl Host for Exec<'_, '_> {
             }
             (None, VarSlot::Local { index, .. }) => Ok(match &self.locals {
                 Locals::Temp(m) => m.get(&index).copied().unwrap_or_default(),
+                Locals::Shared(slot) => self.game.lambda_captures.get(*slot).and_then(|m| m.get(&index)).copied().unwrap_or_default(),
                 Locals::Console => self.game.console_locals.values.get(&index).copied().unwrap_or_default(),
                 Locals::Instance(k) => self.game.var(*k, index),
             }),
@@ -9424,6 +9433,13 @@ impl Host for Exec<'_, '_> {
                 Locals::Temp(m) => {
                     let int = matches!(self.unit.var_type(index), Some(VarType::Int)) || (self.unit.var_type(index).is_none() && short(letter));
                     m.insert(index, if int { Value::Num(to_int_storage(value.num()) as f64) } else { value });
+                }
+                Locals::Shared(slot) => {
+                    let int = matches!(self.unit.var_type(index), Some(VarType::Int)) || (self.unit.var_type(index).is_none() && short(letter));
+                    let stored = if int { Value::Num(to_int_storage(value.num()) as f64) } else { value };
+                    if let Some(m) = self.game.lambda_captures.get_mut(*slot) {
+                        m.insert(index, stored);
+                    }
                 }
                 Locals::Console => {
                     let int = matches!(self.unit.var_type(index), Some(VarType::Int)) || (self.unit.var_type(index).is_none() && short(letter));
@@ -9638,27 +9654,36 @@ impl Host for Exec<'_, '_> {
 
     fn make_lambda(&mut self, l: &fnv_script::ir::XExpr) -> Result<fnv_script::vm::XVal, String> {
         let key = lambda_key(self.unit, l, self.inst_key());
+        // Promote stateless (Temp) locals to a shared capture slot on first lambda creation
+        // so sibling lambdas and subsequent mutations in the same invocation share one
+        // mutable variable store, matching xNVSE's captured ScriptEventList.
+        let capture_slot = match &mut self.locals {
+            Locals::Temp(m) => {
+                let slot = self.game.lambda_captures.len();
+                self.game.lambda_captures.push(std::mem::take(m));
+                self.locals = Locals::Shared(slot);
+                Some(slot)
+            }
+            Locals::Shared(slot) => Some(*slot),
+            Locals::Console => {
+                let slot = self.game.lambda_captures.len();
+                self.game.lambda_captures.push(self.game.console_locals.values.clone());
+                Some(slot)
+            }
+            Locals::Instance(_) => None,
+        };
         if let Some(&id) = self.game.lambda_ids.get(&key) {
-            // Made again by a maker with no instance: it reads that run's variables
-            // [hypothesis, script-compiler.md §9 Lambdas].
             if let Some(&index) = self.game.lambda_slots.get(&id) {
-                match &self.locals {
-                    Locals::Temp(m) => self.game.lambdas[index].captured = Some(m.clone()),
-                    Locals::Console => self.game.lambdas[index].captured = Some(self.game.console_locals.values.clone()),
-                    Locals::Instance(_) => {}
+                if let Some(slot) = capture_slot {
+                    self.game.lambdas[index].capture_slot = Some(slot);
                 }
             }
             return Ok(fnv_script::vm::XVal::Ref(id));
         }
         let id = self.game.free_callable_handle(self.game.next_lambda, FormId::FIRST_DYNAMIC.0).ok_or("runtime lambda handles exhausted")?;
         self.game.next_lambda = id + 1;
-        let captured = match &self.locals {
-            Locals::Temp(m) => Some(m.clone()),
-            Locals::Console => Some(self.game.console_locals.values.clone()),
-            Locals::Instance(_) => None,
-        };
         self.game.lambda_slots.insert(id, self.game.lambdas.len());
-        self.game.lambdas.push(LambdaDef { handle: id, unit: Some(self.unit), key: self.unit.key(), lambda: std::sync::Arc::new(l.clone()), inst: key.2, captured });
+        self.game.lambdas.push(LambdaDef { handle: id, unit: Some(self.unit), key: self.unit.key(), lambda: std::sync::Arc::new(l.clone()), inst: key.2, capture_slot });
         self.game.lambda_ids.insert(key, id);
         Ok(fnv_script::vm::XVal::Ref(id))
     }
@@ -9684,28 +9709,23 @@ impl Host for Exec<'_, '_> {
             _ => None,
         };
         let ctx = self.ctx;
-        // A lambda this run made, called in it, runs on this run's variables and leaves
-        // them as it wrote them (`Game::run_function_here`).
-        let mine = match (f, &self.locals) {
-            (fnv_script::vm::XVal::Ref(id), Locals::Temp(m)) if self.game.lambda_slots.contains_key(id) => {
-                let i = self.game.lambda_slots[id];
-                let unit = self.unit as *const Compiled;
-                match self.game.lambdas.get_mut(i) {
-                    Some(d) if d.inst.is_none() && d.unit.is_some_and(|u| std::ptr::eq(u, unit)) => {
-                        d.captured = Some(m.clone());
-                        Some(i)
-                    }
-                    _ => None,
-                }
-            }
+        // A lambda made by a console line runs on that console's locals and writes back.
+        // Stateless runs (`Locals::Shared`) already share `lambda_captures[slot]` directly.
+        let console_slot = match (f, &self.locals) {
             (fnv_script::vm::XVal::Ref(id), Locals::Console) if self.game.lambda_slots.contains_key(id) => {
                 let i = self.game.lambda_slots[id];
                 let unit = self.unit as *const Compiled;
                 let snap = self.game.console_locals.values.clone();
-                match self.game.lambdas.get_mut(i) {
+                match self.game.lambdas.get(i) {
                     Some(d) if d.inst.is_none() && d.unit.is_some_and(|u| std::ptr::eq(u, unit)) => {
-                        d.captured = Some(snap);
-                        Some(i)
+                        if let Some(slot) = d.capture_slot {
+                            if let Some(m) = self.game.lambda_captures.get_mut(slot) {
+                                *m = snap;
+                            }
+                            Some(slot)
+                        } else {
+                            None
+                        }
                     }
                     _ => None,
                 }
@@ -9713,13 +9733,9 @@ impl Host for Exec<'_, '_> {
             _ => None,
         };
         let r = self.game.run_function_with_seconds(f, on, args, caller, (ctx, self.seconds));
-        if let Some(i) = mine {
-            if let Some(c) = self.game.lambdas.get(i).and_then(|d| d.captured.clone()) {
-                match &mut self.locals {
-                    Locals::Temp(m) => *m = c,
-                    Locals::Console => self.game.console_locals.values = c,
-                    Locals::Instance(_) => {}
-                }
+        if let Some(slot) = console_slot {
+            if let Some(c) = self.game.lambda_captures.get(slot).cloned() {
+                self.game.console_locals.values = c;
             }
         }
         r
@@ -9857,7 +9873,7 @@ impl Host for Exec<'_, '_> {
             (_, VarSlot::Global { global }) => VarPlace::Global(self.global_form(global).ok()?),
             (None, VarSlot::Local { index, .. }) => match &self.locals {
                 Locals::Instance(k) => VarPlace::Var(*k, index),
-                Locals::Temp(_) | Locals::Console => return None,
+                Locals::Temp(_) | Locals::Shared(_) | Locals::Console => return None,
             },
             (Some(r), VarSlot::Local { index, .. }) => VarPlace::Var(self.remote(r).ok()?.0, index),
         };

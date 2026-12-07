@@ -305,3 +305,47 @@ fn stewie_plugin_version_stays_at_970_gate() {
     run(&mut g, r#"set StewieVer to GetPluginVersion "lStewieAl's Tweaks""#);
     assert_eq!(glob(&g, G_STEWIE_VER), 970.0);
 }
+
+#[test]
+fn call_while_sibling_lambdas_share_captured_locals() {
+    let f = fixture();
+    let mut g = new_game(&f);
+    // Stateless script (script runner / result script) creates two sibling lambdas in
+    // CallWhile that both read/mutate a shared local countdown `countdown`, then
+    // schedules a nested CallAfterSeconds 0 lambda on the final iteration.
+    run(
+        &mut g,
+        r#"
+        int countdown = 4
+        SetEventHandlerAlt "TestDone" (begin function {}
+            set Mode2Hits to Mode2Hits + 1
+        end)
+        CallWhile (begin function {}
+            set WhileCalls to WhileCalls + 1
+            if countdown <= 1
+                set Mode0Hits to Mode0Hits + 1
+                CallAfterSeconds 0 ({} => DispatchEventAlt "TestDone")
+            endif
+        end) ({} => countdown > 0 && (countdown -= 1)) 4
+        "#,
+    );
+    // Tick 1: countdown 4->3 (truthy), body runs (WhileCalls=1, countdown<=1 false)
+    g.tick();
+    assert_eq!(glob(&g, G_WHILE_CALLS), 1.0);
+    assert_eq!(glob(&g, G_MODE0), 0.0);
+    assert_eq!(glob(&g, G_MODE2), 0.0);
+    // Tick 2: countdown 3->2 (truthy), body runs (WhileCalls=2, countdown<=1 false)
+    g.tick();
+    assert_eq!(glob(&g, G_WHILE_CALLS), 2.0);
+    assert_eq!(glob(&g, G_MODE0), 0.0);
+    // Tick 3: countdown 2->1 (truthy), body sees shared countdown==1 -> queues CallAfterSeconds 0
+    g.tick();
+    assert_eq!(glob(&g, G_WHILE_CALLS), 3.0);
+    assert_eq!(glob(&g, G_MODE0), 1.0, "body lambda saw condition lambda's countdown mutation");
+    assert_eq!(glob(&g, G_MODE2), 0.0, "CallAfterSeconds 0 fires next frame");
+    // Tick 4: countdown 1->0 (falsy, CallWhile drops) AND CallAfterSeconds 0 dispatches TestDone
+    g.tick();
+    assert_eq!(glob(&g, G_WHILE_CALLS), 3.0);
+    assert_eq!(glob(&g, G_MODE0), 1.0);
+    assert_eq!(glob(&g, G_MODE2), 1.0, "nested CallAfterSeconds 0 dispatched event");
+}

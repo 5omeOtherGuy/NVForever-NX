@@ -2774,3 +2774,19 @@ end
     let c = fnv_script::compile::compile_mod_runtime(src, &table(), &World);
     assert_eq!(c.errors().count(), 0, "unexpected compile errors: {:?}", c.diags);
 }
+
+#[test]
+fn pipboy_anim_group_names_compile_with_xedit_codes() {
+    // [documented: xEdit wbDefinitionsCommon.pas wbAttackAnimationEnum]
+    let t = table();
+    for (group, code) in [("PipBoy", 167u16), ("PipBoyChild", 178u16)] {
+        let play = compile(&format!("begin GameMode\nPlayGroup {group} 1\nend"), &t, &World, None);
+        assert_eq!(play.errors().count(), 0, "{group}: {:?}", play.diags);
+        assert!(warnings(&play, "unknown_enum_name").is_empty(), "{group}: {:?}", play.diags);
+        assert!(play.bytes.windows(8).any(|w| w[..2] == 0x1013u16.to_le_bytes() && w[6..8] == code.to_le_bytes()), "{group}: {:02X?}", play.bytes);
+        let check = compile(&format!("begin GameMode\nif IsAnimPlaying {group}\nendif\nend"), &t, &World, None);
+        assert_eq!(check.errors().count(), 0, "{group}: {:?}", check.diags);
+        assert!(warnings(&check, "unknown_enum_name").is_empty(), "{group}: {:?}", check.diags);
+        assert!(check.bytes.windows(8).any(|w| w[..2] == 0x1128u16.to_le_bytes() && w[6..8] == code.to_le_bytes()), "{group}: {:02X?}", check.bytes);
+    }
+}

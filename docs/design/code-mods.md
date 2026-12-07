@@ -186,6 +186,10 @@ memory-mb = 32
 | Save data | 1 MB per mod | §10.3 |
 | Native resources | 64 instances, memories and tables per store, 100,000 elements per table | WASI has 1,024 resource handles per store and an 8,192-byte random request cap. |
 | File reads | 65,536 bytes per manifest, 33,554,432 bytes per component, 134,217,728 bytes per cache entry including its MAC | Reject oversized loose components before reading their contents. Walk VFS members without following links from the opened physical package, then verify the regular-file handle before reading. |
+| Gameplay host-call transfer | 2,097,152 host-call fuel per canonical transfer | Bounds guest argument lifting before host validation and accommodates a full storage write. |
+| Gameplay bulk results | First 1,024 inventory stacks or storage keys | Form ID order for inventory and lexical order for keys. Single-item and key lookups remain available. |
+| Script function registration | 64 functions per mod, 16 parameters per function, 64 bytes per function or parameter name | The host checks these limits during init. |
+| Code-mod save section | 256 mod records, 1,024 bytes per version, 4,096 keys per mod, 4,096 bytes per key, 1,000,000 combined key and value bytes per mod | The host bounds deserialization and validates unloaded records before restoring any state. |
 | Visual host-call transfer | 16,384 host-call fuel per canonical lift | Wasmtime charges each encoded string byte before validation or copying. The limit applies during visual init and ticks. |
 | Visual output | 16 writes and 8,192 payload bytes per visual init or tick | API log messages and WASI stdout and stderr share the quota. Writes beyond it are dropped. |
 
@@ -367,6 +371,14 @@ Writing to base forms (weapon damage and the like) waits for the extender form f
 (extender-compat §7 Phase 3), and is exposed through `script.call` until then.
 
 ### 8.4 `refs`, `actors`, `inventory`, `quests`, `globals`
+
+Read-only reference queries inspect live state or authored placement. An inventory that
+has yet to be generated reads as empty. Actor value queries inspect current state
+without synchronizing effects or rolling inventory.
+
+`script.call` can invoke gameplay handlers and registered code-mod functions.
+The host denies save, load, exit, session control and console administration commands,
+including aliases. Numeric arguments must fit the receiving handler's representation.
 
 ```wit
 interface refs {

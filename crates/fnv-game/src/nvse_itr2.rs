@@ -48,9 +48,12 @@ pub struct TempParticleRequest {
     pub duration: f32,
 }
 
-// [design, #5737] NVForever diagnostic wording. The #5742 probe only queried the opcode.
-const TEMP_PARTICLE_CALLER_ERROR: &str =
-    "Function SpawnTempParticle requires a calling reference but none or NULL was provided";
+// [design, #5737] NVForever's own plain diagnostic wording for a missing or null caller.
+// Only opcode 0x40DE is observed in tools/capture/jip-probes/itr230.steps.json and the
+// Nexus changelog states only "a temporary particle NIF at a world position aligned to a
+// surface normal"; the parameter list (nifPath x y z nx ny nz scale duration [opt]) is
+// [hypothesis] pending a live call probe.
+const TEMP_PARTICLE_CALLER_ERROR: &str = "SpawnTempParticle: missing or null calling reference";
 
 fn spawn_temp_particle(
     g: &mut Game,

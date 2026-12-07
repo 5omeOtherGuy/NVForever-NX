@@ -507,16 +507,20 @@ Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
 - [documented] The ITR author describes placing “a temporary particle NIF
   at a world position aligned to a surface normal”.
   [Nexus Mods changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
-- [hypothesis] Upstream requires a calling reference and accepts the source
-  parameter order `nifPath x y z nx ny nz scale duration [opt]`. An unresolved
-  NIF path returns 0. The caller requirement, parameter order, unresolved
-  path result, optional argument's native type and native operand encoding
-  await a runtime probe.
+- [hypothesis] Pending a live call probe, the parameter list
+  `nifPath x y z nx ny nz scale duration [opt]` is a hypothesis (only opcode
+  `0x40DE` is observed in `tools/capture/jip-probes/itr230.steps.json` and the
+  Nexus changelog states only “a temporary particle NIF at a world position
+  aligned to a surface normal”). The calling-reference requirement, parameter
+  order, unresolved-path result (`0`), optional argument's native type, and
+  native operand encoding all await a live call probe.
 - [design] Compile `ref.SpawnTempParticle nifPath x y z nx ny nz scale duration [opt]`
   by name. Accept an optional numeric argument with no rendering effect.
   Defer native opcode argument decoding pending capture evidence.
-- [design] Validate the caller, mesh path and finite required numbers.
-  Return 0 for an unresolved NIF path and 1 for an accepted request. Queue
+- [design] Validate the caller (reporting `"SpawnTempParticle: missing or null
+  calling reference"` on missing/null/deleted callers), mesh path, and finite
+  required numbers. Return 0 for an unresolved NIF path and 1 for an accepted
+  request. Queue
   up to 64 requests, dropping the oldest when full. Pending requests carry
   over with the live session. The renderer spawns a temporary NIF and
   emitters at the game-space position and uniform scale. It rotates local

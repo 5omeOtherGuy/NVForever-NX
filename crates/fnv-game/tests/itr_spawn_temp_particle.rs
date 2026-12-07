@@ -30,7 +30,7 @@ fn spawn_temp_particle_checks_the_caller_path_and_numbers() {
     let mut game = Game::new(&data, world(), GameConfig::default());
     let query = |expression: &str| format!("ref caller\nBegin Function {{}}\nSetFunctionValue ({expression})\nEnd");
     let command = r#"SpawnTempParticle "nvf-temp-test.nif" 1 2 3 0 0 1 2 3"#;
-    let err = "Function SpawnTempParticle requires a calling reference but none or NULL was provided";
+    let err = "SpawnTempParticle: missing or null calling reference";
     assert_eq!(game.run_query(&query(command), Default::default()).unwrap_err(), err);
     let ctx = RunCtx { self_ref: Some(FormId::PLAYER_REF), ..Default::default() };
     assert_eq!(game.run_query(&query(&format!("caller.{command}")), ctx).unwrap_err(), err);

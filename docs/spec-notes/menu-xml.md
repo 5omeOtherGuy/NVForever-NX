@@ -1073,7 +1073,11 @@ this change.
 
    [design] `Ui::configure_uio` runs before loading menus. Menu entries apply after
    the file's ordinary includes; prefab entries modify the fragment before expansion,
-   including template bodies. Named targets use the first matching tile in file order
+   including template bodies. When a named menu entry does not match a live tile in the
+   menu, NVForever falls back to the first matching tile inside the menu's `<template>`
+   bodies in tree pre-order (expanding includes before splicing so later template
+   instantiations inherit the injection, matching prefab template patching). Named
+   targets use the first matching tile in file order
    [hypothesis: duplicate-name selection is unmeasured]. An untargeted entry appends
    to the menu root or prefab fragment; a named one appends within that tile
    [hypothesis: UIO's insertion position is unmeasured; appending preserves existing

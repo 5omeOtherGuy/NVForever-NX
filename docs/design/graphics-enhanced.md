@@ -4962,6 +4962,31 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 
   Still to come: canopy normals on placed plants, which need the foliage detection of
   §3.24 (#4193).
+- *Ground relief, grass shadows and backlit scrub* (#6075) [design, tuned by eye; not
+  measured or pictured yet]:
+  - *Terrain self-shadow* (terrain.wesl `parallax_self_shadow`): where the terrain parallax
+    march runs (Terrain parallax on, docs/spec-notes/pbr-materials.md "Terrain layers:
+    parallax"; Terrain anti-tiling off, §3.13; a layer with a height map),
+    five steps from the surface toward the brightest directional light over the blended
+    layer heights darken the lee side of stones and ruts, down to 0.28 of the sun's light,
+    fading in as the sun rises from a tangent-space height of 0.02 to 0.14 and out with the
+    parallax's own fade distance. It multiplies the surface's directional shadow factor, so
+    it acts only where the sun's shadows are on and the ground receives them.
+  - *Grass shadows* (grass.rs, sky.rs `sun_casters_over_slice`): grass, a non-caster in the
+    display-value look, casts shadows for the sun and the moon, into the first cascade only
+    (its cost stays bounded to the ground near the player). Its shadow pass skips the
+    distance sink (the cascade's camera is not the player's). It casts for no lamp, for the
+    flashlight in no case (bevy_light `NvfDirectionalShadowOnly`, engine/vendor/README.md)
+    and not for the first-person arms' shade light (player_body.rs `near_shade_casters`),
+    the way the land is left out there (#1374).
+  - *Backlit scrub* (grass.wesl): with Skin, eyes and hair on (§3.26) grass takes the
+    foliage transmission in the light loop (`NVF_FOLIAGE_SSS`); without it a cheaper
+    stand-in adds, for each directional light, light through the blade (a wrapped back
+    lobe, a Henyey-Greenstein forward phase with g 0.58, a Beer-Lambert tint toward warm
+    yellow) and a grazing sheen, more at the tips. Its sun is shaded as the surface's own:
+    the cascade shadow read past the blade, the occlusion pass's sun contact (with Ambient
+    occlusion on, §3.1), Bevy's contact shadow where the view has it, then the sun
+    visibility (clouds and terrain, docs/design/sun-visibility.md).
 - *Ambient occlusion* (with Ambient occlusion on, §3.1; part 2, #4287): under
   this row the occlusion pass also writes a long-range sky visibility for architecture
   (about 3 m, foliage counted only by its thickness so a crown does not act as a wall)

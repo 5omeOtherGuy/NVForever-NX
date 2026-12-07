@@ -541,13 +541,15 @@ on) before it is added. The list only grows through issues.
 interface storage {
   get: func(key: string) -> option<list<u8>>;
   set: func(key: string, data: list<u8>) -> result<_, error>;   // §6.2 size limit
-  remove: func(key: string);
+  remove: func(key: string) -> result<_, error>;
   keys: func() -> list<string>;
 }
 ```
 
 The data lives in the mod's in-memory map. It is written into the save (§10.3) and
 restored before `game-loaded` fires.
+Components built against M2a's result-less `remove` import still link. The legacy
+import traps if access is denied. The current signature returns the error to the guest.
 
 ### 8.9 `config` (`config`)
 
@@ -702,7 +704,8 @@ script function's do.
   capped at 8. A mod that is already on the call stack cannot be entered again: the call
   returns `error.denied`. That keeps one component instance from being re-entered, which the
   Component Model forbids anyway [documented: its reentrance rule; a re-entry traps].
-- Hooks cannot call `game.write` functions (`error.wrong-stage`): they compute a value.
+- Hooks compute a value. Game writes, script calls, storage mutations and UI mutations
+  return `error.wrong-stage`. The native and WASI random imports trap with wrong-stage.
 
 ### 9.3 Performance notes
 

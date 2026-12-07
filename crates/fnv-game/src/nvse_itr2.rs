@@ -1076,6 +1076,26 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         }
         // `x y z radius`: [x, y, z, flags] each, at most 128, unsorted; 0 for a radius
         // outside (0, 8192] [documented: GetCoverPointsInRadius].
+        "getactorcoverstate" => XVal::Num(-1.0),
+        "getactorcoverinfo" => {
+            let pairs = actor.map_or_else(Vec::new, |r| {
+                let nav = g
+                    .data
+                    .itr_cover_meshes
+                    .get_or_init(|| {
+                        crate::itr_cover::CoverMeshes::build(&g.data.itr_cover_source, &g.data.sigs)
+                    })
+                    .locate(g, r);
+                vec![
+                    ("hasCover", XVal::Num(0.0)),
+                    ("hasProcedure", XVal::Num(0.0)),
+                    ("navmesh", XVal::Ref(nav.map_or(0, |(mesh, _)| mesh.0))),
+                    ("state", XVal::Num(-1.0)),
+                    ("triangle", XVal::Num(nav.map_or(-1.0, |(_, index)| index as f64))),
+                ]
+            });
+            smap(g, pairs)
+        }
         "getcoverpointsinradius" => {
             let r = num(args, 3, 0.0);
             if r <= 0.0 || r > MAX_COVER_RADIUS {

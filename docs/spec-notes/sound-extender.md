@@ -1,16 +1,22 @@
-# SoundExtender (`Data/NVSE/Plugins/SoundExtender/*.json`, `*.txt`) Per-Form Collision Sound Loader
+# SoundExtender (`Data/NVSE/Plugins/SoundExtender/*.json`, `*.txt`, `*INTERIOR` Weapon Sounds)
 
 NVForever natively loads SoundExtender JSON per-form collision sound configs
-(`crates/fnv-game/src/sound_extender.rs`) and consumes them in dynamic loose-body physics
-knocks (`engine/nvf-play/src/world_sounds.rs`), without requiring a native DLL plugin.
+(`crates/fnv-game/src/sound_extender.rs`), resolves dedicated `<base_edid>INTERIOR`
+weapon firing sounds (`engine/nvf-play/src/combat.rs`), and consumes per-form collision
+overrides in dynamic loose-body physics knocks (`engine/nvf-play/src/world_sounds.rs`),
+without requiring a native DLL plugin.
 
-**Provenance.** All SoundExtender configuration schema facts in §1–§2 are derived strictly
-from the public Nexus Mods mod description page for **Sound Extender** (mod 78637,
-`https://www.nexusmods.com/newvegas/mods/78637`, **version 1.0**, uploaded 13 October 2022,
-**Created by / Uploaded by `lStewieAl`**). Neither SoundExtender's compiled DLL binary nor
-its separate source download was opened, disassembled, or consulted. NVForever's own
-discovery, validation, fallback, and consumer wiring choices are tagged `[design]`;
-uncaptured native plugin runtime details remain `[hypothesis]`.
+**Provenance.** All `[documented]` SoundExtender configuration schema quotes in §1–§2
+are verbatim from the public Nexus Mods mod description page for **Sound Extender** (mod
+78637, `https://www.nexusmods.com/newvegas/mods/78637`, **version 1.0**, uploaded 13
+October 2022, **Created by / Uploaded by `lStewieAl`**). The `<edid>INTERIOR` / `<edid>Interior` naming
+convention in §4 is `[observed: 2026-12-07, fnvtool esm inventory]` on `JSRS.esp`
+(**JSRS Sound Mod 2.0**, v2.21, Nexus mod 81585), `HitExplosives.esp` (**Hit -
+Explosives**, v1.03, Nexus mod 89503), and `FalloutNV.esm`. Neither SoundExtender's compiled DLL binary
+nor its separate source download was opened, disassembled, or consulted. NVForever's own
+discovery, validation, matching/fallback, and consumer wiring choices across §1–§4 are
+tagged `[design]`; uncaptured native plugin runtime details (such as collision conflict
+rules in §3 and exact native DLL slot/case rules in §4) remain `[hypothesis]`.
 
 ## 1. File discovery and vanilla-unchanged fast path
 
@@ -29,10 +35,12 @@ uncaptured native plugin runtime details remain `[hypothesis]`.
 - `[design]` Higher-precedence VFS / mod layers override lower-precedence files with the
   same case-insensitive filename. Distinct files are applied in deterministic ascending
   case-insensitive filename order (tie-breaking on exact filename).
-- `[design]` When `Data\NVSE\Plugins\SoundExtender\` is absent or yields zero valid rules,
+- `[design]` When `Data\NVSE\Plugins\SoundExtender\` is absent or yields zero valid rules
+  and the active `LoadOrder` contains zero live `<base>INTERIOR` `SOUN` pairs,
   `SoundExtenderTable::is_empty()` is `true`, no `SOUN` EditorID index is built, no
-  startup banner is logged, and `SoundExtenderTable::resolve()` returns `None` immediately
-  with zero hash lookups — leaving unmodded vanilla behavior 100% unchanged.
+  startup banner is logged, `SoundExtenderTable::resolve()` returns `None` immediately, and
+  `SoundExtenderTable::resolve_interior()` returns the input `SOUN` immediately with zero
+  hash lookups — leaving unmodded vanilla behavior 100% unchanged.
 
 ## 2. JSON format and validation
 
@@ -95,11 +103,46 @@ uncaptured native plugin runtime details remain `[hypothesis]`.
   sound. Whether the native DLL distinguishes hard vs. light velocity thresholds or scales
   volume for overridden forms has not been captured.
 
-## 4. Out of scope / not built
+## 4. Dedicated interior weapon firing sounds (`*INTERIOR`)
 
-- Dedicated interior/exterior weapon firing sound switching (`*INTERIOR` suffix) and
-  per-material bullet casing collision sounds are separate Sound Extender plugin features
-  outside the `Data\NVSE\Plugins\SoundExtender\` JSON config format and are not built
+- `[observed: 2026-12-07, fnvtool esm inventory]` Inspecting weapon audio mod plugins
+  shows paired `SOUN` records whose EditorID appends `INTERIOR` or mixed-case `Interior`
+  to a weapon's exterior firing sound EditorID across 2D, 3D, and distant slots
+  (whether Sound Extender is the plugin that dispatches these `*INTERIOR` pairs at
+  runtime is `[hypothesis]`):
+  - **JSRS Sound Mod 2.0** v2.21 (Nexus mod 81585, `JSRS.esp`): 685 `SOUN` records, 335
+    ending in `INTERIOR` (0 mixed-case `Interior`), all 335 paired with a matching
+    same-plugin base `SOUN` EditorID (for example `JSRS2wpnBrowningHPFire2DINTERIOR`,
+    `JSRS2wpnBrowningHPFire3DINTERIOR`, `JSRS2wpnBrowningHPFire3DDISTINTERIOR`).
+  - **Hit - Explosives** v1.03 (Nexus mod 89503, `HitExplosives.esp`): 42 `SOUN` records,
+    4 ending in mixed-case `Interior` (0 uppercase `INTERIOR`), all 4 paired with a
+    matching same-plugin base `SOUN` EditorID (for example `WPNBazookaFire2DInterior`).
+  - Official masters: `FalloutNV.esm` (3,190 `SOUN`), `DeadMoney.esm` (129),
+    `HonestHearts.esm` (62), `OldWorldBlues.esm` (163), `LonesomeRoad.esm` (111), and
+    `GunRunnersArsenal.esm` (21) — 0 `SOUN` records ending in `INTERIOR` or `Interior`
+    across all six masters.
+  - Neither SoundExtender's compiled DLL binary nor its source was consulted. Exact
+    native DLL matching rules (such as case sensitivity and which slots are checked) have
+    not been captured in the original game (`[hypothesis]`).
+- `[design]` `SoundExtenderTable` pairs every winning live (non-deleted) `SOUN` record
+  whose trimmed EditorID ends with `"INTERIOR"` (case-insensitive ASCII suffix check over
+  raw UTF-8 bytes, matching both `*INTERIOR` and `*Interior` mod conventions) with the
+  winning live `SOUN` record matching the stripped base EditorID, falling back to the
+  unmodified base `SOUN` when no live pair exists. When no live `SOUN` EditorID ends with
+  `"INTERIOR"` (unmodded vanilla `FalloutNV.esm` and the five official DLC masters listed
+  above have zero), a zero-allocation pre-scan short-circuits without building a `SOUN`
+  EditorID
+  index.
+- `[design]` In `nvf_play::combat::fire` (player shots: Shoot 2D/3D `own` and Shoot 3D
+  Looping `shoot_loop`) and `nvf_play::combat::actor_attacks` (NPC/scripted shots:
+  `own`, `near`, `dist`), when `Location::interior.is_some()`, each firing `SOUN` is
+  mapped through `SoundExtenderTable::resolve_interior`. Outdoors (`interior.is_none()`),
+  the base `SOUN` plays unchanged.
+
+## 5. Out of scope / not built
+
+- Per-material bullet casing collision sounds (`PHYCasingPistol` / `Rifle` / `Shotgun`
+  material suffix expansion) are a separate Sound Extender plugin feature not yet wired
   here.
 - `"SoundExtender"` is intentionally left unregistered in `fnv_script::vm::jip::PLUGINS`
   until the full plugin contract is qualified.

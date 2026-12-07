@@ -29,6 +29,7 @@ fn every_world_material_compiles_with_physical_pbr() {
     let mut compiler = Compiler::with_physical_pbr();
     for (shader, extra) in [
         ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR"][..]),
+        ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NIF_SURFACE_BLEND"][..]),
         ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "MAY_DISCARD"][..]),
         ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "FIRST_PERSON_DEPTH"][..]),
         (
@@ -393,6 +394,87 @@ fn count_calls_to(compiled: &Compiled, caller_part: &str, callee_part: &str) -> 
         .filter(|(_, f)| f.name.as_deref().is_some_and(|n| n.contains(caller_part)))
         .map(|(_, f)| walk(&f.body, &callees))
         .sum()
+}
+
+/// Physical directional PCSS (`nvf_sample_directional_pcss`) compiles and validates under
+/// Naga with point-sampled depth loads (`nvf_load_directional_depth`), receiver-plane bias,
+/// and all combinations of `PCSS_SAMPLERS_AVAILABLE`, `TEMPORAL_JITTER`,
+/// `SHADOW_FILTER_METHOD_TEMPORAL`, and `NO_ARRAY_TEXTURES_SUPPORT` (#6076).
+#[test]
+fn directional_pcss_compiles_across_temporal_and_array_variants() {
+    let mut compiler = Compiler::with_physical_pbr();
+    for pcss in [false, true] {
+        for temporal_jitter in [false, true] {
+            for shadow_temporal in [false, true] {
+                for no_array in [false, true] {
+                    let mut defs = vec!["NVF_PHYSICAL_PBR"];
+                    if pcss {
+                        defs.push("PCSS_SAMPLERS_AVAILABLE");
+                    }
+                    if temporal_jitter {
+                        defs.push("TEMPORAL_JITTER");
+                    }
+                    if shadow_temporal {
+                        defs.push("SHADOW_FILTER_METHOD_TEMPORAL");
+                    }
+                    if no_array {
+                        defs.push("NO_ARRAY_TEXTURES_SUPPORT");
+                    }
+                    let compiled = compiler.compile("bevy_pbr/render/pbr.wesl", &defs);
+                    assert!(
+                        has_fn(&compiled, "nvf_sample_directional_pcss"),
+                        "{defs:?}: nvf_sample_directional_pcss present"
+                    );
+                    assert_eq!(
+                        has_fn(&compiled, "nvf_load_directional_depth"),
+                        pcss,
+                        "{defs:?}: nvf_load_directional_depth called iff PCSS_SAMPLERS_AVAILABLE"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_world_material_compiles_with_physical_aerial_lut() {
+    let mut compiler = Compiler::with_physical_pbr();
+    for (shader, extra) in [
+        ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR"][..]),
+        ("nvforever/terrain.wesl", &["NVF_PHYSICAL_PBR"][..]),
+        ("nvforever/grass.wesl", &["NVF_PHYSICAL_PBR"][..]),
+        ("nvforever/tree.wesl", &["TREE_LEAVES", "NVF_PHYSICAL_PBR"][..]),
+        ("bevy_pbr/render/pbr.wesl", &[][..]),
+    ] {
+        for aerial in [false, true] {
+            let mut defs = extra.to_vec();
+            defs.push("DISTANCE_FOG");
+            if aerial {
+                defs.push("NVF_AERIAL_LUT");
+            }
+            let compiled = compiler.compile(shader, &defs);
+            for binding in [53u32, 54, 55] {
+                assert_eq!(
+                    binds(&compiled, binding),
+                    aerial,
+                    "{shader} {defs:?}: physical aerial binding {binding}"
+                );
+            }
+            assert_eq!(
+                has_fn(&compiled, "nvf_apply_physical_aerial"),
+                aerial,
+                "{shader} {defs:?}: nvf_apply_physical_aerial present iff NVF_AERIAL_LUT"
+            );
+            assert!(
+                compiled
+                    .module
+                    .entry_points
+                    .iter()
+                    .any(|e| e.stage == naga::ShaderStage::Fragment),
+                "{shader} {defs:?}: a fragment entry point"
+            );
+        }
+    }
 }
 
 /// #6075: grass.wesl's backlit-scrub fallback (Physical lighting, subsurface scattering off)

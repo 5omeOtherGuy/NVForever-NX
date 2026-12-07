@@ -447,7 +447,7 @@ pub struct DataState {
     cursor: [Option<Vec2>; 2],
     /// Map markers the player has been within the radius of.
     discovered: BTreeSet<u32>,
-    /// Markers found since `crate::compass` last took them (for "Place found").
+    /// Markers found since `crate::compass` last took them (for "You have discovered").
     newly_found: Vec<u32>,
     /// Markers found since this run started, not saved (the Color Recently Added Map
     /// Markers tweak) [design: docs/design/tweaks.md].
@@ -1405,7 +1405,7 @@ impl DataState {
         self.target_checks.iter().filter(|c| c.shown && Some(c.quest) == self.target_quest).copied().collect()
     }
 
-    /// A save's found markers: found already, so no "Place found" for them.
+    /// A save's found markers: found already, so no "You have discovered" for them.
     pub fn restore_discovered(world: &mut bevy::prelude::World, found: BTreeSet<u32>) {
         if !world.contains_resource::<DataState>() {
             world.init_resource::<DataState>();

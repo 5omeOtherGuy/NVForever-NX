@@ -4909,7 +4909,10 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   on top; the environment map is weighted by its Fresnel term; blended unlit colours are
   scaled before the fog and multiply decals fade with it. A normal-mapped shape without the
   specular flag takes a faint reflectance (0.32, F0 about 0.016) and a roughness of at
-  least 0.86, so it never reads as polished (nif_spawn.rs `specular`); an authored set's
+  least 0.86, so it never reads as polished (nif_spawn.rs `specular`); unflagged game LOD
+  terrain chunks and LOD object blocks match loaded and generated terrain at reflectance 0.2
+  (grazing f90 about 0.32) and roughness at least 0.95 (lod.rs `apply_lod_matte_surface`,
+  #6158); an authored set's
   metallic channel counts. #3828's branch changed the shade light's return, the unlit
   colours' place before the fog and the decals' fade for every view; here they are under
   this row only, so the default look is unchanged.
@@ -4976,6 +4979,7 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | `PHYSICAL_ATTENUATION` (display_shader.rs) | `w² · 0.22 / (u + 0.09)` | [design] core of 0.30 R, matched at 0.35 R |
 | roughness floor (`ROUGHNESS_FLOOR_EDIT`) | 0.045 | [documented: Filament] |
 | unflagged shapes' reflectance and roughness (nif_spawn.rs) | 0.32, at least 0.86 | [design] |
+| unflagged LOD terrain & object block reflectance and roughness (lod.rs, #6158) | at most 0.2, at least 0.95 | [design] matches loaded and generated terrain |
 | `PHYSICAL_SUN_GAIN`, `PHYSICAL_MOON_GAIN`, `PHYSICAL_INTERIOR_DIR_GAIN` (sky.rs) | 6.8, 1.2, 0.85 | [design] the display-value shares (world.md §8) carried into linear light |
 | `ATMO_RE`, `ATMO_RA` (sky.rs, sky.wesl) | 6360, 6460 km | [documented: Bruneton and Neyret 2008; Hillaire 2020] |
 | `ATMO_H0` | 1.1 km | [hypothesis] the Mojave floor's height above the sea |

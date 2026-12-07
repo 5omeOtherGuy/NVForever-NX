@@ -449,10 +449,12 @@ fn shader_ground_lookup_reads_the_surface_squares() {
     assert!(lookup.contains("terrain_triangle(entry, quadrant, square, f, triangle)"));
     let square = bindings.split("fn terrain_square(").nth(1).unwrap().split("\n}\n").next().unwrap();
     for line in [
-        "let square = min(vec2<i32>(floor(local)), vec2(grid - 1));",
+        "let square = clamp(vec2<i32>(floor(local)), vec2(0), vec2(grid - 1));",
         "let f = local - vec2<f32>(square);",
         "return TerrainSquare(square, f, select(0, 1, f.y > f.x));",
     ] { assert!(square.contains(line), "{line}"); }
+    let material = include_str!("../../nvf-assets/src/nif_material.wesl");
+    assert!(material.contains("pbr_input.diffuse_occlusion = mix(pbr_input.diffuse_occlusion, vec3(1.0), w);"), "full terrain shading blends baked mesh occlusion toward the landscape");
     for line in [
         "@if(MESH_TERRAIN_BLEND) const HEIGHT_GRID: i32 = GRID * SUB;",
         "@if(MESH_TERRAIN_BLEND) const HEIGHT_SPACING: f32 = SPACING / f32(SUB);",
@@ -521,6 +523,12 @@ fn complete_nif_forward_and_prepass_compose_with_both_interfaces() {
             }
         }
     }}}
+    // Compose the blend forward pass with PBR reflections and an environment map active so
+    // the pre-blend reflect_occ capture and diffuse_occlusion mix are validated by naga.
+    let mut reflect_defs = nif_defs(true, true, false, false, HeightLayout::STORED);
+    reflect_defs.push("NVF_PBR_REFLECT".into());
+    reflect_defs.push("ENVIRONMENT_MAP".into());
+    compose(&modules, "embedded://nvf_assets/nif_material.wesl", &reflect_defs);
 }
 
 /// `nif_material.wesl` without the authored materials' debug code (#2981, nvf-assets

@@ -554,6 +554,10 @@ pub enum Effect {
     /// guest its whole area again and then answers (`done` true) with the same
     /// `serial`, after those changes on the same ordered stream.
     Sync { serial: u32, done: bool },
+    /// The host's "Extra co-op games" choice for the whole party (the Lobby page): whether
+    /// the games NVForever adds (today, player against player Caravan)
+    /// are on. Sent when it changes and when a guest's stream starts.
+    Games { extra: bool },
 }
 
 pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
@@ -620,6 +624,10 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                 rec.extend_from_slice(&serial.to_le_bytes());
                 rec.push(u8::from(*done));
             }
+            Effect::Games { extra } => {
+                rec.push(12);
+                rec.push(u8::from(*extra));
+            }
         }
         if cur.len() + rec.len() > max && cur.len() > 1 {
             out.push(std::mem::replace(&mut cur, vec![kind::EFFECTS]));
@@ -634,7 +642,7 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
 
 /// The effects of a [`kind::EFFECTS`] item (None: it does not parse, or a float is not
 /// finite). Codes 9 and 10 are kept for the grass fire's effects, which this build does
-/// not read.
+/// not read. The extra-games choice is code 12.
 pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
     let (&k, rest) = item.split_first()?;
     if k != kind::EFFECTS {
@@ -653,6 +661,7 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
             6 => Effect::Checkpoint { container: r.u32()?, code: r.i32()?, except: r.u32()?, back: r.u8()? != 0 },
             7 => Effect::Dismember { actor: r.u32()?, data: r.u32()?, part: r.u16()?, location: r.i32()?, exploded: r.u8()? != 0, point: r.finite3()?, dir: r.finite3()? },
             8 => Effect::Sync { serial: r.u32()?, done: r.u8()? != 0 },
+            12 => Effect::Games { extra: r.u8()? != 0 },
             _ => return None,
         });
     }
@@ -1033,6 +1042,8 @@ mod tests {
             Effect::Dismember { actor: 0x0008_D74C, data: 0x0001_3F0B, part: 1, location: 1, exploded: true, point: [26574.0, -33489.0, 7043.0], dir: [0.0, -1.0, 0.0] },
             Effect::Sync { serial: 7, done: false },
             Effect::Sync { serial: 7, done: true },
+            Effect::Games { extra: true },
+            Effect::Games { extra: false },
         ];
         let items = pack_effects(&e, 1100);
         assert_eq!(unpack_effects(&items[0]).unwrap(), e);
@@ -1040,7 +1051,9 @@ mod tests {
         // fire's codes), does not parse.
         let bad = pack_effects(&[Effect::Summon { interior: 0, world: 1, pos: [0.0; 3], yaw: f32::NAN }], 1100).remove(0);
         assert!(unpack_effects(&bad).is_none());
+        assert!(unpack_effects(&[kind::EFFECTS, 9, 0, 0, 0, 0]).is_none());
         assert!(unpack_effects(&[kind::EFFECTS, 10, 0, 0, 0, 0]).is_none());
+        assert!(unpack_effects(&[kind::EFFECTS, 11, 0, 0, 0, 0]).is_none());
     }
 
     #[test]

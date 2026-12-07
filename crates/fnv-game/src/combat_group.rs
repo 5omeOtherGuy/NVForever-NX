@@ -396,7 +396,7 @@ impl Game<'_> {
         let base = actor_value(self, actor, crate::actor_values::CONFIDENCE).unwrap_or(2.0).round() as i64;
         let rating = (base + self.awareness.tactics.boosts.get(&actor).copied().unwrap_or(0) as i64).min(4);
         let threshold = crate::combat_style::confidence_threshold(rating as f64, |name, d| crate::combat::setting(self, name, d));
-        let frenzied = actor_value(self, actor, crate::actor_values::AGGRESSION).unwrap_or(0.0) >= 3.0;
+        let frenzied = self.is_frenzied(actor);
         let (group_ratio, personal_ratio) = self.threat_ratios(actor);
         let survival = self.combat_style(actor).is_some_and(|s| s.flee_personal_survival);
         let by_group = group_ratio.is_some_and(|r| flees(r, threshold, modifier));
@@ -418,7 +418,7 @@ impl Game<'_> {
     pub fn always_flees(&mut self, actor: FormId) -> bool {
         let base = actor_value(self, actor, crate::actor_values::CONFIDENCE).unwrap_or(2.0).round() as i64;
         let rating = base + self.awareness.tactics.boosts.get(&actor).copied().unwrap_or(0) as i64;
-        rating <= 0 && actor_value(self, actor, crate::actor_values::AGGRESSION).unwrap_or(0.0) < 3.0
+        rating <= 0 && !self.is_frenzied(actor)
     }
 
     /// Whether `actor` never fights: a child, an actor whose race has the Child flag
@@ -430,8 +430,19 @@ impl Game<'_> {
     /// faction and reputation rules are unchanged [owner decision 2026-11-13, #2438:
     /// "Children never fight. They always run away"; whether the original does the same
     /// is observer-checks.md check 178].
+    ///
+    /// One exception: a child fights the target a script ordered it to fight with
+    /// StartCombat, while that is the actor it fights ([`Game::combat_target_of`]) and
+    /// until StopCombat ends the order [owner decision 2026-12-05, #6084: "scripted
+    /// fights only"]. Fallout 3's birthday party (`CG02`) is a fight between two children
+    /// that a script starts and Officer Gomez's lines stop [observed: Fallout3.esm INFO
+    /// 0x00031359 and 0x00031354, begin scripts with StartCombat player; INFO 0x00031633
+    /// and 0x00031634, StopCombat]. A child that turned hostile in another way (a hit, a
+    /// crime, its faction) still only flees.
     pub fn never_fights(&self, actor: FormId) -> bool {
-        actor != FormId::PLAYER_REF && self.actor_race(actor).is_some_and(|race| self.data.child_races.contains(&race))
+        actor != FormId::PLAYER_REF
+            && self.actor_race(actor).is_some_and(|race| self.data.child_races.contains(&race))
+            && !self.combat_target_of(actor).is_some_and(|t| self.awareness.forced.contains(&(actor, t)))
     }
 
     /// `actor` starts fleeing from `from`, at `at` (again, from its flee spot, when it
@@ -569,6 +580,11 @@ impl Game<'_> {
         let hearers = self.alarm_hearers(near);
         for c in changes {
             let (Some(about), Some(from)) = (c.about, near.get(&c.actor).copied()) else { continue };
+            // A Frenzied actor never forms combat groups or calls allies [documented:
+            // GECK wiki AI Data Tab; observed: npc-behaviour-compare.md §16.7].
+            if self.is_frenzied(c.actor) {
+                continue;
+            }
             // A fight a script gave it against a player who did not provoke it: its allies
             // stay out (`crate::provocation`, "Assistance").
             if self.allies_stay_out(c.actor, about) {
@@ -598,7 +614,7 @@ impl Game<'_> {
                 if receiver == c.actor || receiver == about || receiver == FormId::PLAYER_REF || (where_[0] - from[0]).hypot(where_[1] - from[1]) > ALARM_RADIUS {
                     continue;
                 }
-                if self.is_dead(receiver) || !self.present(receiver) || self.awareness.state(receiver) == State::Combat || self.combat_disabled(receiver) {
+                if self.is_dead(receiver) || !self.present(receiver) || self.awareness.state(receiver) == State::Combat || self.combat_disabled(receiver) || self.is_frenzied(receiver) {
                     continue;
                 }
                 // A package that skips Fallout behaviour without Observe Combat Behavior

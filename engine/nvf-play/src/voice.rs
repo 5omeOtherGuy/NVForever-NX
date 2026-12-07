@@ -355,7 +355,7 @@ fn voice_base(g: &Game, sim: &SimState, speaker: FormId) -> Option<FormId> {
 }
 
 /// Which response (index in record order) of a SayTo or Say line is being said: the
-/// responses follow one another in response-number order (`InfoDef::response_order`),
+/// responses follow one another in stored order (`InfoDef::response_order`, #6461),
 /// each for its length. A line of a conversation between actors is its first response
 /// only (`Speech::conversation`).
 pub fn speech_response(g: &Game, sim: &SimState, s: &Speech) -> usize {

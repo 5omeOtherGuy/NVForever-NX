@@ -74,6 +74,10 @@ name = "nvse_itr1"
 path = "tests/nvse_itr1.rs"
 
 [[test]]
+name = "itr_spawn_temp_particle"
+path = "tests/itr_spawn_temp_particle.rs"
+
+[[test]]
 name = "array_file"
 path = "tests/array_file.rs"
 

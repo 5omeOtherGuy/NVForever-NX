@@ -39,11 +39,39 @@ affects the damage dealt. For example, the Flamer is set to FireResist" [documen
 Weapons]. 59 weapons set one: Energy Resistance 32, Fire 13, EMP 9, Poison 4,
 Electric 1; 202 say None.
 
-The rule [hypothesis: the wiki does not give the formula]: a hit from a weapon whose
-resistance is not None and not Damage Resistance is cut by the target's value of that
-actor value as a percent, capped at fMaxArmorRating (85), as well as by DR. DT still applies
-first. DR cutting an Energy Resistance weapon's hits is [observed 2026-11-21:
-damage-armour.md §4]; until then this note had the resistance in place of DR. The value is the target's
+The rule: a hit from a weapon whose resistance is not None and not Damage Resistance is
+cut by the target's value of that actor value as a percent, as well as by DR. DT and DR
+apply first under the 20 % armour floor (DR capped at `fMaxArmorRating` 85) [observed
+2026-11-21: damage-armour.md §1–2, §4; observed: `w6d6_01_energy_fire_emp_resist_and_dr`
+for `EnergyResist=50` + `DamageResist=30` multiplicative stacking]. Named elemental /
+damage-type resistance is clamped to `0..=100` and applied after the normal DT/DR armour
+floor (not bypassed by `Ignores Normal Weapon Resistance`), so `>= 100%` resistance yields
+full direct-hit immunity (`0` damage, no negative damage/healing at `> 100%`) and reports
+`GetArmourPenetrated` as `0` in unpatched New Vegas (`ap100=0` at `DT=0, DR=0, Resist=100`)
+[observed 2026-12-07: *Fallout: New Vegas* `1.4.0.525` (`040020D0`), `xNVSE 6.4.9`,
+`JIP LN NVSE 57.30` (`5730`, `bIgnoreDTDRFix=0` and all `[GamePatches]` disabled),
+`ShowOffNVSE Plugin 184` (all INI tweaks disabled); 10 official base masters
+(`FalloutNV.esm`, `DeadMoney.esm`, `HonestHearts.esm`, `OldWorldBlues.esm`,
+`LonesomeRoad.esm`, `GunRunnersArsenal.esm`, `CaravanPack.esm`, `ClassicPack.esm`,
+`MercenaryPack.esm`, `TribalPack.esm`); start point `GSDocMitchellHouse` (`0x00103DF9`);
+isolated hardlinked staging copy with `bUseMyGamesDirectory=0` and DXVK 2.5.3 `d3d9.dll`
+(zero writes to the live game install or real Saves/My Games folders); committed probe
+`tools/capture/nvse/catalogs/wave6d14_named_resist_cap.json` (`w6d14_named_resist_cap` on
+`WeapFlamer` / `FireResist` and `w6d14_energy_resist_cap` on `WeapLaserRifle` /
+`EnergyResist`):
+- Unpatched (`bIgnoreDTDRFix=0`, all JIP `[GamePatches]` = `0`):
+  - `PROBE|w6d14_named_resist_cap|n=9|f1=82->83|base=16.000|ap100=0|fr0=12.000(dh=13.029)|fr50=6.000(dh=7.068)|fr85=1.800(dh=2.843)|fr100=0.000(dh=1.044)|fr120=0.000(dh=1.020)|dt50_fr50=1.200(dh=2.267)|ign_fr50=6.000(dh=7.044)|ign_fr100=0.000(dh=1.043)|ign_dt50=2.400(dh=3.444)`
+    (note: `WeapFlamer` carries burn enchantment `0x00044B30`, accounting for the ~1.03 HP
+    burn-DoT delta in `dh` across 4 ticks while direct-hit `GetHitHealthDamage` is `0.000`
+    at `FireResist=100` and `120`)
+  - `PROBE|w6d14_energy_resist_cap|n=9|f1=68->69|base=22.000|ap100=0|er0=16.500(dh=16.500)|er50=8.250(dh=8.250)|er85=2.475(dh=2.475)|er100=0.000(dh=0.000)|er120=0.000(dh=0.000)|dt50_er50=1.650(dh=1.650)|ign_er50=8.250(dh=8.250)|ign_er100=0.000(dh=0.000)|ign_dt50=3.300(dh=3.300)`
+- Contrast with JIP `bIgnoreDTDRFix=1`: all named-resistance scaling, clamping, and
+  DT-floor ordering rows match (`fr0..fr120`, `er0..er120`, `dt50_fr50=1.200`,
+  `dt50_er50=1.650`, `ign_fr50=6.000`, `ign_fr100=0.000`, `ign_er50=8.250`,
+  `ign_er100=0.000`), while `bIgnoreDTDRFix=1` changes `ap100` from `0` to `1` and fixes
+  weapon flag 0 against DT (`ign_dt50=12.000`/`16.500` vs unpatched `2.400`/`3.300`, see
+  §6)].
+The value is the target's
 actor value: 0 for most actors in Energy, Fire, EMP and Electric unless an ability or
 armour enchantment raises it, and Poison Resistance from Endurance ((END − 1) × 5,
 actor-values). This applies to shots and blows, from anyone on anyone; explosions keep

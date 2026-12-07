@@ -662,6 +662,7 @@ mod tests {
             .add_message::<crate::ItemUsed>()
             .add_message::<crate::furniture::UseFurniture>()
             .add_message::<crate::terminal::OpenTerminal>()
+            .add_message::<crate::lockpick::OpenLockpick>()
             .add_message::<crate::save::LoadRefused>()
             .add_systems(Update, (run_scripts, note_notices, draw).chain());
 

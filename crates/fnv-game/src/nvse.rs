@@ -193,7 +193,7 @@ fn form_of(v: Option<XVal>) -> XVal {
     }
 }
 
-fn as_form(v: Option<&XVal>) -> Option<FormId> {
+pub(crate) fn as_form(v: Option<&XVal>) -> Option<FormId> {
     match v? {
         XVal::Ref(0) => None,
         XVal::Ref(r) => Some(FormId(*r)),
@@ -569,6 +569,7 @@ const NVSE_DISPATCHERS: &[NvseDispatchFn] = &[
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg4::call(g, ctx, name, subject, args) },
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg5::call(g, ctx, name, subject, args) },
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg6::call(g, ctx, name, subject, args) },
+    |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::drivables::call(g, name, subject, args) },
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg7::call(g, ctx, name, subject, args) },
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg8::call(g, name, subject, args) },
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg9::call(g, name, subject, args) },

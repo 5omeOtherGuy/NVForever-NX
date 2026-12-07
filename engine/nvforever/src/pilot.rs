@@ -702,6 +702,8 @@ enum Phase {
     Aim(Aim),
     /// Until `until` (seconds), or sooner by the step's own test.
     Wait { until: f64 },
+    /// A talk activation was handled by a script that may need another attempt.
+    TalkRetry { target: FormId, at: f64, until: f64 },
     /// An actor the player cannot walk to now is waited for: it may come out and start
     /// the conversation itself (the Nellis gate guard behind the locked gate, then Raquel
     /// coming out to take the player to Pearl), or come near enough to walk to. Until
@@ -3331,6 +3333,10 @@ fn keep_by(h: &mut Hands, feet: [f32; 3], owner: [f32; 3]) {
 /// How long a `talk` step waits while a script holds the player's movement, seconds.
 const TALK_HELD_SECS: f64 = 30.0;
 
+/// Scripted talk activation retry interval and total window, in seconds [design].
+const TALK_RETRY_INTERVAL: f64 = 1.0;
+const TALK_RETRY_SECS: f64 = 10.0;
+
 /// How far from a locked door its owner may be for the walk to wait for it, game units.
 const OWNER_NEAR: f32 = 6000.0;
 /// How long a walk waits at a locked door for its owner to open it, seconds.
@@ -4949,6 +4955,63 @@ fn across_point(p: &mut Pilot, h: &mut Hands, target: FormId) -> Option<Place> {
     None
 }
 
+/// The reference the player is talking to in the world.
+fn talk_reference(c: &fnv_game::dialogue::Conversation) -> FormId {
+    c.through.unwrap_or(c.actor)
+}
+
+fn talk_is_with(g: &Game, target: FormId) -> bool {
+    g.dialogue.as_ref().is_some_and(|c| talk_reference(c) == target)
+}
+
+fn observe_talk(p: &mut Pilot, label: &Option<String>) -> Option<Option<String>> {
+    if let Some(label) = label {
+        p.observe(label, &Map::new(), true);
+    }
+    Some(None)
+}
+
+fn retry_talk(p: &mut Pilot, h: &mut Hands, actor: &str, label: &Option<String>) -> Option<Option<String>> {
+    let Phase::TalkRetry { target, at, until } = p.phase else { unreachable!() };
+    let (with_target, in_scene) = h.game(|g| {
+        let speaker = g.talker(target).0;
+        let in_scene = g.speech.iter().any(|sp| {
+            (sp.say_to || g.in_actor_conversation(sp.speaker))
+                && (sp.speaker == speaker || sp.target == Some(speaker))
+                && sp.target != Some(FormId::PLAYER_REF)
+        });
+        (talk_is_with(g, target), in_scene)
+    }).unwrap_or_default();
+    if with_target {
+        return observe_talk(p, label);
+    }
+    if p.now >= until {
+        return Some(Some(format!("no conversation with {actor} after {TALK_RETRY_SECS:.0} s of scripted activation retries")));
+    }
+    if p.now < at || in_scene || h.locks.movement {
+        return None;
+    }
+    // A greeting by someone else cannot consume this attempt or become the answer.
+    h.game(|g| g.end_dialogue());
+    let opened = h.activate(target);
+    if matches!(opened, Some(Ok(ByHand::Wheel))) {
+        h.game(|g| g.wheel_command(fnv_game::companion_wheel::Command::Talk));
+    }
+    if h.game(|g| talk_is_with(g, target)) == Some(true) || matches!(opened, Some(Ok(ByHand::Greeted))) {
+        return observe_talk(p, label);
+    }
+    match opened {
+        Some(Ok(_)) => p.phase = Phase::TalkRetry { target, at: p.now + TALK_RETRY_INTERVAL, until },
+        Some(Err(e)) => return Some(Some(e)),
+        None => return Some(Some("the scripts are not running".into())),
+    }
+    None
+}
+
+#[cfg(test)]
+#[path = "pilot/talk_retry_tests.rs"]
+mod talk_retry_tests;
+
 fn read_reference(game: &mut Game<'_>, name: &str, fields: Option<&[String]>) -> Result<Map<String, Json>, String> {
     match fields {
         Some(fields) => fields.iter().map(|f| runner::reference_field(game, name, f).map(|value| (f.clone(), value))).collect(),
@@ -5293,6 +5356,10 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             }
         }
         Action::Talk { actor, topic, label } => {
+            let dialogue_at = talk_reference;
+            if matches!(p.phase, Phase::TalkRetry { .. }) {
+                return retry_talk(p, h, actor, label);
+            }
             let mut greeted = false;
             if p.part == 0 && matches!(p.phase, Phase::Wait { until } if p.now < until) {
                 return None;
@@ -5327,7 +5394,13 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                     Err(e) => return Some(Some(e)),
                     Ok(None) => return None,
                     Ok(Some(target)) => {
+                        if h.game(|g| talk_is_with(g, target)) == Some(true) {
+                            return observe_talk(p, label);
+                        }
+                        // The intended reference needs the dialogue slot for either opening.
+                        h.game(|g| g.end_dialogue());
                         let topic = topic.clone();
+                        let mut scripted = false;
                         let started = match topic {
                             // A named topic is the headless run's own opening: said as it says it.
                             Some(t) => h.game(|g| {
@@ -5338,6 +5411,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                             }),
                             None => {
                                 let activated = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(target)));
+                                scripted = matches!(activated, Some(Ok(ByHand::Script)));
                                 h.finish_talk(activated).map(|result| result.and_then(|by| talk_activation(by, actor)))
                             }
                         };
@@ -5352,12 +5426,20 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                         }
                         greeted = started == Some(Ok(true));
                         if !greeted {
-                            (p.part, p.phase) = (2, Phase::Wait { until: p.now + 5.0 });
+                            p.part = 2;
+                            p.phase = if scripted {
+                                Phase::TalkRetry { target, at: p.now + TALK_RETRY_INTERVAL, until: p.now + TALK_RETRY_SECS }
+                            } else {
+                                Phase::Wait { until: p.now + 5.0 }
+                            };
                         }
                     }
                 }
             }
-            let menu_open = h.game(|g| g.dialogue.is_some()) == Some(true);
+            let menu_open = h.game(|g| runner::resolve(g, actor).is_ok_and(|target| talk_is_with(g, target))) == Some(true);
+            if !greeted && !menu_open && matches!(p.phase, Phase::TalkRetry { .. }) {
+                return None;
+            }
             finish_talk(p, actor, label.as_deref(), greeted, menu_open)
         }
         Action::PlayerActivate { target, .. } => match approach(p, h, target, "activate") {

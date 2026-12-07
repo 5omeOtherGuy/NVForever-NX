@@ -39,11 +39,16 @@ affects the damage dealt. For example, the Flamer is set to FireResist" [documen
 Weapons]. 59 weapons set one: Energy Resistance 32, Fire 13, EMP 9, Poison 4,
 Electric 1; 202 say None.
 
-The rule [hypothesis: the wiki does not give the formula]: a hit from a weapon whose
-resistance is not None and not Damage Resistance is cut by the target's value of that
-actor value as a percent, capped at fMaxArmorRating (85), as well as by DR. DT still applies
-first. DR cutting an Energy Resistance weapon's hits is [observed 2026-11-21:
-damage-armour.md §4]; until then this note had the resistance in place of DR. The value is the target's
+The rule: a hit from a weapon whose resistance is not None and not Damage Resistance is
+cut by the target's value of that actor value as a percent, as well as by DR. DT and DR
+apply first under the 20 % armour floor (DR capped at `fMaxArmorRating` 85) [observed
+2026-11-21: damage-armour.md §1–2, §4; observed: `w6d6_01_energy_fire_emp_resist_and_dr`
+for `EnergyResist=50` + `DamageResist=30` multiplicative stacking]. Named elemental /
+damage-type resistance is clamped to `0..=100` and applied after the normal DT/DR armour
+floor (not bypassed by `Ignores Normal Weapon Resistance`), so `>= 100%` resistance
+(such as `EMP Resistance` 100 %+) yields full immunity (`0` damage), matching
+`Game::resisted` and `pickpocket` blast resistance [hypothesis: the wiki does not specify
+the cap or floor ordering for `>= 100%` named resistance; design]. The value is the target's
 actor value: 0 for most actors in Energy, Fire, EMP and Electric unless an ability or
 armour enchantment raises it, and Poison Resistance from Endurance ((END − 1) × 5,
 actor-values). This applies to shots and blows, from anyone on anyone; explosions keep

@@ -3186,10 +3186,13 @@ pub(crate) struct Handler {
     pub(crate) seq: u64,
 }
 
-/// A user-defined function running: the value it set, and the script that called it.
+/// A user-defined function running: the value it set, the script that called it,
+/// and (for `Locals::Shared` lambda frames) the capture slot and local parameter
+/// indices bound by this frame.
 struct UdfFrame {
     value: Option<fnv_script::vm::XVal>,
     caller: Option<FormId>,
+    shared_capture: Option<(usize, Vec<u16>)>,
 }
 
 /// User-defined functions nest at most this deep; a call deeper is refused [documented:
@@ -4642,7 +4645,7 @@ impl<'a> Game<'a> {
         let block = unit.program.blocks.iter().find(|b| b.event == fnv_script::ir::FUNCTION_BLOCK).ok_or("the script has no Function block")?;
         let data = self.data;
         let opts = self.opts();
-        self.udf.push(UdfFrame { value: None, caller: None });
+        self.udf.push(UdfFrame { value: None, caller: None, shared_capture: None });
         self.open_run();
         let seconds = Some(self.stateless_udf_seconds());
         let mut ex = Exec { game: self, unit, locals: Locals::Temp(BTreeMap::new()), ctx, seconds };
@@ -4986,32 +4989,51 @@ impl<'a> Game<'a> {
             let block = unit.program.blocks.iter().find(|b| b.event == fnv_script::ir::FUNCTION_BLOCK).ok_or_else(|| format!("{}{NO_FUNCTION_BLOCK}", data.name(FormId(id))))?;
             (unit, CallableBody::Script(block), Locals::Temp(BTreeMap::new()))
         };
-        self.udf.push(UdfFrame { value: None, caller });
-        self.open_run();
-        let ctx = RunCtx { self_ref, ..ctx };
-        let mut ex = Exec { game: self, unit, locals, ctx, seconds };
-        // Preserve lambda parameter bindings across re-entrant/recursive calls into a shared
-        // capture slot while keeping non-parameter captured outer locals shared [design].
-        let saved_lambda_params = match (&callable, &ex.locals) {
+        // Preserve lambda parameter bindings only when re-entering a parameter slot that is
+        // already active in an enclosing `Locals::Shared` frame on the call stack [design].
+        // Top-level invocations retain their bound parameter in `lambda_captures[slot]` after
+        // returning so deferred inner closures (e.g. `CallWhile` / `CallAfterSeconds`) that
+        // capture the outer lambda's parameter still observe it on later ticks.
+        let (shared_capture, saved_lambda_params) = match (&callable, &locals) {
             (CallableBody::Lambda(expr), Locals::Shared(slot)) => {
                 if let fnv_script::ir::XExpr::Lambda { params, .. } = &**expr {
-                    let saved: Vec<_> = params
+                    let param_indices: Vec<u16> = params
                         .iter()
                         .filter_map(|p| match (p.on.as_ref(), p.var) {
-                            (None, VarSlot::Local { index, .. }) => {
-                                let prev = ex.game.lambda_captures.get(*slot).and_then(|m| m.get(&index).copied());
-                                Some((index, prev))
-                            }
+                            (None, VarSlot::Local { index, .. }) => Some(index),
                             _ => None,
                         })
                         .collect();
-                    Some((*slot, saved))
+                    let saved: Vec<_> = param_indices
+                        .iter()
+                        .copied()
+                        .filter(|index| {
+                            self.udf.iter().any(|frame| {
+                                frame
+                                    .shared_capture
+                                    .as_ref()
+                                    .is_some_and(|(active_slot, active_params)| {
+                                        *active_slot == *slot && active_params.contains(index)
+                                    })
+                            })
+                        })
+                        .map(|index| {
+                            let prev = self.lambda_captures.get(*slot).and_then(|m| m.get(&index).copied());
+                            (index, prev)
+                        })
+                        .collect();
+                    let saved_opt = (!saved.is_empty()).then_some((*slot, saved));
+                    (Some((*slot, param_indices)), saved_opt)
                 } else {
-                    None
+                    (None, None)
                 }
             }
-            _ => None,
+            _ => (None, None),
         };
+        self.udf.push(UdfFrame { value: None, caller, shared_capture });
+        self.open_run();
+        let ctx = RunCtx { self_ref, ..ctx };
+        let mut ex = Exec { game: self, unit, locals, ctx, seconds };
         let mut vm = Vm::new(&data.table, &mut ex, opts);
         let mut result = Ok(());
         let mut lambda_value = None;

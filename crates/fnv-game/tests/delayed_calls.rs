@@ -379,3 +379,38 @@ fn recursive_lambda_preserves_outer_param_while_sharing_outer_capture() {
     assert_eq!(glob(&g, G_MODE0), 6.0, "outer frame parameter preserved across recursion");
     assert_eq!(glob(&g, G_MODE1), 3.0, "captured outer variable stayed shared across recursion");
 }
+
+#[test]
+fn deferred_inner_lambda_reads_outer_lambda_bound_parameter_after_return() {
+    let f = fixture();
+    let mut g = new_game(&f);
+    // An outer lambda binds parameter `iCode` and schedules a deferred inner lambda
+    // (`CallWhile` / `CallAfterSeconds`) that reads `iCode` on subsequent ticks after
+    // the outer lambda has already returned.
+    run(
+        &mut g,
+        r#"
+        int iTicks = 2
+        ref fnSchedule
+        ref fnReturned
+        let fnSchedule := (begin function {int iCode}
+            CallWhile (begin function {}
+                set Mode0Hits to Mode0Hits + iCode
+                let iTicks -= 1
+            end) ({} => iTicks > 0 && iCode == 205) 1
+            SetFunctionValue ({} => iCode)
+        end)
+        let fnReturned := Call fnSchedule 205
+        set Mode1Hits to Call fnReturned
+        "#,
+    );
+    // Returned closure immediately sees the bound `iCode` after `fnSchedule` returned.
+    assert_eq!(glob(&g, G_MODE1), 205.0, "returned closure must read outer lambda parameter after return");
+    // Deferred CallWhile runs across ticks and continues to read `iCode == 205`.
+    g.tick();
+    assert_eq!(glob(&g, G_MODE0), 205.0, "first CallWhile tick saw bound outer parameter");
+    g.tick();
+    assert_eq!(glob(&g, G_MODE0), 410.0, "second CallWhile tick saw bound outer parameter");
+    g.tick();
+    assert_eq!(glob(&g, G_MODE0), 410.0, "CallWhile stopped once shared iTicks reached 0");
+}

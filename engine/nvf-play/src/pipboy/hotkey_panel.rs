@@ -261,7 +261,7 @@ pub fn track(
 
 /// Put a row's item in the held slot; returns the line the panel then shows.
 pub fn assign_row(hotkeys: &mut Hotkeys, slot: usize, r: &Row, deselect: bool) -> String {
-    let s = Slot { item: r.item.0, mods: r.mods };
+    let s = Slot { item: r.item.0, mods: r.mods, condition: r.condition };
     // The player's tweak: the slot it has already takes it off [design: docs/design/tweaks.md].
     if deselect && hotkeys.clear_if_holding(slot, s) {
         info!("hotkeys: slot {} emptied ({} was in it)", slot + 1, r.name);
@@ -270,7 +270,7 @@ pub fn assign_row(hotkeys: &mut Hotkeys, slot: usize, r: &Row, deselect: bool) -
     match hotkeys.assign(slot, s, r.kind) {
         Ok(from) => {
             let moved = from.map_or_else(String::new, |f| format!(" (moved from slot {})", f + 1));
-            info!("hotkeys: slot {} holds {} ({}){moved}", slot + 1, r.name, r.item);
+            info!("hotkeys: slot {} holds {} ({}){moved}{}", slot + 1, r.name, r.item, s.condition_note());
             r.name.clone()
         }
         Err(Refused::AmmoSwap) => {
@@ -411,14 +411,14 @@ mod tests {
         let item = row(ItemKind::Weapon);
         hold.open_controller(&item);
         hold.assign_controller(&mut keys, false);
-        assert_eq!(keys.0[0], Some(Slot { item: 1, mods: 3 }));
+        assert_eq!(keys.0[0], Some(Slot::new(1, 3)));
         assert!(hold.controller.is_none());
         hold.open_controller(&item);
         hold.step_controller(true);
         hold.step_controller(true);
         hold.assign_controller(&mut keys, false);
         assert_eq!(keys.0[0], None);
-        assert_eq!(keys.0[2], Some(Slot { item: 1, mods: 3 }));
+        assert_eq!(keys.0[2], Some(Slot::new(1, 3)));
         assert_eq!(hold.slot, None);
     }
 
@@ -515,7 +515,7 @@ mod tests {
         press(&mut app, pad, DPadRight);
         press(&mut app, pad, South);
         let assigned = app.world().resource::<Hotkeys>().clone();
-        assert_eq!(assigned.0[2], Some(Slot { item: 1, mods: 3 }));
+        assert_eq!(assigned.0[2], Some(Slot::new(1, 3)));
         assert!(app.world().resource::<HotkeyHold>().controller.is_none());
         press(&mut app, pad, RightTrigger);
         press(&mut app, pad, DPadLeft);
@@ -608,8 +608,8 @@ mod tests {
         let refs: &'static fnv_sim::RefTable = Box::leak(Box::new(fnv_sim::RefTable::default()));
         let sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) };
         let mut hotkeys = Hotkeys::default();
-        hotkeys.0[0] = Some(Slot { item: WEAPON.0, mods: 0 });
-        hotkeys.0[3] = Some(Slot { item: AID.0, mods: 0 });
+        hotkeys.0[0] = Some(Slot::new(WEAPON.0, 0));
+        hotkeys.0[3] = Some(Slot::new(AID.0, 0));
         let pointed = Row { item: WEAPON, ..row(ItemKind::Weapon) };
         let hold = HotkeyHold { slot: Some(0), ..default() };
         let mut script = crate::script::ScriptState::over_no_plugins();

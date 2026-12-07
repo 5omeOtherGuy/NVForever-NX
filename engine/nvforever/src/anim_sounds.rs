@@ -31,7 +31,7 @@
 //!   again [design]. Nothing else plays a type: the original plays no Aware, Idle or
 //!   Attack sound that no key names, nor the Securitrons' type-21 siren, on becoming
 //!   aware, in combat, idling, after a crime alarm or on dying [observed 2026-11-06,
-//!   observer batch o28, audio.md §16.1; issue #989]. A living creature in earshot sounds its Conscious Loop, and while it
+//!   observer batch o28, audio.md §16.1; issue #989]. A living creature in earshot sounds its Conscious Loop (not while out cold, #5519), and while it
 //!   moves its Movement Loop, as `nvf_play::sfx::SoundSource`s (played by
 //!   `nvf_play::ambient`); the loop's chance is rolled once per creature [design]. A
 //!   creature without sounds steps like a person.
@@ -67,7 +67,7 @@ use nvf_assets::anim_play::{BlendPlayer, Clip};
 use nvf_play::doors::DoorSound;
 use nvf_play::phys::PhysState;
 use nvf_play::player::{Player, BodySet};
-use nvf_play::combat::{is_dead, ActorHit};
+use nvf_play::combat::{is_dead, is_out_cold, ActorHit};
 use nvf_play::script::ScriptState;
 use nvf_play::sfx::{ActorSound, KeyedSound, PlaySound, SecondListener, Sfx, SoundSource};
 use fnv_actor::anim_sounds::{creature_key_type, creature_sound, creature_sound_type_name, creature_sounds, pick_creature_sound, CreatureSound};
@@ -170,9 +170,9 @@ pub struct AnimSounds {
     /// Armour sounds by the worn list (player) or the reference (actors).
     worn: HashMap<Vec<FormId>, Worn>,
     actor_worn: HashMap<u32, Worn>,
-    /// The footsteps played this frame and whose they are, for IsSoundPlaying
-    /// ([`tell_game`]).
-    told: Vec<(FormId, FormId)>,
+    /// The named animation sounds and footsteps played this frame, with their source
+    /// references and a flag for named keys, for IsSoundPlaying ([`tell_game`]).
+    told: Vec<(FormId, FormId, bool)>,
     /// Clip time last frame for KF `ScriptLine:` text keys (tracked independently of
     /// audio `HEARD_WEIGHT` and `Sfx` availability so blend-in/blend-out script keys
     /// never drop) [design].
@@ -192,6 +192,8 @@ pub struct AnimSounds {
     creatures: HashMap<u32, Option<Arc<Vec<CreatureSound>>>>,
     /// Each creature's conscious loop, rolled against its chance once.
     conscious: HashMap<u32, Option<FormId>>,
+    /// Creatures out cold whose loops were stopped, each logged once until it is up (#5519).
+    out_cold: HashSet<u32>,
     /// Where each creature was last frame.
     last_pos: HashMap<Entity, Vec3>,
     /// The player on the ground last frame, and seconds in the air then.
@@ -218,6 +220,7 @@ impl Default for AnimSounds {
             steps: HashMap::new(),
             creatures: HashMap::new(),
             conscious: HashMap::new(),
+            out_cold: HashSet::new(),
             last_pos: HashMap::new(),
             air: None,
         }
@@ -340,10 +343,10 @@ fn foley_of(lo: &fnv_esm::LoadOrder, schema: &fnv_esm::Schema, worn: &[FormId]) 
     Arc::new((foley, step))
 }
 
-/// How long a footstep the game played counts as playing for IsSoundPlaying: the sound's
-/// own length is not known here [engineering choice: half a second, inside the 0.5–1 s a
-/// step's sound read 1 in the probe of #2541; scripts that watch for a footfall (Titans of
-/// the New West's TNWFootstepUDF) look every frame for it starting].
+/// How long a footstep counts as playing for IsSoundPlaying [engineering choice:
+/// half a second, inside the 0.5–1 s a footstep read 1 in the probe of #2541].
+/// Named animation keys use the same window because decoded durations are unavailable
+/// here [design, #5656; docs/spec-notes/audio.md §10.2].
 const TOLD_SECONDS: f64 = 0.5;
 
 /// A sound an actor makes (a clip's key, a step, a rustle, a jump): the player's own, or
@@ -385,6 +388,7 @@ fn sound_heard(
             }
             if let Some(sound) = s.sound(edid) {
                 play_key(out, actor, sound, at);
+                s.told.push((sound, source, true));
             }
         }
         KeySound::Foot(side) => {
@@ -408,13 +412,13 @@ fn sound_heard(
             *s.counts.grounds.entry(family).or_default() += 1;
             debug!("anim sounds: {:?} footstep {family}{} {:?} {side:?}", h.who, if stairs { " stairs" } else { "" }, gait);
             play_key(out, actor.as_deref_mut(), sound, at);
-            s.told.push((sound, source));
+            s.told.push((sound, source, false));
             // Armour's footfall, beside the ground's step (#2541).
             if let Some(step) = armour.filter(|_| !swimming) {
                 if let Some(sound) = s.sound(step.record(side)) {
                     s.counts.armour_steps += 1;
                     play_key(out, actor, sound, at);
-                    s.told.push((sound, source));
+                    s.told.push((sound, source, false));
                 }
             }
         }
@@ -617,8 +621,8 @@ fn execute_script_lines(game: &mut fnv_game::Game<'_>, queued: Vec<(FormId, Stri
     }
 }
 
-/// The footsteps played this frame go to the game's list of playing sounds, on the actor
-/// whose step it was, so IsSoundPlaying reads them (#2541).
+/// Publish this frame's named keys and footsteps to IsSoundPlaying on their actor
+/// references (#2541, #5656).
 fn tell_game(mut s: ResMut<AnimSounds>, script: Option<ResMut<nvf_play::script::ScriptState>>) {
     if s.told.is_empty() {
         return;
@@ -627,9 +631,16 @@ fn tell_game(mut s: ResMut<AnimSounds>, script: Option<ResMut<nvf_play::script::
         s.told.clear();
         return;
     };
-    let frame = rt.game.frame;
-    for (sound, source) in s.told.drain(..).filter(|(_, src)| src.0 != 0) {
-        rt.game.gaps.sounds.engine_played(sound, source, frame, TOLD_SECONDS);
+    publish_sounds(&mut s, &mut rt.game.gaps.sounds, rt.game.frame);
+}
+
+fn publish_sounds(s: &mut AnimSounds, sounds: &mut fnv_game::nvse_sound::SoundState, frame: u64) {
+    for (sound, source, anim_key) in s.told.drain(..).filter(|(_, src, _)| src.0 != 0) {
+        if anim_key {
+            sounds.engine_played_anim_key(sound, source, frame, TOLD_SECONDS);
+        } else {
+            sounds.engine_played(sound, source, frame, TOLD_SECONDS);
+        }
     }
 }
 
@@ -678,12 +689,20 @@ fn actor_keys(
             continue;
         }
         let who = Who::Actor(e);
-        // A creature's sounds, and its loops while it lives.
+        // A creature's sounds, and its loops while it lives and is awake: an out-cold one
+        // (a robot switched off by SetUnconscious or the perk's Deactivate, #5519) sounds no
+        // Conscious Loop [hypothesis: the type's name].
         let creature = rig.and_then(|r| creature_list(s, &d, actor_world.as_deref(), r)).filter(|l| !l.is_empty());
         let before = s.last_pos.get(&e).copied();
         moved.insert(e, feet);
         if let (Some(list), Some(r)) = (&creature, rig) {
-            if !is_dead(script.as_deref(), r.reference) {
+            let cold = is_out_cold(script.as_deref(), r.reference);
+            if cold && s.out_cold.insert(r.reference) {
+                info!("anim sounds: {:08X} is out cold: its Conscious and Movement Loops stop", r.reference);
+            } else if !cold {
+                s.out_cold.remove(&r.reference);
+            }
+            if !is_dead(script.as_deref(), r.reference) && !cold {
                 let conscious = *s.conscious.entry(r.reference).or_insert_with(|| {
                     let (pick, roll) = (s.rng.next_f32(), s.rng.next_f32());
                     pick_creature_sound(list, creature_sound::CONSCIOUS_LOOP, pick, roll).map(FormId)
@@ -1068,13 +1087,7 @@ mod tests {
         (actors, own)
     }
 
-    /// Every sound a clip of another actor's names (a `Sound:` key, a footfall, the armour's
-    /// footfall, a rustle) goes by its record's distances ([`ActorSound`]); the player's own
-    /// plays at the listener as it did (#3444). So does a creature's hit, once, as the blow
-    /// lands.
-    #[test]
-    fn an_actors_sounds_are_actor_sounds() {
-        const AT: [f32; 3] = [1.0, 2.0, 3.0];
+    fn sound_app() -> App {
         let mut app = App::new();
         app.add_message::<PlaySound>().add_message::<ActorSound>().add_message::<ActorHit>();
         let (lo, schema): (&'static fnv_esm::LoadOrder<'static>, &'static fnv_esm::Schema) = (Box::leak(Box::new(fnv_esm::LoadOrder::new(&[]).unwrap())), Box::leak(Box::default()));
@@ -1086,13 +1099,50 @@ mod tests {
         s.by_edid = [("testkey", 1), ("fstdirtwalkl", 2), ("fstarmorl", 3)].into_iter().map(|(n, i)| (n.to_string(), FormId(i))).collect();
         s.creatures.insert(7, Some(Arc::new(vec![CreatureSound { kind: creature_sound::HIT, sound: 5, chance: 100 }])));
         app.insert_resource(s);
+        app
+    }
+
+    #[test]
+    fn named_animation_sound_is_published_once_per_crossed_key() {
+        let mut app = sound_app();
+        let who = Who::Player(true);
+        let playing = (who, 1, 0);
+        let source = FormId::PLAYER_REF;
+        let clip = clip(&[(0.4, "Sound: TestKey"), (0.4, "Sound: MissingKey")]);
+        let sample = move |In(now): In<f32>, mut s: ResMut<AnimSounds>, d: Res<PlayWorld>, mut out: MessageWriter<PlaySound>| {
+            let mut seen = Vec::new();
+            let keys = keys_of(&s.last, &mut seen, playing, &clip, now, true);
+            s.last.extend(seen);
+            for key in keys.into_iter().filter_map(parse) {
+                sound_heard(&mut s, &mut out, None, &mut None, &d, 1, Heard { who, clip: &clip, key }, None, [0.0; 3], Vec::new(), &(Vec::new(), None), false, source);
+            }
+        };
+        let sample = app.world_mut().register_system(sample);
+
+        for (time, crossed) in [(0.0, false), (0.5, true), (0.5, false), (0.8, false), (0.0, false), (0.5, true)] {
+            app.world_mut().run_system_with(sample, time).unwrap();
+            let published = std::mem::take(&mut app.world_mut().resource_mut::<AnimSounds>().told);
+            assert_eq!(published, crossed.then_some((FormId(1), source, true)).into_iter().collect::<Vec<_>>());
+            assert_eq!(played_by(&mut app), (vec![], crossed.then_some((FormId(1), None)).into_iter().collect()));
+        }
+    }
+
+    /// Every sound a clip of another actor's names (a `Sound:` key, a footfall, the armour's
+    /// footfall, a rustle) goes by its record's distances ([`ActorSound`]); the player's own
+    /// plays at the listener as it did (#3444). So does a creature's hit, once, as the blow
+    /// lands.
+    #[test]
+    fn an_actors_sounds_are_actor_sounds() {
+        const AT: [f32; 3] = [1.0, 2.0, 3.0];
+        let mut app = sound_app();
         let keys = |player: bool| {
             move |mut s: ResMut<AnimSounds>, d: Res<PlayWorld>, mut out: MessageWriter<PlaySound>, mut actors: MessageWriter<ActorSound>| {
                 let clip = clip(&[]);
                 let worn = (vec![FoleySound { sound: 4, chance: 100, armor: true, gait: Some(Gait::Walk) }], Some(ArmourStep::Heavy));
                 for key in [KeySound::Sound("TestKey"), KeySound::Foot(Side::Left), KeySound::Foley { armor: true, gait: Gait::Walk }] {
                     let (who, actor, at) = if player { (Who::Player(false), None, None) } else { (Who::Actor(Entity::PLACEHOLDER), Some(&mut actors), Some(AT)) };
-                    sound_heard(&mut s, &mut out, actor, &mut None, &d, 1, Heard { who, clip: &clip, key }, at, AT, Vec::new(), &worn, false, FormId(0));
+                    let source = if player { FormId::PLAYER_REF } else { FormId(7) };
+                    sound_heard(&mut s, &mut out, actor, &mut None, &d, 1, Heard { who, clip: &clip, key }, at, AT, Vec::new(), &worn, false, source);
                 }
             }
         };
@@ -1100,6 +1150,13 @@ mod tests {
         assert_eq!(played_by(&mut app), ((1..=4).map(|i| (FormId(i), AT)).collect(), vec![]), "another actor's");
         app.world_mut().run_system_once(keys(true)).unwrap();
         assert_eq!(played_by(&mut app), (vec![], (1..=4).map(|i| (FormId(i), None)).collect()), "the player's own");
+
+        let mut sounds = fnv_game::nvse_sound::SoundState::default();
+        publish_sounds(&mut app.world_mut().resource_mut::<AnimSounds>(), &mut sounds, 10);
+        let published: Vec<_> = sounds.played.iter().map(|p| (p.sound, p.source, p.anim_key)).collect();
+        assert_eq!(published, [FormId(7), FormId::PLAYER_REF].into_iter().flat_map(|source| {
+            (1..=3).map(move |sound| (FormId(sound), Some(source), sound == 1))
+        }).collect::<Vec<_>>());
 
         let rig = ActorRig { reference: 7, base: 8, body: 8, skeleton: String::new(), skel: Default::default(), nodes: vec![], base_scale: 1.0 };
         app.world_mut().spawn((rig, GlobalTransform::IDENTITY));

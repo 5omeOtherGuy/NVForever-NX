@@ -9,22 +9,35 @@ pub(crate) fn game_from_ini(text: &str) -> Option<fnv_install::GameInstall> {
     fnv_install::Config::from_ini(text).game_dir.and_then(|path| fnv_install::GameInstall::open(path).ok())
 }
 
-/// Apply an edit to the current INI, not an older UI snapshot.
-pub(crate) fn write_ini(path: &Path, edit: impl FnOnce(String) -> String) -> Result<(), String> {
-    let now = match std::fs::read_to_string(path) {
+/// Serialize launcher settings saves and code-mod swaps, including the read and backup.
+pub(crate) fn write_ini(
+    home: &fnv_install::EngineHome,
+    backup: bool,
+    edit: impl FnOnce(String) -> String,
+) -> Result<(), String> {
+    #[cfg(feature = "desktop")]
+    let _lock = crate::codemods::lock_home(home)?;
+    let path = home.config_file();
+    let now = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error.to_string()),
     };
-    fnv_install::guard_write(path, game_from_ini(&now).as_ref()).map_err(|e| e.to_string())?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let text = edit(now.clone());
+    if text == now {
+        return Ok(());
     }
+    let game = game_from_ini(&now);
+    fnv_install::guard_write(&path, game.as_ref()).map_err(|e| e.to_string())?;
+    if backup && path.is_file() {
+        let bak = path.with_file_name("NVForever.ini.bak");
+        fnv_install::guard_write(&bak, game.as_ref()).map_err(|e| e.to_string())?;
+        std::fs::copy(&path, &bak).map_err(|e| format!("{}: {e}", bak.display()))?;
+    }
+    std::fs::create_dir_all(&home.root).map_err(|e| format!("{}: {e}", home.root.display()))?;
     // A new INI is one the game has not started with yet (fnv_install::FIRST_START_KEY, #3909).
-    let new = now.trim().is_empty();
-    let text = edit(now);
-    let text = if new { fnv_install::with_first_start(&text) } else { text };
-    fnv_install::write_whole(path, text.as_bytes()).map_err(|e| e.to_string())
+    let text = if now.trim().is_empty() { fnv_install::with_first_start(&text) } else { text };
+    fnv_install::write_whole(&path, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 #[cfg(windows)]
@@ -56,10 +69,15 @@ impl Start {
     }
 }
 
-/// The game program: `[Launcher] Exe` of the INI when it is a file, else the one beside the
-/// launcher (a release archive has both), else a build of this checkout (developers).
-pub fn find_game(configured: Option<&Path>) -> Option<PathBuf> {
-    if let Some(p) = configured.filter(|p| p.is_file()) {
+/// The game program: `[Launcher] Exe` of the INI when it is a file outside the game folder
+/// (`game`), else the one beside the launcher (a release archive has both), else a build of
+/// this checkout (developers). A program inside the game folder is the original game's
+/// (`FalloutNV.exe`, `FalloutNVLauncher.exe`), never NVForever's: NVForever is unpacked outside
+/// it (README-release.md), and the Steam copy's `FalloutNV.exe` started this way stops with
+/// Steam's "Application load error 5:0000065434" [observed 2026-12-04: v0.9.0, `Exe=` set to
+/// the Steam copy's `FalloutNV.exe`, Play pressed].
+pub fn find_game(configured: Option<&Path>, game: Option<&fnv_install::GameInstall>) -> Option<PathBuf> {
+    if let Some(p) = configured.filter(|p| p.is_file() && !in_game_folder(p, game)) {
         return Some(p.to_path_buf());
     }
     let here = std::env::current_exe().ok()?.parent()?.to_path_buf();
@@ -70,6 +88,11 @@ pub fn find_game(configured: Option<&Path>) -> Option<PathBuf> {
     // target/release/nvforever-launcher.exe beside engine/target/release/nvforever.exe.
     let root = here.ancestors().find(|a| a.join("engine").join("Cargo.toml").is_file())?;
     ["release", "release-quick"].iter().map(|p| root.join("engine").join("target").join(p).join(GAME_EXE)).find(|p| p.is_file())
+}
+
+/// Whether `program` is inside the game folder `game`, so [`find_game`] passes over it.
+pub fn in_game_folder(program: &Path, game: Option<&fnv_install::GameInstall>) -> bool {
+    game.is_some_and(|g| g.contains(program))
 }
 
 /// Start `exe` with `start`'s arguments, in its own folder (it finds `schemas/` beside itself).
@@ -231,6 +254,28 @@ mod tests {
         assert!(m.starts_with("The game stopped with an error (exit code 1). Its logs are in ") && m.contains("logs"), "{m}");
         assert_eq!(exit_message(Some(-1073741819), false, None).unwrap(), "The game stopped with an error (exit code 0xC0000005).");
         assert_eq!(exit_message(None, false, None).unwrap(), "The game stopped with an error (no exit code).");
+    }
+
+    /// The original game's program set as `[Launcher] Exe` is passed over: Play would start
+    /// `FalloutNV.exe`, which Steam refuses when it is started this way.
+    #[test]
+    fn configured_program_inside_the_game_folder_is_passed_over() {
+        let root = std::env::temp_dir().join(format!("nvf-launcher-exe-{}", std::process::id()));
+        let game_dir = root.join("Fallout New Vegas");
+        std::fs::create_dir_all(game_dir.join("Data")).unwrap();
+        std::fs::write(game_dir.join("Data").join("FalloutNV.esm"), "TES4").unwrap();
+        std::fs::write(game_dir.join("FalloutNV.exe"), "MZ").unwrap();
+        let elsewhere = root.join("NVForever");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join(GAME_EXE), "MZ").unwrap();
+        let game = fnv_install::GameInstall::open(&game_dir).unwrap();
+        let original = game_dir.join("FalloutNV.exe");
+        assert!(in_game_folder(&original, Some(&game)));
+        assert_ne!(find_game(Some(&original), Some(&game)), Some(original.clone()));
+        // Without a game folder known, or for a program outside it, the INI's choice stands.
+        assert_eq!(find_game(Some(&original), None), Some(original.clone()));
+        assert_eq!(find_game(Some(&elsewhere.join(GAME_EXE)), Some(&game)), Some(elsewhere.join(GAME_EXE)));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

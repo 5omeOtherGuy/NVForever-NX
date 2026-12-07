@@ -65,6 +65,10 @@ pub struct FreeCam {
     /// The mouse looks round only while the right button is held, leaving the pointer to
     /// click with (editor mode, `crate::editor`).
     pub look_on_button: bool,
+    /// Held by its caller (nvforever's benchmark battle scenes, #5421): the caller writes
+    /// `pos`, `yaw` and `pitch` each frame and the viewer's keys, mouse and wheel move
+    /// nothing; the view is still put there.
+    pub scripted: bool,
     /// Where it left the player, and the player's feet then (game space).
     start: Vec3,
     feet: [f32; 3],
@@ -231,7 +235,7 @@ pub(crate) fn fly(
     };
     free.active = state_free && !console.open && !paused.0 && menu.0.is_none() && !loading.active();
     let Ok(mut t) = cams.single_mut() else { return };
-    if free.active {
+    if free.active && !free.scripted {
         let f = &mut *free;
         if !f.look_on_button || buttons.pressed(MouseButton::Right) {
             f.yaw -= motion.delta.x * LOOK_PER_PIXEL;

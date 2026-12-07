@@ -66,8 +66,19 @@ pub struct Backdrop {
     hidden: bool,
     /// Times the stack was put right again (a window came between, or the band changed).
     restacks: u32,
+    /// When the stack was last put right (`restack_due`): focus changes in a burst (128 in
+    /// 2 s in a player's report) restack at most [`RESTACK_EVERY`] apart.
+    restacked_at: Option<std::time::Instant>,
     /// Making it failed (tried once a split screen).
     failed: bool,
+}
+
+/// The least time between two puttings-right of the stack (`restack_due`).
+const RESTACK_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Whether the stack may be put right again: not within [`RESTACK_EVERY`] of the last time.
+fn restack_due(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= RESTACK_EVERY)
 }
 
 impl Backdrop {
@@ -123,6 +134,9 @@ impl Backdrop {
         // backdrop. Player 1's game keeps all three, since a window owned by another
         // process's window does not follow it into the topmost band [design: player 2's window stayed out of it, under the
         // backdrop].
+        if !restack_due(self.restacked_at, std::time::Instant::now()) {
+            return;
+        }
         let order: Vec<isize> = p2.filter(|&w| imp::shown(w)).into_iter().chain([p1, h]).collect();
         let mut moved = false;
         let mut why = "the band";
@@ -182,6 +196,7 @@ impl Backdrop {
             }
         }
         if moved {
+            self.restacked_at = Some(std::time::Instant::now());
             self.restacks += 1;
             if self.restacks <= 2 || self.restacks.is_power_of_two() {
                 info!("split: backdrop: the halves and the backdrop stacked again ({} windows, {}; {why}; {} times)", order.len(), if on_top { "over the taskbar" } else { "under the focused program" }, self.restacks);
@@ -199,6 +214,7 @@ impl Backdrop {
         self.hidden = false;
         self.failed = false;
         self.restacks = 0;
+        self.restacked_at = None;
         FRAMES_UP.store(0, Ordering::Relaxed);
     }
 }
@@ -470,5 +486,31 @@ mod imp {
     }
     pub fn shown(_h: isize) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{restack_due, RESTACK_EVERY};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_stack_is_put_right_at_most_every_restack_interval() {
+        let t0 = Instant::now();
+        assert!(restack_due(None, t0), "the first time is always due");
+        assert!(!restack_due(Some(t0), t0 + Duration::from_millis(10)), "a burst of focus changes waits");
+        assert!(!restack_due(Some(t0), t0 + RESTACK_EVERY - Duration::from_millis(1)));
+        assert!(restack_due(Some(t0), t0 + RESTACK_EVERY));
+        // 128 focus changes in 2 s (a player's report) give at most 2 s / interval restacks.
+        let mut last = None;
+        let mut done = 0;
+        for i in 0..128 {
+            let now = t0 + Duration::from_micros(2_000_000 * i / 128);
+            if restack_due(last, now) {
+                last = Some(now);
+                done += 1;
+            }
+        }
+        assert!(done <= 8, "{done} restacks");
     }
 }

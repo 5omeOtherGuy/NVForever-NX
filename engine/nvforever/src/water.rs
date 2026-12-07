@@ -370,6 +370,27 @@ impl WaterCache {
         self.seen.as_ref()
     }
 
+    /// Mark every water material changed, so that the renderer prepares its bind group
+    /// again. Needed after an image a material samples was made anew (the reflection
+    /// image at a new window size): the bind groups are not bindless and keep the old
+    /// texture until the material itself changes (the ripples.rs module notes saw the
+    /// same with the ripple image).
+    pub fn rebind(&self, materials: &mut Assets<WaterMaterial>) {
+        for h in self.materials.values() {
+            if let Some(m) = materials.get_mut(h) {
+                // `get_mut` alone queues no change; taking the asset does.
+                m.into_inner();
+            }
+        }
+    }
+
+    /// A cache holding `material` alone, for tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn holding(material: Handle<WaterMaterial>) -> Self {
+        let key = (0, true, false, FlowDirection::STILL);
+        Self { materials: HashMap::from([(key, material)]), ..Default::default() }
+    }
+
     /// Tell every water material where the ripple grid lies.
     pub fn set_ripples(&self, materials: &mut Assets<WaterMaterial>, ripple: Vec4) {
         for h in self.materials.values() {

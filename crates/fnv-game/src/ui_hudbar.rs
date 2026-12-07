@@ -166,7 +166,7 @@ impl Situation {
             menu_mode: g.in_menu(),
             movement_disabled: g.controls_locked()[0],
             sneaking: g.is_sneaking(p),
-            combat: g.awareness.hunted(p),
+            combat: g.player_in_combat(),
             aiming: g.jip2.told.sights_up,
             weapon_out: g.extra.get(&p).is_some_and(|e| e.weapon_out),
             first_person: g.senses.first_person,

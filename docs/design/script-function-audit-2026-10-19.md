@@ -63,6 +63,7 @@ observer session 2026-10-19), §4 what is left and why.
 | GetAngle X on the player | always 0 | the view pitch, −89 looking up, 89 at the feet; things placed at or moved onto the player stay upright [hypothesis] | wiki GetAngle |
 | SetSecuritronExpression | lost on load | kept in saves (`GameSnapshot::securitron_faces`, old saves load) | wiki: "persists across saves and game restarts" |
 | MoveToMarkerWithFade | a plain MoveTo (273 shipped calls) | fades out, waits `FADE_OUT_HOLD` [hypothesis, capture asked], moves, fades in; the player and disabled references move at once [hypothesis]; pending moves are saved | wiki MoveToMarkerWithFade |
+| RemoveScriptPackage ending a ForceFlee | dropped only the script package; the flight went on (`IsFleeing` 1, procedure 16 `FLEE`) | also ends a flight a function started (`Flight::forced`, set by `ForceFlee`), with or without an earlier AddScriptPackage, and the actor chooses its package again; the combat AI's own morale flights stay [design]; see `crates/fnv-game/src/functions/actor.rs::remove_script_package` | `schemas/script/notes.json` RemoveScriptPackage: "it cancels one a function started" [documented] |
 
 ## 3. Waiting for game captures
 
@@ -85,8 +86,8 @@ stays as it is until the answer comes back.
 
 ## 4. Left, with the reason
 
-- **Low, not done here**: player SetAngle read back into the view, RemoveScriptPackage
-  ending a ForceFlee, AddSpell and SetFactionRank on the base of non-unique actors,
+- **Low, not done here**: player SetAngle read back into the view, AddSpell and
+  SetFactionRank on the base of non-unique actors,
   SetItemValue and SetMinimalUse (stored, never read), GetCombatTarget on the player,
   GetLineOfSight from the player to objects, PlayBink `muteAudio 0`, StartConversation's
   walk to the target, PlayMagicShaderVisuals' perspective, ShowMessage's per-FormID text,

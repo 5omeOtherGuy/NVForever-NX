@@ -209,8 +209,9 @@ fn walk_read(root: Entity, nodes: &NodesRead, rig: &RigNames) -> Vec<Entity> {
     out
 }
 
-fn find_node_read(root: Entity, target: &str, nodes: &NodesRead, rig: &RigNames) -> Option<Entity> {
-    let all = walk_read(root, nodes, rig);
+fn find_node_read(root: Entity, target: &str, nodes: &NodesRead, rig: &RigNames, eligible: impl Fn(Entity) -> bool) -> Option<Entity> {
+    let mut all = walk_read(root, nodes, rig);
+    all.retain(|&entity| eligible(entity));
     let exact = all.iter().copied().find(|&e| node_label(e, nodes, rig) == target);
     if exact.is_some() {
         return exact;
@@ -246,14 +247,16 @@ fn resolve_node(
     visuals: &Visuals,
     cache: Option<&VisualRootCache>,
     nodes: &NodesRead,
+    eligible: impl Fn(Entity) -> bool,
 ) -> Option<Entity> {
     for &view in view_order(r, rigs) {
         let Some(root) = root_of_cached(r, view, rigs, visuals, cache) else { continue };
         match node {
-            None => return Some(root),
+            None if eligible(root) => return Some(root),
+            None => {}
             Some(name) => {
                 let rig = rig_names(r, view, rigs);
-                if let Some(found) = find_node_read(root, name, nodes, &rig) {
+                if let Some(found) = find_node_read(root, name, nodes, &rig, &eligible) {
                     return Some(found);
                 }
             }
@@ -495,8 +498,12 @@ fn sync_game_with_cache(
             continue;
         };
         let order = EXTRA_CAMERA_BASE_ORDER - idx as isize;
-        let anchor_entity = resolve_node(cam.reference.0, cam.parent_node.as_deref(), rigs, visuals, visual_cache, nodes);
-        let target_entity = resolve_node(target_ref.0, Some(target_node.as_str()), rigs, visuals, visual_cache, nodes);
+        let anchor_entity = resolve_node(cam.reference.0, cam.parent_node.as_deref(), rigs, visuals, visual_cache, nodes, |_| true);
+        // A named transform can anchor a camera. Geometry projection needs the same
+        // material source used by binding, including terrain-blended surfaces.
+        let target_entity = resolve_node(target_ref.0, Some(target_node.as_str()), rigs, visuals, visual_cache, nodes, |e| {
+            drawn.get(e).is_ok_and(|(handle, blend, ..)| nvf_assets::nif_surface_blend::source_material(handle, blend).is_some())
+        });
         let cam_tf = anchor_entity.and_then(|e| globals.get(e).ok()).and_then(safe_camera_transform);
 
         let (Some(cam_tf), Some(target_entity)) = (cam_tf, target_entity) else {
@@ -766,7 +773,7 @@ mod tests {
             let kept = shapes.map(|e| (w.entity(e).archetype().id(), w.get::<Children>(e).map(|c| c.to_vec())));
             let found = w
                 .run_system_once(|rigs: Rigs, visuals: Visuals, nodes: NodesRead| {
-                    [None, Some("Tank"), Some("Lens")].map(|n| resolve_node(STAT_REF, n, &rigs, &visuals, None, &nodes))
+                    [None, Some("Tank"), Some("Lens")].map(|n| resolve_node(STAT_REF, n, &rigs, &visuals, None, &nodes, |_| true))
                 })
                 .unwrap();
             (kept, found)
@@ -799,6 +806,41 @@ mod tests {
                 },
             )
             .expect("run sync_game");
+    }
+
+    #[test]
+    fn projection_binds_a_mesh_below_a_same_named_transform_anchor() {
+        let tw = TestWorld::build();
+        for (mesh_name, shape_name) in [
+            ("ScopeLens", "ScopeLens"),
+            ("scopelens", "scopelens"),
+            ("Drawn shape", "##scopelens"),
+        ] {
+            let mut game = tw.game();
+            let (mut app, anchor, lens, orig_mat) = base_app();
+            app.world_mut().entity_mut(anchor).insert(Name::new("ScopeLens"));
+            app.world_mut().entity_mut(lens).insert((
+                Name::new(mesh_name),
+                ShapeName(shape_name.into()),
+                ChildOf(anchor),
+            ));
+
+            assert_eq!(run_script(&mut game, "OpticRef.AttachExtraCamera \"Optic\" 1 \"ScopeLens\""), 1.0);
+            assert_eq!(run_script(&mut game, "OpticRef.ProjectExtraCamera \"Optic\" \"ScopeLens\" 12 256"), 1.0);
+            run_sync(&mut app, &game);
+
+            let world = app.world();
+            let camera = world.resource::<ExtraCameraState>().active.values().next().unwrap();
+            let RenderTarget::Image(target) = world.get::<RenderTarget>(camera.camera_entity).unwrap() else {
+                panic!("expected an image target");
+            };
+            assert_eq!(world.get::<Transform>(camera.camera_entity).unwrap().translation, Vec3::new(11.0, 22.0, 33.0));
+            assert!(world.get::<MeshMaterial3d<NifMaterial>>(anchor).is_none());
+            let projected = &world.get::<MeshMaterial3d<NifMaterial>>(lens).unwrap().0;
+            assert_ne!(projected.id(), orig_mat.id(), "{mesh_name} / {shape_name}");
+            let material = world.resource::<Assets<NifMaterial>>().get(projected).unwrap();
+            assert_eq!(material.base.base_color_texture.as_ref().map(Handle::id), Some(target.handle.id()));
+        }
     }
 
     #[test]

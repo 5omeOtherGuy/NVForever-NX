@@ -540,8 +540,11 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
   ships none). With the files there when the game starts, every choice takes effect at once;
   files put there later are found at the next start, so DLSS chosen until then reads DLSS
   (restart) (loading a save starts the game again). Sharpening controls FSR and SGSR 2 sharpening.
-  Frame generation works with FSR 3.1 and DLSS according to its own requirements.
-- Command-line switches: `--upscaler`, `--upscaler-quality`, `--fsr`
+  Frame generation works with FSR 3.1 and DLSS according to its own requirements. MetalFX, listed
+  last, has Apple's MetalFX Temporal scaler rebuild the picture at FSR's render sizes; it needs
+  macOS and the Metal renderer and is held out of reach with that reason elsewhere. Sharpening then
+  runs as the separate pass it is without an upscaler.
+- Command-line switches: `--upscaler` (`off`, `fsr`, `dlss`, `sgsr2`, `metalfx`), `--upscaler-quality`, `--fsr`
 - More: docs/dlss.md, docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md, docs/design/sgsr2-upscaling.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -981,6 +984,14 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
   line, as Reverb does for world sounds. Conversations stay dry.
 - Registered in `engine/nvf-play/src/audio_out.rs`
 
+### `sound-occlusion`: Sound occlusion
+
+- On the page: Sounds behind walls, floors and closed doors are quieter and duller, as if
+  heard through them. Off: every sound is heard as if in plain view.
+- Off by default.
+- Command-line switches: `--sound-occlusion`
+- Registered in `engine/nvf-play/src/audio_out.rs`
+
 ## Controls › Input
 
 The Controls tab's own rows (Input Device, Automatic Input Switching and Rumble here; Invert
@@ -1191,7 +1202,8 @@ below cover them all.
   vanilla) or Temporal (grainy unless Anti-aliasing is TAA).
 - In full: How the edges of the sun's shadows are softened: Fast (hardware 2x2, harder
   edges, cheapest), Smooth (as vanilla) or Temporal (soft but grainy unless Anti-aliasing is
-  TAA).
+  TAA). Under Physical lighting, Fast also keeps the sun's shadows off the softer
+  contact-hardening edges that lighting gives them otherwise.
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice.
 - Command-line switches: `--graphics-only` (`shadow-filter-hardware`, `shadow-filter-temporal`)
@@ -1848,7 +1860,12 @@ graphics preset leaves the switch off. Enhanced turns it on.
   toward the edge of that reach and into the weather's fog, give way to the real lights as their cells load,
   and fade away as the sun rises. A lamp that is switched off, or disabled by the game,
   shows none. Sprites only: nothing is lit and no shadow is cast. Off in both presets; not
-  in the original. Outdoors only.
+  in the original. Outdoors only. Under Physical lighting (`physical-pbr`) the reach is
+  24 cells and at most 600 glows are drawn, with a core peak of 1.95 in place of 1.0, added
+  to the picture as linear light so bright cores feed the bloom, and far glows (35,000 to
+  82,000 units) drawn wider and softer [design: look and budget choices of ours,
+  `distant_lights.rs` `Limits::PHYSICAL`]. Twice the reach is about four times the cells
+  read and drawn from.
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.22
 - Registered in `engine/nvforever/src/settings.rs`

@@ -587,11 +587,15 @@ enum Errand {
 
 /// A walk to a place.
 struct Walk {
+    /// Where an off-mesh placement landed back off the navmesh on this walk.
+    rejected_snap: Option<Place>,
     goal: Place,
     /// The reference walked to: a new path when it has moved.
     target: Option<FormId>,
     radius: f32,
     follower: Option<Follower>,
+    /// Live SayInfo destination already retried after an out-of-radius arrival.
+    arrival_retry: Option<Place>,
     /// Since when the door at the end of the leg, or the one in the way, is waited for.
     door_since: Option<f64>,
     opening_door: Option<OpeningDoorWait>,
@@ -655,6 +659,7 @@ struct Walk {
     /// The wait for script travel, including the door that requested it if known.
     travel_since: Option<TravelWait>,
     /// Seconds stood watching scenes on this walk, and when a scene's line was last seen.
+    scene_last_speaker: Option<FormId>,
     scene_held: f64,
     scene_last: Option<f64>,
     /// Said that the walk target is talking (once a conversation).
@@ -709,6 +714,14 @@ enum Phase {
     /// coming out to take the player to Pearl), or come near enough to walk to. Until
     /// `until`; `why` is what the walk said.
     Await { target: FormId, until: f64, why: String, tries: u8 },
+    /// A completed approach to a SayInfo speaker, waiting for fresh movement or speech.
+    SayInfoWait {
+        speaker: FormId,
+        observed: Place,
+        from: Place,
+        probe: Option<(f64, u8)>,
+        why: Option<String>,
+    },
     /// A `hit` step the player makes: walks within range of the object, aims and fires the
     /// step's weapon until a shot runs its hit script.
     Shoot(Shoot, Walk),
@@ -848,6 +861,7 @@ struct Pilot {
     pkg_was_in: Option<Space>,
     scene_left: Option<Space>,
     still: (f64, [f32; 3]),
+    say_info_retried: bool,
     /// An attacker being fought before the step goes on, since when, and when the
     /// attackers are looked for next.
     defend: Option<(Fight, Walk)>,
@@ -959,6 +973,7 @@ impl Pilot {
             pkg_was_in: None,
             scene_left: None,
             still: (0.0, [0.0; 3]),
+            say_info_retried: false,
             defend: None,
             defend_from: 0.0,
             threat_check: 0.0,
@@ -1748,12 +1763,34 @@ fn restart_in_place_door_attempt(w: &mut Walk, now: f64) {
 
 /// One frame of a walk.
 fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
-    walk_to_arrival(p, w, h, false)
+    walk_with_foe(p, w, h, None)
 }
 
-fn walk_to_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, switch: bool) -> Walked {
+fn walk_with_foe(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId>) -> Walked {
+    walk_inner(p, w, h, foe, None, false)
+}
+
+/// An explicit arrival place uses three-dimensional distance to the live target.
+fn walk_with_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, arrival: Option<Place>) -> Walked {
+    walk_inner(p, w, h, None, arrival, false)
+}
+
+fn walk_to_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId>, switch: bool) -> Walked {
+    walk_inner(p, w, h, foe, None, switch)
+}
+
+fn walk_inner(
+    p: &mut Pilot,
+    w: &mut Walk,
+    h: &mut Hands,
+    foe: Option<FormId>,
+    arrival: Option<Place>,
+    switch: bool,
+) -> Walked {
     let feet = h.feet();
     let here = h.here();
+    let hostile_target = w.target.filter(|&target| h.game(|g| scene_foe(g, target)) == Some(true));
+    let excludes = |speaker| foe == Some(speaker) || hostile_target == Some(speaker);
     // A script has moved the player to another space and the travel has not happened yet
     // (Lonesome Road's narrator moves the player from the end slides to the Canyon
     // Wreckage): planned from where the player was, the way was "unreachable". Waited for,
@@ -1801,7 +1838,7 @@ fn walk_to_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, switch: bool) -> 
     }
     // To a switch for a locked door first; then the walk goes on with a new path.
     if let Some((switch, door, mut side)) = w.side.take() {
-        match walk_to_arrival(p, &mut side, h, true) {
+        match walk_to_arrival(p, &mut side, h, foe.or(hostile_target), true) {
             Walked::Going => {
                 w.side = Some((switch, door, side));
                 w.seen = (p.now, feet);
@@ -1829,7 +1866,7 @@ fn walk_to_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, switch: bool) -> 
     // player walks up SSHQ01's stairs. Not put: the player's own physics has to take it.
     if let Some(mut st) = w.step.take() {
         match st.since {
-            None => match walk(p, &mut st.walk, h) {
+            None => match walk_with_foe(p, &mut st.walk, h, foe.or(hostile_target)) {
                 Walked::Going => {
                     w.step = Some(st);
                     w.seen = (p.now, feet);
@@ -1906,29 +1943,27 @@ fn walk_to_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, switch: bool) -> 
             .game(|g| {
                 let here_cell = g.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell);
                 g.speech.iter().find(|sp| {
-                    (sp.say_to || g.in_actor_conversation(sp.speaker)) && !sp.greeting && sp.target != Some(FormId::PLAYER_REF) && !g.chatter_topic(sp.topic)
+                    !excludes(sp.speaker) && (sp.say_to || g.in_actor_conversation(sp.speaker)) && !sp.greeting && sp.target != Some(FormId::PLAYER_REF) && !g.chatter_topic(sp.topic)
                         && fnv_game::functions::base_of(g, sp.speaker).and_then(|b| g.data.sig(b)).is_some_and(|s| [b"NPC_", b"CREA", b"LVLN", b"LVLC"].contains(&&s))
                         && where_is(g, sp.speaker).is_some_and(|(c, at)| c == here_cell && hdist(at, feet) < SCENE_RANGE)
                 }).map(|sp| sp.speaker)
             })
-            .flatten()
-            // Not the one the walk goes to: a player does not stand and watch the man it
-            // is fighting. Joe Cobb's scene with Trudy held the Goodsprings fight's walk to
-            // him while the saloon shot at the player (pilot-goodsprings-fight, the merge's
-            // smoke run 2026-11-23 [observed]).
-            .filter(|who| Some(*who) != w.target);
+            .flatten();
+        if w.scene_last_speaker.is_some_and(excludes) {
+            w.scene_last = None;
+            w.scene_last_speaker = None;
+        }
         if let Some(who) = scene {
+            w.scene_last = Some(p.now);
+            w.scene_last_speaker = Some(who);
             if w.scene_held == 0.0 {
                 let name = h.game(|g| g.data.name(who)).unwrap_or_default();
                 info!("pilot: step {}: a scene plays near the player ({name} speaking): the player stops and watches", p.i);
             }
-            w.scene_last = Some(p.now);
         }
-        // Between its lines a scene goes on (Jean-Baptiste walks to fetch a volunteer
-        // after Gloria's last line): the player keeps watching while a line was said in the
-        // last [`SCENE_GAP`] s.
+        // Keep watching between a qualifying speaker's lines.
         if w.scene_last.is_some_and(|t| p.now - t < SCENE_GAP) {
-            w.scene_held += h.dt as f64;
+            w.scene_held += f64::from(h.dt);
             (h.intent.forward, h.intent.right) = (0.0, 0.0);
             w.seen = (p.now, feet);
             return Walked::Going;
@@ -1955,22 +1990,31 @@ fn walk_to_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, switch: bool) -> 
             w.follower = None;
         }
     }
-    let arrived = if switch {
-        // The navmesh goal may be snapped. The switch itself must be within reach.
-        w.target.is_some_and(|r| {
-            h.game(|g| where_is(g, r)).flatten()
-                .is_some_and(|(_, pos)| switch_in_reach(h, r, pos))
-        })
-    } else {
-        hdist(feet, w.goal.pos) <= w.radius && (feet[2] - w.goal.pos[2]).abs() < 160.0
+    let arrived = match arrival {
+        Some(place) => !say_info_moved(here, place, w.radius),
+        None if switch => {
+            // The navmesh goal may be snapped. The switch itself must be within reach.
+            here.space == w.goal.space
+                && w.target.is_some_and(|r| {
+                    h.game(|g| where_is(g, r))
+                        .flatten()
+                        .is_some_and(|(_, pos)| switch_in_reach(h, r, pos))
+                })
+        }
+        None => {
+            here.space == w.goal.space
+                && hdist(feet, w.goal.pos) <= w.radius
+                && (feet[2] - w.goal.pos[2]).abs() < 160.0
+        }
     };
-    if here.space == w.goal.space && arrived {
+    if arrived {
         return Walked::There;
     }
     let Some(nav) = h.nav else {
         p.finding("unreachable", "no navmesh graph in this run (--no-npc-packages?)".into());
         return Walked::No("no navmesh graph".into());
     };
+    let (mut feet, mut here) = (feet, here);
     if w.follower.is_none() {
         // The keys the player carries and the doors standing open, as an NPC's path has
         // them (fnv_ai `path_params`); the graph knows the locks as scripts left them.
@@ -1998,21 +2042,23 @@ fn walk_to_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, switch: bool) -> 
         // and every later step failed there.
         if nav.graph.locate(here.space, feet, 96.0).is_none() || nav.graph.nearest(here.space, feet, fnv_nav::path::SNAP_RADIUS).is_none() {
             if let Some((_, on)) = nav.graph.nearest(here.space, feet, 500.0).or_else(|| nav.graph.nearest(here.space, feet, 4096.0)) {
-                // Off by height too: under the navmesh of the Jefferson Memorial's intake
-                // pipe the player stood 92 units below it, 0 units off across [observed].
-                let off = hdist(on, feet).hypot(on[2] - feet[2]);
-                // A few units off is left to the path search, which snaps its start from
-                // up to SNAP_RADIUS: put back from 6 units off every frame, the player never
-                // walked (Broken Steel's Powerworks, beside a triangle an obstacle cuts,
-                // 2026-11-19 [observed]).
-                if off > OFF_MESH_PUT {
-                    info!("pilot: step {}: off the navmesh at ({:.0}, {:.0}, {:.0}): set on its nearest point, {off:.0} units off", p.i, feet[0], feet[1], feet[2]);
-                    if off > 500.0 {
-                        // Not clumsiness: the ground went from under the player (#2846).
-                        p.finding("no_navmesh_under", format!("no usable navmesh within 512 units of ({:.0}, {:.0}, {:.0}) in {:?}: set on the nearest, {off:.0} units off", feet[0], feet[1], feet[2], here.space));
+                // The ray can land back on the ledge it was meant to leave. In that
+                // case the old pose gets a route search instead of another snap.
+                if let Some((landed, snapped)) = try_off_mesh_snap(here, on, &mut w.rejected_snap, |at| {
+                    h.put(at);
+                    h.feet()
+                }) {
+                    if snapped {
+                        let off = hdist(on, feet).hypot(on[2] - feet[2]);
+                        info!("pilot: step {}: off the navmesh at ({:.0}, {:.0}, {:.0}): set on its nearest point, {off:.0} units off", p.i, feet[0], feet[1], feet[2]);
+                        if off > 500.0 {
+                            // Not clumsiness: the ground went from under the player (#2846).
+                            p.finding("no_navmesh_under", format!("no usable navmesh within 512 units of ({:.0}, {:.0}, {:.0}) in {:?}: set on the nearest, {off:.0} units off", feet[0], feet[1], feet[2], here.space));
+                        }
+                        return Walked::Going;
                     }
-                    h.put(Place { space: here.space, pos: on });
-                    return Walked::Going;
+                    info!("pilot: step {}: ground placement stayed off the navmesh at ({:.0}, {:.0}, {:.0}); plans from there", p.i, landed[0], landed[1], landed[2]);
+                    (feet, here.pos) = (landed, landed);
                 }
             }
         }
@@ -2301,7 +2347,18 @@ fn walk_to_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, switch: bool) -> 
         w.opening_door = None;
     }
     match steer {
-        Steer::Arrived => return Walked::There,
+        Steer::Arrived => {
+            // The follower can finish at an old or snapped endpoint. An explicit
+            // arrival must get a fresh path to the live place before it is consumed.
+            if let Some(place) = arrival.filter(|&place| {
+                w.arrival_retry.is_none_or(|retry| say_info_moved(retry, place, 16.0))
+            }) {
+                *w = walk_to(place, w.target, w.radius, p.now, feet);
+                w.arrival_retry = Some(place);
+                return Walked::Going;
+            }
+            return Walked::There;
+        }
         Steer::OffPath => {
             w.follower = None;
             w.replans += 1;
@@ -2594,6 +2651,31 @@ fn walk_to_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, switch: bool) -> 
 
 /// The steps after this one (past notes) deal with a conversation: a talk begun on the
 /// way to this step's place is theirs to answer.
+/// Try the ordinary ground placement, and check the actual feet the ray left us on.
+fn try_off_mesh_snap(
+    here: Place,
+    on: [f32; 3],
+    rejected: &mut Option<Place>,
+    put: impl FnOnce(Place) -> [f32; 3],
+) -> Option<([f32; 3], bool)> {
+    // Off by height too: under the navmesh of the Jefferson Memorial's intake
+    // pipe the player stood 92 units below it, 0 units off across [observed].
+    let distance = |a: [f32; 3], b: [f32; 3]| hdist(a, b).hypot(a[2] - b[2]);
+    // A few units off is left to the path search, which snaps its start from
+    // up to SNAP_RADIUS: put back from 6 units off every frame, the player never
+    // walked (Broken Steel's Powerworks, beside a triangle an obstacle cuts,
+    // 2026-11-19 [observed]).
+    if distance(here.pos, on) <= OFF_MESH_PUT
+        || rejected.is_some_and(|last| last.space == here.space && distance(last.pos, here.pos) <= OFF_MESH_PUT)
+    {
+        return None;
+    }
+    let feet = put(Place { space: here.space, pos: on });
+    let snapped = distance(feet, on) <= OFF_MESH_PUT;
+    *rejected = (!snapped).then_some(Place { space: here.space, pos: feet });
+    Some((feet, snapped))
+}
+
 /// What the player walks into: the first collider a knee-high and a chest-high ray
 /// along its heading meet within 100 units, with the reference's base (the stuck spots
 /// on Lonesome Road's road to the camp barrier gave no clue what held the player).
@@ -2729,8 +2811,12 @@ mod talk_lookahead_tests {
 }
 
 fn walk_to(goal: Place, target: Option<FormId>, radius: f32, now: f64, feet: [f32; 3]) -> Walk {
-    Walk { goal, target, radius, follower: None, door_since: None, opening_door: None, door_from: feet, seen: (now, feet), replans: 0, cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, stuck_at: None, poked: Vec::new(), switch_ancestors: Vec::new(), errand: None, side: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, snapped: None, enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
+    Walk { rejected_snap: None, goal, target, radius, follower: None, arrival_retry: None, door_since: None, opening_door: None, door_from: feet, seen: (now, feet), replans: 0, cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, stuck_at: None, poked: Vec::new(), switch_ancestors: Vec::new(), errand: None, side: None, scene_last_speaker: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, snapped: None, enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
 }
+
+#[cfg(test)]
+#[path = "pilot/off_mesh_walk_tests.rs"]
+mod off_mesh_walk_tests;
 
 /// How long after trying a locked door the player picks its lock.
 const PICK_AFTER_SECS: f64 = 1.0;
@@ -3509,6 +3595,17 @@ fn new_walk(goal: Place, target: Option<FormId>, radius: f32, now: f64, feet: [f
     Phase::Walk(walk_to(goal, target, radius, now, feet))
 }
 
+#[cfg(test)]
+mod scene_watch_tests;
+
+/// A target fighting the player or currently willing to attack them is no scene speaker.
+fn scene_foe(g: &mut Game, target: FormId) -> bool {
+    let player = FormId::PLAYER_REF;
+    g.combat_target_of(target) == Some(player)
+        || fnv_game::functions::base_of(g, target).is_some_and(|base| fnv_game::ai::is_actor_base(g.world.forms, base))
+            && g.hostility_reason(target, player).is_some()
+}
+
 /// The nearest living actor in combat whose target is the player or `friend`, within
 /// [`THREAT_RANGE`] of `feet`, and where it is.
 fn threat(g: &Game, friend: Option<FormId>, feet: [f32; 3], given_up: &[FormId]) -> Option<(FormId, Option<FormId>, [f32; 3])> {
@@ -3917,7 +4014,7 @@ fn engage(p: &mut Pilot, h: &mut Hands, name: &str, f: &mut Fight, w: &mut Walk)
     if let Some(reach) = melee {
         (w.radius, w.stay, w.hold) = (radius.min(reach * 0.8), false, false);
     }
-    let walked = if in_range(h, reach, rise) { Walked::There } else { walk(p, w, h) };
+    let walked = if in_range(h, reach, rise) { Walked::There } else { walk_with_foe(p, w, h, Some(target)) };
     (w.radius, w.stay, w.hold) = (radius, stay, hold);
     match walked {
         Walked::No(why) => {
@@ -5841,6 +5938,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             let paused_speech = status == Some(SayInfoStatus::WorldSpeech { paused: true });
             // A queued line can still be heard through an enabled talking activator.
             if matches!(p.phase, Phase::Begin) && !paused_speech {
+                p.say_info_retried = false;
                 if h.game(|g| say_info_speaker_disabled(g, speaker)) == Some(true) {
                     p.finding("line_not_said", format!("{speaker} is disabled. The headless fallback supplies {info}."));
                     p.headless("say_info (speaker disabled)");
@@ -5923,31 +6021,74 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 }
             }
             let mut phase = std::mem::replace(&mut p.phase, Phase::Begin);
-            if let Phase::Walk(w) = &mut phase {
-                let walked = walk(p, w, h);
-                if let Walked::No(why) = walked {
-                    return Some(Some(why));
+            let live = h.place_of(speaker).ok();
+            if let (Phase::SayInfoWait { speaker, observed, from, probe, .. }, Some((speaker_ref, observed_now))) = (&mut phase, live) {
+                let moved = *speaker != speaker_ref || say_info_moved(*observed, observed_now, 16.0)
+                    || say_info_moved(*from, h.here(), NEAR_TARGET);
+                let opened = if let Some((_, left)) = probe.filter(|(at, _)| !moved && !talking && p.now >= *at) {
+                    *probe = (left > 1).then(|| (p.now + SAY_INFO_PROBE_SECS, left - 1));
+                    say_info_route(h, observed_now)
+                } else {
+                    false
+                };
+                if moved || opened {
+                    p.say_info_retried |= opened;
+                    phase = Phase::Walk(walk_to(observed_now, Some(speaker_ref), NEAR_TARGET, p.now, h.feet()));
+                    p.still = (p.now, observed_now.pos);
                 }
-                let there = matches!(walked, Walked::There | Walked::Put);
-                let at = w.goal.pos;
-                if hdist(at, p.still.1) > 16.0 || talking || !there {
-                    p.still = (p.now, at);
-                } else if p.part == 0 && p.now - p.still.0 > STILL_SECS {
-                    p.part = 1;
+            }
+            let (target, at, beside) = match &mut phase {
+                Phase::Walk(w) => {
+                    let arrival = live.map_or(w.goal, |(_, place)| place);
+                    let walked = walk_with_arrival(p, w, h, Some(arrival));
                     let target = w.target.expect("walks to the speaker");
-                    let activated = h.activate(target);
-                    let r = h.finish_talk(activated);
-                    p.say_info_opened = match r.as_ref() {
-                        Some(Ok(ByHand::Woken(request))) => Some(SayInfoConversation::Waking(*request)),
-                        Some(Ok(ByHand::Talk(Some(serial)))) => Some(SayInfoConversation::Opened(*serial)),
-                        _ => None,
-                    };
-                    info!("pilot: step {}: {speaker} stands silent: the player talks to it for the line {info}: {}", p.i, outcome(r.as_ref()));
+                    let observed = h.place_of(speaker).ok().or(live).map_or(Place { space: w.goal.space, pos: p.still.1 }, |(_, place)| place);
+                    let from = h.here();
+                    let far = say_info_moved(from, observed, NEAR_TARGET);
+                    // Dialogue can end a walk even when the player still has ground to cover.
+                    // Keep the approach until the distant conversation is over.
+                    let paused = matches!(walked, Walked::There) && talking && far;
+                    if paused {
+                        w.seen = (p.now, from.pos);
+                    }
+                    let there = matches!(walked, Walked::There | Walked::Put) && !paused;
+                    let mut why = if let Walked::No(why) = walked { Some(why) } else { None };
+                    if there || why.is_some() {
+                        let probe = (!p.say_info_retried && far
+                            && h.nav.is_some() && !say_info_route(h, observed))
+                            .then_some((p.now + SAY_INFO_PROBE_SECS, SAY_INFO_PROBES));
+                        if let Some(why) = why.take_if(|_| probe.is_none()) {
+                            return Some(Some(why));
+                        }
+                        phase = Phase::SayInfoWait { speaker: target, observed, from, probe, why };
+                    }
+                    (target, observed.pos, false)
                 }
-                // A walk that ended is begun again: the speaker may go on.
-                if there {
-                    w.follower = None;
+                Phase::SayInfoWait { speaker, observed, from, probe, why } => {
+                    if talking && !saying && h.game(|g| g.dialogue.as_ref().is_some_and(|c| c.through.unwrap_or(c.actor) != *speaker)) == Some(true) {
+                        leave_talk(p, h, TalkExit::Leave);
+                    }
+                    if let Some(why) = why.take_if(|_| probe.is_none()) {
+                        return Some(Some(why));
+                    }
+                    let beside = why.is_none() && !say_info_moved(*from, *observed, NEAR_TARGET)
+                        && live.is_some_and(|(_, place)| !say_info_moved(h.here(), place, NEAR_TARGET));
+                    (*speaker, live.map_or(observed.pos, |(_, place)| place.pos), beside)
                 }
+                _ => unreachable!("SayInfo approaches or waits for its speaker"),
+            };
+            if hdist(at, p.still.1) > 16.0 || talking || !beside {
+                p.still = (p.now, at);
+            } else if p.part == 0 && p.now - p.still.0 >= STILL_SECS {
+                p.part = 1;
+                let activated = h.activate(target);
+                let r = h.finish_talk(activated);
+                p.say_info_opened = match r.as_ref() {
+                    Some(Ok(ByHand::Woken(request))) => Some(SayInfoConversation::Waking(*request)),
+                    Some(Ok(ByHand::Talk(Some(serial)))) => Some(SayInfoConversation::Opened(*serial)),
+                    _ => None,
+                };
+                info!("pilot: step {}: {speaker} stands silent: the player talks to it for the line {info}: {}", p.i, outcome(r.as_ref()));
             }
             p.phase = phase;
             None
@@ -6824,6 +6965,30 @@ fn fight(p: &mut Pilot, h: &mut Hands, name: &str, a: &Action) -> Option<Option<
     p.phase = Phase::Fight(f, w);
     None
 }
+
+/// Check for a newly open route once a second, for up to eight checks per wait.
+const SAY_INFO_PROBE_SECS: f64 = 1.0;
+const SAY_INFO_PROBES: u8 = 8;
+
+fn say_info_moved(a: Place, b: Place, by: f32) -> bool {
+    a.space != b.space || hdist(a.pos, b.pos).hypot(a.pos[2] - b.pos[2]) > by
+}
+
+fn say_info_route(h: &mut Hands, to: Place) -> bool {
+    let Some(nav) = h.nav else { return false };
+    let (keys, open_doors) = h.game(|g| {
+        let keys = g.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref())
+            .into_iter().flat_map(|inv| inv.iter().map(|(item, _)| item.0)).collect();
+        let open_doors = g.world.changed().filter(|(_, s)| s.open).map(|(id, _)| id.0).collect();
+        (keys, open_doors)
+    }).unwrap_or_default();
+    let params = fnv_nav::PathParams { opens_doors: true, keys, open_doors, ..Default::default() };
+    nav.graph.find_path(h.here(), to, &params).is_ok_and(|path| path.goal_snap <= NEAR_TARGET)
+}
+
+#[cfg(test)]
+#[path = "pilot/say_info_walk_tests.rs"]
+mod say_info_walk_tests;
 
 #[cfg(test)]
 mod fight_dialogue_tests {

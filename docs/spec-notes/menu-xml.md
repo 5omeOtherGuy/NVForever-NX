@@ -736,7 +736,15 @@ Shiftclicked, Ref, Input, Hotrect, Wheelmoved pages and "Tutorial: Understanding
   [documented: the menus' key hints, e.g. lockpicking.md §2 "E is Exit"]; LStewieAl's
   Tweaks "extends vanilla XML keybindings" to digits, F1-F12, Caps, Tab and Alt
   [documented], so the unmodded game reads letters. [hypothesis] The tile is the first of
-  that name in the menu, and it must be shown and a target.
+  that name in the menu, and it must be shown and a target — or a `<hotrect>` that omits
+  `<target>` entirely [observed: The Weapon Mod Menu 1.2 (Nexus mod 44515),
+  `menus/prefabs/WMM/WMMTrigger.xml` binds `<_PCButton_E> WMMCancel </_PCButton_E>` and
+  `<_PCButton_X> WMMTrigger </_PCButton_X>` to `<hotrect name="WMMTrigger">` and
+  `<hotrect name="WMMCancel">` which omit `<target>` entirely]. [hypothesis; design]
+  Limiting the omitted-`<target>` fallback to `<hotrect>` reflects that `<hotrect>` tiles
+  exist solely as clickable hit regions (as in `WMMTrigger.xml`), while non-`<hotrect>`
+  (`<image>`/`<text>`) tiles without `<target>` stay rejected pending an original-game
+  probe, and explicit `<target>0</target>` or hidden tiles remain ignored.
 - [documented: Input] The controller's traits `xbuttona` `xbuttonb` `xbuttonx`
   `xbuttony` `xbuttonlt` `xbuttonrt` `xbuttonlb` `xbuttonrb` `xbuttonstart`, and `xup`
   `xdown` `xleft` `xright`, which the arrow keys press too; the stick buttons are
@@ -819,6 +827,20 @@ marked]:
 | a bare name | ~1100 | the first tile of that name in the same menu, else the menu of that name (`StatsMenu`, `MM_Tabline`) |
 
 A trait that is not there reads 0 [hypothesis].
+
+When `sibling(name)` names the tile's own case-insensitive name, NVForever searches only
+preceding siblings in reverse child order (so the first tile of that name resolves to
+`None` / `0`, and each later tile resolves to the nearest preceding sibling of the same
+name rather than forming a cycle with the next tile) [hypothesis]. Real mod case:
+`Modern Help Menu 1.0.6` (Nexus mod 94135),
+`Menus/Prefabs/Stentorious/ModernHelpMenu/StartMenu/Main.xml`
+(`HelpMenuCategoryTemplate` and `HelpMenuEntryTemplate`, dynamically instantiated as
+sibling tiles named `Entry` under `WindowEntry/ListBox`, computing `y` and
+`_total_height` from `sibling(Entry)` — without preceding-only resolution, `Entry[0]` and
+`Entry[1]` resolve to each other in a cycle). Vanilla count: `0` vanilla uses across all
+`121` menu XML files in `Fallout - Misc.bsa` (the only vanilla BSA containing `.xml`
+files, verified with `fnvtool bsa list` and `fnvtool bsa extract`), so unmodded vanilla
+XML menus are unaffected.
 
 [design] Named expression sources keep their existing precedence: the first
 descendant in file order, then a menu of that name, then a bare built-in source
@@ -912,6 +934,11 @@ pages]
   Explicit child indices retain each setter's counting rules. The new trait uses the
   ordinary tree write path so expressions that read it can reevaluate. The
   original-game single-setter creation rule remains open (item 4 below).
+- [design: #6345] `Ui` caches resolved trait paths in `crates/fnv-ui/src/tree.rs` with
+  scoped invalidation. The `Fixed` first-match path-cache guard relies on new tiles
+  being appended and leaf slot plus `traits_shape` catching removals, so any future tile
+  rename, reparent, or sibling reorder MUST call `bump_topology` to invalidate cached
+  paths.
 
 ## 6. Updates
 

@@ -118,3 +118,23 @@ fn same_frame_toggle_pipboy_updates_get_pipboy_mode_immediately_in_resting_phase
     };
     assert_eq!(mode_after_toggle, 3.0);
 }
+
+#[test]
+fn menu_close_before_follow_menu_publishes_lowering_mode_four_for_device_pipboy() {
+    let mut world = World::new();
+    world.insert_resource(crate::script::ScriptState::over_no_plugins());
+    world.insert_resource(ActiveMenu::default());
+    world.insert_resource(PipBoy { frame: Frame::Device, phase: Phase::Up, ..default() });
+
+    // `OnExit(PlayState::Menu)` cleared `ActiveMenu` and `run_scripts` closed menu 1002,
+    // while `follow_menu` has not yet run in `PlaySet::Ui` to transition `Phase::Up` -> `Lowering`.
+    // Pre-script sync must report mode 4 (lowering) instead of a 1-frame 0 dip.
+    world.run_system_once(sync_pipboy_lowering_before_scripts).unwrap();
+    assert_eq!(query_mode(&mut world), 4.0);
+
+    // Screen-mode Pip-Boy has no lowering animation: it drops straight to 0.
+    world.resource_mut::<PipBoy>().frame = Frame::Screen;
+    world.resource_mut::<crate::script::ScriptState>().rt.as_mut().unwrap().game.ui.pipboy_mode = None;
+    world.run_system_once(sync_pipboy_lowering_before_scripts).unwrap();
+    assert_eq!(query_mode(&mut world), 0.0);
+}

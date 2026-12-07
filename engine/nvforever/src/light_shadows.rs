@@ -778,8 +778,12 @@ impl LampShadowState {
         };
 
         // Keep the transients' reserve while there are lamps so a muzzle flash can use
-        // the existing texture.
-        let reserve = if self.slots.is_empty() { 0 } else { tune.transients as u32 };
+        // the existing texture. A transient casting now holds a slot of its own, which the
+        // reserve is for: counted once, not on top of it (#6611: a burst of fire took a room
+        // of 8 to 12, 576 MB more, and back after the shrink window).
+        let transients_held = self.slots.keys().filter(|&&e| self.lamps.get(&e).is_some_and(|s| s.transient)).count() as u32;
+        let lamps_held = self.slots.len() as u32 - transients_held;
+        let reserve = transient_reserve(lamps_held, transients_held, tune.transients as u32);
         self.capacity = resize_shadow_pool(self.capacity, &mut self.slots, &mut self.lamps, reserve, dt, &mut self.point_shrink);
         if far_side > 0 {
             self.far_capacity = resize_shadow_pool(self.far_capacity, &mut self.far_slots, &mut self.lamps, 0, dt, &mut self.far_shrink);
@@ -1099,6 +1103,13 @@ fn resize_shadow_pool(
         lamp.reslot = !lamp.fresh;
     }
     next_room
+}
+
+/// The slots kept free beyond those held, for the transients ([`SourceKind::transient`]):
+/// with lamps held, room for `cap` transients in all, less the `held` ones casting now
+/// (#6611); with none, nothing is kept (a flash in the open makes its own room).
+pub fn transient_reserve(lamps_held: u32, held: u32, cap: u32) -> u32 {
+    if lamps_held == 0 { 0 } else { cap.saturating_sub(held) }
 }
 
 /// Grow in groups of four to hold the highest slot and the other spot lights.
@@ -3245,6 +3256,33 @@ mod tests {
         state.spot_slots.clear();
         state.update_pool_capacities(mode, 0, 0, 10.0);
         assert_eq!(state.spot_capacity, 12, "keep room even when the spot pool is empty");
+    }
+
+    #[test]
+    fn transients_casting_use_their_reserve_and_do_not_grow_the_room() {
+        // #6611: 6 lamps and the Quality reserve of 2 make a room of 8; two muzzle flashes
+        // casting took it to 12 (counted in the slots and in the reserve).
+        assert_eq!(transient_reserve(6, 0, 2), 2);
+        assert_eq!(transient_reserve(6, 1, 2), 1);
+        assert_eq!(transient_reserve(6, 2, 2), 0);
+        assert_eq!(transient_reserve(6, 3, 2), 0, "more than the cap: no reserve, never negative");
+        assert_eq!(transient_reserve(0, 1, 2), 0, "no lamps: nothing kept");
+
+        let e = |n: u32| Entity::from_raw_u32(n).unwrap();
+        let mode = tuning(2);
+        let mut state = LampShadowState::default();
+        for n in 0..6 {
+            state.slots.insert(e(n), n);
+            state.lamps.insert(e(n), test_state(false, 0));
+        }
+        state.update_pool_capacities(mode, 0, 0, 0.0);
+        assert_eq!(state.capacity, 8, "6 lamps and the reserve of 2");
+        for n in 6..8 {
+            state.slots.insert(e(n), n);
+            state.lamps.insert(e(n), LampState { transient: true, ..test_state(true, 0) });
+        }
+        state.update_pool_capacities(mode, 0, 0, 0.1);
+        assert_eq!(state.capacity, 8, "the two flashes fill the reserve: no new texture");
     }
 
     #[test]

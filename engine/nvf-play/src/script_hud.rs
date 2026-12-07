@@ -24,7 +24,7 @@
 //!   (`PlayState::Menu`, `script::hold_player`), and script time stops (the runtime's
 //!   `Game::menu`).
 //! - **Subtitles**: the dialogue lines being said (`Game::speech`), bottom centre, the
-//!   text alone on screen and "Speaker: text" in the log, one response of the INFO at a time in response-number order, each
+//!   text alone on screen and "Speaker: text" in the log, one response of the INFO at a time in stored order (#6461), each
 //!   for as long as it lasts (`crate::voice::speech_response`: its voice file's length,
 //!   or the length fitted to its text without one). The response being said in the
 //!   conversation with the player (`Game::dialogue`, `crate::dialogue::subtitle`) is in

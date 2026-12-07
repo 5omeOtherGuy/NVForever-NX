@@ -1706,6 +1706,10 @@ struct Drawn {
     /// The Mods page shows a mod's own window with its own Back (MCM's): ours is not
     /// drawn over it (`crate::tiles::mods::ModsPage::mcm_open`) [design].
     mod_window: bool,
+    /// A `StartMenu` mod overlay has taken over Pause on `Page::Main`
+    /// (`crate::tiles::mods::pause_overlay_active`): hide the native Pause right
+    /// column, report link, and version while the overlay is open [design].
+    pause_overlay: bool,
     /// The load page's thumbnail: the row it is of and whether there is one.
     thumb: Option<(usize, bool)>,
     /// The Controls tab's values, in `GAME_CONTROLS`' order, on the device in use.
@@ -2264,9 +2268,11 @@ fn spawn_page(commands: &mut Commands, d: &Drawn, look: &PauseLook, settings: &[
             }
             let on_column = d.page == Page::Main && d.confirm.is_none();
             let lit = d.page_entry();
-            for (i, (label, ok)) in d.column.iter().enumerate() {
-                let shade = if (on_column && *ok) || (!on_column && i == lit) { Shade::Bright } else { Shade::Dim };
-                right_entry(root, &f.title, tr_str(label), from_right(RIGHT, top + i as f32 * ITEM, COLUMN - 5.0, ITEM), COLUMN - 5.0, shade, on_column && i == d.main_selected, PauseButton::Column(i), glyphs);
+            if !d.pause_overlay {
+                for (i, (label, ok)) in d.column.iter().enumerate() {
+                    let shade = if (on_column && *ok) || (!on_column && i == lit) { Shade::Bright } else { Shade::Dim };
+                    right_entry(root, &f.title, tr_str(label), from_right(RIGHT, top + i as f32 * ITEM, COLUMN - 5.0, ITEM), COLUMN - 5.0, shade, on_column && i == d.main_selected, PauseButton::Column(i), glyphs);
+                }
             }
             match d.page {
                 Page::Main => {
@@ -2313,7 +2319,7 @@ fn spawn_page(commands: &mut Commands, d: &Drawn, look: &PauseLook, settings: &[
             // game) and the version under it, right-aligned with the entries [design: owner
             // 2026-11-15, the menu overhaul; before it the bottom left]. A mod's own page
             // keeps the view to itself.
-            if d.page != Page::Mods {
+            if d.page != Page::Mods && !d.pause_overlay {
                 let below = top + (d.column.len() + 1) as f32 * ITEM;
                 if let Some(hovered) = d.report {
                     report_entry(root, f, hovered, glyphs, below);
@@ -5955,6 +5961,12 @@ fn drawn_now(world: &mut World) -> Drawn {
         status: world.resource::<PauseStatus>().line.clone(),
         under_main: main.is_some(),
         mod_window: page == Page::Mods && world.get_resource::<crate::tiles::mods::ModsPage>().is_some_and(|m| m.mcm_open),
+        pause_overlay: page == Page::Main
+            && main.is_none()
+            && world
+                .get_resource::<crate::script::ScriptState>()
+                .and_then(|s| s.rt.as_ref())
+                .is_some_and(|rt| crate::tiles::mods::pause_overlay_active(&rt.game.ui_tree)),
         column: main.unwrap_or_else(|| {
             let tweaks = world.get_resource::<crate::tweaks::TweakSettings>();
             let console_on = tweaks.is_some_and(|t| t.help_is_console);
@@ -8398,5 +8410,57 @@ mod tests {
         assert!(buttons.contains(&PauseButton::OverwriteAnswer(false)));
         let details: Vec<String> = app.world_mut().query_filtered::<&Text, With<DetailLine>>().iter(app.world()).map(|t| t.0.clone()).collect();
         assert!(details.contains(&"Overwrite this save?".to_string()), "{details:?}");
+    }
+
+    #[test]
+    fn pause_overlay_hides_right_column_when_active() {
+        let mut app = settings_app(&[("difficulty", "Gameplay")], Page::Main);
+        app.update();
+        let before: Vec<PauseButton> = app.world_mut().query::<&PauseButton>().iter(app.world()).copied().collect();
+        assert!(before.iter().any(|b| matches!(b, PauseButton::Column(_))), "normal Pause shows right column: {before:?}");
+
+        // Simulate spawn_page with `pause_overlay = true` (active StartMenu mod overlay on
+        // Page::Main): the Pause right column and version/report entries must stay hidden.
+        let mut d = drawn_now(app.world_mut());
+        d.pause_overlay = true;
+        let roots: Vec<Entity> = app.world_mut().query_filtered::<Entity, With<PauseRoot>>().iter(app.world()).collect();
+        for e in roots {
+            app.world_mut().despawn(e);
+        }
+        let mut q = bevy::ecs::world::CommandQueue::default();
+        {
+            let world = app.world();
+            let look = world.resource::<PauseLook>();
+            let settings = world.resource::<crate::settings::Settings>().list();
+            let list = LoadList::default();
+            let glyphs = world.resource::<crate::pad::PadGlyphs>();
+            let mut commands = Commands::new(&mut q, world);
+            spawn_page(&mut commands, &d, look, settings, &list, glyphs);
+        }
+        q.apply(app.world_mut());
+
+        let during: Vec<PauseButton> = app.world_mut().query::<&PauseButton>().iter(app.world()).copied().collect();
+        assert!(
+            !during.iter().any(|b| matches!(b, PauseButton::Column(_) | PauseButton::Report)),
+            "active StartMenu Pause overlay must hide right column & report link: {during:?}"
+        );
+
+        // Verify generic `pause_overlay_active` tracks StartMenu column `_enabled == 0`.
+        let mut ui = fnv_ui::Ui::new();
+        let src = fnv_ui::MemSource::default().with(
+            r"menus\options\start_menu.xml",
+            r#"<menu name="StartMenu">
+                <rect name="NOGLOW_BRANCH">
+                    <rect name="main_container"><_enabled>1</_enabled></rect>
+                </rect>
+            </menu>"#,
+        );
+        ui.load_menu(&src, r"menus\options\start_menu.xml").unwrap();
+        ui.update();
+        assert!(!crate::tiles::mods::pause_overlay_active(&ui));
+        let col = ui.find_tile("StartMenu/NOGLOW_BRANCH/main_container").unwrap();
+        ui.set_trait(col, "_enabled", fnv_ui::Value::Num(0.0));
+        ui.update();
+        assert!(crate::tiles::mods::pause_overlay_active(&ui));
     }
 }

@@ -397,6 +397,33 @@ itr-nvse.dll and plugin implementation source code were not consulted.
   Player death, fatal explosions, and VATS playback hits are observer-only.
   Other combat dismemberment and finisher exceptions remain unmodeled.
 
+### Actor cover queries (#5724)
+
+No plugin DLL or C++ source code was consulted.
+
+- [observed] In GSProspectorSaloonInterior on 2026-12-04 (FNV 1.4.0.525,
+  xNVSE 6.4.9, ITR NVSE 20300/2.3.0), GetCommandOpcode returned 0x40DC
+  (16604) for GetActorCoverState and 0x40DD (16605) for GetActorCoverInfo.
+  The session's `nvse.log` identified their registration calls as
+  RegisterCommand and RegTypedCommand, respectively. #5722's
+  [itr230.steps.json](../../tools/capture/jip-probes/itr230.steps.json)
+  records both opcode queries and returns the full five-key StringMap
+  for PlayerREF and Trudy via SetFunctionValue.
+- [observed] Both reference-called getters reported state -1 for PlayerREF
+  and Trudy (00104E85). GetActorCoverInfo returned a StringMap with numeric
+  hasCover and hasProcedure (both 0), numeric state, a reference-valued
+  navmesh (0010A1DA for both), and a numeric triangle (42 for the player,
+  107 for Trudy).
+- [design] Resolve position against winning enabled NAVM triangles in the
+  actor's loaded cell. If the NAVM DATA cell is zero or cannot resolve to a
+  CELL record, use the containing cell subgroup as the navigation loader does.
+  Pick the containing triangle with the nearest surface
+  within 64 game units vertically and use its zero-based record index.
+  With no matching triangle, return a null navmesh and triangle -1.
+- [design] NVForever does not keep an ITR-compatible cover procedure state.
+  Report no cover and no procedure with state -1. A missing or non-actor
+  caller returns state -1 and an empty StringMap.
+
 ## 9. Paths, navmeshes, ground, doors, references (batch 2)
 
 The navmeshes live in the engine (`nvforever` `nav.rs`), so the game asks through a
@@ -485,6 +512,41 @@ Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
   restricted to co-op. Unprobed bits have no effect. Label maxed entries
   “maxed”, set eligible to 0, and clamp nextRank to maxRank. Missing or
   unreadable requirements follow the existing eligibility evaluator.
+
+### ITR:OnEntryPoint (#5705)
+
+Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
+
+- [documented] The public description lists “ref perk, int entryPointID,
+  ref actor, ref filterForm”. The GECK page says the filter can be
+  “0 when the entry point has no filter” and dates the event to 1.0.0.
+  [Nexus Mods #96922](https://www.nexusmods.com/newvegas/mods/96922?tab=description)
+  · [GECK OnEntryPoint](https://geckwiki.com/index.php?title=ITR%3AOnEntryPoint)
+
+- [observed] On 2026-12-04, after a fresh `coc GSProspectorSaloonInterior`
+  in Fallout: New Vegas 1.4.0.525 (`0x040020D0`), xNVSE 6.4.9
+  (`0x06040090`), and `itr-nvse` 20300 (2.3.0),
+  `SetEventHandler "ITR:OnEntryPoint"` returned 1.0. PR #5742 contains
+  the `itr230.register.ITR:OnEntryPoint` step in
+  `tools/capture/jip-probes/itr230.steps.json`.
+  Callback timing, arguments and Jury Rigging dispatch remain unprobed.
+
+- [design] Dispatch once per matching, condition-passing entry in evaluation
+  order, after selection and before the caller uses the result. Unowned ranks,
+  failed conditions and ownership-only checks emit no notification. Activate
+  choices report each eligible choice when evaluated.
+- [design] Use the first supplied nonzero argument-tab form as the filter,
+  with the activation target as the filter for activate choices. The actor is
+  the calling reference and the owner-condition target is separate.
+- [design] Leave the current selection intact if a callback edits perks. A
+  nested entry-point evaluation while one of these callbacks is running
+  evaluates normally and suppresses the nested notification. Build event
+  arguments only when a handler is registered.
+
+- [design] The shared Pip-Boy repair-list query reports its first matching
+  owned Has Jury Rigging perk on the next game tick, with the item being
+  repaired as the filter. It uses the same listener and recursion checks
+  as other entry points, and the existing admission rule remains in effect.
 
 ## 11. Recipes, containers, references, menus (batch 2)
 
@@ -610,3 +672,37 @@ No plugin DLL or C++ source code was consulted.
   the limb. Accept the optional integer arguments and leave their effects
   undefined in NVForever. The session record is available to a physics
   consumer. This patch does not apply it to rendered debris.
+
+## SpawnTempParticle (#5737)
+
+- [observed, operator report] The 2026-12-04 opcode query registered
+  SpawnTempParticle at 0x40DE (16606) in Fallout: New Vegas 1.4.0.525,
+  xNVSE 6.4.9 and ITR NVSE 2.3.0 (20300).
+  See `tools/capture/jip-probes/itr230.steps.json` (PR #5742).
+- [documented] The ITR author describes placing “a temporary particle NIF
+  at a world position aligned to a surface normal”.
+  [Nexus Mods changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+- [hypothesis] Pending a live call probe, the parameter list
+  `nifPath x y z nx ny nz scale duration [opt]` is a hypothesis (only opcode
+  `0x40DE` is observed in `tools/capture/jip-probes/itr230.steps.json` and the
+  Nexus changelog states only “a temporary particle NIF at a world position
+  aligned to a surface normal”). Specifically, `scale`, `duration`, and the
+  optional 10th numeric argument (and parameter order) are our own guess
+  (`[hypothesis]`) awaiting a live call probe. The calling-reference
+  requirement, parameter order, unresolved-path result (`0`), optional
+  argument's native type, and native operand encoding all await a live call
+  probe.
+- [design] Compile `ref.SpawnTempParticle nifPath x y z nx ny nz scale duration [opt]`
+  by name. Accept an optional numeric argument with no rendering effect.
+  Defer native opcode argument decoding pending capture evidence.
+- [design] Validate the caller (reporting `"SpawnTempParticle: missing or null
+  calling reference"` on missing/null/deleted callers), mesh path, and finite
+  required numbers. Return 0 for an unresolved NIF path and 1 for an accepted
+  request. Queue
+  up to 64 requests, dropping the oldest when full. Pending requests carry
+  over with the live session. The renderer spawns a temporary NIF and
+  emitters at the game-space position and uniform scale. It rotates local
+  +Z toward the normal by the shortest arc and keeps the effect upright for
+  an unnormalizable normal. An absolute game-clock deadline caps the holder
+  and emitters at 86,400 seconds. Zero or negative lifetimes end on the next
+  update. Already emitted particles keep their authored lifetimes.

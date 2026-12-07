@@ -5,6 +5,7 @@ the shapes described in docs/spec-notes/script-functions.md. Run from the repo r
 
     python3 -m unittest discover -s tools/capture/tests -v
 """
+import json
 import os
 import struct
 import sys
@@ -229,6 +230,45 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual([p["kind"] for p in row.get("params", [])], ["reference"] if params else [])
         self.assertEqual(doc["anomalies"], [])
         self.assertIn("| ref.[FrobWidget]", sf.render_md(doc))
+
+        skip = by_name["SkipAnim"]
+        self.assertEqual(skip["family"], "vanilla")
+        self.assertEqual(skip["origin"], "GECK1")
+        self.assertEqual(skip["calling_reference"], "ref")
+        self.assertEqual(skip["returns"], {"type": "void", "name": None})
+        self.assertEqual(skip["wiki"], "https://geckwiki.com/index.php?title=SkipAnim")
+        self.assertNotIn("opcodes", skip)
+
+    def test_drivables_lifecycle_survives_generation_without_plugin_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scan = sf.scan_masters(directory, sf.canonical_map([], {}))
+        generated = {row["name"]: row for row in sf.build([], scan, {}, {})["functions"]}
+        catalogue = os.path.join(CAPTURE_DIR, "..", "..", "schemas", "script", "functions.json")
+        with open(catalogue, encoding="utf-8") as inp:
+            committed = {row["name"]: row for row in json.load(inp)["functions"]}
+        self.assertEqual(len(sf.DRIVABLES_LIFECYCLE), 13)
+        for name, opcode, returns, _ in sf.DRIVABLES_LIFECYCLE:
+            with self.subTest(name=name):
+                self.assertEqual(generated[name], committed[name])
+                self.assertEqual(generated[name]["opcodes"], [f"0x{opcode:04X}"])
+                self.assertEqual(generated[name]["returns"]["type"], returns)
+                self.assertNotIn("condition_index", generated[name])
+
+    def test_drivables_status_survives_generation_without_plugin_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scan = sf.scan_masters(directory, sf.canonical_map([], {}))
+        generated = {row["name"]: row for row in sf.build([], scan, {}, {})["functions"]}
+        schema = os.path.join(CAPTURE_DIR, "..", "..", "schemas", "script", "functions.json")
+        with open(schema, encoding="utf-8") as inp:
+            committed = {row["name"]: row for row in json.load(inp)["functions"]}
+        self.assertEqual(len(sf.DRIVABLES_STATUS), 20)
+        for name, opcode, returns, _, condition, _ in sf.DRIVABLES_STATUS:
+            with self.subTest(name=name):
+                self.assertEqual(generated[name], committed[name])
+                self.assertEqual(generated[name]["opcodes"], [f"0x{opcode:04X}"])
+                self.assertEqual(generated[name]["returns"]["type"], returns)
+                self.assertEqual(generated[name].get("condition_index"),
+                                 opcode - 0x1000 if condition else None)
 
 
 if __name__ == "__main__":

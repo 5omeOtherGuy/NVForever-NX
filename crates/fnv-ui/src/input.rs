@@ -670,9 +670,13 @@ impl Pointer {
 
     /// Whether a `_PCButton_<key>` shortcut may pulse `t`: shown and live, and either a
     /// target (`target != 0`) or a `<hotrect>` that omits an explicit `target` trait
-    /// [hypothesis: hotkey-only `<hotrect>` trigger tiles may omit `<target>` and still
-    /// expect `_PCButton_*` to pulse `clicked`, while a disabled tile with
-    /// `<target>0</target>` or a hidden tile stays ignored].
+    /// [observed: The Weapon Mod Menu 1.2 (Nexus mod 44515),
+    /// `menus/prefabs/WMM/WMMTrigger.xml` binds `<_PCButton_E> WMMCancel </_PCButton_E>`
+    /// and `<_PCButton_X> WMMTrigger </_PCButton_X>` to `<hotrect name="WMMTrigger">` and
+    /// `<hotrect name="WMMCancel">` which omit `<target>` entirely; hypothesis; design:
+    /// `<hotrect>` tiles exist solely as clickable hit regions, while non-`<hotrect>`
+    /// (`<image>`/`<text>`) tiles without `<target>` stay rejected pending an original-game
+    /// probe, and disabled tiles with `<target>0</target>` or hidden tiles remain ignored].
     fn takes_pc_key(ui: &Ui, t: TileId) -> bool {
         if !ui.is_live(t) || !shown(ui, t) {
             return false;

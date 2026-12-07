@@ -105,6 +105,7 @@ impl Game<'_> {
         // from that note].
         if !animate {
             e.limbs_gone.clear();
+            e.dismembered_limb_velocity.clear();
         }
         if regenerated {
             e.rolls += 1;

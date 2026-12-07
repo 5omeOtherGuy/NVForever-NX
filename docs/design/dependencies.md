@@ -35,6 +35,7 @@ still has to be re-run there (84/84 Layer 1 scenarios expected).
 | — | `eframe`/`egui` 0.37 (glow, no accesskit), `egui_extras`, `egui_commonmark` 0.26, `image` 0.25, `ureq` 3 (native TLS), `rfd` 0.15 (Windows), `trash` 5.4 (Remove mod into the Recycle Bin or the freedesktop Trash; no `portal`, which brings zbus), all MIT/Apache-2.0; egui's fonts OFL-1.1 / Ubuntu Font Licence (deny.toml exception for `epaint_default_fonts` only) | `nvf-launcher` (#2708, docs/design/launcher.md): the launcher window, its news and the newest save's picture |
 | — | `sha2` 0.10 (MIT/Apache-2.0), the version fnv-util already builds; `getrandom` 0.3 (MIT/Apache-2.0), already in the lock; `tungstenite` 0.30 (MIT/Apache-2.0), `handshake` only, no TLS | co-op self-hosting (#3880, #3795 sections 6 and 9): `nvf-nat::hosted`'s relay session id (`sha2`); `nvf-signal-server`'s codes and lobby secrets from the system's random source (`getrandom`) and its lobby WebSocket, server side, blocking (`tungstenite`); docs/coop-self-hosting.md |
 | — | `same-file` 1 (Unlicense OR MIT) | `fnv-bsa` (#6420): verify a reopened archive handle refers to the same mounted file before serving independent BSA reads |
+| — | `zip` 9 (MIT), no default features (`deflate-flate2-zlib-rs` in `nvf-launcher`) | `nvf-launcher` extracts Windows update zip archives (deflate only, no AES/bzip2/lzma/zstd); `fnvtool` (#5964) writes stored `.zip` archives for `fnvtool codemod package` (docs/design/code-mods.md) |
 
 ## Engine layers (candidates, to evaluate when each layer starts)
 

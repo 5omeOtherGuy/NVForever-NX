@@ -302,8 +302,10 @@ mirrored that result with an empty-array stub. See the
   and "".
 - **ShowingOffDisable / Enable** (ShowOff), **SpawnTempParticle** (ITR) and
   **SUPGetConditionVarFloat** (SUP) failed the call. NVForever answers 0.
-- **GetCurrentDialogue** (ITR) did not compile as an array, and its return was not seen.
-  NVForever answers 0.
+- **GetCurrentDialogue** (ITR) did not compile as an array in the native probe, and its
+  native return was not seen [observed, earlier probe]. A later original-game
+  probe identified the string return and calling-reference requirement. See
+  [the ITR spec note](ext-itr.md#getcurrentdialogue-5696).
 - **SetExtraAccuracyPenaltyMult / RemoveExtraAccuracyPenaltyMult** (JG) and
   GetExtraAccuracyPenaltyMult with a key did not compile in the probe. NVForever answers 1.
 

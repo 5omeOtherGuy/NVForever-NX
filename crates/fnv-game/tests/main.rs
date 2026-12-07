@@ -110,6 +110,7 @@ mod npc_doors;
 mod null_call_context;
 mod itr_frenzy;
 mod nvse_itr2;
+mod itr_current_dialogue;
 mod nvse_stubs_batch1;
 mod nvse_stubs_batch3;
 mod nvsescript;

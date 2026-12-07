@@ -3364,7 +3364,7 @@ fn udf_fixture() -> Fixture {
             "scn TestMap\narray_var m\nBegin Function {m}\n  let TestGlobal := Sv_Length (m[\"eventName\"]) * 10 + Sv_Length (m[\"eventSender\"])\nEnd\n".to_string(),
         ),
         // A call on an empty reference behind a classic `&&` (EDEScript's shape, #1112).
-        (0x0000_0905u32, "TestEmpty", "scn TestEmpty\nref r\nint n\nBegin Function {n}\n  if n == 1 && r.GetDisabled == 0\n  endif\nEnd\n".to_string()),
+        (0x0000_0905u32, "TestEmpty", "scn TestEmpty\nref r\nint n\nBegin Function {n}\n  if n == 1 && r.GetPos X == 0\n  endif\nEnd\n".to_string()),
         // Functions that return a lambda (#1088): two in one unit, one in another.
         (0x0000_0906u32, "TestMaker", "scn TestMaker\nint k\nint w\nBegin Function {w}\n  if w\n    SetFunctionValue ({k} => k + 100)\n  else\n    SetFunctionValue ({k} => k * 2)\n  endif\nEnd\n".to_string()),
         (0x0000_0907u32, "TestMaker2", "scn TestMaker2\nint k\nBegin Function {}\n  SetFunctionValue ({k} => k - 1)\nEnd\n".to_string()),
@@ -3510,6 +3510,102 @@ fn con_setgamesetting_resolves_gmst_form_ref_edid() {
     assert_eq!(g.world.setting_f32("fSneakBaseValue"), Some(-10.0));
     let errs: Vec<_> = g.events.iter().filter(|e| matches!(e.kind, EventKind::ScriptError { .. })).collect();
     assert!(errs.is_empty(), "expected zero script errors, got: {errs:?}");
+}
+
+#[test]
+fn get_actor_aggro_radius_violated_reports_violation_state() {
+    let f = udf_fixture();
+    let mut g = game(&f);
+    let actor = FormId::PLAYER_REF;
+    let make_ctx = |on: Option<FormId>| fnv_game::functions::Ctx {
+        unit: std::sync::Arc::from("test"),
+        opcode: 0x1076,
+        on,
+        self_ref: None,
+        action_ref: None,
+        quest: None,
+        inst: None,
+        in_condition: false,
+    };
+    let args = fnv_game::functions::Args(&[]);
+
+    // Registered in both fnv-game's dispatch table and fnv-script's FunctionTable catalogue.
+    assert!(fnv_game::functions::lookup(0x1076).is_some(), "GetActorAggroRadiusViolated (0x1076) must be registered");
+    assert_eq!(f.data.table.get(0x1076).map(|r| r.name.as_str()), Some("GetActorAggroRadiusViolated"));
+    assert_eq!(f.data.table.by_name("GetActorAggroRadiusViolated"), Some(0x1076));
+
+    // Clean state, missing subject, and null FormId(0) all return 0.
+    assert_eq!(fnv_game::aggro::get_actor_aggro_radius_violated(&mut g, &make_ctx(Some(actor)), &args).unwrap(), Value::ZERO);
+    assert_eq!(fnv_game::aggro::get_actor_aggro_radius_violated(&mut g, &make_ctx(None), &args).unwrap(), Value::ZERO);
+    assert_eq!(fnv_game::aggro::get_actor_aggro_radius_violated(&mut g, &make_ctx(Some(FormId(0))), &args).unwrap(), Value::ZERO);
+    assert_eq!(g.run_query("Begin Function {}\nSetFunctionValue (Player.GetActorAggroRadiusViolated)\nEnd\n", Default::default()).unwrap(), fnv_script::vm::XVal::Num(0.0));
+
+    // Active aggro_inside reports 1 (both direct handler and compiled script).
+    g.provocations.aggro_inside.insert(actor);
+    assert_eq!(fnv_game::aggro::get_actor_aggro_radius_violated(&mut g, &make_ctx(Some(actor)), &args).unwrap(), Value::Num(1.0));
+    assert_eq!(g.run_query("Begin Function {}\nSetFunctionValue (Player.GetActorAggroRadiusViolated)\nEnd\n", Default::default()).unwrap(), fnv_script::vm::XVal::Num(1.0));
+
+    // Active aggro_warnings alone also reports 1, while null/missing subjects still return 0.
+    g.provocations.aggro_inside.remove(&actor);
+    g.provocations.aggro_warnings.insert(actor, (1, 0.0));
+    assert_eq!(fnv_game::aggro::get_actor_aggro_radius_violated(&mut g, &make_ctx(Some(actor)), &args).unwrap(), Value::Num(1.0));
+    assert_eq!(g.run_query("Begin Function {}\nSetFunctionValue (Player.GetActorAggroRadiusViolated)\nEnd\n", Default::default()).unwrap(), fnv_script::vm::XVal::Num(1.0));
+    assert_eq!(fnv_game::aggro::get_actor_aggro_radius_violated(&mut g, &make_ctx(None), &args).unwrap(), Value::ZERO);
+    assert_eq!(fnv_game::aggro::get_actor_aggro_radius_violated(&mut g, &make_ctx(Some(FormId(0))), &args).unwrap(), Value::ZERO);
+}
+
+#[test]
+fn null_ref_queries_silently_return_zero_without_call_failed() {
+    const GLOB: u32 = 0x0000_0800;
+    const ACTI: u32 = 0x0000_0801;
+    const FLST: u32 = 0x0000_0802;
+    const CELL_: u32 = 0x0000_0803;
+    const REF: u32 = 0x0000_0804;
+    let glob = record(b"GLOB", 0, GLOB, &[sub(b"EDID", z("TestGlobal")), sub(b"FNAM", vec![b'f']), sub(b"FLTV", 0f32.to_le_bytes().to_vec())]);
+    let acti = record(b"ACTI", 0, ACTI, &[sub(b"EDID", z("TestListItemBase"))]);
+    let flst = record(b"FLST", 0, FLST, &[sub(b"EDID", z("TestItemList")), sub(b"LNAM", ACTI.to_le_bytes().to_vec())]);
+    let cell = record(b"CELL", 0, CELL_, &[sub(b"EDID", z("TestListCell"))]);
+    let refr = record(b"REFR", 0, REF, &[sub(b"EDID", z("TestListItemREF")), sub(b"NAME", ACTI.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]);
+    let children = group(CELL_.to_le_bytes(), 6, &group(CELL_.to_le_bytes(), 9, &refr));
+    let bytes = [
+        tes4(),
+        top(b"GLOB", &glob),
+        top(b"ACTI", &acti),
+        top(b"FLST", &flst),
+        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
+    ]
+    .concat();
+    let plugins = vec![Plugin::parse(&bytes, "NullRefQueries.esm".into()).unwrap()];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let schema = schema();
+    let (table, j) = catalogue();
+    let forms = FormStore::build(&lo, &schema);
+    let refs = RefTable::build(&lo, &schema);
+    let data = GameData::build(&lo, &schema, table, &j, &refs);
+    let f = Fixture { data, forms, refs };
+
+    let mut g = game(&f);
+    g.cfg.strict = false;
+    let before = g.events.len();
+    g.run_source(
+        "ref rNull\n\
+         ref rNullList\n\
+         ref r\n\
+         ref rList\n\
+         let r := TestListItemREF\n\
+         let rList := TestItemList\n\
+         if rNull.GetDisabled == 0 && rNull.GetDead == 0 && rNull.GetLocked == 0 && rNull.GetDistance Player == 0 && rNull.IsInList rNullList == 0 && rNull.IsInList rList == 0 && Player.GetDistance rNull == 0 && Player.IsInList rNullList == 0 && r.IsInList rList == 1 && Player.IsInList rList == 0\n\
+           let TestGlobal := 42\n\
+         endif",
+        Default::default(),
+    )
+    .expect("compiles");
+    assert_eq!(g.world.global(f.data.by_edid("TestGlobal").unwrap()).unwrap(), 42.0);
+    let failed: Vec<_> = g.events[before..]
+        .iter()
+        .filter(|e| matches!(e.kind, EventKind::CallFailed { .. }))
+        .collect();
+    assert!(failed.is_empty(), "expected zero CallFailed on silent null-ref queries, got: {failed:?}");
 }
 
 #[test]

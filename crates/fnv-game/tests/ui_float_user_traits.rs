@@ -239,6 +239,185 @@ fn compiled_numeric_setters_preserve_existing_pseudo_tile_traits_without_creatin
 }
 
 #[test]
+fn numeric_setters_materialize_omitted_builtin_depth_and_alpha_traits() {
+    let fixture = fixture();
+    let mut game = game(&fixture);
+    let source = MemSource::default().with("inv.xml", r#"
+        <menu name="InventoryMenu">
+            <class>&InventoryMenu;</class>
+            <rect name="GLOW_BRANCH">
+                <rect name="IM_MainRect">
+                    <rect name="IconWrap">
+                        <image name="IM_ItemIcon"><width>380</width><height>380</height></image>
+                    </rect>
+                </rect>
+            </rect>
+        </menu>
+    "#);
+    game.ui_tree.load_menu(&source, "inv.xml").unwrap();
+    game.open_menu(menus::INVENTORY);
+
+    let depth_path = r"InventoryMenu\GLOW_BRANCH\IM_MainRect\IconWrap\IM_ItemIcon\depth";
+    let alpha_path = r"InventoryMenu\GLOW_BRANCH\IM_MainRect\IconWrap\IM_ItemIcon\alpha";
+    let bogus_path = r"InventoryMenu\GLOW_BRANCH\IM_MainRect\IconWrap\IM_ItemIcon\bogus";
+
+    assert_eq!(call(&mut game, "GetUIFloat", &[path(depth_path)]), -999.0);
+    assert_eq!(call(&mut game, "GetUIFloat", &[path(alpha_path)]), -999.0);
+
+    assert_eq!(call(&mut game, "SetUIFloat", &[path(depth_path), XVal::Num(7.0)]), 1.0);
+    assert_eq!(call(&mut game, "SetUIFloat", &[path(alpha_path), XVal::Num(75.0)]), 1.0);
+    assert_eq!(call(&mut game, "SetUIFloat", &[path(bogus_path), XVal::Num(1.0)]), 0.0);
+
+    assert_eq!(call(&mut game, "GetUIFloat", &[path(depth_path)]), 7.0);
+    assert_eq!(call(&mut game, "GetUIFloat", &[path(alpha_path)]), 75.0);
+    assert_eq!(call(&mut game, "GetUIFloat", &[path(bogus_path)]), -999.0);
+
+    assert_eq!(call(&mut game, "SetUIFloatAlt", &[path(alpha_path), XVal::Num(255.0)]), 1.0);
+    assert_eq!(call(&mut game, "GetUIFloatAlt", &[path(alpha_path)]), 255.0);
+}
+
+#[test]
+fn omitted_visibility_respects_uniqueness_and_close_callbacks() {
+    let fixture = fixture();
+    let mut game = game(&fixture);
+    let source = MemSource::default().with("visibility.xml", r#"
+        <menu name="ContainerMenu">
+            <class>&ContainerMenu;</class>
+            <rect name="Row"/><rect name="Row"/>
+            <rect name="Authored"><visible>7</visible></rect>
+        </menu>
+    "#);
+    load(&mut game, "HUDMainMenu");
+    game.ui_tree.load_menu(&source, "visibility.xml").unwrap();
+    game.open_menu(menus::CONTAINER);
+
+    let getters = ["GetUIFloat", "GetUIFloatAlt"];
+    let setters = [("SetUIFloat", XVal::Num(0.0)), ("SetUIFloatAlt", XVal::Num(0.0)),
+                   ("SetUIString", path("&false")), ("SetUIStringAlt", path("&false"))];
+    let target = "ContainerMenu/Row/visible";
+    for getter in getters {
+        assert_eq!(call(&mut game, getter, &[path(target)]), -999.0);
+    }
+    for (setter, value) in &setters {
+        assert_eq!(call(&mut game, setter, &[path(target), value.clone()]), 0.0);
+    }
+    for target in ["ContainerMenu/Row:0/visible", "ContainerMenu/Row:1/visible"] {
+        assert_eq!(game.ui_tree.get_float(target), None);
+        for getter in getters {
+            assert_eq!(call(&mut game, getter, &[path(target)]), 1.0);
+        }
+    }
+
+    game.run_query(r#"Begin Function {}
+SetOnMenuCloseEventHandler (begin function {int code}
+SetUIFloat "HUDMainMenu/_closedRead" (GetUIFloat "ContainerMenu/Row:0/visible")
+SetUIFloat "HUDMainMenu/_closedReadAlt" (GetUIFloatAlt "ContainerMenu/Row:1/visible")
+SetUIFloat "HUDMainMenu/_closedWrite" (SetUIFloat "ContainerMenu/Row:0/visible" 1)
+SetUIFloat "HUDMainMenu/_closedWriteAlt" (SetUIFloatAlt "ContainerMenu/Row:1/visible" 1)
+SetUIString "ContainerMenu/Row:0/visible" "&false"
+SetUIFloat "HUDMainMenu/_closedTextRead" (GetUIFloat "ContainerMenu/Row:0/visible")
+SetUIFloat "HUDMainMenu/_closedTextAlt" (SetUIStringAlt "ContainerMenu/Row:1/visible" "&false")
+SetUIFloat "HUDMainMenu/_authoredRead" (GetUIFloatAlt "ContainerMenu/Authored/visible")
+SetUIFloat "HUDMainMenu/_authoredWrite" (SetUIStringAlt "ContainerMenu/Authored/visible" "&false")
+end) 1 1008
+End
+"#, Default::default()).unwrap();
+
+    assert_eq!(game.close_menu(), Some(menus::CONTAINER));
+    assert!(game.ui_tree.menu("ContainerMenu").is_some());
+    for name in ["_closedRead", "_closedReadAlt", "_closedTextRead"] {
+        assert_eq!(game.ui_tree.get_float(&format!("HUDMainMenu/{name}")), Some(-999.0));
+    }
+    for name in ["_closedWrite", "_closedWriteAlt", "_closedTextAlt"] {
+        assert_eq!(game.ui_tree.get_float(&format!("HUDMainMenu/{name}")), Some(0.0));
+    }
+    for target in ["ContainerMenu/Row:0/visible", "ContainerMenu/Row:1/visible"] {
+        assert_eq!(game.ui_tree.get_float(target), None);
+        for getter in getters {
+            assert_eq!(call(&mut game, getter, &[path(target)]), -999.0);
+        }
+        for (setter, value) in &setters {
+            assert_eq!(call(&mut game, setter, &[path(target), value.clone()]), 0.0);
+        }
+        assert_eq!(game.ui_tree.get_float(target), None);
+    }
+    assert_eq!(game.ui_tree.get_float("HUDMainMenu/_authoredRead"), Some(7.0));
+    assert_eq!(game.ui_tree.get_float("HUDMainMenu/_authoredWrite"), Some(1.0));
+    assert_eq!(game.ui_tree.get_string("ContainerMenu/Authored/visible").as_deref(), Some("&false"));
+    assert_eq!(call(&mut game, "SetUIFloatAlt", &[path("ContainerMenu/Authored/visible"), XVal::Num(9.0)]), 1.0);
+    assert_eq!(call(&mut game, "GetUIFloatAlt", &[path("ContainerMenu/Authored/visible")]), 9.0);
+
+    let source = MemSource::default().with("rows.xml", r#"<menu name="Rows"><rect name="Row"/><rect name="Row"/></menu>"#);
+    game.ui_tree.load_menu(&source, "rows.xml").unwrap();
+    for target in ["Rows/Row/visible", "Rows/*/visible"] {
+        for getter in getters {
+            assert_eq!(call(&mut game, getter, &[path(target)]), -999.0);
+        }
+        for (setter, value) in &setters {
+            assert_eq!(call(&mut game, setter, &[path(target), value.clone()]), 0.0);
+        }
+    }
+    assert_eq!(game.ui_tree.get_float("Rows/Row:0/visible"), None);
+    assert_eq!(game.ui_tree.get_float("Rows/Row:1/visible"), None);
+    assert_eq!(call(&mut game, "SetUIFloatAlt", &[path("Rows/Row:0/visible"), XVal::Num(0.0)]), 1.0);
+    assert_eq!(call(&mut game, "SetUIString", &[path("Rows/Row:1/visible"), path("&false")]), 1.0);
+    assert_eq!(game.ui_tree.get_float("Rows/Row:0/visible"), Some(0.0));
+    assert_eq!(game.ui_tree.get_string("Rows/Row:1/visible").as_deref(), Some("&false"));
+}
+
+#[test]
+fn omitted_visibility_requires_the_resident_pipboy_tab_to_be_open() {
+    let fixture = fixture();
+    for (menu, code) in [("InventoryMenu", menus::INVENTORY), ("MapMenu", menus::MAP), ("StatsMenu", menus::STATS)] {
+        let mut game = game(&fixture);
+        load(&mut game, "HUDMainMenu");
+        assert_eq!(call(&mut game, "GetUIFloatAlt", &[path("HUDMainMenu/Duplicate:0/visible")]), 1.0);
+
+        let source = MemSource::default().with("pipboy.xml", &format!(r#"
+            <menu name="{menu}">
+                <class>&{menu};</class>
+                <rect name="Omitted"/><rect name="Writable"/>
+                <rect name="Authored"><visible>7</visible></rect>
+            </menu>
+        "#));
+        game.ui_tree.load_menu(&source, "pipboy.xml").unwrap();
+        let omitted = format!("{menu}/Omitted/visible");
+        let writable = format!("{menu}/Writable/visible");
+        let authored = format!("{menu}/Authored/visible");
+
+        game.open_menu(code);
+        assert_eq!(call(&mut game, "GetUIFloatAlt", &[path(&omitted)]), 1.0, "{menu}");
+        assert_eq!(call(&mut game, "SetUIFloatAlt", &[path(&writable), XVal::Num(0.0)]), 1.0, "{menu}");
+        assert_eq!(game.ui_tree.get_float(&writable), Some(0.0));
+
+        let script = format!(r#"Begin Function {{}}
+SetOnMenuCloseEventHandler (begin function {{int code}}
+SetUIFloat "HUDMainMenu/_closedRead" (GetUIFloatAlt "{omitted}")
+SetUIFloat "HUDMainMenu/_closedWrite" (SetUIFloat "{omitted}" 1)
+SetUIFloat "HUDMainMenu/_closedTextWrite" (SetUIStringAlt "{omitted}" "&false")
+SetUIFloat "HUDMainMenu/_authoredRead" (GetUIFloat "{authored}")
+SetUIFloat "HUDMainMenu/_authoredWrite" (SetUIFloatAlt "{authored}" 9)
+end) 1 {code}
+End
+"#);
+        game.run_query(&script, Default::default()).unwrap();
+
+        assert_eq!(game.close_menu(), Some(code));
+        assert!(!game.menu_open(code));
+        assert!(game.ui_tree.menu(menu).is_some());
+        for (name, expected) in [
+            ("_closedRead", -999.0), ("_closedWrite", 0.0), ("_closedTextWrite", 0.0),
+            ("_authoredRead", 7.0), ("_authoredWrite", 1.0),
+        ] {
+            assert_eq!(game.ui_tree.get_float(&format!("HUDMainMenu/{name}")), Some(expected), "{menu}");
+        }
+        assert_eq!(game.ui_tree.get_float(&omitted), None);
+        assert_eq!(call(&mut game, "GetUIFloat", &[path(&omitted)]), -999.0);
+        assert_eq!(call(&mut game, "GetUIFloatAlt", &[path(&authored)]), 9.0);
+    }
+}
+
+#[test]
 fn string_setters_materialize_user_traits_and_refresh_template_text_copies() {
     let fixture = fixture();
     let mut game = game(&fixture);

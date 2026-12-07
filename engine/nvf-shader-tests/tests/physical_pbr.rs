@@ -394,3 +394,31 @@ fn count_calls_to(compiled: &Compiled, caller_part: &str, callee_part: &str) -> 
         .map(|(_, f)| walk(&f.body, &callees))
         .sum()
 }
+
+/// #6075: grass.wesl's backlit-scrub fallback (Physical lighting, subsurface scattering off)
+/// takes the sun as the surface's own light loop does: the contact shadow where the view has
+/// it, and the sun visibility (clouds K, terrain T) where the view has it. Each combination
+/// composes and validates, and the fallback reads the combiner only with its def.
+#[test]
+fn grass_scrub_translucency_reads_the_combined_sun_visibility() {
+    let mut compiler = Compiler::with_physical_pbr();
+    for sun in [false, true] {
+        for contact in [false, true] {
+            let mut defs = vec!["NVF_PHYSICAL_PBR", "NVF_CANOPY", "DISTANCE_FOG"];
+            if sun {
+                defs.extend(["NVF_SUN_VISIBILITY", "NVF_CLOUD_VISIBILITY", "NVF_TERRAIN_VISIBILITY"]);
+            }
+            if contact {
+                defs.extend(["CONTACT_SHADOWS", "DEPTH_PREPASS"]);
+            }
+            let compiled = compiler.compile("nvforever/grass.wesl", &defs);
+            assert_eq!(has_fn(&compiled, "nvf_sun_visibility"), sun, "{defs:?}: the sun visibility combiner");
+            assert_eq!(has_fn(&compiled, "nvf_terrain_visibility"), sun, "{defs:?}: the terrain term");
+            assert_eq!(has_fn(&compiled, "calculate_contact_shadow"), contact, "{defs:?}: the contact shadow");
+            assert!(
+                compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
+                "{defs:?}: a fragment entry point"
+            );
+        }
+    }
+}

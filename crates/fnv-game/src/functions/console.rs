@@ -133,6 +133,7 @@ pub fn registry() -> &'static [(&'static str, ConsoleImpl)] {
         ("ClearScreenBlood", clear_screen_blood),
         ("SetDefaultOpen", set_default_open),
         ("ModScale", mod_scale),
+        ("SkipAnim", skip_anim),
     ]
 }
 
@@ -153,7 +154,7 @@ pub fn unhandled_unused(table_json: &serde_json::Value) -> (Vec<String>, Vec<Str
         if f["family"] != "vanilla" || f["script_calls"].as_u64().unwrap_or(0) > 0 {
             continue;
         }
-        if super::lookup_name(name).is_some() || lookup(name).is_some() || super::player_source::handles(name) || super::refs::handles_source(name) || super::objects::handles_source(name) || crate::vats::handles_area_query(name) || ENGINE_WORDS.iter().any(|w| w.eq_ignore_ascii_case(name)) {
+        if super::lookup_name(name).is_some() || lookup(name).is_some() || super::player_source::handles(name) || super::refs::handles_source(name) || super::objects::handles_source(name) || crate::anims::handles_source(name) || crate::vats::handles_area_query(name) || ENGINE_WORDS.iter().any(|w| w.eq_ignore_ascii_case(name)) {
             continue;
         }
         let in_console = f["categories"].as_array().into_iter().flatten().any(|c| c == "Console Functions");
@@ -1028,6 +1029,27 @@ pub fn mod_scale(g: &mut Game, ctx: &ConsoleCtx, a: &[String]) -> Result<Vec<Str
     Ok(vec![format!("ModScale >> {r} scale = {:.2}", super::objects::scale_of(g, r))])
 }
 
+/// `ref.SkipAnim`: skip the calling reference's current animation
+/// [documented: GECK wiki https://geckwiki.com/index.php?title=SkipAnim].
+pub fn skip_anim(g: &mut Game, ctx: &ConsoleCtx, a: &[String]) -> Result<Vec<String>, String> {
+    let r = ctx.on.ok_or("SkipAnim requires a calling reference")?;
+    if !a.is_empty() {
+        return Err("SkipAnim expects 0 arguments".into());
+    }
+    let call_ctx = super::Ctx {
+        unit: std::sync::Arc::from("console"),
+        opcode: 0,
+        on: Some(r),
+        self_ref: None,
+        action_ref: None,
+        quest: None,
+        inst: None,
+        in_condition: false,
+    };
+    crate::anims::skip_anim(g, &call_ctx, &super::Args(&[]))?;
+    Ok(vec![format!("SkipAnim >> {r}")])
+}
+
 /// Decide before calling a host function. Numeric words are literals, and a
 /// string parameter retains the word reader's path/name syntax even when unquoted.
 pub fn call_has_expression(g: &Game, line: &str, func: &str, args: &[String]) -> bool {
@@ -1099,8 +1121,14 @@ mod tests {
         let (console, other) = unhandled_unused(&j);
         eprintln!("unhandled console functions: {console:?}
 unhandled other vanilla functions: {other:?}");
-        // #5258, #5444, and #6306 land as independent registrations. Account for whichever are present.
-        let implemented = ["GetWindSpeed", "GetIsPlayableRace", "GetArmorRatingUpperBody", "GetWalkSpeed"]
+        // #5258, #5444, #6306, and #5605 land as independent registrations. Account for whichever are present.
+        let implemented = [
+            "GetWindSpeed",
+            "GetIsPlayableRace",
+            "GetArmorRatingUpperBody",
+            "GetWalkSpeed",
+            "ChallengeLocked",
+        ]
             .into_iter()
             .filter(|name| super::super::lookup_name(name).is_some())
             .count();

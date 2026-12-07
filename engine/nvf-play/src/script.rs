@@ -2121,7 +2121,7 @@ impl Plugin for ScriptPlugin {
             .init_resource::<ClockScale>()
             .init_resource::<PlayerTimeScale>()
             .add_plugins((crate::script_hud::ScriptHudPlugin, crate::script_draw::ScriptDrawPlugin, crate::dialogue::DialoguePlugin))
-            .add_systems(Update, (take_pending_game, crate::script_hud::menu_keys, crate::tutorial_menu::keys, (sync_player_angles_to_sim, run_scripts, apply_script_player_angles).chain(), start_world_aids, sync_locks, walk_player, hold_player, time_multiplier, exit_game, exit_to_main_menu_event, crate::query_job::exit_when_done).chain().in_set(PlaySet::Scripts))
+            .add_systems(Update, (take_pending_game, crate::script_hud::menu_keys, crate::tutorial_menu::keys, (sync_player_heading_to_sim, run_scripts, apply_script_player_heading).chain(), start_world_aids, sync_locks, walk_player, hold_player, time_multiplier, exit_game, exit_to_main_menu_event, crate::query_job::exit_when_done).chain().in_set(PlaySet::Scripts))
             .add_systems(
                 Last,
                 (
@@ -3125,14 +3125,14 @@ pub(crate) fn run_scripts(
     rt.game.hud.sync_corner_queue(corner.total());
 }
 
-/// Mirror the live player view's pitch and heading into `SimState`'s player reference right
-/// before scripts tick so `player.GetAngle X/Z` observes changes made during
-/// `PlaySet::Activation` (such as weapon kick/recovery and aim assists) rather than the
-/// pre-activation snapshot from `PlaySet::Physics` (`player::sync_sim`) [hypothesis:
-/// scripts reading `player.GetAngle X/Z` see same-frame view changes]. Axes with an
-/// unapplied script write (`Game::player_angles`) are preserved until
-/// [`apply_script_player_angles`] consumes them [design].
-pub(crate) fn sync_player_angles_to_sim(
+/// Mirror the live player view's heading into `SimState`'s player reference right before
+/// scripts tick so `player.GetAngle Z` observes changes made during `PlaySet::Activation`
+/// rather than the pre-activation snapshot from `PlaySet::Physics` (`player::sync_sim`)
+/// [hypothesis: scripts reading `player.GetAngle Z` see same-frame heading changes]. An
+/// unapplied script heading write (`Game::player_heading`) is preserved until
+/// [`apply_script_player_heading`] consumes it [design]. X pitch is left untouched as on
+/// main pending `docs/handoff/observer-checks.md` check #124.
+pub(crate) fn sync_player_heading_to_sim(
     player: Option<Res<crate::player::Player>>,
     script: Res<ScriptState>,
     mut sim: ResMut<SimState>,
@@ -3141,61 +3141,42 @@ pub(crate) fn sync_player_angles_to_sim(
     if sim.world.peek(FormId::PLAYER_REF).is_none() {
         return;
     }
-    let pending = script.rt.as_ref().map_or([None; 3], |rt| rt.game.player_angles);
+    if script.rt.as_ref().is_some_and(|rt| rt.game.player_heading.is_some()) {
+        return;
+    }
     let Ok(s) = sim.world.get(FormId::PLAYER_REF) else { return };
-    if pending[0].is_none() {
-        s.rot[0] = crate::player::sim_pitch(player.pitch);
-    }
-    if pending[2].is_none() {
-        s.rot[2] = player.heading;
-    }
+    s.rot[2] = player.heading;
 }
 
-/// Apply any player X/Z angle writes made by scripts this frame (`SetAngle`, `SetAngleEx`,
-/// `RotateAroundPoint`, `Rotate`) to [`crate::player::Player`]'s live view pitch and
-/// heading, and mirror the clamped/normalized result back into `SimState` [hypothesis:
-/// player `SetAngle`/`SetAngleEx` writes update the live camera pitch and heading; see
-/// `docs/handoff/observer-checks.md` check #124, where `player.SetAngle X 80` read
-/// `22.7151` in the original game, leaving open whether camera pitch is kept outside the
-/// place record or `SetAngle X` is clamped].
+/// Apply any player Z heading write made by scripts this frame (`SetAngle`, `SetAngleEx`,
+/// `RotateAroundPoint`, `Rotate`) to [`crate::player::Player`]'s live view heading, and
+/// mirror the normalized result back into `SimState` [hypothesis: player Z `SetAngle` /
+/// `SetAngleEx` / `Rotate` writes update the live camera heading]. X pitch is intentionally
+/// left untouched pending `docs/handoff/observer-checks.md` check #124.
 ///
 /// NVForever choices [design]:
-/// - Pitch is clamped to `±MAX_PITCH` (89 deg) and mirrored back into `SimState`.
 /// - Heading is normalized into `[0, 2pi)` via `rem_euclid(TAU)`.
-/// - Non-finite values are skipped rather than poisoning view angles.
+/// - Non-finite values are skipped rather than poisoning view heading.
 /// - Pending writes are drained and ignored while `ViewDriven(true)` (an animation owns
 ///   the first-person camera).
 ///
-/// Zero-cost no-op when no script wrote the player's angles.
-pub(crate) fn apply_script_player_angles(
+/// Zero-cost no-op when no script wrote the player's Z heading.
+pub(crate) fn apply_script_player_heading(
     mut script: ResMut<ScriptState>,
     mut player: Option<ResMut<crate::player::Player>>,
     mut sim: ResMut<SimState>,
     view_driven: Option<Res<crate::player::ViewDriven>>,
 ) {
     let Some(rt) = script.rt.as_mut() else { return };
-    let angles = rt.game.take_player_angles();
-    if angles == [None; 3] {
-        return;
-    }
+    let Some(rot_z) = rt.game.take_player_heading() else { return };
     if view_driven.as_deref().is_some_and(|v| v.0) {
         return;
     }
     let Some(player) = player.as_deref_mut() else { return };
-    if let Some(rot_x) = angles[0] {
-        if rot_x.is_finite() {
-            player.pitch = (-rot_x).clamp(-crate::player::MAX_PITCH, crate::player::MAX_PITCH);
-            if let Ok(s) = sim.world.get(FormId::PLAYER_REF) {
-                s.rot[0] = crate::player::sim_pitch(player.pitch);
-            }
-        }
-    }
-    if let Some(rot_z) = angles[2] {
-        if rot_z.is_finite() {
-            player.heading = rot_z.rem_euclid(std::f32::consts::TAU);
-            if let Ok(s) = sim.world.get(FormId::PLAYER_REF) {
-                s.rot[2] = player.heading;
-            }
+    if rot_z.is_finite() {
+        player.heading = rot_z.rem_euclid(std::f32::consts::TAU);
+        if let Ok(s) = sim.world.get(FormId::PLAYER_REF) {
+            s.rot[2] = player.heading;
         }
     }
 }
@@ -3922,7 +3903,7 @@ mod player_angle_tests {
     use super::*;
 
     #[test]
-    fn script_player_angles_sync_to_and_from_player_view() {
+    fn script_player_heading_syncs_and_leaves_pitch_untouched() {
         use bevy::ecs::system::RunSystemOnce;
 
         let lo = Box::leak(Box::new(fnv_esm::LoadOrder::new(&[]).unwrap()));
@@ -3936,7 +3917,7 @@ mod player_angle_tests {
             .insert_resource(ScriptState::over_no_plugins())
             .insert_resource(crate::player::Player {
                 heading: 90.0f32.to_radians(),
-                pitch: 0.0,
+                pitch: 12.0f32.to_radians(),
                 eye_height: crate::player::EYE_HEIGHT,
                 feet: [0.0; 3],
                 body_eye: None,
@@ -3945,50 +3926,50 @@ mod player_angle_tests {
             })
             .insert_resource(crate::player::ViewDriven(false));
 
-        // Vanilla / no-write path: apply_script_player_angles is a no-op.
-        app.world_mut().run_system_once(apply_script_player_angles).unwrap();
+        // Vanilla / no-write path: apply_script_player_heading is a no-op.
+        app.world_mut().run_system_once(apply_script_player_heading).unwrap();
         let p = *app.world().resource::<crate::player::Player>();
-        assert!((p.pitch).abs() < 1e-6 && (p.heading - 90.0f32.to_radians()).abs() < 1e-6);
+        assert!((p.pitch.to_degrees() - 12.0).abs() < 1e-4);
+        assert!((p.heading.to_degrees() - 90.0).abs() < 1e-4);
 
-        // Simulated multi-frame additive recoil loop (engine kick + script SetAngle):
-        // Frame 1: PlaySet::Activation kicks player.pitch up by +1.5 deg.
-        app.world_mut().resource_mut::<crate::player::Player>().pitch += 1.5f32.to_radians();
-        app.world_mut().run_system_once(sync_player_angles_to_sim).unwrap();
+        // Same-frame heading change in PlaySet::Activation mirrors to SimState before scripts;
+        // script SetAngle Z applies back to Player::heading while X pitch stays untouched.
+        app.world_mut().resource_mut::<crate::player::Player>().heading += 5.0f32.to_radians();
+        app.world_mut().run_system_once(sync_player_heading_to_sim).unwrap();
         {
-            // SimState now reflects the post-activation kick (-1.5 deg in GetAngle X).
             let rot = app.world().resource::<SimState>().world.peek(FormId::PLAYER_REF).unwrap().rot;
-            assert!((rot[0].to_degrees() + 1.5).abs() < 1e-4, "sync_player_angles_to_sim exposes kick: {}", rot[0].to_degrees());
-            // Script reads GetAngle X (-1.5), subtracts 2.5 deg script kick -> SetAngle X -4.0 deg.
-            let target_x = (rot[0].to_degrees() - 2.5).to_radians();
-            app.world_mut().resource_mut::<SimState>().world.get(FormId::PLAYER_REF).unwrap().rot[0] = target_x;
-            app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.player_angles[0] = Some(target_x);
+            assert!((rot[2].to_degrees() - 95.0).abs() < 1e-4, "sync_player_heading_to_sim exposes heading: {}", rot[2].to_degrees());
+            // Script writes both SetAngle X 80 and SetAngle Z 120: only Z syncs to view.
+            let target_z = 120.0f32.to_radians();
+            app.world_mut().resource_mut::<SimState>().world.get(FormId::PLAYER_REF).unwrap().rot[0] = 80.0f32.to_radians();
+            app.world_mut().resource_mut::<SimState>().world.get(FormId::PLAYER_REF).unwrap().rot[2] = target_z;
+            app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.player_heading = Some(target_z);
         }
-        app.world_mut().run_system_once(apply_script_player_angles).unwrap();
+        app.world_mut().run_system_once(apply_script_player_heading).unwrap();
         let p = *app.world().resource::<crate::player::Player>();
-        assert!((p.pitch.to_degrees() - 4.0).abs() < 1e-4, "engine + script pitch accumulate: {}", p.pitch.to_degrees());
-        assert!((p.heading.to_degrees() - 90.0).abs() < 1e-4, "untouched heading preserved: {}", p.heading.to_degrees());
+        assert!((p.heading.to_degrees() - 120.0).abs() < 1e-4, "script Z heading applied: {}", p.heading.to_degrees());
+        assert!((p.pitch.to_degrees() - 12.0).abs() < 1e-4, "X pitch must not be overwritten: {}", p.pitch.to_degrees());
 
-        // Extreme pitch clamps to MAX_PITCH and mirrors back to SimState; negative Z normalizes to [0, 360).
+        // Negative Z normalizes to [0, 360) and mirrors back to SimState; sync_player_heading_to_sim
+        // preserves pending script writes before apply_script_player_heading consumes them.
         {
             let mut st = app.world_mut().resource_mut::<ScriptState>();
-            st.rt.as_mut().unwrap().game.player_angles = [Some((-120.0f32).to_radians()), None, Some((-10.0f32).to_radians())];
+            st.rt.as_mut().unwrap().game.player_heading = Some((-10.0f32).to_radians());
         }
-        // sync_player_angles_to_sim must preserve pending script writes before they apply.
-        app.world_mut().run_system_once(sync_player_angles_to_sim).unwrap();
-        app.world_mut().run_system_once(apply_script_player_angles).unwrap();
+        app.world_mut().run_system_once(sync_player_heading_to_sim).unwrap();
+        app.world_mut().run_system_once(apply_script_player_heading).unwrap();
         let p = *app.world().resource::<crate::player::Player>();
-        assert!((p.pitch - crate::player::MAX_PITCH).abs() < 1e-6, "pitch clamped to MAX_PITCH");
         assert!((p.heading.to_degrees() - 350.0).abs() < 1e-4, "heading normalized: {}", p.heading.to_degrees());
+        assert!((p.pitch.to_degrees() - 12.0).abs() < 1e-4, "X pitch still untouched: {}", p.pitch.to_degrees());
         let rot = app.world().resource::<SimState>().world.peek(FormId::PLAYER_REF).unwrap().rot;
-        assert!((rot[0] - crate::player::sim_pitch(crate::player::MAX_PITCH)).abs() < 1e-6);
         assert!((rot[2].to_degrees() - 350.0).abs() < 1e-4);
 
-        // ViewDriven(true) suppresses script angle writeback while still draining pending writes.
+        // ViewDriven(true) suppresses script heading writeback while still draining pending writes.
         app.world_mut().resource_mut::<crate::player::ViewDriven>().0 = true;
-        app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.player_angles[0] = Some(0.0);
-        app.world_mut().run_system_once(apply_script_player_angles).unwrap();
+        app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.player_heading = Some(0.0);
+        app.world_mut().run_system_once(apply_script_player_heading).unwrap();
         let p = *app.world().resource::<crate::player::Player>();
-        assert!((p.pitch - crate::player::MAX_PITCH).abs() < 1e-6, "ViewDriven ignores script pitch write");
-        assert_eq!(app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.take_player_angles(), [None; 3]);
+        assert!((p.heading.to_degrees() - 350.0).abs() < 1e-4, "ViewDriven ignores script heading write");
+        assert_eq!(app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.take_player_heading(), None);
     }
 }

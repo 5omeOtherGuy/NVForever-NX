@@ -8,6 +8,10 @@
 //! The hold lasts to the end of the frame the tool closes in, and is let go at the start of
 //! the next ([`settle`]), so the key that closed the tool (Esc) does nothing else in that
 //! frame, whichever system reads it first [design: as `crate::pause::FormOver`].
+//!
+//! While a text field of the tool has the keys ([`LiveTool::typing`]) the game's text-field
+//! hold is on too (`crate::bindings::KeyboardCapture`, worked out in `crate::pause`), so the
+//! raw-key readers (the console, the radio) take no typed key.
 
 use bevy::prelude::*;
 
@@ -16,6 +20,7 @@ use bevy::prelude::*;
 pub struct LiveTool {
     open: Option<&'static str>,
     closing: bool,
+    typing: bool,
 }
 
 impl LiveTool {
@@ -30,6 +35,17 @@ impl LiveTool {
         if self.open.take().is_some() {
             self.closing = true;
         }
+        self.typing = false;
+    }
+
+    /// The open tool says whether one of its text fields has the keys.
+    pub fn set_typing(&mut self, on: bool) {
+        self.typing = on && self.open.is_some();
+    }
+
+    /// A text field of the open tool has the keys.
+    pub fn typing(&self) -> bool {
+        self.typing && self.open.is_some()
     }
 
     /// The tool that has the screen.
@@ -78,5 +94,14 @@ mod tests {
         // Closing with nothing open holds nothing.
         app.world_mut().resource_mut::<LiveTool>().close();
         assert!(!app.world().resource::<LiveTool>().holds());
+        // Typing only while open, and a close ends it.
+        let mut t = LiveTool::default();
+        t.set_typing(true);
+        assert!(!t.typing());
+        t.open("editor");
+        t.set_typing(true);
+        assert!(t.typing());
+        t.close();
+        assert!(!t.typing());
     }
 }

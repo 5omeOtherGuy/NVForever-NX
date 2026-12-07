@@ -3440,6 +3440,7 @@ fn keys(
     (tweaks, bindings): (Option<Res<nvf_play::tweaks::TweakSettings>>, Option<Res<nvf_play::bindings::Bindings>>),
     mut hidden: Option<ResMut<nvf_play::free_cam::MenusHidden>>,
     mut held: Local<Option<(u8, bool, std::path::PathBuf)>>,
+    live_tool: Option<Res<nvf_play::live_tool::LiveTool>>,
 ) {
     let input = input.snapshot();
     // A screenshot under the Shift Hides Menus tweak: the HUD goes for a few frames, the
@@ -3467,7 +3468,10 @@ fn keys(
     // guard. It went to the working folder unguarded, and the count restarted at 1 each
     // run, over the last run's shots [#1987].
     // Without the game's bindings (the viewer), F12.
-    let shot = match bindings.as_deref() {
+    // Not while a live tool holds the controls (`nvf_play::live_tool`), as the other play
+    // controls.
+    let tool = live_tool.is_some_and(|t| t.holds());
+    let shot = !tool && match bindings.as_deref() {
         Some(b) => nvf_play::bindings::binding_just_pressed(Some(b), nvf_play::bindings::Control::Screenshot, |k| input.just_pressed(k), |_| false),
         None => input.just_pressed(KeyCode::F12),
     };

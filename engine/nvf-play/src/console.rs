@@ -479,11 +479,15 @@ fn toggle(
     roots: Query<Entity, With<ConsoleRoot>>,
     free_cam: Res<crate::free_cam::FreeCam>,
     (tweaks, bindings, mouse): (Option<Res<crate::tweaks::TweakSettings>>, Option<Res<crate::bindings::Bindings>>, crate::pad::ActionButtons<MouseButton>),
+    (capture, live_tool): (Option<Res<crate::bindings::KeyboardCapture>>, Option<Res<crate::live_tool::LiveTool>>),
 ) {
     let keys = keys.snapshot();
     let mouse = mouse.snapshot();
-    // The Console binding (Controls > Additional Features), ` unless the player rebinds it.
-    let pressed = crate::bindings::binding_just_pressed(bindings.as_deref(), crate::bindings::Control::Console, |k| keys.just_pressed(k), |m| mouse.just_pressed(m));
+    // The Console binding (Controls > Additional Features), ` unless the player rebinds it;
+    // not while a text field has the keys or a live tool holds the controls
+    // (`crate::live_tool`).
+    let held = capture.is_some_and(|c| c.0) || live_tool.is_some_and(|t| t.holds());
+    let pressed = !held && crate::bindings::binding_just_pressed(bindings.as_deref(), crate::bindings::Control::Console, |k| keys.just_pressed(k), |m| mouse.just_pressed(m));
     let by_aid = aid.0.first().is_some_and(|(t, _)| time.world_secs().is_some_and(|now| *t <= now));
     if !c.open {
         // The free camera's mode 1 holds the world in `Menu` with no menu open (`crate::free_cam`).

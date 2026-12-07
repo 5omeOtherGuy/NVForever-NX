@@ -34370,7 +34370,7 @@ args = ["--cell", "Goodsprings"]
 run_seconds = 15
 known_exit = -11
 xpass_note = "one pass is chance: 1 run in 10 passed before the fix; drop the marks only after 10 passes in a row"
-exit_known_failing = { linux = "#5282: exit() runs NVIDIA's teardown under threads still calling the driver (SIGSEGV after the clean-exit line); fixed by an exit without it (#4959 and its follow-up)" }
+exit_known_failing = { linux = "#5282: exit() runs NVIDIA's teardown under threads still calling the driver (SIGSEGV after the clean-exit line); no fix has merged: #4959, an exit without that teardown, was closed untested on 2026-12-04" }
 expect = [
   "test aid: a thread polls the GPU device until the process ends (NVF_PLAY_TEST_EXIT_RACE)",
   { re = 'AdapterInfo \{ name: "NVIDIA ', label = "an NVIDIA adapter: the known failure is NVIDIA's driver, so NVF_SMOKE_NVIDIA set elsewhere fails here instead of reporting a pass" },

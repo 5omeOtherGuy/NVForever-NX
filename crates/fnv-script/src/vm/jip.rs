@@ -147,12 +147,13 @@ pub const PLUGINS: [(&str, f64); 20] = [
     ("JIP LN NVSE", JIP_VERSION),
     // Legacy Lutana NVSE alias: Lutana NVSE was merged into JIP LN NVSE in v40.00
     // (2017-03-21) [documented: JIP LN NVSE Nexus mod 58277 changelog, v40.00].
-    // `JIP Selective-Fire` (`JIP Selective-Fire.esm`, Nexus mod 49478) gates on
-    // `IsPluginInstalled "lutana_nvse"` before checking `GetLNVersion > 12`
-    // [observed: JIP Selective-Fire.esm]. What original FNV with standalone JIP LN NVSE
-    // and no `lutana_nvse.dll` returns is unobserved here [hypothesis]; reporting `1` /
-    // `19.0` alongside JIP LN is an explicit compatibility choice [design: final
-    // standalone Lutana NVSE v19 release before the JIP LN v40.00 merge].
+    // [observed: JIP Selective-Fire.esm v1.21 (Nexus mod 49478), QUST JIPSFMain
+    // (0x01000ADE) stage 0 result script, read with fnvtool esm decode] checks
+    // `IsPluginInstalled "lutana_nvse"` before checking `GetLNVersion > 12`. What
+    // original FNV with standalone JIP LN NVSE and no `lutana_nvse.dll` returns is
+    // unobserved here [hypothesis]; reporting `1` / `19.0` alongside JIP LN is an
+    // explicit compatibility choice [design: any version above 12 passes the JIP
+    // Selective-Fire gate; 19 is NVForever's pick].
     ("lutana_nvse", 19.0),
     ("ShowOffNVSE Plugin", 184.0),
     ("kNVSE", 37.0),

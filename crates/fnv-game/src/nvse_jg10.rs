@@ -320,11 +320,11 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                     g.other.jg10.poisons.insert(key, p);
                     XVal::Num(1.0)
                 }
-                Some(_) => zero,
-                None => {
+                None if matches!(args.first(), None | Some(XVal::Ref(0) | XVal::Num(0.0))) => {
                     g.other.jg10.poisons.remove(&key);
                     XVal::Num(1.0)
                 }
+                _ => zero,
             }
         }
         // `[node] [model]`: a casing from the reference's weapon [documented].

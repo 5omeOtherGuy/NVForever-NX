@@ -182,6 +182,9 @@ pub struct GameConfig {
     /// [decision: test runs only; boxes with a choice still wait for the player].
     #[serde(default)]
     pub answer_ok_boxes: bool,
+    /// The host resolves vetoed KillActor limb requests against posed body data.
+    #[serde(default)]
+    pub resolve_scripted_dismemberment: bool,
 }
 
 fn yes() -> bool {
@@ -190,7 +193,7 @@ fn yes() -> bool {
 
 impl Default for GameConfig {
     fn default() -> Self {
-        GameConfig { frame_seconds: 1.0 / 60.0, strict: false, trace_locals: false, seed: 0, max_steps: 100_000, modal_message_boxes: true, package_interval: None, goodbye_at_once: false, answer_ok_boxes: false }
+        GameConfig { frame_seconds: 1.0 / 60.0, strict: false, trace_locals: false, seed: 0, max_steps: 100_000, modal_message_boxes: true, package_interval: None, goodbye_at_once: false, answer_ok_boxes: false, resolve_scripted_dismemberment: false }
     }
 }
 
@@ -431,6 +434,9 @@ pub struct RefExtra {
     /// part exploded, false when it was severed (docs/spec-notes/dismemberment.md §5).
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub limbs_gone: BTreeMap<i32, bool>,
+    /// Last script velocity requested per detached limb for this session.
+    #[serde(skip)]
+    pub dismembered_limb_velocity: BTreeMap<i32, [f32; 3]>,
     /// The actor it last hit (GetOwnerLastTarget, `crate::unconscious`).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub last_target: Option<FormId>,
@@ -1675,6 +1681,7 @@ impl ExtraIndex {
 
 pub struct Game<'a> {
     pub data: &'a GameData,
+    pub(crate) code_mod_runtime: Option<std::sync::Arc<dyn functions::codemod::Runtime>>,
     /// The script extender's strings and arrays by id (fnv_script::vm::ExtStore;
     /// docs/spec-notes/ext-values.md), saved with the game (`GameSnapshot::ext`).
     pub ext: fnv_script::vm::ExtStore,
@@ -1853,6 +1860,8 @@ pub struct Game<'a> {
     event_names: Vec<String>,
     /// Actors whose ITR frenzy callbacks are running. Fresh on save reload.
     pub(crate) frenzy_handlers_running: BTreeSet<FormId>,
+    /// Actors whose ITR pre-death callbacks are running.
+    pub(crate) itr_death_callbacks: Vec<FormId>,
     /// The scripts that saw GetGameLoaded / GetGameRestarted true (by unit key).
     loaded_seen: BTreeSet<String>,
     restarted_seen: BTreeSet<String>,
@@ -1924,6 +1933,8 @@ pub struct Game<'a> {
     /// What scripts asked of the engine's combat (`crate::combat::CombatRequest`), for
     /// the engine to take.
     pub combat_requests: Vec<crate::combat::CombatRequest>,
+    /// Vetoed KillActor attempts awaiting the host's dismemberment decision. Not saved.
+    pub pending_scripted_kills: Vec<crate::combat::PendingScriptedKill>,
     /// Destruction stage changes made by scripts (`DamageObject`), with their
     /// references, for the engine to set off as it does a hit's (explosions, model).
     /// Not part of the saved state.
@@ -3328,6 +3339,7 @@ impl<'a> Game<'a> {
         crate::stewie_inis::apply_modular_game_settings_to_world(&mut world);
         let mut game = Game {
             data,
+            code_mod_runtime: None,
             ext: Default::default(),
             udf: Vec::new(),
             lambdas: Vec::new(),
@@ -3412,6 +3424,7 @@ impl<'a> Game<'a> {
             input: Default::default(),
             event_names: Vec::new(),
             frenzy_handlers_running: BTreeSet::new(),
+            itr_death_callbacks: Vec::new(),
             loaded_seen: BTreeSet::new(),
             restarted_seen: BTreeSet::new(),
             toggles: Default::default(),
@@ -3438,6 +3451,7 @@ impl<'a> Game<'a> {
             tweaks,
             light_campfires: false,
             combat_requests: Vec::new(),
+            pending_scripted_kills: Vec::new(),
             destruction_changes: Vec::new(),
             due_children: Vec::new(),
             swing_traps: Default::default(),
@@ -4971,6 +4985,21 @@ impl<'a> Game<'a> {
 
     fn run_function_here(&mut self, f: &fnv_script::vm::XVal, on: Option<Value>, args: Vec<fnv_script::vm::XVal>, caller: Option<FormId>, (ctx, seconds): (RunCtx, Option<f64>)) -> Result<fnv_script::vm::XVal, String> {
         use fnv_script::vm::XVal;
+        if let XVal::Str(name) = f {
+            if let Some(runtime) = self.code_mod_runtime.clone() {
+                let context = Ctx {
+                    unit: caller.and_then(|form| self.data.script(form)).map_or_else(|| "Call".into(), |unit| unit.shared_key().clone()),
+                    opcode: 0,
+                    on: on.map(|value| value.as_form().map(FormId).ok_or_else(|| VmError::NoReference("call".into()).to_string())).transpose()?,
+                    self_ref: ctx.self_ref,
+                    action_ref: ctx.action_ref,
+                    quest: ctx.quest,
+                    inst: None,
+                    in_condition: false,
+                };
+                return runtime.call(self, name, &context, args);
+            }
+        }
         let id = match f {
             XVal::Ref(id) => *id,
             XVal::Num(x) => *x as u32,
@@ -7831,23 +7860,23 @@ impl<'a> Game<'a> {
         initial_allowed: bool,
         build_args: impl FnMut(bool) -> Vec<fnv_script::vm::XVal>,
     ) -> bool {
-        self.dispatch_numeric_pre_event(event, on, action_ref, initial_allowed, build_args, |allowed, value| {
-            allowed && value != 0.0
-        })
+        self.dispatch_pre_value(event, on, action_ref, initial_allowed, build_args, |allowed, value| allowed && value != 0.0)
     }
 
-    fn dispatch_numeric_pre_event<T: Copy>(
+    /// Fold explicit numeric handler returns while retaining the normal event filters
+    /// and callback order. Void returns leave the accumulator untouched.
+    pub(crate) fn dispatch_pre_value<T: Copy>(
         &mut self,
         event: &str,
         on: Option<FormId>,
         action_ref: Option<FormId>,
-        initial: T,
+        mut value: T,
         mut build_args: impl FnMut(T) -> Vec<fnv_script::vm::XVal>,
-        mut apply_return: impl FnMut(T, f64) -> T,
+        mut apply: impl FnMut(T, f64) -> T,
     ) -> T {
         use fnv_script::vm::XVal;
         let mut handlers: Vec<_> = self.handlers.iter().filter(|h| h.event.eq_ignore_ascii_case(event)).cloned().collect();
-        if handlers.is_empty() { return initial; }
+        if handlers.is_empty() { return value; }
         handlers.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.seq.cmp(&b.seq)));
         // A callback may unregister an array-filtered later callback. Keep the
         // dispatch snapshot's filters alive while its current allowed flag changes.
@@ -7856,16 +7885,15 @@ impl<'a> Game<'a> {
         }
         self.event_names.push(event.into());
         let door_run = self.npc_door_run.take();
-        let mut state = initial;
         for handler in &handlers {
             // Skip any later handler unregistered mid-dispatch by an earlier handler
             // [observed: `w6d1_13_pre_scripted_lambda_and_unregister`, `lateRan=0`].
             if !self.handlers.iter().any(|live| live.seq == handler.seq) { continue; }
-            let args = build_args(state);
+            let args = build_args(value);
             if !self.handler_matches(handler, &args, on) { continue; }
             let ctx = RunCtx { self_ref: on, action_ref, ..RunCtx::default() };
             match self.run_function(&handler.func, on.map(|r| Value::Ref(r.0)), args, None, ctx) {
-                Ok(XVal::Num(value)) if self.udf_value_set => state = apply_return(state, value),
+                Ok(XVal::Num(result)) if self.udf_value_set => value = apply(value, result),
                 Ok(_) => {},
                 Err(error) => self.handler_failed(format!("event handler for {event}"), error),
             }
@@ -7875,7 +7903,7 @@ impl<'a> Game<'a> {
         for handler in &handlers {
             for (_, filter) in &handler.filters { self.ext.release(filter); }
         }
-        state
+        value
     }
 
     /// Adjust combat-hit health damage using explicit numeric callback returns.
@@ -7892,7 +7920,7 @@ impl<'a> Game<'a> {
             return damage;
         }
         let reported = f64::from(damage.min(f64::from(f32::MAX)) as f32);
-        self.dispatch_numeric_pre_event(
+        self.dispatch_pre_value(
             EVENT,
             None,
             None,
@@ -8935,6 +8963,7 @@ impl<'a> Game<'a> {
                 self.call_result(ctx, r, functions::end_unread(outer))
             }
             Some(Kind::NoOp(_)) => Ok(Value::ZERO),
+            Some(Kind::CodeMod { .. }) => unreachable!("code mods have no opcode"),
             Some(Kind::Stub(_)) => {
                 *self.stubbed.entry(ctx.opcode).or_default() += 1;
                 self.stub_note(ctx, args);
@@ -9713,6 +9742,15 @@ impl Host for Exec<'_, '_> {
             Some(v) => match v.as_form() {
                 Some(f) => Some(FormId(f)),
                 None => {
+                    // Read-only query functions routinely called on uninitialized/null
+                    // ref variables in vanilla & mod scripts (`GetDistance` 0x1001,
+                    // `GetLocked` 0x1005, `GetDisabled` 0x1023, `GetDead` 0x102E,
+                    // `IsInList` 0x1174): silently return 0 without emitting CallFailed
+                    // [hypothesis: original game evaluates these to 0 on null refs;
+                    // design: suppress CallFailed diagnostic noise for these 5 queries].
+                    if matches!(opcode, 0x1001 | 0x1005 | 0x1023 | 0x102E | 0x1174) {
+                        return Ok(Value::ZERO);
+                    }
                     // A call on an empty reference variable is skipped: it gives 0 and
                     // the script goes on [observed: o5_00, a function script went on to
                     // its next line, alone and in an `if`; the Nellis artillery's trigger

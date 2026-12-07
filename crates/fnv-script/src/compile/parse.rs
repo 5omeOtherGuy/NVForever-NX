@@ -69,9 +69,10 @@ pub enum Kw {
     Loop,
     Break,
     Continue,
-    /// `Label n` / `GoTo n` [documented: Label; GoTo], n 0 when left out.
+    /// `Label n` / `GoTo n` / `GoTo <expr>` [documented: Label; GoTo], n 0 when left out.
     Label(i32),
     GoTo(i32),
+    GoToExpr(Vec<XTok>),
 }
 
 /// The assignments the Let macro takes without `let` [documented: Let Macro: `=`, `+=`,
@@ -102,7 +103,9 @@ fn extender(l: &Line) -> Option<Kw> {
         ("loop", None) => Some(Kw::Loop),
         ("break", None) => Some(Kw::Break),
         ("label", _) => Some(Kw::Label(second.as_deref().and_then(|n| n.parse().ok()).unwrap_or(0))),
-        ("goto", _) => Some(Kw::GoTo(second.as_deref().and_then(|n| n.parse().ok()).unwrap_or(0))),
+        ("goto", None) => Some(Kw::GoTo(0)),
+        ("goto", Some(s)) if l.toks.len() == 2 && s.parse::<i32>().is_ok() => Some(Kw::GoTo(s.parse().unwrap_or(0))),
+        ("goto", _) => Some(Kw::GoToExpr(xtokens(&l.text)[1..].to_vec())),
         ("continue", None) => Some(Kw::Continue),
         _ => {
             let x = xtokens(&l.text);
@@ -154,7 +157,7 @@ impl Kw {
     /// The extender tokens of a `let`, `if eval`, `elseif eval`, `while` or `foreach` line.
     fn xtoks_mut(&mut self) -> Option<&mut Vec<XTok>> {
         match self {
-            Kw::Let(t) | Kw::IfEval(t) | Kw::ElseIfEval(t) | Kw::Eval(t) | Kw::While(t) | Kw::ForEach(t) => Some(t),
+            Kw::Let(t) | Kw::IfEval(t) | Kw::ElseIfEval(t) | Kw::Eval(t) | Kw::While(t) | Kw::ForEach(t) | Kw::GoToExpr(t) => Some(t),
             _ => None,
         }
     }
@@ -163,7 +166,18 @@ impl Kw {
     /// script-compiler.md §8).
     pub fn extended(&self) -> bool {
         match self {
-            Kw::Let(_) | Kw::IfEval(_) | Kw::ElseIfEval(_) | Kw::Eval(_) | Kw::While(_) | Kw::ForEach(_) | Kw::Loop | Kw::Break | Kw::Continue | Kw::Label(_) | Kw::GoTo(_) => true,
+            Kw::Let(_)
+            | Kw::IfEval(_)
+            | Kw::ElseIfEval(_)
+            | Kw::Eval(_)
+            | Kw::While(_)
+            | Kw::ForEach(_)
+            | Kw::Loop
+            | Kw::Break
+            | Kw::Continue
+            | Kw::Label(_)
+            | Kw::GoTo(_)
+            | Kw::GoToExpr(_) => true,
             Kw::Decl { ty, init, .. } => matches!(ty, DeclType::String | DeclType::Array) || init.is_some(),
             // `Begin _GameMode`: a compiler-override block [documented: Script Compiler Override].
             Kw::Begin { block, .. } => block.starts_with('_') || block.eq_ignore_ascii_case("function"),

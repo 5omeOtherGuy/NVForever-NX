@@ -767,7 +767,7 @@ mod tests {
 
     #[test]
     fn duplicate_makes_the_new_preset_active() {
-        let dir = std::env::temp_dir().join(format!("nvf-preset-editor-dup-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nvf-preset-editor-mod-dup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut app = app();
         app.world_mut().resource_mut::<PresetEditor>().dir = Some(dir.clone());

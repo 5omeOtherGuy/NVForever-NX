@@ -80,6 +80,13 @@ fn call_depths(compiled: &Compiled, caller_part: &str, callee_part: &str) -> Vec
 
 /// The main pass's blend defs as bevy_pbr render/mesh.rs gives them, with the drops the
 /// def adds to the fragment: alpha blend and multiply one, the additive pipeline two.
+/// What every 3D view's main pass has: the view transmission texture's bindings
+/// (`VIEW_TRANSMISSION_TEXTURE`, bevy_pbr render/mesh.rs from the view's
+/// `ScreenSpaceTransmission`, which nvf-assets nif_material.rs makes a required component of
+/// every `Camera3d` and nvforever scope_view.rs gives the scope's picture camera). The additive
+/// block reads the frame behind through them, as it did before #6502.
+const VIEW: [&str; 1] = ["VIEW_TRANSMISSION_TEXTURE"];
+
 const BLENDS: [(&[&str], usize); 3] = [
     (&["BLEND_ALPHA"], 1),
     (&["PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA"], 2),
@@ -105,7 +112,8 @@ fn the_blended_drop_compiles_into_each_blend_pipeline_and_only_under_its_def() {
             extras.push(&["ADD_LINEAR"]);
         }
         for extra in extras {
-            let mut defs: Vec<&'static str> = blend.to_vec();
+            let mut defs: Vec<&'static str> = VIEW.to_vec();
+            defs.extend_from_slice(blend);
             defs.extend_from_slice(extra);
             let off = compiler.compile("nvf_assets/nif_material.wesl", &defs);
             defs.push("NVF_BLENDED");
@@ -141,8 +149,9 @@ fn the_variants_the_drop_leaves_out_get_none() {
     for (blend, _) in BLENDS {
         // Alpha to coverage on a blended cut-out in a multisampled view (nif_material.rs
         // `alpha_to_coverage_edges`): the fragment's alpha is the samples' share, not the blend's.
-        let mut defs: Vec<&'static str> = blend.to_vec();
-        defs.extend(["MAY_DISCARD", "SOFT_EDGES"]);
+        let mut defs: Vec<&'static str> = VIEW.to_vec();
+        defs.extend_from_slice(blend);
+        defs.extend(["MAY_DISCARD", "SOFT_EDGES", "MULTISAMPLED"]);
         let off = compiler.compile("nvf_assets/nif_material.wesl", &defs);
         defs.push("NVF_BLENDED");
         let on = compiler.compile("nvf_assets/nif_material.wesl", &defs);

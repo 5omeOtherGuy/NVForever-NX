@@ -87,6 +87,11 @@ fn fixture() -> Fixture {
             "HitPerSecs",
             "scn HitPerSecs\nint bonus\nBegin Function {bonus}\n  set PerSecsHits to PerSecsHits + bonus\nEnd\n",
         ),
+        udf_rec(
+            0xB09,
+            "MakeFrameLambdas",
+            "scn MakeFrameLambdas\nint iter\nint acc\nref fnBump\nref fnRead\nBegin Function {iter}\n  let acc := iter\n  let fnBump := (begin function {}\n    let acc += 1\n  end)\n  let fnRead := ({} => acc)\n  Call fnBump\n  set Mode0Hits to Call fnRead\n  set Mode1Hits to Call ({int v} => v + acc) 1\n  CallWhile (begin function {}\n    set WhileCalls to WhileCalls + 1\n    let acc := 0\n  end) ({} => acc > 0) 4\nEnd\n",
+        ),
     ]
     .concat();
 
@@ -413,4 +418,65 @@ fn deferred_inner_lambda_reads_outer_lambda_bound_parameter_after_return() {
     assert_eq!(glob(&g, G_MODE0), 410.0, "second CallWhile tick saw bound outer parameter");
     g.tick();
     assert_eq!(glob(&g, G_MODE0), 410.0, "CallWhile stopped once shared iTicks reached 0");
+}
+
+#[test]
+fn repeated_lambda_creation_reclaims_and_bounds_capture_slots() {
+    let f = fixture();
+    let mut g = new_game(&f);
+
+    // Run a lambda-creating UDF 500 times (re-making sibling lambdas, running an
+    // Ar_Map temporary lambda, and scheduling a CallWhile with temporary lambdas).
+    for i in 1..=500 {
+        g.run_function(
+            &fnv_script::vm::XVal::Ref(0xB09),
+            None,
+            vec![fnv_script::vm::XVal::Num(f64::from(i))],
+            None,
+            RunCtx::default(),
+        )
+        .unwrap();
+        // Tick once so the CallWhile body runs once (setting acc := 0), then once more to drop it.
+        g.tick();
+        g.tick();
+        assert_eq!(glob(&g, G_MODE0), (i + 1) as f32);
+        assert_eq!(glob(&g, G_MODE1), (i + 2) as f32);
+    }
+    assert_eq!(glob(&g, G_WHILE_CALLS), 500.0);
+
+    let (allocated, live) = g.lambda_capture_stats();
+    assert!(
+        allocated <= 4 && live <= 4,
+        "lambda_captures must stay strictly bounded after 500 iterations, got allocated={allocated}, live={live}"
+    );
+
+    // Save/load round-trip preserves determinism and keeps capture slots bounded post-load.
+    let snap = g.snapshot();
+    let mut restored = Game::restore(
+        &f.data,
+        World::new(&f.forms, &f.refs, SimConfig::default()),
+        GameConfig { strict: true, frame_seconds: 0.02, ..Default::default() },
+        &snap,
+    )
+    .unwrap();
+    assert_eq!(restored.lambda_capture_stats(), (0, 0));
+
+    for i in 1..=20 {
+        restored
+            .run_function(
+                &fnv_script::vm::XVal::Ref(0xB09),
+                None,
+                vec![fnv_script::vm::XVal::Num(f64::from(i))],
+                None,
+                RunCtx::default(),
+            )
+            .unwrap();
+        restored.tick();
+        restored.tick();
+    }
+    let (post_alloc, post_live) = restored.lambda_capture_stats();
+    assert!(
+        post_alloc <= 4 && post_live <= 4,
+        "post-load lambda_captures must stay strictly bounded, got allocated={post_alloc}, live={post_live}"
+    );
 }

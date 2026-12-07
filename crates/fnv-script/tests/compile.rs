@@ -2732,3 +2732,16 @@ end
     let c = fnv_script::compile::compile_mod_runtime(src, &table(), &World);
     assert_eq!(c.errors().count(), 0, "unexpected compile errors: {:?}", c.diags);
 }
+
+#[test]
+fn get_is_used_item_equip_type_resolves_equip_type_enum() {
+    let src = "scn TestEquipType
+begin GameMode
+\tif player.GetIsUsedItemEquipType UnarmedWeapons != 1
+\t\treturn
+\tendif
+end
+";
+    let c = fnv_script::compile::compile_mod_runtime(src, &table(), &World);
+    assert_eq!(c.errors().count(), 0, "unexpected compile errors: {:?}", c.diags);
+}

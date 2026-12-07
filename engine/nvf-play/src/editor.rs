@@ -769,7 +769,7 @@ fn press_on(id: u32, at: Vec2, ray: ([f32; 3], [f32; 3]), place: ([f32; 3], [f32
 fn set_pos(st: &mut ScriptState, id: u32, from: [f32; 3], to: [f32; 3]) {
     for (i, axis) in ["X", "Y", "Z"].iter().enumerate() {
         if (to[i] - from[i]).abs() > 1e-3 {
-            st.console.push(ConsoleCall { line: format!("SetPos {axis} {}", to[i]), selected: Some(id), active_quest: None });
+            st.console.push(ConsoleCall { line: format!("SetPos {axis} {}", to[i]), selected: Some(id), active_quest: None, repl_mode: false });
         }
     }
 }
@@ -977,7 +977,7 @@ fn nudge(
     }
     let Some(mut st) = script.filter(|s| s.rt.is_some()) else { return };
     let mut asked = ([0.0f32; 3], 0.0f32);
-    let call = |st: &mut ScriptState, id: u32, line: String| st.console.push(ConsoleCall { line, selected: Some(id), active_quest: None });
+    let call = |st: &mut ScriptState, id: u32, line: String| st.console.push(ConsoleCall { line, selected: Some(id), active_quest: None, repl_mode: false });
     for op in ops {
         match op {
             Op::Select(id) => {

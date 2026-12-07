@@ -683,7 +683,7 @@ mod tests {
         assert_eq!(run_query_num(app.world_mut(), "SetFunctionValue (GetNumQueuedCornerMessages)"), 1.0);
 
         // Frame 2: console runs MessageEx -> ClearMessageQueue -> MessageEx in one frame.
-        let call = |line: &str| crate::console::ConsoleCall { line: line.into(), selected: None, active_quest: None };
+        let call = |line: &str| crate::console::ConsoleCall { line: line.into(), selected: None, active_quest: None, repl_mode: false };
         {
             let mut script = app.world_mut().resource_mut::<ScriptState>();
             script.console.push(call("MessageEx \"pre-clear\""));
@@ -745,7 +745,7 @@ mod tests {
         use crate::script::ScriptState;
 
         let mut app = run_scripts_test_app();
-        let call = |line: &str| crate::console::ConsoleCall { line: line.into(), selected: None, active_quest: None };
+        let call = |line: &str| crate::console::ConsoleCall { line: line.into(), selected: None, active_quest: None, repl_mode: false };
 
         // Frame 1: two messages sit in CornerMessages from the prior frame.
         {

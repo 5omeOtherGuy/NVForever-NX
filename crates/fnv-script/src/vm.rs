@@ -2217,6 +2217,7 @@ impl Vm<'_, '_> {
             }
         };
         let array_of = |v: &XVal| -> Option<u32> { if let XVal::Array(id) = v { Some(*id).filter(|&i| i != 0) } else { None } };
+        let is_null_array = |v: &XVal| matches!(v, XVal::Array(0)) || matches!(v, XVal::Num(x) if *x == 0.0);
         let num = |x: f64| Ok(XVal::Num(x));
         match n {
             "ar_construct" => {
@@ -2334,18 +2335,28 @@ impl Vm<'_, '_> {
                 num(if ok { 1.0 } else { 0.0 })
             }
             // [documented: Ar Erase] the key, a range `i:j`, or everything; a missing key
-            // erases nothing.
+            // erases nothing. An uninitialized (`Ar_Null` / `0`) array variable erases 0
+            // elements without aborting [design].
             "ar_erase" => {
                 let a = val(self, 0)?;
-                let id = array_of(&a).ok_or_else(|| VmError::Type("Ar_Erase of an empty array variable".into()))?;
-                let range = match c.args.get(1) {
+                let arg1 = match c.args.get(1) {
                     None => None,
-                    Some(XExpr::Binary { op: XOp::Slice, l, r }) => {
-                        let (lo, hi) = (self.xeval(l)?, self.xeval(r)?);
-                        Some((self.key_for(id, &lo)?, self.key_for(id, &hi)?))
+                    Some(XExpr::Binary { op: XOp::Slice, l, r }) => Some((self.xeval(l)?, Some(self.xeval(r)?))),
+                    Some(k) => Some((self.xeval(k)?, None)),
+                };
+                let Some(id) = array_of(&a) else {
+                    if is_null_array(&a) {
+                        return num(0.0);
                     }
-                    Some(k) => {
-                        let k = self.xeval(k)?;
+                    return Err(VmError::Type("Ar_Erase of something that is not an array".into()));
+                };
+                if self.store()?.array(id).is_none() {
+                    return num(0.0);
+                }
+                let range = match arg1 {
+                    None => None,
+                    Some((lo, Some(hi))) => Some((self.key_for(id, &lo)?, self.key_for(id, &hi)?)),
+                    Some((k, None)) => {
                         let k = self.key_for(id, &k)?;
                         Some((k.clone(), k))
                     }
@@ -2396,19 +2407,30 @@ impl Vm<'_, '_> {
                 let id = array_of(&a).ok_or_else(|| VmError::Type(format!("{n} of an empty array variable")))?;
                 Ok(XVal::Array(copy_array(self.store()?, id, n == "ar_deepcopy")))
             }
-            // [documented: Ar Find] optionally within a range of keys.
+            // [documented: Ar Find] optionally within a range of keys; an uninitialized
+            // (`Ar_Null` / `0`) array variable returns `Ar_BadNumericIndex` (`-99999.0`)
+            // [design].
             "ar_find" => {
                 let (v, a) = (val(self, 0)?, val(self, 1)?);
-                let id = array_of(&a).ok_or_else(|| VmError::Type("Ar_Find in an empty array variable".into()))?;
-                let range = match c.args.get(2) {
-                    Some(XExpr::Binary { op: XOp::Slice, l, r }) => {
-                        let (lo, hi) = (self.xeval(l)?, self.xeval(r)?);
-                        Some((self.key_for(id, &lo)?, self.key_for(id, &hi)?))
-                    }
+                let slice_vals = match c.args.get(2) {
+                    Some(XExpr::Binary { op: XOp::Slice, l, r }) => Some((self.xeval(l)?, self.xeval(r)?)),
                     _ => None,
                 };
+                let Some(id) = array_of(&a) else {
+                    if is_null_array(&a) {
+                        return num(BAD_NUMERIC_INDEX);
+                    }
+                    return Err(VmError::Type("Ar_Find in something that is not an array".into()));
+                };
+                if self.store()?.array(id).is_none() {
+                    return num(BAD_NUMERIC_INDEX);
+                }
+                let range = match slice_vals {
+                    Some((lo, hi)) => Some((self.key_for(id, &lo)?, self.key_for(id, &hi)?)),
+                    None => None,
+                };
                 let store = self.store()?;
-                let arr = store.array(id).ok_or_else(|| VmError::Type("Ar_Find in an empty array".into()))?;
+                let Some(arr) = store.array(id) else { return num(BAD_NUMERIC_INDEX) };
                 let inside = |k: &XKey| range.as_ref().is_none_or(|(lo, hi)| k.cmp(lo) != std::cmp::Ordering::Less && k.cmp(hi) != std::cmp::Ordering::Greater);
                 Ok(arr.entries.iter().find(|e| inside(&e.0) && same(&e.1, &v)).map(|e| e.0.value()).unwrap_or_else(|| arr.bad_index()))
             }
@@ -2530,12 +2552,18 @@ impl Vm<'_, '_> {
                 let es = (0..count.min(MAX_ELEMENTS)).map(|i| (XKey::Num(i as f64), v.clone())).collect();
                 Ok(XVal::Array(self.store()?.new_array(ArrayKind::List, es)))
             }
-            // [documented: Ar Unique] the first of each value, in its place.
+            // [documented: Ar Unique] the first of each value, in its place; an
+            // uninitialized (`Ar_Null` / `0`) array variable returns `Ar_Null` [design].
             "ar_unique" => {
                 let a = val(self, 0)?;
-                let id = array_of(&a).ok_or_else(|| VmError::Type("Ar_Unique of an empty array variable".into()))?;
+                let Some(id) = array_of(&a) else {
+                    if is_null_array(&a) {
+                        return Ok(XVal::Array(0));
+                    }
+                    return Err(VmError::Type("Ar_Unique of something that is not an array".into()));
+                };
                 let store = self.store()?;
-                let arr = store.array(id).cloned().ok_or_else(|| VmError::Type("Ar_Unique of an empty array".into()))?;
+                let Some(arr) = store.array(id).cloned() else { return Ok(XVal::Array(0)) };
                 let mut kept: Vec<(XKey, XVal)> = Vec::new();
                 for e in arr.entries {
                     if !kept.iter().any(|k| same(&k.1, &e.1)) {

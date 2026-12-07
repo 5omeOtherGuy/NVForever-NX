@@ -113,7 +113,7 @@ use bevy::render::render_resource::{
     SamplerBindingType, SamplerDescriptor, ShaderStages, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
     TextureId, TextureViewId,
 };
-use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::ViewTarget;
 use bevy::shader::ShaderCacheError;
 
@@ -123,7 +123,8 @@ use bevy::shader::ShaderCacheError;
 #[derive(Resource, Default)]
 pub(crate) struct ComposePipelines {
     layouts: Option<[BindGroupLayoutDescriptor; 2]>,
-    pipelines: HashMap<(TextureFormat, bool), CachedRenderPipelineId>,
+    local_layout: Option<BindGroupLayoutDescriptor>,
+    pipelines: HashMap<(TextureFormat, bool, bool), CachedRenderPipelineId>,
     sampler: Option<Sampler>,
 }
 
@@ -147,15 +148,26 @@ fn compose_layout(multisampled: bool) -> BindGroupLayoutDescriptor {
 }
 
 impl ComposePipelines {
-    /// The pipeline for a target format and depth sample type, asked for on first use.
-    pub(crate) fn pipeline(&mut self, cache: &PipelineCache, assets: &AssetServer, fullscreen: &FullscreenShader, format: TextureFormat, multisampled: bool) -> CachedRenderPipelineId {
+    /// The pipeline for a target format, depth sample type, and lighting mode, asked for on first use.
+    pub(crate) fn pipeline(&mut self, cache: &PipelineCache, assets: &AssetServer, fullscreen: &FullscreenShader, format: TextureFormat, multisampled: bool, physical_hdr: bool) -> CachedRenderPipelineId {
         let layouts = self.layouts.get_or_insert_with(|| [compose_layout(false), compose_layout(true)]);
         let layout = layouts[multisampled as usize].clone();
-        *self.pipelines.entry((format, multisampled)).or_insert_with(|| {
-            let shader_defs = if multisampled { vec!["MULTISAMPLED".into()] } else { Vec::new() };
+        let local_layout = physical_hdr.then(|| self.local_layout.get_or_insert_with(crate::medium_air_local::compose_local_layout).clone());
+        *self.pipelines.entry((format, multisampled, physical_hdr)).or_insert_with(|| {
+            let mut shader_defs = Vec::new();
+            if multisampled {
+                shader_defs.push("MULTISAMPLED".into());
+            }
+            let mut bind_layouts = vec![layout];
+            if physical_hdr {
+                shader_defs.push("AIR_PHYSICAL_HDR".into());
+                if let Some(ll) = local_layout {
+                    bind_layouts.push(ll);
+                }
+            }
             cache.queue_render_pipeline(RenderPipelineDescriptor {
                 label: Some("medium_air_compose_pipeline".into()),
-                layout: vec![layout],
+                layout: bind_layouts,
                 vertex: fullscreen.to_vertex_state(),
                 fragment: Some(FragmentState {
                     shader: assets.load("embedded://nvforever/medium_air_compose.wesl"),
@@ -387,22 +399,32 @@ fn find_or_make_room<P: PartialEq, S: PartialEq, G>(kept: &mut Vec<((P, S), G)>,
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn air_compose_pass(
     view: ViewQuery<(&ViewTarget, &AirViewGpu, Option<&ViewPrepassTextures>, Option<&MainPassResolutionOverride>, Option<&crate::fsr::PreparedFsr>)>,
-    (mut state, composed): (ResMut<AirState>, Option<ResMut<AirComposedViews>>),
+    (mut state, mut local_state, composed): (ResMut<AirState>, ResMut<crate::medium_air_local::AirLocalGpuState>, Option<ResMut<AirComposedViews>>),
     mut pipelines: ResMut<ComposePipelines>,
     cache: Res<PipelineCache>,
-    device: Res<RenderDevice>,
+    (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
     mut ctx: RenderContext,
 ) {
     let entity = view.entity();
     let (target, gpu, prepass, resolution, fsr) = view.into_inner();
     let mut kept = gpu.compose_kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // The view draws no composite, or the light's views while its gate is closed (no flip; the
-    // main world logged why): nothing is kept meanwhile.
+    // main world logged why): nothing is kept meanwhile. Under Physical HDR, near-field local
+    // lights can open the composite even when the directional sun/moon gate is closed (night
+    // or interior scenes).
     let Some(compose) = gpu.compose.filter(|_| draws(gpu.view)) else {
         kept.forget();
         return;
     };
-    if !state.drawn || (shows_light(gpu.view) && !light_on(gpu.uniform.get())) {
+    let sun_ready = state.drawn && (!shows_light(gpu.view) || light_on(gpu.uniform.get()));
+    // Only open the composite via local lights alone when the directional sun/moon gate is
+    // closed (`!light_on`): if the gate is open while `air_grid_pass` has not yet populated
+    // `gpu.volume`, the shader's `sun_on` branch would sample uninitialized volume data.
+    let local_ready = compose.physical_hdr
+        && local_state.drawn
+        && matches!(gpu.view, crate::medium_air::AirView::None)
+        && !light_on(gpu.uniform.get());
+    if !sun_ready && !local_ready {
         kept.forget();
         return;
     }
@@ -432,6 +454,13 @@ pub(crate) fn air_compose_pass(
         _ => return,
     };
     let (Some(pipeline), Some(uniform), Some(uniform_buf), Some(layouts)) = (pipeline, gpu.uniform.binding(), gpu.uniform.buffer(), pipelines.layouts.clone()) else { return };
+    let local_group = if compose.physical_hdr {
+        let Some(local_layout_desc) = pipelines.local_layout.clone() else { return };
+        let local_layout = cache.get_bind_group_layout(&local_layout_desc);
+        Some(local_state.compose_bind_group(&device, &queue, &local_layout))
+    } else {
+        None
+    };
     let volume_sampler = pipelines.sampler(&device);
     let layout = cache.get_bind_group_layout(&layouts[compose.multisampled as usize]);
     // Under an upscaler the main pass's rectangle (the uniform's, which the shader's `uv` is
@@ -464,19 +493,23 @@ pub(crate) fn air_compose_pass(
         }
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &group, &[]);
+        if let Some(lg) = local_group.as_ref() {
+            pass.set_bind_group(1, lg, &[]);
+        }
         pass.draw(0..3, 0..1);
     }
     // FSR's opaque copy, composed the same way (module doc); DLSS and SGSR 2 have none.
     match fsr {
         Some(fsr) => {
             let viewport = gpu.uniform.get().viewport;
-            compose_opaque(ctx.command_encoder(), &device, &mut kept, fsr, viewport, (pipeline, compose.format), &layout, (depth, &gpu.volume_view, &volume_sampler, uniform));
+            compose_opaque(ctx.command_encoder(), &device, &mut kept, fsr, viewport, (pipeline, compose.format), &layout, local_group.as_ref(), (depth, &gpu.volume_view, &volume_sampler, uniform));
         }
         None => kept.opaque = None,
     }
     span.end(ctx.command_encoder());
-    // The light composed on this view this frame: its Sun shafts yield (shafts.rs).
-    if let Some(mut composed) = composed.filter(|_| shows_light(gpu.view)) {
+    // The light composed on this view this frame: its Sun shafts yield (shafts.rs) when the
+    // directional air light ran.
+    if let Some(mut composed) = composed.filter(|_| sun_ready && shows_light(gpu.view)) {
         if !composed.now.contains(&entity) {
             composed.now.push(entity);
         }
@@ -505,6 +538,7 @@ fn compose_opaque(
     viewport: Vec4,
     (pipeline, pipeline_format): (&bevy::render::render_resource::RenderPipeline, TextureFormat),
     layout: &bevy::render::render_resource::BindGroupLayout,
+    local_group: Option<&BindGroup>,
     (depth, volume, volume_sampler, uniform): (&TextureView, &TextureView, &Sampler, bevy::render::render_resource::BindingResource<'_>),
 ) {
     let opaque = fsr.opaque();
@@ -543,6 +577,9 @@ fn compose_opaque(
         pass.set_viewport(0.0, 0.0, size.x as f32, size.y as f32, 0.0, 1.0);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &group, &[]);
+        if let Some(lg) = local_group {
+            pass.set_bind_group(1, lg, &[]);
+        }
         pass.draw(0..3, 0..1);
     }
     encoder.copy_texture_to_texture(scratch.texture.as_image_copy(), opaque.as_image_copy(), Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 });
@@ -639,8 +676,21 @@ mod tests {
     #[test]
     fn the_composite_is_valid_wgsl_with_either_depth() {
         for multisampled in [false, true] {
-            let defs: &[&str] = if multisampled { &["MULTISAMPLED"] } else { &[] };
-            validate(&plain_wgsl(COMPOSE, defs, &prelude()), "air_compose", wgpu::naga::ShaderStage::Fragment, &format!("composite, multisampled {multisampled}"));
+            for physical_hdr in [false, true] {
+                let mut defs: Vec<&str> = Vec::new();
+                if multisampled {
+                    defs.push("MULTISAMPLED");
+                }
+                if physical_hdr {
+                    defs.push("AIR_PHYSICAL_HDR");
+                }
+                validate(
+                    &plain_wgsl(COMPOSE, &defs, &prelude()),
+                    "air_compose",
+                    wgpu::naga::ShaderStage::Fragment,
+                    &format!("composite, multisampled {multisampled}, physical_hdr {physical_hdr}"),
+                );
+            }
         }
     }
 

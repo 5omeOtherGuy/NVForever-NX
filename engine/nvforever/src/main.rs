@@ -78,6 +78,7 @@ mod medium;
 mod medium_air;
 mod medium_air_compose;
 mod medium_air_grid;
+mod medium_air_local;
 mod mesh_asset_sync;
 mod medium_air_light;
 mod volumetric_clouds;
@@ -154,6 +155,10 @@ mod light_shadow_detail;
 mod light_shadows;
 mod lights;
 mod photo_lights;
+mod atmo_luts;
+mod cloud_archetypes;
+mod physical_aerial;
+mod physical_aerial_hook;
 mod physical_ibl;
 mod lut;
 mod tone_presets;
@@ -2413,7 +2418,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
     .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, haze::HazePlugin, aerial::AerialPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, underwater_caustics::UnderwaterCausticsPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))
     .add_plugins(night_sky::NightSkyPlugin)
-    .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, cloud_shadows::CloudShadowsPlugin, volumetric_clouds::VolumetricCloudsPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times), minimap_render::MinimapRenderPlugin))
+    .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, atmo_luts::AtmoLutsPlugin, cloud_archetypes::CloudArchetypesPlugin, physical_aerial::PhysicalAerialPlugin, cloud_shadows::CloudShadowsPlugin, volumetric_clouds::VolumetricCloudsPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times), minimap_render::MinimapRenderPlugin))
     // The volumetric medium's light in the air (#3032 stage 3; off unless its row or its debug aid asks).
     .add_plugins((medium_air_grid::MediumAirPlugin, medium_air_light::AirLightPlugin))
     // Its solid cores of blended shapes (most only while the light is drawn).

@@ -271,7 +271,7 @@ pub fn equip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     }
     // The actor's own OnActorEquip runs before the item counts as equipped, for an aid
     // item used up too (`Game::equip_events`).
-    g.ref_event(actor, event::ON_ACTOR_EQUIP, Some(Value::Ref(item.0)), Some(actor));
+    g.equip_events(actor, item, e.consumed);
     if e.consumed {
         // An aid item is consumed: it is used as from the inventory (Game::consume), with
         // potency and the addiction roll [documented: GECK wiki EquipItem, "the item is
@@ -282,8 +282,6 @@ pub fn equip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
         if g.read_book(actor, item).is_none() {
             g.ingest(actor, item);
         }
-    } else {
-        g.item_event(actor, item, event::ON_EQUIP, Some(Value::Ref(actor.0)));
     }
     // A worn enchantment takes hold at once (`crate::abilities`).
     g.sync_actor_effects(actor);
@@ -324,6 +322,7 @@ pub fn unequip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     }
     if g.world.unequip(actor, item).map_err(|e| e.to_string())? {
         g.item_block_only(actor, item, event::ON_UNEQUIP, Some(Value::Ref(actor.0)));
+        g.queue_code_mod_event(crate::code_mod::Event::Equip { actor, item, equipped: false });
     }
     if actor == FormId::PLAYER_REF {
         g.script_worn.remove(&item);

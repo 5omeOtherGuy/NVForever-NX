@@ -51,6 +51,13 @@ keeps three text files in the home:
   rename, which carries the mod's tags to its new name [design] (code:
   `fnv_install::mod_tags`, `App::write_mod_tags`).
 
+The home also keeps the Downloads tab's archives in `downloads/`: a copy of each archive
+(or single file, such as a plugin, installed by itself) whose install succeeded, so it can
+be installed again. The copy is made off the window's
+thread after the install. Nothing is downloaded there. The mod
+each archive made is read from the install record in `mod-meta/<mod>/source.txt`
+[design] (code: `App::keep_download`, `App::library_tab`).
+
 A `mod-order.txt` in the launcher's earlier form is still read: lowest priority
 first, `*` on, a bare name off, `=` locked, `% name` a separator, `;` a comment.
 The `;` comment, a `*` line or a bare name marks that form. The next write

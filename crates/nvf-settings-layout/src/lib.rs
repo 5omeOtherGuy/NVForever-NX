@@ -329,6 +329,7 @@ pub const SECTIONS: &[Section] = &[
             "controls:bind:Accept",
             "controls:bind:Decline",
             "controls:bind:Toggle Visual Preset",
+            "controls:bind:Visual Preset Editor",
             "controls:bind:Console",
             "controls:bind:Screenshot",
         ],

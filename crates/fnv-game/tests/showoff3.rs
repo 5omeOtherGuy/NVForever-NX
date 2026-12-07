@@ -317,6 +317,33 @@ fn is_anim_playing_ex_tells_movement_sub_types_apart() {
     assert_eq!(n(&mut g, "player.IsAnimPlayingEx 2"), 1.0);
 }
 
+/// JIP's IsAnimPlayingEx category 1 (Miscellaneous) sub-types [documented: GECK wiki
+/// IsAnimPlayingEx]: standing idle (`1 1`) must not report `(Un-)Equip/Holster` (`1 2`),
+/// `Block` (`1 3`), or `Handgrip` (`1 4`).
+#[test]
+fn is_anim_playing_ex_tells_misc_sub_types_apart() {
+    use fnv_game::anim_state::{AnimAction, AnimState, MoveDir};
+    let f = fixture();
+    let mut g = game(&f);
+    let p = fnv_sim::FormId::PLAYER_REF;
+
+    // Standing still: Idle (1 1) is active, Equip (1 2), Block (1 3), Handgrip (1 4) are not.
+    g.set_anim_state(p, AnimState { moving: MoveDir::None, group: Some("Idle"), action: None, ..Default::default() });
+    for (expr, want) in [("1", 1.0), ("1 0", 1.0), ("1 1", 1.0), ("1 2", 0.0), ("1 3", 0.0), ("1 4", 0.0)] {
+        assert_eq!(n(&mut g, &format!("player.IsAnimPlayingEx {expr}")), want, "standing idle: {expr}");
+    }
+
+    // Equip / Unequip action reports sub-type 2 only.
+    g.set_anim_state(p, AnimState { moving: MoveDir::None, group: Some("Equip"), action: Some(AnimAction::Equip), ..Default::default() });
+    assert_eq!(n(&mut g, "player.IsAnimPlayingEx 1 2"), 1.0, "equipping");
+    assert_eq!(n(&mut g, "player.IsAnimPlayingEx 1 3"), 0.0, "not blocking while equipping");
+
+    // Blocking reports sub-type 3 only.
+    g.set_anim_state(p, AnimState { moving: MoveDir::None, group: Some("Idle"), action: Some(AnimAction::Block), ..Default::default() });
+    assert_eq!(n(&mut g, "player.IsAnimPlayingEx 1 3"), 1.0, "blocking");
+    assert_eq!(n(&mut g, "player.IsAnimPlayingEx 1 2"), 0.0, "not equipping while blocking");
+}
+
 #[test]
 fn calculated_equipped_weight_honors_weightless_tweaks_and_perks() {
     use fnv_sim::inventory::{WeightRules, WEIGHTLESS_ARMOR, WEIGHTLESS_WEAPONS};

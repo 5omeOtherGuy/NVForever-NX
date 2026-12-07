@@ -724,9 +724,19 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             let jump = group.starts_with("Jump");
             let flags = num(args, 2, 0.0) as i64;
             let variation = (flags & 1 == 0 || group.starts_with("Fast")) && flags & 2 == 0 && (flags & 4 == 0 || group.starts_with("Turn"));
+            // Miscellaneous (category 1): sub-type 0 any, 1 Idle, 2 (Un-)Equip/Holster,
+            // 3 Block, 4 Handgrip [documented: GECK wiki IsAnimPlayingEx].
+            let equipping = st.action.is_some_and(|x| matches!(x, AnimAction::Equip | AnimAction::Unequip))
+                || group.starts_with("Equip")
+                || group.starts_with("Unequip")
+                || group.starts_with("Holster");
+            let blocking = st.action == Some(AnimAction::Block);
             yes(match (num(args, 0, -1.0) as i64, num(args, 1, 0.0) as i64) {
                 (1, 0) => true,
-                (1, _) => !moving,
+                (1, 1) => !moving,
+                (1, 2) => equipping,
+                (1, 3) => blocking,
+                (1, _) => false,
                 (2, 0) => (moving || jump) && variation,
                 (2, 5) => jump,
                 (2, s) => variation && st.moving == [MoveDir::None, MoveDir::Forward, MoveDir::Backward, MoveDir::Left, MoveDir::Right].get(s.clamp(0, 4) as usize).copied().unwrap_or(MoveDir::None) && moving,

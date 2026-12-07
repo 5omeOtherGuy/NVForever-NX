@@ -466,6 +466,23 @@ fn layer_normal_grad(k: u32, instance_index: u32, uv: vec2<f32>, dx: vec2<f32>, 
     return depth;
 }
 
+// Blended height-map depth over a set of taps, each read at its place moved by `shift` (in
+// surface coordinates, turned into the tap's own frame); the cells are not looked up again
+// while the coordinate moves. The self-shadow calls it with the plain path's one unturned
+// tap (`parallax_tap`): the march never runs while Terrain anti-tiling is on (#5135)
+// [design, #6075].
+@if(TERRAIN_PARALLAX) fn parallax_depth_at_taps(instance_index: u32, taps: TerrainTaps, shift: vec2<f32>, w: array<f32, 7>, n: u32, scale: array<f32, 7>, footprint: f32) -> f32 {
+    var ts = taps;
+    var depth = 0.0;
+    for (var j = 0u; j < ts.count; j += 1u) {
+        let tap = ts.taps[j];
+        if tap.weight > 0.0 {
+            depth += tap.weight * parallax_depth_at(instance_index, tap.uv + tap.rotation * shift, w, n, scale, footprint);
+        }
+    }
+    return depth;
+}
+
 // The march's grazing clamp and relief search (terrain.rs PARALLAX_GRAZING,
 // PARALLAX_RELIEF_STEPS, whose tests read these lines): the NIF shapes' march's values
 // (vendored parallax_mapping.wesl "NVForever grazing clamp", nvf-assets authored.rs
@@ -547,6 +564,62 @@ const PARALLAX_RELIEF_STEPS: u32 = 4u;
         }
     }
     return shift;
+}
+
+// 5-step Tatarchuk tangent-space POM self-shadowing toward the dominant directional light
+// under Physical lighting: darkens crevices and lee slopes of rocks, gravel, and ruts at low
+// grazing sun angles without affecting display-value mode. It runs only where the parallax
+// march runs, so never while Terrain anti-tiling is on (terrain.rs `TerrainLayersKey`); a
+// variant with both defs composes with the default single tap [design, #6075].
+@if(TERRAIN_PARALLAX && NVF_PHYSICAL_PBR) fn parallax_self_shadow(instance_index: u32, taps: TerrainTaps, world: vec4<f32>, tbn: mat3x3<f32>, w: array<f32, 7>, n: u32, footprint: f32) -> f32 {
+    let values = parallax_values(instance_index);
+    let fade = 1.0 - smoothstep(values.z, values.w, length(view.world_position.xyz - world.xyz));
+    if values.x <= 0.0 || fade <= 0.0 {
+        return 1.0;
+    }
+    let scale = parallax_scales(instance_index, values.x);
+    var relief = w[0] > 0.0 && scale[6] > 0.0;
+    for (var k = 0u; k < n; k += 1u) {
+        if w[k + 1u] > 0.0 && scale[k] > 0.0 {
+            relief = true;
+        }
+    }
+    if !relief {
+        return 1.0;
+    }
+    var best_lum = 0.0;
+    var sun_dir = vec3<f32>(0.0, 1.0, 0.0);
+    for (var i = 0u; i < lights.n_directional_lights; i += 1u) {
+        let c = lights.directional_lights[i].color.rgb;
+        let lum = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+        if lum > best_lum {
+            best_lum = lum;
+            sun_dir = lights.directional_lights[i].direction_to_light;
+        }
+    }
+    if best_lum <= 0.0 {
+        return 1.0;
+    }
+    let Lt = vec3<f32>(dot(sun_dir, tbn[0]), dot(sun_dir, tbn[1]), dot(sun_dir, tbn[2]));
+    let grazing = smoothstep(0.02, 0.14, Lt.z);
+    if grazing <= 0.0 {
+        return 1.0;
+    }
+    let hit_depth = parallax_depth_at_taps(instance_index, taps, vec2<f32>(0.0), w, n, scale, footprint);
+    if hit_depth <= 0.02 {
+        return 1.0;
+    }
+    let light_uv_dir = values.x * fade * vec2<f32>(Lt.x, -Lt.y) / max(Lt.z, PARALLAX_GRAZING);
+    var max_occ = 0.0;
+    for (var s = 1u; s <= 5u; s += 1u) {
+        let frac = f32(s) * 0.2;
+        let ray_depth = hit_depth * (1.0 - frac);
+        let sample_depth = parallax_depth_at_taps(instance_index, taps, light_uv_dir * (hit_depth * frac), w, n, scale, footprint);
+        let penumbra = (ray_depth - sample_depth) / max(frac, 0.15);
+        max_occ = max(max_occ, penumbra);
+    }
+    let self_vis = 1.0 - saturate(max_occ * 1.8) * fade * grazing;
+    return mix(0.28, 1.0, self_vis);
 }
 
 // One unturned read at `uv` through the anti-tiling helpers (one tap of weight 1): with a
@@ -679,6 +752,9 @@ fn fragment(
     // does not move what is drawn, and with no shift the blend is the one without parallax
     // [design, #3322 review].
     @if(TERRAIN_PARALLAX) var parallax_w = array<f32, 7>(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    @if(TERRAIN_PARALLAX && NVF_PHYSICAL_PBR && VERTEX_UVS_A && VERTEX_TANGENTS) var pom_shadow_taps = parallax_tap(vec2<f32>(0.0));
+    @if(TERRAIN_PARALLAX && NVF_PHYSICAL_PBR && VERTEX_UVS_A && VERTEX_TANGENTS) var pom_shadow_w = array<f32, 7>(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    @if(TERRAIN_PARALLAX && NVF_PHYSICAL_PBR && VERTEX_UVS_A && VERTEX_TANGENTS) var pom_shadow_footprint = 0.0;
     @if(TERRAIN_PARALLAX && TERRAIN_HEIGHT_BLEND && !TERRAIN_ANTI_TILING) var parallax_base_cached = vec4<f32>(1.0);
     @if(TERRAIN_PARALLAX && TERRAIN_HEIGHT_BLEND && !TERRAIN_ANTI_TILING) var parallax_base_has_cached = false;
     @if(TERRAIN_PARALLAX && TERRAIN_HEIGHT_BLEND && !TERRAIN_ANTI_TILING) var parallax_layer_cached = array<vec4<f32>, 6>(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
@@ -731,6 +807,11 @@ fn fragment(
     @if(TERRAIN_PARALLAX && !TERRAIN_ANTI_TILING) let parallax_n_pre = pbr_input.N;
     @if(TERRAIN_PARALLAX && VERTEX_UVS_A) let parallax_fp = TerrainFootprint((standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy, parallax_ddx, parallax_ddy);
     @if(TERRAIN_PARALLAX && VERTEX_UVS_A) let parallax_taps = parallax_tap(parallax_fp.uv);
+    @if(TERRAIN_PARALLAX && !TERRAIN_ANTI_TILING && NVF_PHYSICAL_PBR && VERTEX_UVS_A && VERTEX_TANGENTS) {
+        pom_shadow_taps = parallax_taps;
+        pom_shadow_w = parallax_w;
+        pom_shadow_footprint = parallax_footprint;
+    }
     @if(TERRAIN_PARALLAX && !TERRAIN_ANTI_TILING && VERTEX_UVS_A) {
         let parallax_flags = standard_material(in.instance_index).flags;
         @if(TERRAIN_HEIGHT_BLEND) {
@@ -951,6 +1032,9 @@ fn fragment(
     }
     pbr_input.material.base_color.a = 1.0;
 
+    @if(TERRAIN_PARALLAX && NVF_PHYSICAL_PBR && VERTEX_UVS_A && VERTEX_TANGENTS) {
+        pbr_input.directional_shadow_factor *= parallax_self_shadow(in.instance_index, pom_shadow_taps, in.world_position, calculate_tbn_mikktspace(in.world_normal, in.world_tangent), pom_shadow_w, min(counts.x, 6u), pom_shadow_footprint);
+    }
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
     // Bevy's ambient specular out again in display-value mode, as in nif_material.wesl

@@ -281,7 +281,7 @@ impl Plugin for MainMenuPlugin {
             }
             aid.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
-        app.init_resource::<MainMenu>().insert_resource(MenuAid(aid)).add_systems(Update, (follow_coop, open_at_start, choose, slideshow, relabel, show_entries, continue_picture, theme).chain().in_set(PlaySet::Ui));
+        app.init_resource::<MainMenu>().insert_resource(MenuAid(aid)).add_systems(Update, (follow_coop, open_at_start, choose.in_set(MenuChoice), slideshow, relabel, show_entries, continue_picture, theme).chain().in_set(PlaySet::Ui));
     }
 }
 
@@ -681,6 +681,11 @@ fn relabel(
 /// What [`choose`] reads and keeps besides its menu: the tweaks, whether the auto aid ran,
 /// the Co-op screen, split screen's ask, the save a Split Screen load goes on, and player 2's
 /// mark.
+/// The main menu's choice of an entry: what reads its messages (the intro's New Game)
+/// runs after it, in the same frame (#6233).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MenuChoice;
+
 type ChooseParts<'w, 's> = (
     Option<Res<'w, crate::tweaks::TweakSettings>>,
     Local<'s, bool>,
@@ -688,6 +693,7 @@ type ChooseParts<'w, 's> = (
     Option<ResMut<'w, crate::split_screen::SplitScreen>>,
     Local<'s, Option<std::path::PathBuf>>,
     Option<Res<'w, crate::split_screen::PlayerTwo>>,
+    Res<'w, bevy::diagnostic::FrameCount>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -707,7 +713,7 @@ fn choose(
     roots: Query<Entity, With<MenuRoot>>,
     mut last_page: Local<Option<Page>>,
     mut sounds: MessageWriter<crate::ui_sounds::UiSound>,
-    (tweaks, mut auto_done, mut lobby, mut split, mut split_load, bare): ChooseParts,
+    (tweaks, mut auto_done, mut lobby, mut split, mut split_load, bare, frame): ChooseParts,
 ) {
     let keys = keys.snapshot();
     use crate::ui_sounds::{UiEvent, UiMenu, UiSound};
@@ -820,7 +826,7 @@ fn choose(
             for r in &roots {
                 commands.entity(r).despawn();
             }
-            intro.write(crate::intro::PlayIntro);
+            intro.write(crate::intro::PlayIntro { asked_frame: frame.0 });
             info!("main menu: closed, the intro film plays");
         }
         Entry::Load => request.0 = Some(Page::Load { selected: 0 }),

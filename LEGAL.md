@@ -50,6 +50,13 @@ This repository and its releases contain no content from the game:
 - no meshes, textures or animations (`.nif`, `.dds`, `.kf`, FaceGen `.egm`/`.egt`/`.tri`);
 - no audio, voice or lip-sync files (`.ogg`, `.wav`, `.mp3`, `.lip`);
 - no saves, no executables, no screenshots or frames rendered from game data.
+- no copied game text or values: no script source, dialogue, message, book or
+  quest-objective text and no record field values. Code, tests and notes name a record by
+  its FormID or EditorID and describe what it does in our own words (#6538).
+
+The engine also adds no game content of its own. What NVForever adds that the game does
+not have (a perk, an item, a minigame) is shipped as a code mod that registers it, not
+hard-coded in the engine (#6538).
 
 `.gitignore` blocks these file types so they cannot be committed by accident.
 

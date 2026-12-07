@@ -152,7 +152,7 @@ impl Tab {
     /// Its options, in the panel's order.
     pub fn settings(self) -> &'static [Setting] {
         match self {
-            Tab::Camera => &[Setting::Camera, Setting::Zoom, Setting::Roll, Setting::Focus, Setting::Blur],
+            Tab::Camera => &[Setting::Camera, Setting::Zoom, Setting::Roll, Setting::Aperture, Setting::Focus],
             Tab::Look => &[Setting::Brightness, Setting::Contrast, Setting::Saturation, Setting::Warmth, Setting::Vignette, Setting::Grain],
             Tab::Frame => &[Setting::Letterbox, Setting::Grid, Setting::HidePlayer],
             Tab::Lights => &[],
@@ -167,10 +167,11 @@ pub enum Setting {
     Camera,
     Zoom,
     Roll,
-    /// Depth of field: the distance kept sharp ("Auto": what is under the screen's centre).
+    /// Depth of field: the distance kept sharp ("Auto": the player when in the frame, else what is under the screen's centre).
     Focus,
-    /// Depth of field: how strongly what is off the focus blurs (0: off).
-    Blur,
+    /// Depth of field: the lens's f-number ([`APERTURES`]); a wide opening (a small number)
+    /// keeps a thin slice sharp, a narrow one keeps most of the view sharp. Off: no blur.
+    Aperture,
     Brightness,
     Contrast,
     Saturation,
@@ -190,6 +191,78 @@ pub enum Setting {
 pub const LETTERBOXES: [(&str, f32); 6] = [("Off", 0.0), ("2.39:1", 2.39), ("1.85:1", 1.85), ("16:9", 16.0 / 9.0), ("4:3", 4.0 / 3.0), ("1:1", 1.0)];
 const CAMERAS: [&str; 2] = ["Free", "Orbit"];
 const OFF_ON: [&str; 2] = ["Off", "On"];
+
+/// The aperture choices: Off (no blur), then f-numbers a lens has, wide to narrow.
+pub const APERTURES: [f32; 8] = [1.4, 2.0, 2.8, 4.0, 5.6, 8.0, 11.0, 16.0];
+const APERTURE_NAMES: [&str; 9] = ["Off", "f/1.4", "f/2", "f/2.8", "f/4", "f/5.6", "f/8", "f/11", "f/16"];
+
+/// The f-number of an Aperture choice (its value is the index; 0 is Off).
+pub fn f_number(choice: f32) -> Option<f32> {
+    let i = choice.round() as usize;
+    (i >= 1).then(|| APERTURES.get(i - 1).copied()).flatten()
+}
+
+/// How strongly the blur works, 0 to 1, for a lens of this f-number at this vertical field of
+/// view (radians): the circle of confusion grows with the focal length and shrinks with the
+/// f-number (focal length over f-number is the opening's width). The focal length is the one
+/// a 24 mm tall frame has at that field of view. [design: thin lens; the scale is chosen so
+/// a portrait lens wide open (50 mm, f/1.4) blurs fully and a wide view at f/16 hardly at all]
+pub fn blur_strength(f_number: f32, vfov: f32) -> f32 {
+    let focal_mm = 12.0 / (vfov / 2.0).tan().max(1e-3);
+    (focal_mm / f_number / 35.0).clamp(0.0, 1.0)
+}
+
+/// The width of the band kept sharp round the focus, as a factor of the base band: a wide
+/// opening makes it thin, a narrow one wide (f/2.8 is 1).
+pub fn sharp_scale(f_number: f32) -> f32 {
+    (f_number / 2.8).clamp(0.35, 3.0)
+}
+
+// ---- the camera's hands ----
+
+/// The factor on the fly speed and the look while the fine-tune modifier is held.
+pub const SLOW: f32 = 0.2;
+/// How fast the look eases toward the mouse's movement (per second): a bumped mouse spreads
+/// over a few frames and the camera still follows within about a tenth of a second.
+const LOOK_EASE: f32 = 30.0;
+
+/// The look this frame: `prev` eased toward `raw` (both radians this frame), so one hard bump
+/// of the mouse turns the view smoothly. The same total turn comes out over a few frames.
+pub fn eased_look(prev: Vec2, raw: Vec2, dt: f32) -> Vec2 {
+    let a = 1.0 - (-LOOK_EASE * dt).exp();
+    prev + (raw - prev) * a
+}
+
+/// What Auto focus ranges to: the player when the player is in the frame (the subject of the
+/// picture), otherwise what is under the screen's centre. `out` is the camera, `dir` its view,
+/// `pivot` the player's head, `vfov` the vertical field of view (radians), `centre` the
+/// distance of what the centre looks at. [design]
+pub fn auto_focus(out: [f32; 3], dir: [f32; 3], pivot: [f32; 3], vfov: f32, player_shown: bool, centre: f32) -> f32 {
+    let v = [pivot[0] - out[0], pivot[1] - out[1], pivot[2] - out[2]];
+    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if !player_shown || len < 1.0 {
+        return centre;
+    }
+    // In the frame: the angle between the view and the way to the player is inside the field
+    // of view (the vertical half angle, so the player is in on every screen shape).
+    let cos = (v[0] * dir[0] + v[1] * dir[1] + v[2] * dir[2]) / len;
+    if cos > 0.0 && cos.clamp(-1.0, 1.0).acos() < vfov / 2.0 {
+        len
+    } else {
+        centre
+    }
+}
+
+/// The factor on the camera's speed: the fine-tune modifier slows it, Shift speeds it up.
+pub fn speed_scale(shift: bool, slow: bool) -> f32 {
+    if slow {
+        SLOW
+    } else if shift {
+        3.0
+    } else {
+        1.0
+    }
+}
 const GRIDS: [&str; 2] = ["Off", "Thirds"];
 
 /// The Focus slider's far end in game units, reached on a curve so near distances get
@@ -201,8 +274,8 @@ impl Setting {
         Setting::Camera,
         Setting::Zoom,
         Setting::Roll,
+        Setting::Aperture,
         Setting::Focus,
-        Setting::Blur,
         Setting::Brightness,
         Setting::Contrast,
         Setting::Saturation,
@@ -220,7 +293,7 @@ impl Setting {
             Setting::Zoom => "Zoom (FOV)",
             Setting::Roll => "Roll",
             Setting::Focus => "Focus",
-            Setting::Blur => "Blur",
+            Setting::Aperture => "Aperture",
             Setting::Brightness => "Brightness",
             Setting::Contrast => "Contrast",
             Setting::Saturation => "Saturation",
@@ -240,7 +313,7 @@ impl Setting {
             Setting::Zoom => "zoom",
             Setting::Roll => "roll",
             Setting::Focus => "focus",
-            Setting::Blur => "blur",
+            Setting::Aperture => "aperture",
             Setting::Brightness => "brightness",
             Setting::Contrast => "contrast",
             Setting::Saturation => "saturation",
@@ -263,6 +336,7 @@ impl Setting {
         match self {
             Setting::Camera => Some(&CAMERAS),
             Setting::Letterbox => Some(&LB),
+            Setting::Aperture => Some(&APERTURE_NAMES),
             Setting::Grid => Some(&GRIDS),
             Setting::HidePlayer => Some(&OFF_ON),
             _ => None,
@@ -284,7 +358,7 @@ impl Setting {
             Setting::Roll => (-45.0, 45.0, 1.0),
             // The place along the Focus curve, 0 Auto ([`focus_units`]).
             Setting::Focus => (0.0, 100.0, 1.0),
-            Setting::Blur | Setting::Vignette | Setting::Grain => (0.0, 1.0, 0.05),
+            Setting::Vignette | Setting::Grain => (0.0, 1.0, 0.05),
             Setting::Brightness | Setting::Contrast => (0.5, 1.5, 0.02),
             Setting::Saturation => (0.0, 2.0, 0.05),
             Setting::Warmth => (-1.0, 1.0, 0.05),
@@ -398,7 +472,7 @@ impl PhotoSettings {
                     }
                 }
             },
-            Setting::Blur | Setting::Vignette | Setting::Grain if self.get(s) == 0.0 => "Off".into(),
+            Setting::Vignette | Setting::Grain if self.get(s) == 0.0 => "Off".into(),
             _ => format!("{:.0}%", self.get(s) * 100.0),
         }
     }
@@ -568,6 +642,11 @@ pub struct PhotoMode {
     pub light_row: usize,
     /// Opened in co-op: the shared world goes on, only this player's view holds.
     pub coop: bool,
+    /// The camera is locked: it stays exactly where it is while the mouse moves and the
+    /// keys are pressed, so the panel's sliders can be worked without nudging the shot.
+    pub locked: bool,
+    /// The look as eased (`eased_look`).
+    look_eased: Vec2,
 }
 
 impl PhotoMode {
@@ -602,12 +681,11 @@ impl PhotoMode {
     /// distance at which the blur is full, and the focus (game units along the view).
     pub fn depth_of_field(&self) -> Option<PhotoDof> {
         let s = &self.settings;
-        let strength = s.get(Setting::Blur);
-        if !self.on || strength <= 0.0 {
-            return None;
-        }
+        let n = f_number(s.get(Setting::Aperture));
+        let n = n.filter(|_| self.on)?;
+        let strength = blur_strength(n, crate::free_cam::vertical_fov(s.fov));
         let focus = focus_units(s.get(Setting::Focus)).unwrap_or(self.auto_focus).max(1.0);
-        let sharp = focus * DOF_SHARP.0 + DOF_SHARP.1;
+        let sharp = (focus * DOF_SHARP.0 + DOF_SHARP.1) * sharp_scale(n);
         Some(PhotoDof { strength, sharp, full: sharp + focus * DOF_RAMP.0 + DOF_RAMP.1, focus })
     }
 
@@ -1040,6 +1118,7 @@ fn toggle(
     (f.heading, f.pitch, f.dist, f.pan, f.pov, f.vfov) = (heading, pitch, dist, [0.0; 3], control.pov, vfov);
     (f.tab, f.free_at, f.auto_focus, f.light_row) = (0, None, dist, 0);
     f.lights.clear();
+    (f.locked, f.look_eased) = (false, Vec2::ZERO);
     f.settings = PhotoSettings::new(game_fov(vfov));
     control.pov = Pov::Third;
     if !coop {
@@ -1094,7 +1173,7 @@ fn place(
 ) {
     // The aid's camera moves (orbit, near), on the aids' clock.
     let aid = aid.get_or_insert_with(|| {
-        std::env::var("NVF_PLAY_TEST_PHOTO").ok().and_then(|v| parse_aid(&v).ok()).unwrap_or_default().into_iter().filter(|(_, a)| a.starts_with("orbit=") || a.starts_with("near=") || a.starts_with("fly=") || a.starts_with("lift=") || a.starts_with("light-turn=") || a.starts_with("light-move=") || a == "face").collect()
+        std::env::var("NVF_PLAY_TEST_PHOTO").ok().and_then(|v| parse_aid(&v).ok()).unwrap_or_default().into_iter().filter(|(_, a)| a == "lock" || a.starts_with("bump=") || a.starts_with("orbit=") || a.starts_with("near=") || a.starts_with("fly=") || a.starts_with("lift=") || a.starts_with("light-turn=") || a.starts_with("light-move=") || a == "face").collect()
     });
     if !photo.on {
         return;
@@ -1107,6 +1186,8 @@ fn place(
     // The aid's light moves: `light-turn=<yaw>:<pitch>` (degrees), `light-move=<ahead>:<side>:<up>`
     // (game units), on the light being edited, as the camera's inputs would.
     let mut aid_light: Option<Inputs> = None;
+    // `lock` toggles the camera lock, `bump=<degrees>` is a bump of the mouse, as the test's hands.
+    let (mut aid_lock, mut aid_bump) = (false, 0.0f32);
     aid.retain(|(at, a)| {
         if *at > now {
             return true;
@@ -1115,6 +1196,14 @@ fn place(
         if let Some(v) = a.strip_prefix("light-turn=").map(nums) {
             let i = aid_light.get_or_insert_with(Inputs::default);
             i.look += Vec2::new(v.first().copied().unwrap_or(0.0).to_radians(), v.get(1).copied().unwrap_or(0.0).to_radians());
+            return false;
+        }
+        if a == "lock" {
+            aid_lock = true;
+            return false;
+        }
+        if let Some(d) = a.strip_prefix("bump=").and_then(|d| d.parse::<f32>().ok()) {
+            aid_bump += d;
             return false;
         }
         if let Some(v) = a.strip_prefix("light-move=").map(nums) {
@@ -1170,12 +1259,25 @@ fn place(
     // The camera's inputs: to the camera, or to the light being edited (the camera then
     // stands still: `crate::photo_lights::route`).
     let mut camera_inputs = None;
+    let lock_pressed = keys.just_pressed(KeyCode::KeyL) || pads.iter().any(|g| g.just_pressed(GamepadButton::RightThumb));
+    if f.active && !f.capturing() && (lock_pressed || aid_lock) {
+        f.locked = !f.locked;
+        info!("photo mode: the camera is {}", if f.locked { "locked" } else { "free again" });
+    }
     if f.active && !f.capturing() {
         let stick_r = crate::pad::stick(&pads, false);
         let stick_l = crate::pad::stick(&pads, true);
-        let look = Vec2::new(motion.delta.x * LOOK_PER_PIXEL + stick_r.x * STICK_TURN * dt, -motion.delta.y * LOOK_PER_PIXEL + stick_r.y * STICK_TURN * dt);
+        // Alt (or the left stick's click) is the fine-tune modifier: the fly speed and the look slow down.
+        let slow = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]) || pads.iter().any(|g| g.get(GamepadButton::LeftThumb).is_some_and(|v| v > 0.5));
+        let raw = Vec2::new(motion.delta.x * LOOK_PER_PIXEL + stick_r.x * STICK_TURN * dt, -motion.delta.y * LOOK_PER_PIXEL + stick_r.y * STICK_TURN * dt) * if slow { SLOW } else { 1.0 };
+        let raw = raw + Vec2::new(aid_bump.to_radians(), 0.0);
+        let look = eased_look(f.look_eased, raw, dt);
+        if f.locked && aid_bump != 0.0 {
+            info!("photo mode: the camera is locked: a {aid_bump:.0} degree bump of the mouse leaves the view where it is");
+        }
+        f.look_eased = if f.locked { Vec2::ZERO } else { look };
         let k = |c: KeyCode| if keys.pressed(c) { 1.0f32 } else { 0.0 };
-        let fast = if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) { 3.0 } else { 1.0 };
+        let fast = speed_scale(keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]), slow);
         let ahead = k(KeyCode::KeyW) - k(KeyCode::KeyS) + stick_l.y;
         let side = k(KeyCode::KeyD) - k(KeyCode::KeyA) + stick_l.x;
         let up = k(KeyCode::Space) + k(KeyCode::KeyE) - k(KeyCode::ControlLeft) - k(KeyCode::KeyQ) + trigger(&pads, GamepadButton::RightTrigger2) - trigger(&pads, GamepadButton::LeftTrigger2);
@@ -1190,7 +1292,8 @@ fn place(
                     crate::photo_lights::drive(l, inputs, f.heading, step);
                 }
             }
-            Route::Camera(i) => camera_inputs = Some((i, fast)),
+            // Locked: the camera stays where it is, whatever the mouse and keys do.
+            Route::Camera(i) => camera_inputs = (!f.locked).then_some((i, fast)),
         }
     }
     if let Some((i, fast)) = camera_inputs {
@@ -1276,7 +1379,9 @@ fn place(
     // What is under the screen's centre, for the Focus slider's Auto (anything solid,
     // actors too).
     let dir = space::look_dir(f.heading, f.pitch);
-    f.auto_focus = phys.ray(out, dir, FOCUS_FAR, Filter::default()).map_or(FOCUS_FAR, |h| h.distance);
+    let centre = phys.ray(out, dir, FOCUS_FAR, Filter::default()).map_or(FOCUS_FAR, |h| h.distance);
+    let shown = !f.settings.hide_player();
+    f.auto_focus = auto_focus(out, dir, pivot, crate::free_cam::vertical_fov(f.settings.fov), shown, centre);
     f.cam_at = out;
     // Pinned lights ride the camera.
     for l in f.lights.lights.iter_mut().filter(|l| l.pinned) {
@@ -1720,10 +1825,10 @@ pub fn light_help_lines(controller: bool, editing: bool) -> [&'static str; 5] {
 /// The help lines for the device in use and the camera's mode.
 pub fn help_lines(controller: bool, free: bool) -> [&'static str; 5] {
     match (controller, free) {
-        (true, true) => ["A) Take Photo   Y) Hide", "X) Reset   B) Exit", "LB/RB) Tabs   D-Pad) Options", "R Stick) Look   L Stick) Fly", "LT/RT) Down/Up"],
-        (true, false) => ["A) Take Photo   Y) Hide", "X) Reset   B) Exit", "LB/RB) Tabs   D-Pad) Options", "R Stick) Circle   L Stick) Move", "LT/RT) Down/Up"],
-        (false, true) => ["Enter) Take Photo   H) Hide", "R) Reset   Esc) Exit", "Tab) Tabs   Arrows) Options", "Mouse) Look   WASD) Fly", "Space/Ctrl) Up/Down"],
-        (false, false) => ["Enter) Take Photo   H) Hide", "R) Reset   Esc) Exit", "Tab) Tabs   Arrows) Options", "Mouse) Circle   WASD) Move", "Space/Ctrl) Up/Down"],
+        (true, true) => ["A) Take Photo   Y) Hide", "X) Reset   B) Exit", "LB/RB) Tabs   D-Pad) Options", "R Stick) Look   L Stick) Fly   R3) Lock", "LT/RT) Down/Up   L3) Slow"],
+        (true, false) => ["A) Take Photo   Y) Hide", "X) Reset   B) Exit", "LB/RB) Tabs   D-Pad) Options", "R Stick) Circle   L Stick) Move   R3) Lock", "LT/RT) Down/Up   L3) Slow"],
+        (false, true) => ["Enter) Take Photo   H) Hide", "R) Reset   Esc) Exit", "Tab) Tabs   Arrows) Options", "Mouse) Look   WASD) Fly   L) Lock", "Space/Ctrl) Up/Down   Alt) Slow"],
+        (false, false) => ["Enter) Take Photo   H) Hide", "R) Reset   Esc) Exit", "Tab) Tabs   Arrows) Options", "Mouse) Circle   WASD) Move   L) Lock", "Space/Ctrl) Up/Down   Alt) Slow"],
     }
 }
 
@@ -1732,7 +1837,7 @@ fn view_key(f: &PhotoMode, controller: bool) -> Option<String> {
         let s = &f.settings;
         let values: Vec<String> = Setting::ALL.iter().map(|&x| s.text(x)).collect();
         let lights: Vec<String> = Row::ALL.iter().map(|&r| f.lights.text(r)).collect();
-        format!("{}:{}:{}:{controller}:{:?}:{}:{}", f.tab, f.selected, values.join("|"), f.notice.as_ref().map(|n| &n.0), f.light_row, lights.join("|"))
+        format!("{}:{}:{}:{controller}:{:?}:{}:{}:{}", f.tab, f.selected, values.join("|"), f.notice.as_ref().map(|n| &n.0), f.light_row, lights.join("|"), f.locked)
     })
 }
 
@@ -1823,7 +1928,7 @@ fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: 
             glass(p, -110.0, -80.0, PANEL_W + 220.0, height + 160.0);
             let mut y = PAD;
             c.text_in(p, FontKind::Title, "PHOTO MODE", PAD, y - 4.0, false, bright);
-            c.text_in(p, FontKind::Body, if f.coop { "Co-op: the world goes on" } else { "Paused" }, PAD, y + title_h - 14.0, false, dim);
+            c.text_in(p, FontKind::Body, match (f.coop, f.locked) { (false, false) => "Paused", (true, false) => "Co-op: the world goes on", (false, true) => "Paused - camera locked", (true, true) => "Co-op - camera locked" }, PAD, y + title_h - 14.0, false, dim);
             y += title_h + 30.0;
             // The tabs: the one shown bright and underlined.
             // Spread by their text's widths with even gaps, so four tabs never run together
@@ -2097,7 +2202,7 @@ mod tests {
         let g = |s: &PhotoSettings, x| s.get(x);
         assert_eq!((s.fov, g(&s, Setting::Roll), g(&s, Setting::Brightness), g(&s, Setting::Saturation), g(&s, Setting::Contrast)), (75.0, 0.0, 1.0, 1.0, 1.0));
         assert!(s.free_camera(), "the camera starts free");
-        assert_eq!((g(&s, Setting::Blur), g(&s, Setting::Warmth), g(&s, Setting::Vignette), g(&s, Setting::Grain), s.letterbox()), (0.0, 0.0, 0.0, 0.0, 0.0));
+        assert_eq!((g(&s, Setting::Aperture), g(&s, Setting::Warmth), g(&s, Setting::Vignette), g(&s, Setting::Grain), s.letterbox()), (0.0, 0.0, 0.0, 0.0, 0.0));
         assert!(!s.grid() && !s.hide_player());
         s.set(Setting::Zoom, 40.0);
         s.set(Setting::Roll, -12.0);
@@ -2156,9 +2261,9 @@ mod tests {
         assert_eq!(Setting::by_name("frame"), None);
         assert_eq!(Setting::by_name("hide"), Some(Setting::HidePlayer));
         assert_eq!(s.text(Setting::Camera), "Free");
-        assert_eq!(s.text(Setting::Blur), "Off");
-        s.set(Setting::Blur, 0.35);
-        assert_eq!(s.text(Setting::Blur), "35%");
+        assert_eq!(s.text(Setting::Aperture), "Off");
+        s.set(Setting::Aperture, 3.0);
+        assert_eq!(s.text(Setting::Aperture), "f/2.8");
         s.set(Setting::Warmth, -0.2);
         assert_eq!(s.text(Setting::Warmth), "-20");
         s.set(Setting::Letterbox, 1.0);
@@ -2197,6 +2302,56 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_aperture_blurs_more_and_keeps_a_thinner_slice_sharp() {
+        let v = crate::free_cam::vertical_fov(60.0);
+        let (wide, narrow) = (f_number(1.0).unwrap(), f_number(8.0).unwrap());
+        assert_eq!((wide, narrow, f_number(0.0)), (1.4, 16.0, None));
+        assert!(blur_strength(wide, v) > blur_strength(narrow, v));
+        assert!(sharp_scale(wide) < sharp_scale(narrow));
+        // A longer lens (a narrower view) blurs more at the same aperture.
+        assert!(blur_strength(2.8, crate::free_cam::vertical_fov(30.0)) > blur_strength(2.8, crate::free_cam::vertical_fov(90.0)));
+        assert!((0.0..=1.0).contains(&blur_strength(1.4, 0.05)));
+        // The panel shows it as a lens does, and the same focus sharpens less at f/16.
+        let mut f = PhotoMode { on: true, auto_focus: 500.0, ..Default::default() };
+        f.settings.set(Setting::Aperture, 1.0);
+        let (a, ta) = (f.depth_of_field().unwrap(), f.settings.text(Setting::Aperture));
+        f.settings.set(Setting::Aperture, 8.0);
+        let b = f.depth_of_field().unwrap();
+        assert_eq!(ta, "f/1.4");
+        assert!(a.strength > b.strength && a.sharp < b.sharp);
+    }
+
+    #[test]
+    fn auto_focus_lands_on_the_player_in_frame() {
+        let (out, dir, v) = ([0.0; 3], [0.0, 1.0, 0.0], 1.0f32);
+        // The player 120 units ahead and a little low, a fence 270 behind the centre: the player.
+        assert_eq!(auto_focus(out, dir, [0.0, 120.0, -30.0], v, true, 270.0).round(), 124.0);
+        // Hidden, or out of the frame (behind or far to the side): the centre.
+        assert_eq!(auto_focus(out, dir, [0.0, 120.0, -30.0], v, false, 270.0), 270.0);
+        assert_eq!(auto_focus(out, dir, [0.0, -120.0, 0.0], v, true, 270.0), 270.0);
+        assert_eq!(auto_focus(out, dir, [500.0, 100.0, 0.0], v, true, 270.0), 270.0);
+    }
+
+    #[test]
+    fn the_fine_tune_modifier_slows_and_the_look_eases_without_losing_the_turn() {
+        assert_eq!((speed_scale(false, false), speed_scale(true, false), speed_scale(true, true), speed_scale(false, true)), (1.0, 3.0, SLOW, SLOW));
+        // One hard bump of 0.2 rad: no single frame takes it all, and it all comes out in time.
+        let (mut eased, mut total, mut peak) = (Vec2::ZERO, 0.0f32, 0.0f32);
+        for frame in 0..120 {
+            let raw = if frame == 0 { Vec2::new(0.2, 0.0) } else { Vec2::ZERO };
+            eased = eased_look(eased, raw, 1.0 / 60.0);
+            total += eased.x;
+            peak = peak.max(eased.x);
+        }
+        assert!(peak < 0.2 * 0.5, "the bump is spread: {peak}");
+        // The filter keeps what was turned: the whole bump comes out in the end.
+        assert!((total - 0.2).abs() < 0.005, "{total}");
+        // Slowed, a bump of a degree is under a fifth of a degree.
+        let slow = Vec2::new(1.0f32.to_radians(), 0.0) * SLOW;
+        assert!(slow.x.to_degrees() < 0.21);
+    }
+
+    #[test]
     fn the_look_and_the_depth_of_field_reach_the_grade_only_while_open() {
         let mut f = PhotoMode { on: true, auto_focus: 500.0, ..Default::default() };
         f.settings.set(Setting::Warmth, 0.5);
@@ -2204,9 +2359,10 @@ mod tests {
         f.settings.set(Setting::Letterbox, 3.0);
         assert_eq!(f.finish(), [0.5, 0.4, 0.0, 16.0 / 9.0]);
         assert_eq!(f.depth_of_field(), None, "no blur, no depth of field");
-        f.settings.set(Setting::Blur, 0.5);
+        f.settings.set(Setting::Aperture, 3.0);
         let d = f.depth_of_field().unwrap();
-        assert_eq!((d.strength, d.focus), (0.5, 500.0), "Auto focuses on what is under the centre");
+        assert_eq!(d.focus, 500.0, "Auto focuses on what is under the centre");
+        assert!(d.strength > 0.0 && d.strength <= 1.0);
         assert!(d.sharp < d.full);
         f.settings.set(Setting::Focus, 50.0);
         assert_eq!(f.depth_of_field().unwrap().focus, 2000.0);

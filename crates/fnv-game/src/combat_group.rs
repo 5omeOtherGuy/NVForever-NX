@@ -149,6 +149,10 @@ pub struct Flight {
     pub spot: Option<([f32; 3], FleeBy)>,
     /// When it reached its flee spot.
     pub arrived: Option<f64>,
+    /// Whether a function started it (`ForceFlee`) rather than the combat AI's own morale
+    /// check; only such a flight ends with `RemoveScriptPackage` [documented:
+    /// schemas/script/notes.json, RemoveScriptPackage: "it cancels one a function started"].
+    pub forced: bool,
 }
 
 /// What happened, for the engine's log and the fight summary.
@@ -449,7 +453,7 @@ impl Game<'_> {
     /// fled already: it looks for a new spot).
     pub fn start_flight(&mut self, actor: FormId, from: FormId, at: [f32; 3]) {
         let now = self.time;
-        self.awareness.tactics.flights.insert(actor, Flight { from, from_at: at, since: now, spot: None, arrived: None });
+        self.awareness.tactics.flights.insert(actor, Flight { from, from_at: at, since: now, spot: None, arrived: None, forced: false });
         self.awareness.tactics.posts.remove(&actor);
         // "Flee: played when an actor begins to flee. Timing: always plays" [documented:
         // GECK wiki Combat Tab].
@@ -852,7 +856,7 @@ mod tests {
         t.boosts.insert(a, 1);
         t.searched.insert((a, b), 1);
         t.posts.insert(a, Post { at: [0.0; 3], kind: PostKind::Cover, run: true });
-        t.flights.insert(a, Flight { from: b, from_at: [0.0; 3], since: 0.0, spot: None, arrived: None });
+        t.flights.insert(a, Flight { from: b, from_at: [0.0; 3], since: 0.0, spot: None, arrived: None, forced: false });
         t.calm(a);
         assert!(t.strengths.is_empty() && t.boosts.is_empty() && t.searched.is_empty() && t.posts.is_empty() && t.flights.is_empty());
     }

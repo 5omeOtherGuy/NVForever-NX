@@ -611,6 +611,7 @@ impl Plugin for PipBoyPlugin {
             .add_message::<data::SummonCompanions>()
             .add_systems(Update, data::summon_companions.in_set(crate::PlaySet::Sync))
             .add_message::<data::travel::FastTravelGo>()
+            .add_message::<data::travel::FastTravelConfirmed>()
             .init_resource::<data::travel::Pending>()
             .init_resource::<data::travel::WeatherHold>()
             .init_resource::<data::WaveScope>()
@@ -645,7 +646,7 @@ impl Plugin for PipBoyPlugin {
                     (stats::draw, items::draw, data::draw),
                     (hotkey_panel::draw_over_tiles, data::trace_over_tiles, data::popup_over_tiles, data::wave_moves).chain(),
                     stats::use_hints,
-                    (data::travel::answer, data::travel::go, data::travel::depart),
+                    data::travel::systems(),
                     (frame::hover_boxes, sounds::play),
                 )
                     .chain()

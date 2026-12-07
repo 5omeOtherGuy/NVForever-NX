@@ -19,6 +19,7 @@ pub(crate) mod actor;
 mod ai_state;
 pub mod camera;
 pub mod console;
+pub mod codemod;
 mod fighting;
 pub(crate) mod fo3;
 pub mod toggles;
@@ -41,7 +42,7 @@ pub mod ui;
 
 pub use reputation::{change as reputation_change, crime_infamy, hide as reputation_hide, real as reputation_real, reputations_of, store as reputation_store, tiers as reputation_tiers};
 pub use actor::{actor_value, actor_value_capped, actor_value_parts, temporary as actor_value_temporary, add_damage as add_actor_value_damage, restore as restore_actor_value_damage, av_by_name, av_code, set_current as set_actor_value_current, weapon_anim_code, AV_NAMES};
-pub use actor::{faction_rank, faction_relation, factions_of, factions_relation, mine_spares};
+pub use actor::{essential, inspect_actor_value, inspect_actor_value_base, faction_rank, faction_relation, factions_of, factions_relation, mine_spares};
 pub use misc::clock_now;
 pub use objects::scale_of;
 pub use player::refuse_power_armor;
@@ -119,6 +120,19 @@ pub fn begin_unread() -> Vec<Unread> {
 /// The unread arguments recorded since [`begin_unread`], the outer call's put back.
 pub fn end_unread(outer: Vec<Unread>) -> Vec<Unread> {
     UNREAD.with(|u| std::mem::replace(&mut *u.borrow_mut(), outer))
+}
+
+/// Run a host call with its own unread arguments, then discard those diagnostics.
+pub fn without_unread<T>(call: impl FnOnce() -> T) -> T {
+    struct UnreadScope(Vec<Unread>);
+    impl Drop for UnreadScope {
+        fn drop(&mut self) {
+            end_unread(std::mem::take(&mut self.0));
+        }
+    }
+
+    let _scope = UnreadScope(begin_unread());
+    call()
 }
 
 /// The name of an argument's kind in the report.
@@ -271,6 +285,8 @@ pub enum Kind {
     Stub(&'static str),
     /// Deliberately nothing to do on this engine; the text says why. Returns 0.
     NoOp(&'static str),
+    /// A name-only code mod function. sig refers to its runtime signature.
+    CodeMod { mod_index: usize, fn_id: u32, sig: codemod::SignatureId },
 }
 
 /// Every registered function: opcode, catalogue name, kind.
@@ -517,6 +533,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             // The player (player.rs).
             (0x1111, "EnableFastTravel", Impl(player::enable_fast_travel)),
             (0x125E, "UnlockChallenge", Impl(player::unlock_challenge)),
+            (0x125F, "ChallengeLocked", Impl(player::challenge_locked)),
             (0x1266, "GetChallengeCompleted", Impl(player::get_challenge_completed)),
             (0x126C, "RemoveRecurringFromChallenge", Impl(player::remove_recurring_from_challenge)),
             (0x10E7, "SetInCharGen", Impl(player::set_in_chargen)),
@@ -575,6 +592,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x10A0, "GetFurnitureMarkerID", Impl(furniture::get_furniture_marker_id)),
             (0x1187, "GetHitLocation", Impl(actor::get_hit_location)),
             (0x106E, "GetCurrentAIPackage", Impl(ai_state::get_current_ai_package)),
+            (0x108E, "GetWalkSpeed", Impl(actor::get_walk_speed)),
             (0x108F, "GetCurrentAIProcedure", Impl(ai_state::get_current_ai_procedure)),
             (0x10A1, "GetIsCurrentPackage", Impl(actor::get_is_current_package)),
             (0x10FE, "GetIsPlayableRace", Impl(actor::get_is_playable_race)),
@@ -654,6 +672,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x1091, "IsTrespassing", Impl(crate::crime::is_trespassing)),
             (0x103D, "GetAlarmed", Impl(crate::crime::get_alarmed)),
             (0x1075, "GetMajorCrimeCount", Impl(crate::crime::get_major_crime_count)),
+            (0x1076, "GetActorAggroRadiusViolated", Impl(crate::aggro::get_actor_aggro_radius_violated)),
             (0x1074, "GetMinorCrimeCount", Impl(crate::crime::get_minor_crime_count)),
             (0x11CB, "GetActorCrimePlayerEnemy", Impl(crate::crime::get_actor_crime_player_enemy)),
             (0x113A, "IsActorAVictim", Impl(crate::crime::is_actor_a_victim)),

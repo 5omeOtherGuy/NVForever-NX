@@ -1030,6 +1030,21 @@ impl Ui {
                 self.fill(src, target, &[node], 0, &origin);
                 self.uio.decisions[i].applied += 1;
                 self.uio.decisions[i].reason = "applied".into();
+            } else if let Some(ref tile_name) = entry.tile {
+                if let Some((owner, tmpl_idx)) = self.template_containing_tile(id, tile_name) {
+                    // [design] Mirror Target::Prefab's template-body patching for
+                    // Target::Menu: expand includes and append into the named tile inside
+                    // the template body so later instantiations inherit the injection.
+                    let node = uio_include(&entry.include);
+                    let expanded = self.expand_includes(src, &[node], 0);
+                    let slot = self.slot(owner).expect("a loaded tile");
+                    if let Some(nodes) = named_nodes(&mut self.tiles[slot].templates[tmpl_idx].body, tile_name) {
+                        nodes.extend(expanded);
+                        self.bump_shape(owner);
+                        self.uio.decisions[i].applied += 1;
+                        self.uio.decisions[i].reason = "applied".into();
+                    }
+                }
             }
         }
         Ok(id)
@@ -1042,6 +1057,18 @@ impl Ui {
                 return Some(id);
             }
             stack.extend(self.tile(id).children.iter().rev().copied());
+        }
+        None
+    }
+
+    fn template_containing_tile(&self, root: TileId, name: &str) -> Option<(TileId, usize)> {
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            let tile = self.tile(id);
+            if let Some(idx) = tile.templates.iter().position(|tp| has_named_node(&tp.body, name)) {
+                return Some((id, idx));
+            }
+            stack.extend(tile.children.iter().rev().copied());
         }
         None
     }
@@ -1163,10 +1190,14 @@ impl Ui {
             text
         };
         let mut warns = Vec::new();
+        let string_trait = e.is("string");
         let (value, expr) = if expr::has_ops(e) {
-            (Value::default(), Some(expr::ops_of_with(&e.children, &string, &mut |w| warns.push(w))))
+            (Value::default(), Some(expr::ops_of_with(&e.children, &string, &mut |w| warns.push(w), string_trait)))
         } else {
-            (expr::literal_with(&e.children, &string), None)
+            match expr::literal_arg(&e.children, &string, string_trait) {
+                Arg::Const(value) => (value, None),
+                arg => (Value::default(), Some(vec![Op { kind: OpKind::Copy, arg }])),
+            }
         };
         let asked = asked.into_inner();
         let built_in_label = match asked.as_slice() {
@@ -1596,7 +1627,7 @@ impl Ui {
     /// later change in what that expression read does not work the script's value out
     /// again. The trait stays a plain value until its menu file is loaded again. The
     /// engine's own writes ([`Ui::set`], [`Ui::set_trait`]) keep the expression. False when
-    /// the path names no trait, as [`Ui::set`].
+    /// the path names no trait.
     /// [hypothesis, from the original's behaviour with mods made for it: its HUD writes the
     /// pieces' `visible` (0 under a menu, hud.md §14.3; `ReticleCenter` 0 while aiming,
     /// §14.1), yet a mod tile whose `visible` copies those pieces and that its scripts hide
@@ -1605,19 +1636,46 @@ impl Ui {
     /// until the sources changed, NVForever showed it again with its file text
     /// ("HP: 0/100") over rocks and open ground. menu-xml.md §6 open question 3.]
     pub fn set_by_script(&mut self, path: &str, count: Count, v: Value) -> bool {
-        let Some((t, k)) = self.find_trait_counted_cached(path, count) else { return false };
-        self.drop_expression(t, k);
-        self.set_at(t, k, v);
-        true
+        self.try_set_by_script(path, count, v).is_ok()
+    }
+
+    /// Writes an existing script trait, returning the supplied value if no slot matched.
+    pub fn try_set_by_script(&mut self, path: &str, count: Count, v: Value) -> Result<(), Value> {
+        let Some((tile, index)) = self.find_trait_counted_cached(path, count) else { return Err(v) };
+        self.drop_expression(tile, index);
+        self.set_at(tile, index, v);
+        Ok(())
+    }
+
+    /// A uniquely addressed menu tile with omitted visibility. The game checks its
+    /// logical menu lifetime before exposing the default or creating a slot.
+    pub fn missing_visibility_target(&self, path: &str, count: Count) -> Option<TileId> {
+        self.unique_missing_trait_target(path, count, |name| name.eq_ignore_ascii_case("visible"))
+            .map(|(tile, _)| tile)
     }
 
     /// The live tile and missing user trait named by a path with exactly one complete
     /// tile match under a menu root [design: menu-xml.md §5]. This does not check the menu's game lifetime.
     pub fn missing_user_trait_target<'a>(&self, path: &'a str, count: Count) -> Option<(TileId, &'a str)> {
+        self.unique_missing_trait_target(path, count, |name| name.starts_with('_') && name.len() > 1)
+    }
+
+    /// The live tile and missing standard numeric tile trait named by a path with exactly
+    /// one complete tile match under a menu root [design: sourced from
+    /// `docs/spec-notes/menu-xml.md` §3 (`user0`..`user23`), §3.1, §3.1.1 (`clipwindow`),
+    /// §3.1.3 (`tile`), §3.1.4 (`rotateangle`, `rotateaxisx`, `rotateaxisy`), §3.2
+    /// (`clicked`, `mouseover`, `wheelmoved`), and §10.1 (`listindex`)]. Excludes `visible`
+    /// and does not check the menu's game lifetime.
+    pub fn missing_builtin_numeric_trait_target<'a>(&self, path: &'a str, count: Count) -> Option<(TileId, &'a str)> {
+        self.unique_missing_trait_target(path, count, is_builtin_numeric_trait)
+    }
+    fn unique_missing_trait_target<'a>(
+        &self, path: &'a str, count: Count, accepts: impl FnOnce(&str) -> bool,
+    ) -> Option<(TileId, &'a str)> {
         let mut stack = [""; 16];
         let mut heap = Vec::new();
         let (name, tiles) = split_slice(path, &mut stack, &mut heap).split_last()?;
-        if !name.starts_with('_') || name.len() < 2 {
+        if !accepts(name) {
             return None;
         }
         let (root, children) = tiles.split_first()?;
@@ -1693,6 +1751,16 @@ impl Ui {
         }
         let k = self.trait_or_new(tile, name);
         self.set_at(tile, k, v);
+    }
+
+    /// Publish the player character strings used by XML text expressions.
+    pub fn set_player_text(&mut self, texts: [&str; expr::PLAYER_TEXT_CODES.len()]) {
+        let Some(strings) = self.strings else { return };
+        for (name, text) in expr::PLAYER_TEXT_CODES.into_iter().zip(texts) {
+            if !matches!(self.tile(strings).get(name), Some(Value::Str(old)) if old == text) {
+                self.set_trait_str(strings, name, text);
+            }
+        }
     }
 
     /// Sets a tile's string trait without allocating a new `String` when the trait
@@ -2591,7 +2659,11 @@ impl Ui {
             None => {
                 let tile = self.tile(t);
                 Self::record_dep(&mut struct_deps, StructDep::MissingTrait { tile: t, seen_traits: tile.traits_shape });
-                Value::default()
+                if *src == Src::Strings && name.starts_with('&') && expr::PLAYER_TEXT_CODES.contains(&name) {
+                    Value::Str(name.into())
+                } else {
+                    Value::default()
+                }
             }
         }
     }
@@ -2657,6 +2729,20 @@ fn uio_include(file: &str) -> Node {
     })
 }
 
+fn has_named_node(nodes: &[Node], name: &str) -> bool {
+    for node in nodes {
+        if let Node::Element(e) = node {
+            if is_tile(e) && e.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(name)) {
+                return true;
+            }
+            if has_named_node(&e.children, name) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn named_nodes<'a>(nodes: &'a mut [Node], name: &str) -> Option<&'a mut Vec<Node>> {
     for node in nodes {
         if let Node::Element(e) = node {
@@ -2710,6 +2796,38 @@ fn parse_seg(seg: &str) -> (&str, Option<usize>) {
     }
 }
 
+/// Built-in numeric trait names explicitly sourced in `docs/spec-notes/menu-xml.md`:
+/// - §3.1 (stock menu XML census): `alpha`, `depth`, `x`, `y`, `width`, `height`, `red`,
+///   `green`, `blue`, `brightness`, `zoom`, `cropx`, `cropy`, `locus`, `clips`, `target`,
+///   `wheelable`, `systemcolor`, `justify`, `font`, `wrapwidth`, `id`, `tile`
+/// - §3.1.1 (stock menu XML): `clipwindow`
+/// - §3.1.4 (GECK wiki "Rotation UI directives", rev 39961 & `menus\main\map_menu.xml`):
+///   `rotateangle`, `rotateaxisx`, `rotateaxisy`
+/// - §3.2 (GECK wiki Target/Mouseover/Clicked/Wheelmoved pages, export of 2026-10-28):
+///   `clicked`, `mouseover`, `wheelmoved`
+/// - §10.1 (original-game capture `mcm976*`): `listindex`
+/// - §3 (stock menu XML comments): `user0`..`user23`
+fn is_builtin_numeric_trait(name: &str) -> bool {
+    const BUILTIN_NUMERIC_TRAITS: &[&str] = &[
+        "alpha", "depth", "x", "y", "width", "height",
+        "red", "green", "blue", "brightness",
+        "zoom", "rotateangle", "rotateaxisx", "rotateaxisy", "cropx", "cropy",
+        "locus", "clips", "clipwindow", "target", "wheelable", "wheelmoved",
+        "systemcolor", "justify", "font", "wrapwidth",
+        "id", "listindex", "clicked", "mouseover", "tile",
+    ];
+    if BUILTIN_NUMERIC_TRAITS.iter().any(|t| name.eq_ignore_ascii_case(t)) {
+        return true;
+    }
+    let bytes = name.as_bytes();
+    if bytes.len() > 4 && bytes[..4].eq_ignore_ascii_case(b"user") {
+        let rest = &name[4..];
+        if (rest.len() == 1 || !rest.starts_with('0')) && rest.bytes().all(|b| b.is_ascii_digit()) {
+            return rest.parse::<u8>().is_ok_and(|n| n <= 23);
+        }
+    }
+    false
+}
 fn split_slice<'a, 'b>(path: &'a str, stack: &'b mut [&'a str; 16], heap: &'b mut Vec<&'a str>) -> &'b [&'a str] {
     let mut len = 0usize;
     for s in path.split(['/', '\\']).map(str::trim).filter(|s| !s.is_empty()) {
@@ -2775,6 +2893,11 @@ fn apply(kind: OpKind, acc: Value, a: Value, me: TileId, k: usize) -> Value {
     let num = Value::Num;
     match kind {
         OpKind::Copy | OpKind::Ref => a,
+        OpKind::AppendText => {
+            let mut text = acc.text();
+            text.push_str(&a.text());
+            Value::Str(text)
+        }
         OpKind::Add => num(x + y),
         OpKind::Sub => num(x - y),
         OpKind::Mul => num(x * y),

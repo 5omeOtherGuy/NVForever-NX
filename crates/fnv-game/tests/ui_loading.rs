@@ -152,6 +152,69 @@ fn uio_builtin_conditions_and_three_line_entries_follow_load_order_and_prefabs()
 }
 
 #[test]
+fn uio_menu_template_targets_apply_at_startup_and_across_on_demand_menu_reopen() {
+    let recipe_code = fnv_ui::value::menu_class_number("RecipeMenu").unwrap();
+    let f = fixture();
+    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    let src = lifetime_files()
+        .with(
+            "menus/added/2.xml",
+            r#"<menu name="MapMenu"><class>&MapMenu;</class><template name="MapMarkerTemplate"><image name="MapMarker"><depth>10</depth></image></template></menu>"#,
+        )
+        .with(
+            "menus/added/recipe.xml",
+            r#"<menu name="RecipeMenu"><class>&RecipeMenu;</class><template name="RM_list_template"><hotrect name="RM_list_template_container"><text name="ListItemText"><x>20</x></text></hotrect></template></menu>"#,
+        )
+        .with_loose("menus/prefabs/marker_patch.xml", r#"<depth>504</depth>"#)
+        .with_loose("menus/prefabs/recipe_row_patch.xml", r#"<image name="RowIcon"><visible>1</visible></image>"#)
+        .with_loose("menus/prefabs/recipe_text_patch.xml", r#"<x>48</x>"#)
+        .with(
+            "uio/public/template_targets.txt",
+            "marker_patch.xml::MapMenu::MapMarker\ntrue\n\
+             recipe_row_patch.xml::RecipeMenu::RM_list_template_container\ntrue\n\
+             recipe_text_patch.xml::RecipeMenu::ListItemText\ntrue\n",
+        );
+    let paths = src.files.keys().cloned().collect::<Vec<_>>();
+    ui_loading::load(&mut g, Box::new(src), paths);
+
+    // ALWAYS_LOADED MapMenu template target applies immediately at startup; on-demand RecipeMenu stays deferred.
+    assert_eq!(g.ui_tree.uio.decisions[0].reason, "applied");
+    assert_eq!(g.ui_tree.uio.decisions[0].applied, 1);
+    assert_eq!(g.ui_tree.uio.decisions[1].applied, 0);
+    assert_eq!(g.ui_tree.uio.decisions[2].applied, 0);
+
+    let files = g.ui_files.as_deref().unwrap();
+    g.ui_tree.add_code_tile_from_template(files, "MapMenu", "MapMarkerTemplate", Some("M0")).unwrap();
+    g.ui_tree.update();
+    assert_eq!(g.ui_tree.get_float("MapMenu/M0/depth"), Some(504.0));
+
+    // Opening RecipeMenu applies both template targets and persists across close + reopen.
+    g.menu = Some(recipe_code);
+    let open1 = ui_loading::sync(&mut g, false, false);
+    assert!(open1.changes.iter().any(|c| c.contains("recipe_row_patch.xml") && c.contains("applied")));
+    assert!(open1.changes.iter().any(|c| c.contains("recipe_text_patch.xml") && c.contains("applied")));
+    assert_eq!((g.ui_tree.uio.decisions[1].applied, g.ui_tree.uio.decisions[2].applied), (1, 1));
+    let files = g.ui_files.as_deref().unwrap();
+    g.ui_tree.add_code_tile_from_template(files, "RecipeMenu", "RM_list_template", Some("Item0")).unwrap();
+    g.ui_tree.update();
+    assert_eq!(g.ui_tree.get_float("RecipeMenu/Item0/RowIcon/visible"), Some(1.0));
+    assert_eq!(g.ui_tree.get_float("RecipeMenu/Item0/ListItemText/x"), Some(48.0));
+
+    g.menu = None;
+    ui_loading::sync(&mut g, false, false);
+    assert!(g.ui_tree.menu("RecipeMenu").is_none());
+
+    g.menu = Some(recipe_code);
+    ui_loading::sync(&mut g, false, false);
+    assert_eq!((g.ui_tree.uio.decisions[1].applied, g.ui_tree.uio.decisions[2].applied), (2, 2));
+    let files = g.ui_files.as_deref().unwrap();
+    g.ui_tree.add_code_tile_from_template(files, "RecipeMenu", "RM_list_template", Some("Item1")).unwrap();
+    g.ui_tree.update();
+    assert_eq!(g.ui_tree.get_float("RecipeMenu/Item1/RowIcon/visible"), Some(1.0));
+    assert_eq!(g.ui_tree.get_float("RecipeMenu/Item1/ListItemText/x"), Some(48.0));
+}
+
+#[test]
 fn open_close_and_inject_again() {
     use fnv_game::game::menus;
     let f = fixture();

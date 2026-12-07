@@ -129,6 +129,16 @@ pub const CLIP_WINDOW_ON: &str = "_NVFClipWindow";
 /// below it, which the other menus' lists rely on, so a menu marks the exception.
 pub const OUTSIDE_CLIP: &str = "_NVFOutsideClip";
 
+/// The crop a tile takes from an active ancestor `<clipwindow>` (`window`, that
+/// window's box within the crops above it), joined to the crop it inherits (`clip`):
+/// only a tile with a true `clips` takes it.
+pub fn window_clip<A: Copy>(tile: &Tile, clip: Option<A>, window: Option<A>, intersect: impl Fn(A, A) -> A) -> Option<A> {
+    match window {
+        Some(w) if tile.get("clips").is_some_and(Value::truthy) => Some(clip.map_or(w, |c| intersect(c, w))),
+        _ => clip,
+    }
+}
+
 /// Whether a tile crops its children to its own box, in the drawing (`nvf_play::tiles::layout`)
 /// and under the pointer ([`hit`]) alike: a true `clips` [hypothesis: menu-xml.md §3.1.1], or
 /// a true `clipwindow` in a menu whose model turned it on ([`mark_clip_windows`]).
@@ -219,6 +229,8 @@ struct Place {
     clip: Option<Area>,
     /// The crop without the parent's own window, for a tile marked [`OUTSIDE_CLIP`].
     clip_above: Option<Area>,
+    /// The box of the nearest active ancestor `<clipwindow>` for `<clips>` descendants.
+    window: Option<Area>,
     /// A target hotrect above makes this a target [documented: Hotrect, "Hotrect with
     /// Target set to 1 will enforce it to its childs even if child Target is set 0";
     /// hypothesis: to all below it, not only its children].
@@ -256,8 +268,14 @@ fn place(ui: &Ui, t: TileId, parent: Place, measure: &Measure<'_>) -> Place {
     Place {
         area,
         depth: parent.depth + num(ui, t, "depth", 0.0),
-        clip: if flag(ui, t, OUTSIDE_CLIP) { parent.clip_above } else { parent.clip },
+        clip: window_clip(
+            tile,
+            if flag(ui, t, OUTSIDE_CLIP) { parent.clip_above } else { parent.clip },
+            parent.window,
+            Area::intersect,
+        ),
         clip_above: parent.clip_above,
+        window: parent.window,
         forced: parent.forced,
     }
 }
@@ -323,7 +341,7 @@ fn hit_candidates_in(ui: &Ui, menu: TileId, measure: &Measure<'_>, by_locus: boo
     if !ui.is_live(menu) || !shown(ui, menu) {
         return out;
     }
-    let root = Place { area: Area::default(), depth: 0.0, clip: None, clip_above: None, forced: false };
+    let root = Place { area: Area::default(), depth: 0.0, clip: None, clip_above: None, window: None, forced: false };
     let mut order = 0;
     let mut stack = vec![(menu, root)];
     let mut child_depths: Vec<(TileId, f64)> = Vec::new();
@@ -342,7 +360,16 @@ fn hit_candidates_in(ui: &Ui, menu: TileId, measure: &Measure<'_>, by_locus: boo
         let mut below = here;
         below.forced |= own && tile.kind == "hotrect";
         below.clip_above = here.clip;
-        if clips_children(tile) {
+        // Under `by_locus` (StartMenu / Mods pages), mirror `nvf_play::tiles::layout`:
+        // any `<clipwindow> 1` activates `below.window` so descendant `<clips> 1` tiles
+        // opt into the ancestor clipwindow instead of self-clipping their own children
+        // to a collapsed self-rect. Standard non-locus menus keep `clips_children`.
+        if by_locus && tile.get("clipwindow").is_some_and(Value::truthy) {
+            below.window = Some(here.clip.map_or(here.area, |c| c.intersect(here.area)));
+        }
+        let clip_window_on = tile.get("clipwindow").is_some_and(Value::truthy) && tile.get(CLIP_WINDOW_ON).is_some_and(Value::truthy);
+        let clips_self = if by_locus && parent.window.is_some() { clip_window_on } else { clips_children(tile) };
+        if clips_self {
             below.clip = Some(below.clip.map_or(here.area, |c| c.intersect(here.area)));
         }
         if flag(ui, id, NO_ORIGIN) || (by_locus && !flag(ui, id, "locus")) {
@@ -641,6 +668,23 @@ impl Pointer {
         ui.is_live(t) && shown(ui, t) && targets(ui, t)
     }
 
+    /// Whether a `_PCButton_<key>` shortcut may pulse `t`: shown and live, and either a
+    /// target (`target != 0`) or a `<hotrect>` that omits an explicit `target` trait
+    /// [observed: The Weapon Mod Menu 1.2 (Nexus mod 44515),
+    /// `menus/prefabs/WMM/WMMTrigger.xml` binds `<_PCButton_E> WMMCancel </_PCButton_E>`
+    /// and `<_PCButton_X> WMMTrigger </_PCButton_X>` to `<hotrect name="WMMTrigger">` and
+    /// `<hotrect name="WMMCancel">` which omit `<target>` entirely; hypothesis; design:
+    /// `<hotrect>` tiles exist solely as clickable hit regions, while non-`<hotrect>`
+    /// (`<image>`/`<text>`) tiles without `<target>` stay rejected pending an original-game
+    /// probe, and disabled tiles with `<target>0</target>` or hidden tiles remain ignored].
+    fn takes_pc_key(ui: &Ui, t: TileId) -> bool {
+        if !ui.is_live(t) || !shown(ui, t) {
+            return false;
+        }
+        let tile = ui.tile(t);
+        targets(ui, t) || (tile.kind == "hotrect" && tile.get("target").is_none())
+    }
+
     /// `_PCButton_<key>` on the menu names the tile the key clicks [observed: the vanilla
     /// menu files, e.g. `_PCButton_E` naming the exit button; documented: the menus' own
     /// key hints, docs/spec-notes/lockpicking.md §2 "E is Exit"]. The name is looked for as
@@ -649,7 +693,7 @@ impl Pointer {
         let Some(name) = ui.tile(menu).get(&pc_button_trait(key)).map(Value::text) else { return };
         let name = name.trim().to_string();
         match ui.resolve(menu, &crate::expr::Src::Named(name.clone())) {
-            Some(t) if t != menu && Self::takes_keys(ui, t) => {
+            Some(t) if t != menu && Self::takes_pc_key(ui, t) => {
                 let c = self.click(ui, t, shift, By::Key(key.to_string()));
                 report.clicks.push(c);
             }
@@ -1030,6 +1074,47 @@ mod tests {
         assert_eq!(r.clicks, [Click { tile: ok, id: Some(1.0), by: By::Key("S".into()), stamp: 0 }]);
     }
 
+    #[test]
+    fn pc_key_pulses_hotrect_without_explicit_target_trait() {
+        let src = crate::MemSource::default().with(
+            "inv.xml",
+            r#"<menu name="InventoryMenu">
+  <_PCButton_X> HotkeyTrigger </_PCButton_X>
+  <_PCButton_D> DisabledTrigger </_PCButton_D>
+  <_PCButton_H> HiddenTrigger </_PCButton_H>
+  <hotrect name="HotkeyTrigger">
+    <_Click> <add src="me()" trait="clicked"/> <max> 0 </max> <min> 1 </min> </_Click>
+  </hotrect>
+  <hotrect name="DisabledTrigger">
+    <target> &false; </target>
+  </hotrect>
+  <hotrect name="HiddenTrigger">
+    <visible> &false; </visible>
+  </hotrect>
+</menu>"#,
+        );
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "inv.xml").unwrap();
+        let trigger = id(&ui, "InventoryMenu/HotkeyTrigger");
+        let mut p = Pointer::default();
+
+        // A live, visible `<hotrect>` omitting `<target>` receives the `_PCButton_X` click pulse.
+        let r = p.step(&mut ui, &[menu], &Input { keys: vec!["X".into()], ..Input::default() }, &no_measure);
+        assert_eq!(r.clicks, [Click { tile: trigger, id: None, by: By::Key("X".into()), stamp: 0 }]);
+        assert_eq!(ui.get_float("InventoryMenu/HotkeyTrigger/clicked"), Some(1.0));
+        ui.update();
+        assert_eq!(ui.get_float("InventoryMenu/HotkeyTrigger/_Click"), Some(1.0));
+
+        // An explicit `<target>&false;</target>` hotrect remains disabled for `_PCButton_*`.
+        let r = p.step(&mut ui, &[menu], &Input { keys: vec!["D".into()], ..Input::default() }, &no_measure);
+        assert!(r.clicks.is_empty(), "explicit target=0 hotrect must not click: {r:?}");
+        assert_eq!(ui.get_float("InventoryMenu/HotkeyTrigger/clicked"), Some(0.0));
+
+        // A hidden `<hotrect>` omitting `<target>` remains ignored for `_PCButton_*`.
+        let r = p.step(&mut ui, &[menu], &Input { keys: vec!["H".into()], ..Input::default() }, &no_measure);
+        assert!(r.clicks.is_empty(), "hidden hotrect must not click: {r:?}");
+    }
+
     /// A marked tile's children stand from where it stands, not from its place.
     #[test]
     fn a_tile_marked_no_origin_gives_its_children_no_place() {
@@ -1238,5 +1323,64 @@ mod tests {
         ui.unload_tile(b);
         let r = p.step(&mut ui, &[menu], &Input { at: Some((2.0, 2.0)), press: true, resolved: Some(taken), ..Input::default() }, &no_measure);
         assert!(r.clicks.is_empty());
+    }
+
+    #[test]
+    fn by_locus_clips_descendants_inside_clipwindow_are_hittable_without_self_clipping() {
+        let src = MemSource::default().with(
+            "clip_list.xml",
+            r#"<menu name="StartMenu">
+              <hotrect name="ListWindow">
+                <x>10</x><y>20</y><width>300</width><height>400</height><locus>1</locus><clipwindow>1</clipwindow>
+                <rect name="ListContainer">
+                  <alpha>0</alpha><locus>1</locus>
+                  <hotrect name="ListRow">
+                    <x>10</x><y>0</y><width>260</width><height>36</height><target>1</target><locus>1</locus><clips>1</clips>
+                    <rect name="DropdownList">
+                      <x>0</x><y>36</y><alpha>0</alpha><locus>1</locus>
+                      <hotrect name="DropdownRow">
+                        <x>0</x><y>0</y><width>260</width><height>32</height><target>1</target><locus>1</locus><clips>1</clips>
+                      </hotrect>
+                    </rect>
+                  </hotrect>
+                </rect>
+              </hotrect>
+              <hotrect name="DetailWindow">
+                <x>340</x><y>20</y><width>400</width><height>400</height><locus>1</locus><clipwindow>1</clipwindow>
+                <rect name="DetailContainer">
+                  <alpha>0</alpha><locus>1</locus>
+                  <hotrect name="DetailRow">
+                    <x>10</x><y>10</y><width>0</width><height>30</height><locus>1</locus><clips>1</clips>
+                    <text name="DetailText"><x>0</x><y>0</y><target>1</target><string>Sample Entry</string></text>
+                  </hotrect>
+                </rect>
+              </hotrect>
+            </menu>"#,
+        );
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "clip_list.xml").unwrap();
+        ui.update();
+        let measure = |_: f64, s: &str, _: Option<f64>| (10.0 * s.len() as f64, 20.0);
+        let candidates = hit_candidates_by_locus(&ui, menu, &measure);
+        let list_row = ui.find_tile("StartMenu/ListWindow/ListContainer/ListRow").unwrap();
+        let dropdown_row = ui.find_tile("StartMenu/ListWindow/ListContainer/ListRow/DropdownList/DropdownRow").unwrap();
+        let detail_text = ui.find_tile("StartMenu/DetailWindow/DetailContainer/DetailRow/DetailText").unwrap();
+
+        // Clicking ListRow inside ListWindow hits ListRow.
+        assert_eq!(top_hit(&ui, &candidates, (50.0, 35.0)).map(|h| h.tile), Some(list_row));
+        // Clicking DropdownRow at y=20+36+10=66 (below ListRow's height=36) must hit DropdownRow,
+        // NOT be clipped out by ListRow's <clips>1</clips>.
+        assert_eq!(top_hit(&ui, &candidates, (50.0, 66.0)).map(|h| h.tile), Some(dropdown_row));
+        // Clicking DetailText inside 0-width DetailRow must hit DetailText, clipped to DetailWindow.
+        assert_eq!(top_hit(&ui, &candidates, (365.0, 38.0)).map(|h| h.under), Some(detail_text));
+        // Outside ListWindow / DetailWindow remains clipped out.
+        assert_eq!(top_hit(&ui, &candidates, (50.0, 450.0)), None);
+        assert_eq!(top_hit(&ui, &candidates, (760.0, 38.0)), None);
+
+        // Standard non-locus hit_candidates keeps existing behavior: unmarked <clipwindow> 1
+        // does not activate ancestor window clipping, so ListRow/DetailRow still self-clip.
+        let standard = hit_candidates(&ui, menu, &measure);
+        assert_eq!(top_hit(&ui, &standard, (50.0, 66.0)), None);
+        assert_eq!(top_hit(&ui, &standard, (365.0, 38.0)), None);
     }
 }

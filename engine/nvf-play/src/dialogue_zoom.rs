@@ -8,7 +8,9 @@
 //! - **Field of view.** Worked out from the distance to the face and an assumed head
 //!   ([`framed_vfov`]); never wider than the view the player has, never narrower than
 //!   [`MIN_VFOV`]. It follows the speaker's distance slowly ([`FOLLOW_SECONDS`]), not the
-//!   mouse [design: `DialogueZoom::step`].
+//!   mouse [design: `DialogueZoom::step`]. A distance first taken from the hit volume (the
+//!   conversation's first frame, before the renderer has drawn the head) is replaced at
+//!   once by the drawn head's when that comes ([`DialogueZoom::follow_distance`]).
 //! - **Creatures and robots.** They are framed by how tall they are drawn, not by a human's
 //!   head ([`creature_framing`]): the view grows with it, and the point lands lower so most
 //!   of it shows, as with the original's Marcus, Victor and Mr. House [observed, 2026-11-06].
@@ -19,7 +21,9 @@
 //!   steady 139 units [observed: `dialogue-zoom-handy`, #6093]. Human-style actors (ACHR) keep the numbers above whatever their hit volume
 //!   says: a hat or a seat changes that, and not their framing.
 //! - **Framing.** The opening turn (`crate::dialogue_look`) aims [`face_drop`] under the
-//!   face, so the face lands at [`FACE_FROM_TOP`], and the zoom locks the view: it follows
+//!   face, so the face lands at [`FACE_FROM_TOP`], worked out each frame for the field of
+//!   view the camera shows then, so the face keeps its place while the view narrows
+//!   ([`DialogueZoom::face_drop`]), and the zoom locks the view: it follows
 //!   the face for the whole conversation and the mouse moves only the cursor [owner
 //!   decision 2026-11-13, #2254: "want it split so free look camera does not zoom and when
 //!   zoom lock the camera"; `crate::dialogue_look::view_locked`, `Ease::follow`].
@@ -184,7 +188,8 @@ pub fn framed_vfov(distance: f32, view_height: f32) -> f32 {
 }
 
 /// How far under the point the view looks (radians) for it to sit at `from_top` in a view
-/// `vfov` tall.
+/// `vfov` tall. While the zoom eases in, `vfov` is the field of view the camera shows that
+/// frame ([`DialogueZoom::face_drop`]), so the point holds its place as the view narrows.
 pub fn face_drop(vfov: f32, from_top: f32) -> f32 {
     (2.0 * (0.5 - from_top) * (vfov * 0.5).tan()).atan()
 }
@@ -215,6 +220,13 @@ pub struct DialogueZoom {
     applied: Option<f32>,
     /// The distance to the face, followed slowly ([`FOLLOW_SECONDS`]).
     distance: f32,
+    /// `distance` was taken from the hit volume ([`FaceFrom::Volume`]) and the drawn head
+    /// has not come since: when it comes the distance is taken from it at once.
+    distance_from_volume: bool,
+    /// The field of view the camera shows this frame, while a zoom is wanted (set by
+    /// [`track`] after the step, as [`Self::apply`] will write it): what the aim's drop
+    /// under the face goes by.
+    live: Option<f32>,
     /// The face, game space (held while easing out).
     face: Option<[f32; 3]>,
     /// The line for the end of the ease in has been said.
@@ -305,9 +317,42 @@ impl DialogueZoom {
         self.face.filter(|_| self.weight > 0.0)
     }
 
-    /// How far under the face the opening turn should aim (0 without a zoom).
+    /// How far under the face the view should aim (0 without a zoom): for the field of view
+    /// the camera shows this frame, not the one the zoom is easing to, so the face stays at
+    /// its place in the view while the view narrows (the aim's ease, 0.4 s, is shorter than
+    /// the zoom's, [`IN_SECONDS`]) [design]. Before `track` has said that, the wanted one.
     pub fn face_drop(&self) -> f32 {
-        self.want.map_or(0.0, |v| face_drop(v, self.from_top))
+        self.want.map_or(0.0, |v| face_drop(self.live.unwrap_or(v), self.from_top))
+    }
+
+    /// The field of view over `base` (what is under the zoom) at the zoom's place in its
+    /// ease: what [`Self::apply`] writes. A very near speaker does not widen the view.
+    fn fov_over(&self, base: f32) -> f32 {
+        let target = self.target.unwrap_or(base).min(base);
+        base + (target - base) * self.blend()
+    }
+
+    /// Note the field of view the camera will show this frame over `base`, after the step.
+    fn note_live(&mut self, base: f32) {
+        self.live = self.want.map(|_| self.fov_over(base));
+    }
+
+    /// The distance to the face this frame, the face `d` away found from `from`, before
+    /// the step: taken as it is at the start of a zoom (and at once with a frozen
+    /// picture), and when the drawn head comes after a start on the hit volume (the
+    /// conversation's first frame, before the renderer has drawn the head: a seated or
+    /// hatted speaker's volume is far off its face) [design]; otherwise followed over
+    /// [`FOLLOW_SECONDS`].
+    fn follow_distance(&mut self, d: f32, from: FaceFrom, dt: f32, instant: bool) -> f32 {
+        let start = self.want.is_none() || instant;
+        let head_came = from == FaceFrom::Head && self.distance_from_volume;
+        self.distance = if start || head_came { d } else { self.distance + (d - self.distance) * (1.0 - (-dt.max(0.0) / FOLLOW_SECONDS).exp()) };
+        if start {
+            self.distance_from_volume = from == FaceFrom::Volume;
+        } else if from == FaceFrom::Head {
+            self.distance_from_volume = false;
+        }
+        self.distance
     }
 
     /// Whether a zoom is wanted this frame.
@@ -360,14 +405,11 @@ impl DialogueZoom {
             self.base = Some(seen);
         }
         let base = self.base.unwrap_or(seen);
-        let s = self.blend();
-        if s <= 0.0 {
+        if self.blend() <= 0.0 {
             let was = self.applied.take().is_some();
             return Applied { write: (was && base != seen).then_some(base), back: was.then_some(base) };
         }
-        // A very near speaker does not widen the view.
-        let target = self.target.unwrap_or(base).min(base);
-        let fov = base + (target - base) * s;
+        let fov = self.fov_over(base);
         self.applied = Some(fov);
         Applied { write: (fov != seen).then_some(fov), back: None }
     }
@@ -449,7 +491,7 @@ pub(crate) fn track(
         let d = distance(player.eye(), point);
         seen = Some(d);
         // From the start of a zoom the distance is taken as it is, then followed.
-        zoom.distance = if zoom.want.is_none() || instant { d } else { zoom.distance + (d - zoom.distance) * (1.0 - (-dt.max(0.0) / FOLLOW_SECONDS).exp()) };
+        let followed = zoom.follow_distance(d, from, dt, instant);
         zoom.face = Some(point);
         // Human-style actors keep their numbers (the module notes); a reference the placed
         // list does not know was made by a script: as a human without a hit volume.
@@ -471,7 +513,7 @@ pub(crate) fn track(
         };
         zoom.from_top = framing.from_top;
         said = Some((actor, from, framing, tall));
-        framed_vfov(zoom.distance, framing.view_height).min(base)
+        framed_vfov(followed, framing.view_height).min(base)
     });
     if want.is_none() {
         zoom.framed = None;
@@ -486,6 +528,7 @@ pub(crate) fn track(
         (o.yaw, o.pitch) = (0.0, 0.0);
     }
     zoom.step(want, dt, instant);
+    zoom.note_live(base);
     if let (Some(fov), Some(d), true) = (want, seen, zoom.weight >= 1.0) {
         zoom.held = Some(Held::add(zoom.held, fov, d));
     }
@@ -676,6 +719,78 @@ mod tests {
         assert_eq!(DialogueZoom::default().face_drop(), 0.0);
     }
 
+    /// Where a point the view aims `drop` under lands in a view `vfov` tall, from the top.
+    fn landed(drop: f32, vfov: f32) -> f32 {
+        0.5 - 0.5 * drop.tan() / (vfov * 0.5).tan()
+    }
+
+    #[test]
+    fn the_face_holds_its_place_while_the_view_narrows() {
+        // A speaker 120 units off: framed in about 24°, eased in from 59.8° over 0.8 s,
+        // frame by frame as `track` and `apply` run.
+        let want = framed_vfov(120.0, HUMAN_VIEW_HEIGHT);
+        let mut z = DialogueZoom { from_top: FACE_FROM_TOP, ..Default::default() };
+        let mut fov = BASE;
+        let mut worst_before = 0.0f32;
+        for _ in 0..60 {
+            z.step(Some(want), 1.0 / 60.0, false);
+            z.note_live(z.underlying(fov));
+            let drop = z.face_drop();
+            // The field of view the camera shows this frame is the one the drop was for.
+            frame(&mut z, &mut fov);
+            let y = landed(drop, fov);
+            assert!((y - FACE_FROM_TOP).abs() < 1e-4, "{y} at {}°", fov.to_degrees());
+            // The drop for the end of the ease alone put the face elsewhere meanwhile.
+            worst_before = worst_before.max((landed(face_drop(want, FACE_FROM_TOP), fov) - FACE_FROM_TOP).abs());
+        }
+        assert!((fov - want).abs() < 1e-5, "the ease is over");
+        assert!(worst_before > 0.05, "the drop for the wanted view alone slid the face by {worst_before}");
+        // With a frozen picture the view is the wanted one at once.
+        let mut z = DialogueZoom { from_top: FACE_FROM_TOP, ..Default::default() };
+        z.step(Some(want), 0.0, true);
+        z.note_live(BASE);
+        assert!((z.face_drop() - face_drop(want, FACE_FROM_TOP)).abs() < 1e-6);
+        // Easing out (nothing wanted) the view aims at the face itself.
+        z.step(None, 0.1, false);
+        z.note_live(BASE);
+        assert_eq!(z.face_drop(), 0.0);
+    }
+
+    #[test]
+    fn the_drawn_head_replaces_a_distance_from_the_volume_at_once() {
+        let dt = 1.0 / 60.0;
+        // The conversation's first frame has no drawn head yet: the hit volume's point,
+        // 300 units off (a seated speaker's volume stands far above the face).
+        let mut z = DialogueZoom::default();
+        assert_eq!(z.follow_distance(300.0, FaceFrom::Volume, dt, false), 300.0);
+        z.step(Some(0.3), dt, false);
+        // The head comes on the second: taken as it is, not followed over 0.5 s.
+        assert_eq!(z.follow_distance(200.0, FaceFrom::Head, dt, false), 200.0);
+        z.step(Some(0.3), dt, false);
+        // From then on the head's distance is followed slowly (a speaker walking up).
+        let d = z.follow_distance(150.0, FaceFrom::Head, dt, false);
+        assert!(d > 190.0 && d < 200.0, "{d}");
+        z.step(Some(0.3), dt, false);
+        // A head lost for a frame and found again is not a new start: still followed.
+        let lost = z.follow_distance(400.0, FaceFrom::Volume, dt, false);
+        assert!(lost > d && lost < d + 10.0, "{lost}");
+        z.step(Some(0.3), dt, false);
+        let found = z.follow_distance(150.0, FaceFrom::Head, dt, false);
+        assert!(found < lost && found > lost - 5.0, "{found}");
+        // A zoom on the volume alone (a VATS target, a creature with no head bone) follows
+        // its distance as before.
+        let mut z = DialogueZoom::default();
+        z.follow_distance(300.0, FaceFrom::Volume, dt, false);
+        z.step(Some(0.3), dt, false);
+        let d = z.follow_distance(200.0, FaceFrom::Volume, dt, false);
+        assert!(d > 290.0 && d < 300.0, "{d}");
+        // A zoom that starts on the head never jumps.
+        let mut z = DialogueZoom::default();
+        z.follow_distance(200.0, FaceFrom::Head, dt, false);
+        z.step(Some(0.3), dt, false);
+        assert!(z.follow_distance(100.0, FaceFrom::Head, dt, false) > 190.0);
+    }
+
     #[test]
     fn the_ease_takes_its_times_and_gives_the_view_back_exactly() {
         let mut z = DialogueZoom::default();
@@ -723,6 +838,71 @@ mod tests {
         z.step(Some(0.5), 0.0, false);
         frame(&mut z, &mut fov);
         assert_eq!(fov, held);
+    }
+
+    /// Where `point` shows in a view from `eye` along `view` (compass heading, pitch) that is
+    /// `vfov` tall: across, as the tangent off the centre line (0: centred), and from the top.
+    fn on_screen(eye: [f32; 3], point: [f32; 3], view: (f32, f32), vfov: f32) -> (f32, f32) {
+        let (h, p) = view;
+        let d = [point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]];
+        let dot = |a: [f32; 3]| d[0] * a[0] + d[1] * a[1] + d[2] * a[2];
+        let ahead = dot([h.sin() * p.cos(), h.cos() * p.cos(), p.sin()]);
+        let right = dot([h.cos(), -h.sin(), 0.0]);
+        let up = dot([-h.sin() * p.sin(), -h.cos() * p.sin(), p.cos()]);
+        (right / ahead, 0.5 - 0.5 * (up / ahead) / (vfov * 0.5).tan())
+    }
+
+    #[test]
+    fn a_frozen_picture_lands_the_face_at_its_place_whichever_way_the_speaker_faces() {
+        use crate::dialogue_look::{aim, Ease, Step, FACE_SHARE_OF_HEIGHT, OPEN_SECONDS, SNAP_FRAMES};
+        // #6134: with `--menu-pause original` the turn and the zoom are done at once, frame
+        // by frame as `track`, `face_speaker` and `apply` run, with no time passing. The
+        // speaker stands side-on or with its back to the player: in a frozen picture its
+        // body does not turn (#5481) and its head turns at most 60°, so the point the
+        // renderer publishes (in front of the head bone and above it, nvforever
+        // `dialogue_look::face_point`) lies beside or behind the head as the player sees it.
+        let head = [60.0f32, 110.0, 122.0];
+        let feet = [60.0, 110.0, 0.0];
+        // The player's eye stands a little in front of its feet, along the view the body
+        // was posed for: the frame before (`Player::eye`, the body's eye).
+        let eye_for = |view: (f32, f32)| [8.0 * view.0.sin(), 8.0 * view.0.cos(), 120.0];
+        let to_player = (-head[0]).atan2(-head[1]);
+        for facing in [90.0f32, -90.0, 120.0, -150.0, 180.0] {
+            let a = to_player + facing.to_radians();
+            let face = [head[0] + 5.0 * a.sin(), head[1] + 5.0 * a.cos(), head[2] + 6.0];
+            let mut z = DialogueZoom::default();
+            let mut fov = BASE;
+            // Looking away from the speaker when the conversation starts.
+            let mut view = (200f32.to_radians(), -0.2);
+            let mut ease = Ease::new(view, OPEN_SECONDS);
+            for n in 0..8u8 {
+                // The conversation's first frame has no drawn head yet: the hit volume's point.
+                let (point, from) = if n == 0 { ([feet[0], feet[1], 128.0 * FACE_SHARE_OF_HEIGHT], FaceFrom::Volume) } else { (face, FaceFrom::Head) };
+                let eye = eye_for(view);
+                // `track`:
+                let followed = z.follow_distance(distance(eye, point), from, 0.0, true);
+                z.from_top = FACE_FROM_TOP;
+                let want = framed_vfov(followed, HUMAN_VIEW_HEIGHT).min(BASE);
+                z.step(Some(want), 0.0, true);
+                z.note_live(z.underlying(fov));
+                // `face_speaker`:
+                let target = aim(eye, point);
+                match ease.follow(view, (target.0, target.1 - z.face_drop()), 0.0, true, true) {
+                    Step::Turn(v) => view = v,
+                    s => panic!("the locked view keeps on the face, not {s:?}"),
+                }
+                // `apply`:
+                frame(&mut z, &mut fov);
+                assert!((fov - want).abs() < 1e-6, "zoomed at once: {fov} for {want}");
+                // The eye moves as the body turns with the view: the re-snaps of the
+                // following frames take it in (`SNAP_FRAMES`, and every frame after).
+                if n > SNAP_FRAMES {
+                    let (across, from_top) = on_screen(eye_for(view), point, view, fov);
+                    assert!(across.abs() < 1e-4, "facing {facing}°, frame {n}: {across} off centre");
+                    assert!((from_top - FACE_FROM_TOP).abs() < 1e-4, "facing {facing}°, frame {n}: {from_top} from the top");
+                }
+            }
+        }
     }
 
     #[test]

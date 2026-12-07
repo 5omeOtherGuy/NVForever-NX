@@ -10,7 +10,9 @@
 //!   queries a `DialogMenu` UI path or registers an explicit menu `1009` hook
 //!   (`Game::dialog_menu_queried`) do [`install_hook`] and [`publish_system`] lazily sync
 //!   `DialogMenu` traits into `Game::ui_tree` while [`write_system`] remains off so vector
-//!   dialogue drawing and input are untouched [design, #6541].
+//!   dialogue drawing and input are untouched (because [`publish_system`] runs before scripts,
+//!   a script whose first and only read comes during a conversation sees the tree on the next
+//!   frame; a hook registered at load latches early enough) [design, #6541].
 //! - **The rules stay in `crate::dialogue`**: it says what the menu shows (`dialogue::view`)
 //!   and which choice is selected. This module only writes that into the tree ([`write`]).
 //! - **When**: so scripts read what the model says and keep what they write, the model's view
@@ -2385,7 +2387,10 @@ mod tests {
             .insert_resource(super::super::vanilla::TileMenus { dialog: false, ..Default::default() })
             .insert_resource(DialogTiles::default())
             .insert_resource(SharedWritten::default())
-            .add_systems(Update, (install_hook, publish_system).chain());
+            .insert_resource(GoodbyeHint::default())
+            .insert_resource(super::super::draw::TileFonts::default())
+            .insert_resource(Assets::<Image>::default())
+            .add_systems(Update, (install_hook, publish_system, write_system, snapshot_system).chain());
         app
     }
 
@@ -2395,23 +2400,37 @@ mod tests {
         app.update();
 
         let script = app.world().resource::<crate::script::ScriptState>();
+        let sim = app.world().resource::<crate::sim::SimState>();
         let game = &script.rt.as_ref().unwrap().game;
         assert!(!game.dialog_menu_queried());
         assert!(game.ui_dialogue_hook.is_none(), "vanilla vector dialogue must not install hook");
         assert!(game.ui_tree.menu(DIALOG_MENU).is_none(), "vanilla vector dialogue must not load DialogMenu XML");
+        assert!(crate::dialogue::view(game, sim).is_some(), "hand-built dialogue view remains available");
+        assert_eq!(game.menu, None, "MenuMode stays unset during conversation");
+        assert!(game.events.is_empty(), "no menu open/close events emitted");
         assert!(app.world().resource::<SharedWritten>().0.lock().unwrap().published.is_none());
         assert_eq!(*app.world().resource::<DialogTiles>(), DialogTiles::default());
+        assert!(!app.world().resource::<DialogTiles>().by_tiles());
+        assert!(!app.world().resource::<DialogTiles>().drawn());
     }
 
     #[test]
     fn vector_mode_lazily_syncs_dialog_menu_after_mod_query_without_tile_drawing() {
         let mut app = lazy_sync_app();
 
-        // Before any mod queries DialogMenu, nothing runs.
+        // Case 1: before any mod queries DialogMenu, nothing runs and hand-built view owns dialogue.
         app.update();
-        assert!(app.world().resource::<crate::script::ScriptState>().rt.as_ref().unwrap().game.ui_tree.menu(DIALOG_MENU).is_none());
+        let unlatched_view = {
+            let script = app.world().resource::<crate::script::ScriptState>();
+            let sim = app.world().resource::<crate::sim::SimState>();
+            let game = &script.rt.as_ref().unwrap().game;
+            assert!(game.ui_tree.menu(DIALOG_MENU).is_none());
+            assert_eq!(game.menu, None);
+            assert!(game.events.is_empty());
+            crate::dialogue::view(game, sim).expect("hand-built view present before latch")
+        };
 
-        // A mod script queries a DialogMenu trait path; next frame installs hook and syncs traits.
+        // Case 2: a mod script queries a DialogMenu trait path; next frame installs hook and syncs traits.
         app.world_mut()
             .resource_mut::<crate::script::ScriptState>()
             .rt
@@ -2423,6 +2442,7 @@ mod tests {
 
         {
             let script = app.world().resource::<crate::script::ScriptState>();
+            let sim = app.world().resource::<crate::sim::SimState>();
             let game = &script.rt.as_ref().unwrap().game;
             assert!(game.ui_dialogue_hook.is_some(), "hook installed lazily after DialogMenu query");
             assert!(game.ui_tree.menu(DIALOG_MENU).is_some(), "DialogMenu loaded lazily into ui_tree");
@@ -2430,11 +2450,20 @@ mod tests {
             assert!(game.ui_tree.get_string(&format!("{NAME}/string")).is_some());
             assert!(game.ui_tree.get_string(&format!("{LINE}/string")).is_some());
             assert_eq!(rows(&game.ui_tree).len(), 1, "topic row published into ui_tree");
+            assert_eq!(
+                crate::dialogue::view(game, sim).as_ref(),
+                Some(&unlatched_view),
+                "hand-built dialogue view is unchanged after lazy sync"
+            );
+            assert_eq!(game.menu, None, "MenuMode stays unset after lazy sync");
+            assert!(game.events.is_empty(), "lazy sync emits no menu open/close events");
         }
         assert!(app.world().resource::<SharedWritten>().0.lock().unwrap().published.is_some());
         assert_eq!(*app.world().resource::<DialogTiles>(), DialogTiles::default(), "tile drawing stays off");
+        assert!(!app.world().resource::<DialogTiles>().by_tiles());
+        assert!(!app.world().resource::<DialogTiles>().drawn());
 
-        // Ending dialogue cleans up published state and rows cleanly.
+        // Ending dialogue cleans up published state and rows cleanly without touching MenuMode/events.
         app.world_mut()
             .resource_mut::<crate::script::ScriptState>()
             .rt
@@ -2446,5 +2475,8 @@ mod tests {
         assert!(app.world().resource::<SharedWritten>().0.lock().unwrap().published.is_none());
         let game = &app.world().resource::<crate::script::ScriptState>().rt.as_ref().unwrap().game;
         assert!(rows(&game.ui_tree).is_empty());
+        assert_eq!(game.menu, None);
+        assert!(game.events.is_empty());
+        assert_eq!(*app.world().resource::<DialogTiles>(), DialogTiles::default());
     }
 }

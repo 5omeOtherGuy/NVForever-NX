@@ -291,6 +291,8 @@ pub struct WorldSoundStats {
     pub impacts_no_material: u32,
     pub knocks: u32,
     pub knocks_hard: u32,
+    /// Knocks resolved through a SoundExtender per-form collision sound override.
+    pub knocks_sound_extender: u32,
     /// Knocks of a material with no PHY sound.
     pub knocks_unsounded: u32,
     pub pickups: u32,
@@ -516,15 +518,32 @@ fn init(mut commands: Commands, d: Res<PlayWorld>, data: Option<Res<nvf_assets::
         None => fnv_game::sound_extender::SoundExtenderTable::load_from_mod_files(d.lo),
     };
     let se_rep = sound_extender.report();
-    if se_rep.files_loaded > 0 || se_rep.files_malformed > 0 {
-        info!(
-            "sound extender: {} file(s) ({} malformed), {} override(s) ({} rule(s) applied, {} skipped)",
-            se_rep.files_loaded,
-            se_rep.files_malformed,
-            sound_extender.len(),
-            se_rep.rules_applied,
-            se_rep.total_skipped(),
-        );
+    if se_rep.files_loaded > 0 || se_rep.files_malformed > 0 || sound_extender.interior_len() > 0 {
+        let skipped = se_rep.total_skipped();
+        if skipped > 0 {
+            info!(
+                "sound extender: {} file(s) ({} malformed), {} collision override(s) ({} rule(s) applied, {} skipped: missing_plugin={}, unknown_form={}, unknown_sound={}, malformed={}), {} interior weapon sound override(s)",
+                se_rep.files_loaded,
+                se_rep.files_malformed,
+                sound_extender.len(),
+                se_rep.rules_applied,
+                skipped,
+                se_rep.skipped_missing_plugin,
+                se_rep.skipped_unknown_form,
+                se_rep.skipped_unknown_sound,
+                se_rep.skipped_malformed,
+                sound_extender.interior_len(),
+            );
+        } else {
+            info!(
+                "sound extender: {} file(s) ({} malformed), {} collision override(s) ({} rule(s) applied, 0 skipped), {} interior weapon sound override(s)",
+                se_rep.files_loaded,
+                se_rep.files_malformed,
+                sound_extender.len(),
+                se_rep.rules_applied,
+                sound_extender.interior_len(),
+            );
+        }
     }
     info!(
         "world sounds: items (records, with a pick-up sound, with a drop sound): {}; {} containers with open or close sounds, {} activators with an activation sound; sounds of their own: {}; read in {:.0} ms",
@@ -560,6 +579,17 @@ impl WorldSounds {
     /// (`crate::ui_sounds`): as [`item_sound`] picks it.
     pub fn item_sound_of(&mut self, sfx: Option<&Sfx>, item: FormId, up: bool) -> Option<FormId> {
         item_sound(self, sfx, item, up)
+    }
+
+    /// Loaded SoundExtender overrides (per-form collision sounds and `<base>INTERIOR`
+    /// weapon firing sounds).
+    pub fn sound_extender(&self) -> &fnv_game::sound_extender::SoundExtenderTable {
+        &self.sound_extender
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_sound_extender(sound_extender: fnv_game::sound_extender::SoundExtenderTable) -> Self {
+        Self { sound_extender, ..Default::default() }
     }
 }
 
@@ -639,9 +669,13 @@ fn knocks(
         let hard = speed >= KNOCK_HARD;
         let code = phys.world.ref_material(id);
         let base = sim.as_deref().and_then(|s| s.base_of(id));
-        let sound = knock_sound(sound_extender, phy, base, code, hard);
+        let se_override = base.and_then(|b| sound_extender.resolve(b));
+        let sound = se_override.or_else(|| knock_sound(sound_extender, phy, base, code, hard));
         ws.stats.knocks += 1;
         ws.stats.knocks_hard += hard as u32;
+        if se_override.is_some() {
+            ws.stats.knocks_sound_extender += 1;
+        }
         match sound {
             Some(sound) => {
                 out.write(PlaySound { sound, at: Some(b.translation) });
@@ -649,11 +683,12 @@ fn knocks(
             None => ws.stats.knocks_unsounded += 1,
         }
         debug!(
-            "knock: {id:08X} at {speed:.0} units/s ({}), {:.1} s after its collision came, material {}, sound {}",
+            "knock: {id:08X} at {speed:.0} units/s ({}), {:.1} s after its collision came, material {}, sound {}{}",
             if hard { "hard" } else { "light" },
             now - t.since,
             code.map_or("none".to_string(), |c| format!("{c} {}", havok_name(c))),
-            sound_name(Some(&sfx), sound)
+            sound_name(Some(&sfx), sound),
+            if se_override.is_some() { " [sound extender]" } else { "" },
         );
     }
     ws.tracked.retain(|id, _| seen.contains(id));
@@ -1049,13 +1084,19 @@ fn report(mut exit: MessageReader<AppExit>, ws: Option<Res<WorldSounds>>) {
     let (Some(_), Some(ws)) = (exit.read().last(), ws) else { return };
     let s = &ws.stats;
     let impacts: Vec<String> = s.impacts.iter().map(|(m, n)| format!("{m} {n}")).collect();
+    let se_knocks_note = if s.knocks_sound_extender > 0 {
+        format!(", {} via sound extender", s.knocks_sound_extender)
+    } else {
+        String::new()
+    };
     info!(
-        "world sounds summary: impacts by material: {} ({} on collision without a material); {} knocks ({} hard, {} of a material without a sound); {} pick-ups, {} drops; {} items taken from and {} put in containers; containers opened {} and closed {} times; {} activator sounds; {} message boxes opened, {} closed; scripts played {} sounds and {} placed; {} load doors ({} sides passed by other actors); {} objects' own sounds in reach ({}); {} water sounds in reach",
+        "world sounds summary: impacts by material: {} ({} on collision without a material); {} knocks ({} hard, {} of a material without a sound{}); {} pick-ups, {} drops; {} items taken from and {} put in containers; containers opened {} and closed {} times; {} activator sounds; {} message boxes opened, {} closed; scripts played {} sounds and {} placed; {} load doors ({} sides passed by other actors); {} objects' own sounds in reach ({}); {} water sounds in reach",
         if impacts.is_empty() { "none".to_string() } else { impacts.join(", ") },
         s.impacts_no_material,
         s.knocks,
         s.knocks_hard,
         s.knocks_unsounded,
+        se_knocks_note,
         s.pickups,
         s.drops,
         s.taken,
@@ -2499,6 +2540,10 @@ mod tests {
         assert!(
             played.contains(&SND_BOTTLE_H) || played.contains(&SND_BOTTLE_L),
             "unmapped sibling body retains vanilla PHYBottle knock sound: {played:?}"
+        );
+        assert!(
+            app.world().resource::<WorldSounds>().stats.knocks_sound_extender >= 2,
+            "both mapped placed clutter and mapped dropped item increment knocks_sound_extender"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

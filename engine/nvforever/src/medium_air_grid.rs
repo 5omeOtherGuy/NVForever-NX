@@ -610,21 +610,29 @@ impl Plugin for MediumAirPlugin {
         bevy::asset::embedded_asset!(app, "medium_air_grid.wesl");
         bevy::asset::embedded_asset!(app, "medium_air_compose.wesl");
         bevy::asset::embedded_asset!(app, "medium_air_filter.wesl");
+        bevy::asset::embedded_asset!(app, "medium_air_local.wesl");
         let gate = add_main_world(app);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .insert_resource(gate)
             .init_resource::<AirState>()
+            .init_resource::<crate::medium_air_local::AirLocalGpuState>()
             .init_resource::<crate::medium_air_compose::ComposePipelines>()
-            .add_systems(ExtractSchedule, extract_air.run_if(air_render_in_use))
-            .add_systems(Render, (drain_air::<AirViewGpu>, prepare_air).chain().in_set(RenderSystems::PrepareResources).run_if(air_render_in_use))
+            .add_systems(ExtractSchedule, (extract_air, crate::medium_air_local::extract_air_local).run_if(air_render_in_use))
+            .add_systems(
+                Render,
+                (drain_air::<AirViewGpu>, prepare_air, crate::medium_air_local::prepare_air_local)
+                    .chain()
+                    .in_set(RenderSystems::PrepareResources)
+                    .run_if(air_render_in_use),
+            )
             .add_systems(
                 Render,
                 prepare_air_volume.in_set(RenderSystems::PrepareResourcesFlush).after(crate::sun_visibility::CloudShadowsDecided).run_if(air_render_in_use),
             )
             .add_systems(
                 Core3d,
-                (air_grid_pass, air_filter_pass, crate::medium_air_compose::air_compose_pass)
+                (air_grid_pass, air_filter_pass, crate::medium_air_local::air_local_pass, crate::medium_air_compose::air_compose_pass)
                     .chain()
                     .after(Core3dSystems::MainPass)
                     .before(Core3dSystems::EarlyPostProcess)
@@ -637,7 +645,7 @@ impl Plugin for MediumAirPlugin {
 /// render world.
 fn add_main_world(app: &mut App) -> AirGate {
     let gate = AirGate::default();
-    app.add_plugins(AirDemandPlugin).insert_resource(gate.clone()).init_resource::<AirCloudMean>().add_systems(
+    app.add_plugins(AirDemandPlugin).insert_resource(gate.clone()).init_resource::<AirCloudMean>().init_resource::<crate::medium_air_local::AirLocalLights>().add_systems(
         PostUpdate,
         (
             // After underwater.rs too: this frame's fog and whether the camera is under water.
@@ -646,6 +654,9 @@ fn add_main_world(app: &mut App) -> AirGate {
                 .after(bevy::camera::CameraUpdateSystems)
                 .after(bevy::transform::TransformSystems::Propagate)
                 .after(crate::underwater::underwater_fog),
+            crate::medium_air_local::collect_air_local_lights
+                .run_if(air_in_use)
+                .after(follow_air),
             follow_cloud_mean.run_if(|w: Option<Res<AirWanted>>| w.is_some_and(|w| w.0)).run_if(resource_exists::<Assets<Image>>),
             forget_cloud_mean.run_if(|w: Option<Res<AirWanted>>, images: Option<Res<Assets<Image>>>| !(w.is_some_and(|w| w.0) && images.is_some())),
         ),
@@ -854,6 +865,7 @@ struct AirVolumeState {
     uniform: Option<UniformBuffer<AirLightVolume>>,
     mean: Option<Buffer>,
     levels: Option<[TextureView; 2]>,
+    stand_in: Option<(Texture, TextureView)>,
     /// This frame's composite reads the clouds' mean ([`wants_cloud_mean`]): the mean pass
     /// runs, and its pipeline has to be ready.
     mean_wanted: bool,
@@ -930,6 +942,7 @@ impl AirVolumeState {
         self.uniform = None;
         self.mean = None;
         self.levels = None;
+        self.stand_in = None;
         self.told = None;
         self.told_failed = false;
         self.told_drawn = false;
@@ -964,6 +977,18 @@ impl AirState {
         self.cloud_sampler = None;
         self.told_cloud = None;
         self.volume.release();
+    }
+
+    pub(crate) fn terrain_view<'a>(&'a self, gpu: &'a AirViewGpu) -> Option<&'a TextureView> {
+        gpu.terrain_view.as_ref().or_else(|| self.terrain_fallback.as_ref().map(|(_, v)| v))
+    }
+
+    pub(crate) fn cloud_view<'a>(&'a self, gpu: &'a AirViewGpu) -> Option<&'a TextureView> {
+        gpu.cloud_view.as_ref().or_else(|| self.cloud_fallback.as_ref().map(|(_, v)| v))
+    }
+
+    pub(crate) fn cloud_sampler(&self) -> Option<&Sampler> {
+        self.cloud_sampler.as_ref()
     }
 }
 
@@ -1002,6 +1027,7 @@ pub(crate) struct ComposeId {
     pub(crate) id: bevy::render::render_resource::CachedRenderPipelineId,
     pub(crate) format: TextureFormat,
     pub(crate) multisampled: bool,
+    pub(crate) physical_hdr: bool,
 }
 
 /// Whether the adapter can do what the volume needs, whatever the grid: `rgba16float` with
@@ -1084,7 +1110,12 @@ type HolderFilter<G> = Or<(With<AirCamera>, With<G>)>;
 /// side stays running ([`AirState::held`]) while any entity still holds either component, so
 /// [`extract_air`] runs to take the marks away after the light is switched off even when the
 /// camera had gone inactive first. With nothing held the activation's state is released.
-fn drain_air<G: Component>(mut commands: Commands, mut state: ResMut<AirState>, holders: Query<HolderData<G>, HolderFilter<G>>) {
+fn drain_air<G: Component>(
+    mut commands: Commands,
+    mut state: ResMut<AirState>,
+    mut local: Option<ResMut<crate::medium_air_local::AirLocalGpuState>>,
+    holders: Query<HolderData<G>, HolderFilter<G>>,
+) {
     let mut held = false;
     for (entity, marked, gpu, view) in &holders {
         held = true;
@@ -1096,6 +1127,9 @@ fn drain_air<G: Component>(mut commands: Commands, mut state: ResMut<AirState>, 
         state.held = true;
     } else if state.held {
         state.release();
+        if let Some(local) = local.as_deref_mut() {
+            local.release();
+        }
     }
 }
 
@@ -1297,11 +1331,13 @@ fn prepare_air(
             state.filter_layout = Some(layout);
         }
         let multisampled = msaa.samples() > 1;
+        let physical_hdr = nvf_assets::authored::physical_pbr() && !crate::lights::display_clip();
         let wanted_compose = crate::medium_air_compose::draws(cam.tune.view);
         let compose_id = wanted_compose.then(|| ComposeId {
-            id: compose.pipeline(&cache, &assets, &fullscreen, view.target_format, multisampled),
+            id: compose.pipeline(&cache, &assets, &fullscreen, view.target_format, multisampled, physical_hdr),
             format: view.target_format,
             multisampled,
+            physical_hdr,
         });
         let phase = cam.tune.phase();
         if state.normed.is_none_or(|n| n.phase != phase) {
@@ -1415,9 +1451,28 @@ type PreparedView = (With<ExtractedView>, With<AirViewGpu>);
 /// Cloud shadows the aids that force the volume ask for them whatever is traced), so they are
 /// usually there when the first front fades in; until the ones this frame needs are, the flat variant
 /// reads the weather's image. One log line whenever the source in use changes.
+/// 1 x 1 x 1 R16Float 2D-array stand-in for an unready light-volume level when the air grid
+/// reads `LightVolumeReader` directly under Physical lighting (surface Cloud shadows off).
+fn make_volume_stand_in(device: &RenderDevice) -> (Texture, TextureView) {
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some("medium_air_light_volume_stand_in"),
+        size: Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::R16Float,
+        usage: TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&TextureViewDescriptor { dimension: Some(bevy::render::render_resource::TextureViewDimension::D2Array), ..default() });
+    (texture, view)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn prepare_air_volume(
     mut state: ResMut<AirState>,
     frame: Option<Res<CloudVolumeFrame>>,
+    reader: Option<Res<crate::volumetric_clouds_lightvol::gpu::LightVolumeReader>>,
     cams: Query<&AirCamera, PreparedView>,
     (cache, assets): (Res<PipelineCache>, Res<AssetServer>),
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
@@ -1427,11 +1482,21 @@ fn prepare_air_volume(
         return;
     }
     let Some(frame) = frame else { return };
+    let physical_hdr = nvf_assets::authored::physical_pbr() && !crate::lights::display_clip();
+    // While the archetype march draws (cloud_archetypes.rs `CloudMarch`, #6078) the light volume is
+    // dropped, so the reader has no level and the air reads no lean-model shadow under it.
+    let direct_reader = physical_hdr
+        && frame.source == CloudSourceInUse::Off
+        && reader.as_deref().is_some_and(|r| {
+            let ready = r.ready();
+            ready[0] || ready[1]
+        });
     let walk = state.walk;
     let volume = &mut state.volume;
     volume.mean_wanted = cams.iter().any(|c| wants_cloud_mean(&c.tune));
     let storage = device.limits().max_storage_buffers_per_shader_stage >= 1;
-    if frame.expected && storage && (volume.grids[walk as usize].is_none() || volume.mean_pipeline.is_none()) {
+    let expected = frame.expected || direct_reader;
+    if expected && storage && (volume.grids[walk as usize].is_none() || volume.mean_pipeline.is_none()) {
         let layout = grid_volume_layout();
         let ask = |label: &'static str, entry: &'static str, defs: &[&'static str]| {
             cache.queue_compute_pipeline(ComputePipelineDescriptor {
@@ -1449,14 +1514,32 @@ fn prepare_air_volume(
         volume.layout = Some(layout);
     }
     let pipelines = if storage { volume.pipelines(&cache, walk) } else { VolumePipelines::NoStorage };
-    let source = air_cloud_source(frame.source, pipelines);
-    if volume.told != Some(source) {
-        if source != AirCloudSource::Surfaces(CloudSourceInUse::Off) || volume.told.is_some() {
-            info!("volumetric medium: light in the air: cloud shadow source {}", source.line());
+    let (block, levels) = if direct_reader {
+        if pipelines != VolumePipelines::Ready {
+            return;
         }
-        volume.told = Some(source);
-    }
-    let (true, Some(block), Some(levels)) = (source.reads_volume(), air_light_volume(&frame.uniform), frame.levels.clone()) else { return };
+        let Some(r) = reader.as_deref() else { return };
+        let stand_in = &volume.stand_in.get_or_insert_with(|| make_volume_stand_in(&device)).1;
+        let ready = r.ready();
+        let p = r.presence(crate::volumetric_clouds_lightvol::LVR_ARRIVAL_SECS);
+        let window = r.window([0, 1].map(|i| if ready[i] { p[i] } else { 0.0 }));
+        let block = AirLightVolume {
+            cloud: Vec4::new(crate::cloud_shadows::STRENGTH, crate::sun_visibility::CLOUD_FADE_FROM, crate::sun_visibility::CLOUD_FADE_TO, 1.0),
+            window,
+        };
+        let lv = [0, 1].map(|i| r.levels[i].as_ref().filter(|_| ready[i]).map_or(stand_in, |l| &l.view).clone());
+        (block, lv)
+    } else {
+        let source = air_cloud_source(frame.source, pipelines);
+        if volume.told != Some(source) {
+            if source != AirCloudSource::Surfaces(CloudSourceInUse::Off) || volume.told.is_some() {
+                info!("volumetric medium: light in the air: cloud shadow source {}", source.line());
+            }
+            volume.told = Some(source);
+        }
+        let (true, Some(block), Some(levels)) = (source.reads_volume(), air_light_volume(&frame.uniform), frame.levels.clone()) else { return };
+        (block, levels)
+    };
     let uniform = volume.uniform.get_or_insert_with(|| {
         let mut buffer = UniformBuffer::from(block);
         buffer.set_label(Some("medium_air_light_volume"));
@@ -1937,7 +2020,7 @@ pub(crate) mod tests {
     #[test]
     fn the_airs_cloud_source_is_the_surfaces() {
         use crate::sun_visibility::{AutoGate, CloudSource, WeatherWhy};
-        let gate = AutoGate { row: true, sky_shown: true, traced: true };
+        let gate = AutoGate { row: true, sky_shown: true, traced: true, archetype: false };
         let decide = |on: bool, asked: CloudSource, gate: AutoGate| CloudSourceInUse::decide(on, asked, [true; 2], gate);
         let volume = decide(true, CloudSource::Auto, gate);
         assert!(air_cloud_source(volume, VolumePipelines::Ready).reads_volume());
@@ -1948,6 +2031,7 @@ pub(crate) mod tests {
             (decide(true, CloudSource::Auto, AutoGate { sky_shown: false, ..gate }), WeatherWhy::SkyNotShown),
             (decide(true, CloudSource::Auto, AutoGate { traced: false, ..gate }), WeatherWhy::SkyNotShown),
             (CloudSourceInUse::decide(true, CloudSource::Auto, [false; 2], gate), WeatherWhy::NoFront),
+            (decide(true, CloudSource::Auto, AutoGate { archetype: true, ..gate }), WeatherWhy::Archetype),
             (volume.without_room(), WeatherWhy::NoRoom),
         ] {
             assert_eq!(surfaces, CloudSourceInUse::Weather { why });

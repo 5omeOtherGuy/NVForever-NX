@@ -89,6 +89,7 @@ impl WorldFixture {
         );
         data.load_order.push("Synthetic.esm".into());
         data.edids.insert("syntheticitem".into(), FormId(ITEM));
+        data.edids.insert("caps001".into(), FormId(ITEM));
         data.full_names
             .insert(FormId(ITEM), "Synthetic item".into());
         data.quests.insert(
@@ -197,6 +198,21 @@ impl WorldFixture {
             forms,
             placed,
         }
+    }
+
+    pub(super) fn combat() -> Self {
+        let mut fixture = Self::new();
+        fixture.data.actors.insert(
+            COLD_ACTOR_BASE,
+            fnv_game::data::ActorDef {
+                sig: *b"NPC_",
+                base_health: 100,
+                attributes: Some([5; 7]),
+                death_item: Some(FormId(ITEM)),
+                ..Default::default()
+            },
+        );
+        fixture
     }
 
     pub(super) fn game(&self) -> Game<'_> {
@@ -318,7 +334,7 @@ fn typed_imports_operate_on_a_real_game_and_enforce_stage_and_budget() {
         storage::Host::get(data, "counter".into()).unwrap(),
         Some(vec![7])
     );
-    storage::Host::remove(data, "counter".into()).unwrap();
+    storage::Host::remove(data, "counter".into()).unwrap().unwrap();
     assert!(storage::Host::keys(data).unwrap().is_empty());
 
     let denied = run!(script::Host::register(
@@ -781,7 +797,7 @@ fn snapshot_restores_rng_and_preserves_unloaded_records_deterministically() {
         )
         .unwrap()
         .unwrap();
-        let first = random::Host::next_u32(tier.store.data_mut());
+        let first = random::Host::next_u32(tier.store.data_mut()).unwrap();
 
         let mut header = SaveHeader::new(SaveKind::Manual);
         header.saved_unix = 12345;
@@ -803,7 +819,8 @@ fn snapshot_restores_rng_and_preserves_unloaded_records_deterministically() {
         let restored_body: SaveBody<fnv_game::game::GameSnapshot> =
             serde_json::from_slice(&decoded.body).unwrap();
         let expected =
-            random::Host::next_u32(original.mods[0].gameplay.as_mut().unwrap().store.data_mut());
+            random::Host::next_u32(original.mods[0].gameplay.as_mut().unwrap().store.data_mut())
+                .unwrap();
         restored.restore(restored_body.codemods).unwrap();
         restored
             .load_in_game(&allowed(), &component, &mut game)
@@ -813,7 +830,7 @@ fn snapshot_restores_rng_and_preserves_unloaded_records_deterministically() {
             storage::Host::get(data, "total".into()).unwrap(),
             Some(6u32.to_le_bytes().to_vec())
         );
-        let next = random::Host::next_u32(data);
+        let next = random::Host::next_u32(data).unwrap();
         assert_eq!(expected, next);
         assert_eq!(restored.snapshot()["disabled"], dormant);
         let saved = restored.snapshot();

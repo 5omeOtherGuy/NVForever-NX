@@ -178,10 +178,24 @@ impl<'a> LoadOrderIndex<'a> {
 
 /// Forms of the game itself that scripts name and no plugin defines: Editor ID, FormID
 /// (below 0x800, the game's own range), record type. Only what was read:
-/// `MapMarker` is 0x00000010 [observed: CASM with MCM 1.8's compiled script lists form
-/// 0x00000010 where its source says `rRef.gbo == MapMarker`; the base game's map marker
-/// references have that base, refs.md]; a static [hypothesis: nothing here reads the type].
-const BUILT_IN: [(&str, u32, [u8; 4]); 1] = [("MapMarker", 0x0000_0010, *b"STAT")];
+/// - `MapMarker` is `0x00000010` [observed: CASM with MCM 1.8's compiled script lists form
+///   `0x00000010` where its source says `rRef.gbo == MapMarker`; the base game's map marker
+///   references have that base, refs.md]; a static [hypothesis: nothing here reads the type].
+/// - `BobbyPin` is `0x0000000A` (`MISC`; `FalloutNV.esm` defines FormID `0x0000000A` with
+///   `EDID = "Lockpick"` and `FULL = "Bobby Pin"` [observed: fnvtool esm decode,
+///   FalloutNV.esm MISC 0x0000000A]). [observed: fnvtool esm decode, The Weapon Mod Menu.esp
+///   v1.2 (Nexus mod 44515) QUST WMM (0x00000ADE) stage 99]: the stage source references
+///   `BobbyPin` and its compiled `SCRO` table holds `0x0000000A` alongside `0x00000014`
+///   (`Player`) and `0x00000ADE` (`WMM`). A plugin-side rename is ruled out: [observed:
+///   fnvtool esm header and fnvtool esm inventory on The Weapon Mod Menu.esp v1.2] report
+///   `masters: []`, `overridden_forms: 0`, and no record with EDID `BobbyPin` (and
+///   `FalloutNV.esm` defines `0x0000000A` as `Lockpick`, not `BobbyPin`), matching the
+///   MCM Extender 1.6.3 (Nexus mod 93642) `NVSE/user_defined_functions/MCMExtender/OnRestart.gek`
+///   reference to `BobbyPin` with no plugin defining `BobbyPin`.
+const BUILT_IN: [(&str, u32, [u8; 4]); 2] = [
+    ("MapMarker", 0x0000_0010, *b"STAT"),
+    ("BobbyPin", 0x0000_000A, *b"MISC"),
+];
 
 fn built_in(editor_id: &str) -> Option<FormInfo> {
     BUILT_IN.iter().find(|b| b.0.eq_ignore_ascii_case(editor_id)).map(|b| FormInfo { form: b.1, sig: b.2 })

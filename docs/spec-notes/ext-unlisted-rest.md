@@ -309,6 +309,7 @@ records the later probe and the current implementation.
   and "".
 - **ShowingOffDisable / Enable** (ShowOff), **SpawnTempParticle** (ITR) and
   **SUPGetConditionVarFloat** (SUP) failed the call. NVForever answers 0.
+  See [SpawnTempParticle](ext-itr.md#spawntempparticle-5737) for the current command.
 - **GetCurrentDialogue** (ITR) did not compile as an array in the native probe, and its
   native return was not seen [observed, earlier probe]. A later original-game
   probe identified the string return and calling-reference requirement. See

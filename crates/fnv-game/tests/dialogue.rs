@@ -392,15 +392,15 @@ fn plugin_bytes() -> Vec<u8> {
             vec![
                 // A stopped quest's line, of the highest priority.
                 L { id: A_OFF, quest: QOFF, speaker: me, responses: one("Never"), ..L::default() },
-                // The first greeting: Say Once, responses stored out of number order,
-                // choices, both result scripts.
+                // The first greeting: Say Once, responses stored out of number order
+                // (said in the stored order, #6461), choices, both result scripts.
                 L {
                     id: A_FIRST,
                     quest: QA,
                     flags: info_flag::SAY_ONCE,
                     speaker: me,
                     conds: vec![gate(NE, 9.0)],
-                    responses: vec![(2, "Second.", 5), (1, "First", 3)],
+                    responses: vec![(2, "First", 3), (1, "Second.", 5)],
                     choices: vec![T_ASK, T_BYE, T_HIDDEN],
                     begin: Some("1"),
                     end: Some("2"),
@@ -983,9 +983,10 @@ fn the_records_are_read_in_full() {
     assert!(i.has(info_flag::SAY_ONCE) && i.say_once && !i.goodbye);
     assert_eq!((i.quest, i.speaker, i.topic), (Some(FormId(QA)), Some(FormId(NPC1)), Some(FormId(GREETING))));
     assert_eq!(i.choices, vec![FormId(T_ASK), FormId(T_BYE), FormId(T_HIDDEN)]);
-    assert_eq!(i.responses.iter().map(|r| (r.number, r.text.as_str(), r.emotion, r.emotion_value)).collect::<Vec<_>>(), vec![(2, "Second.", 5, 50), (1, "First", 3, 50)]);
-    assert_eq!(i.response_chars, vec![7, 5]);
-    assert_eq!(i.response_order(), vec![1, 0]);
+    assert_eq!(i.responses.iter().map(|r| (r.number, r.text.as_str(), r.emotion, r.emotion_value)).collect::<Vec<_>>(), vec![(2, "First", 3, 50), (1, "Second.", 5, 50)]);
+    assert_eq!(i.response_chars, vec![5, 7]);
+    // Said in the stored order, not by response number (#6461).
+    assert_eq!(i.response_order(), vec![0, 1]);
     assert!(i.begin.is_some() && i.end.is_some());
     let b = &d.infos[&FormId(B_ASK)];
     assert_eq!((b.prompt.as_deref(), &b.follow_ups, &b.add_topics), (Some("Tell me"), &vec![FormId(B_FOLLOW)], &vec![FormId(T_ADDED)]));
@@ -1058,7 +1059,8 @@ fn a_line_runs_its_begin_script_says_its_responses_in_order_and_runs_its_end_scr
     assert_eq!(out(&g), 1.0);
     assert!(g.is_talking(actor()));
     assert_eq!(call(&mut g, 0x1024, NPC1_REF, &[ArgValue::Value(Value::Num(1009.0))]), 1.0);
-    // Response 1 ("First", emotion 3) before response 2 ("Second.", emotion 5).
+    // The stored first response ("First", number 2, emotion 3) before the second
+    // ("Second.", number 1, emotion 5): stored order, not number order (#6461).
     assert_eq!(g.dialogue_emotion(actor()), 3);
     let f0 = g.frame;
     let first = fnv_game::game::fitted_seconds(5);
@@ -1073,7 +1075,7 @@ fn a_line_runs_its_begin_script_says_its_responses_in_order_and_runs_its_end_scr
     assert_eq!(out(&g), 2.0);
     assert!(!g.is_talking(actor()));
     let said: Vec<(u8, usize)> = g.events.iter().filter_map(|e| if let EventKind::ResponseSaid { number, chars, .. } = e.kind { Some((number, chars)) } else { None }).collect();
-    assert_eq!(said, vec![(1, 5), (2, 7)]);
+    assert_eq!(said, vec![(2, 5), (1, 7)]);
     // A menu (a message box) holds the conversation.
     let mut h = game(&f);
     h.start_dialogue(actor(), None).unwrap();
@@ -2675,7 +2677,8 @@ fn skipping_a_response_ends_it_early_and_the_line_still_runs_its_end_script() {
     assert_eq!(offered(&g), vec![T_ASK, T_BYE]);
     assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::LineEnded { cut: true, .. })));
     let said: Vec<u8> = g.events.iter().filter_map(|e| if let EventKind::ResponseSaid { number, .. } = e.kind { Some(number) } else { None }).collect();
-    assert_eq!(said, vec![1, 2]);
+    // Stored order: number 2 first (#6461).
+    assert_eq!(said, vec![2, 1]);
     // Nothing to skip while the player chooses.
     assert!(!g.skip_response());
     // A chosen Goodbye line is said in the conversation and skipped like any other:
@@ -4126,7 +4129,7 @@ mod edits {
         assert_eq!(entries(&mut g, "TopicInfoGetResponseStrings LineA04"), vec!["Back again"]);
         // Returns 1 and leaves the texts as they are [observed: the installed ShowOff].
         assert_eq!(n(&mut g, "TopicInfoSetResponseStrings LineA02 (ar_List \"One\", \"Two.\")"), 1.0);
-        assert_eq!(entries(&mut g, "TopicInfoGetResponseStrings LineA02"), vec!["Second.", "First"]);
+        assert_eq!(entries(&mut g, "TopicInfoGetResponseStrings LineA02"), vec!["First", "Second."]);
         q(&mut g, "TopicSetPriority TopicSkill 100");
         // The edits ride across a load [documented: "persistent throughout the game
         // session"].

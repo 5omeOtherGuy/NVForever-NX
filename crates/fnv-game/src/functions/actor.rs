@@ -771,7 +771,7 @@ pub fn faction_rank(g: &Game, r: FormId, f: FormId) -> i32 {
     if let Some(&rank) = g.extra.get(&r).and_then(|e| e.factions.get(&f)) {
         return rank as i32;
     }
-    // SetBaseFactionRank's (`crate::nvse_jip11`).
+    // SetBaseFactionRank (session) / SetFactionRank (saved) base overrides.
     if let Some(rank) = factions_source(g, r).and_then(|s| g.base_rank_override(s, f)) {
         return rank.max(-1) as i32;
     }
@@ -788,17 +788,60 @@ pub fn get_faction_rank(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
     Ok(Value::Num(faction_rank(g, r, a.form(0)?) as f64))
 }
 
-/// `AddToFaction` / `SetFactionRank`: the actor reference joins at the rank. Any
-/// negative rank leaves `GetInFaction == 0` while preserving the signed i8 rank for
-/// `GetFactionRank` (`SetFactionRank rF1 -5` reads `-5`, `GetInFaction == 0`) [observed:
-/// 2026-11-25, FNV 1.4.0.525, `w6d8_27_faction_rank_bounds_mod_remove_samefaction`:
-/// `rkNeg=-5 inNeg=0`].
-pub fn add_to_faction(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
-    let r = ctx.subject()?;
+fn parse_faction_and_rank(a: &Args) -> Result<(FormId, i8), String> {
     let f = a.form(0)?;
     let rank = (a.num_or(1, 0.0) as i64).clamp(i64::from(i8::MIN), i64::from(i8::MAX)) as i8;
+    Ok((f, rank))
+}
+
+/// `AddToFaction`: the actor reference joins at the rank without modifying its base
+/// form [documented: `schemas/script/notes.json` `AddToFaction`, "Affects only the
+/// reference, unlike SetFactionRank which affects the base form."]. Any negative rank
+/// leaves `GetInFaction == 0` while preserving the signed i8 rank for `GetFactionRank`
+/// (`SetFactionRank rF1 -5` reads `-5`, `GetInFaction == 0`) [observed: 2026-11-25,
+/// FNV 1.4.0.525, `w6d8_27_faction_rank_bounds_mod_remove_samefaction`: `rkNeg=-5
+/// inNeg=0`].
+pub fn add_to_faction(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    let (f, rank) = parse_faction_and_rank(a)?;
     g.extra.entry(r).or_default().factions.insert(f, rank);
     forget_factions(g, r);
+    none()
+}
+
+/// `SetFactionRank`: sets the calling actor's rank in the faction on both the reference
+/// (when called on a reference) and its base factions source (`FormChanges::base_faction_ranks`),
+/// so later actors spawned from that base inherit the rank across saves [documented:
+/// `schemas/script/notes.json` `SetFactionRank`, "The rank is written to the actor's base
+/// object as well as the reference, so later actors spawned from that base already carry the
+/// faction and rank."]. Propagating the base override to already-placed existing sibling
+/// references is unverified against FNV [hypothesis]; applying the base override to unique
+/// non-player actors as well while keeping `PlayerRef` per-reference (via `extra` precedence)
+/// is a deliberate choice [design]. Any negative rank leaves `GetInFaction == 0` on the
+/// reference while preserving the signed i8 rank for `GetFactionRank` [observed: 2026-11-25,
+/// FNV 1.4.0.525, `w6d8_27_faction_rank_bounds_mod_remove_samefaction`: `rkNeg=-5 inNeg=0`];
+/// writing `rank.max(-1)` to the saved base override (guarded on `FACT` forms) and clearing
+/// any stale session `SetBaseFactionRank` entry matches `SetBaseFactionRank`'s negative-rank
+/// removal while letting `SetFactionRank` override an earlier `SetBaseFactionRank` in the
+/// same session [design].
+pub fn set_faction_rank(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    let (f, rank) = parse_faction_and_rank(a)?;
+    let is_ref = base_of(g, r).is_some();
+    if is_ref {
+        g.extra.entry(r).or_default().factions.insert(f, rank);
+    }
+    if g.data.sig(f) == Some(*b"FACT") {
+        if let Some(src) = resolve_factions_source(g, r) {
+            g.forms.base_faction_ranks.entry(src).or_default().insert(f, rank.max(-1));
+            g.other.jip11.base_ranks.remove(&(src, f));
+            forget_all_factions(g);
+            return none();
+        }
+    }
+    if is_ref {
+        forget_factions(g, r);
+    }
     none()
 }
 
@@ -1166,13 +1209,27 @@ fn keeps<'a>(g: &'a Game) -> impl Iterator<Item = &'a FactionKeep> {
 
 /// The actor base that supplies `r`'s factions (its template chain's "Factions" source).
 fn factions_source(g: &Game, r: FormId) -> Option<FormId> {
-    if g.other.jip11.base_ranks.is_empty() {
+    if g.other.jip11.base_ranks.is_empty() && g.forms.base_faction_ranks.is_empty() {
         return None;
     }
-    base_of(g, r).map(|b| g.data.base_template_source(b, |d| d.template_factions))
+    resolve_factions_source(g, r)
 }
 
-/// SetBaseFactionRank changed a base: every kept faction list goes.
+/// Resolve the actor base that supplies `r`'s factions, whether `r` is a placed
+/// reference (via `base_of` and its "Factions" template chain) or already an actor base.
+fn resolve_factions_source(g: &Game, r: FormId) -> Option<FormId> {
+    if let Some(b) = base_of(g, r) {
+        let src = if g.data.actors.contains_key(&b) {
+            g.data.base_template_source(b, |d| d.template_factions)
+        } else {
+            g.template_source(b, r, |d| d.template_factions).map_or(b, |(id, _)| id)
+        };
+        return is_actor_base(g, src).then_some(src);
+    }
+    is_actor_base(g, r).then(|| g.data.base_template_source(r, |d| d.template_factions))
+}
+
+/// SetBaseFactionRank or SetFactionRank changed a base: every kept faction list goes.
 pub(crate) fn forget_all_factions(g: &Game) {
     for keep in keeps(g) {
         if let Ok(mut k) = keep.factions.write() {

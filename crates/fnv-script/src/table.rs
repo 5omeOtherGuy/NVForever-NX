@@ -280,6 +280,9 @@ impl FunctionTable {
                     optional: p.get("optional").and_then(Value::as_bool).unwrap_or(false),
                 })
                 .collect();
+            // The registration identifies the command. A native argument layout
+            // needs capture evidence. Compile source by name meanwhile (#5737).
+            ops.retain(|&op| op != 0x40DE);
             if ops.is_empty() {
                 let u = Unnumbered {
                     name: name.clone(),

@@ -162,6 +162,7 @@ mod physical_aerial_hook;
 mod physical_ibl;
 mod lut;
 mod tone_presets;
+mod tool_panel;
 mod limbs;
 mod lips;
 mod memory_budget;
@@ -3069,6 +3070,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // The console's render toggles (`tll` and the like): the game's own state.
         console_toggles::register(&mut app);
     }
+    if args.play {
+        // Panels of live in-game tools (#5831); idle until a tool opens one.
+        app.add_plugins(tool_panel::ToolPanelPlugin);
+    }
     if play_settings {
         settings::register(&mut app);
         dlss_download::add(&mut app);
@@ -4153,3 +4158,7 @@ End)"#, Default::default()).unwrap();
 
 #[cfg(test)]
 mod mesh_blend_shader_tests;
+
+/// Serialize test fixtures that save and restore process-wide mod file roots.
+#[cfg(test)]
+static MOD_FILE_ROOTS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

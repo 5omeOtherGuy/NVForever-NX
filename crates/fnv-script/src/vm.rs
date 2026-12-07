@@ -3950,7 +3950,9 @@ impl Vm<'_, '_> {
             // null/empty receiver continues safely without mutating anything or falling
             // back to implicit self; a non-CLAS or null class argument aborts the script
             // at runtime in both strict and default modes.
-            "setclass" => {
+            // [design, #5737] SpawnTempParticle reaches the host even with a null
+            // receiver so NVForever can report its own missing-caller diagnostic.
+            "setclass" | "spawntempparticle" => {
                 let on = match &c.on {
                     Some(e) => Some(self.xeval(e)?.value()?),
                     None => None,
@@ -3962,7 +3964,7 @@ impl Vm<'_, '_> {
                         other => self.xeval(other)?,
                     });
                 }
-                if on.is_some_and(|v| v.as_form().is_none()) {
+                if lname == "setclass" && on.is_some_and(|v| v.as_form().is_none()) {
                     self.host.no_reference_call(&lname, on, c);
                     return Ok(XVal::Num(0.0));
                 }

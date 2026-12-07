@@ -47,6 +47,9 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
     // "fSeenDataUpdateRadius, 1024.000000"].
     ("fSeenDataUpdateRadius", Setting::Float(1024.0)),
+    // [design: matches nvf_play::flashlight::HOLD_SECONDS (1.0s) so unmodded vanilla hold
+    // stays 1.0s while plugin/mod/INI overrides of fPlayerPipBoyLightTimer still apply].
+    ("fPlayerPipBoyLightTimer", Setting::Float(1.0)),
     // [documented: GECK Complete List of GameSettings / Unused Game Settings]
     // Sandbox defaults, including those that may be absent from a plugin.
     ("fSandboxDurationBase", Setting::Float(10.0)),

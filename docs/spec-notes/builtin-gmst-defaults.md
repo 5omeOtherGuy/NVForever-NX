@@ -11,13 +11,14 @@ or the base add-ons, yet mods and console commands read or mutate them at run ti
   1. Live session overrides (`fnv_sim::World::setting_changes`), written by console and
      script setters for the current run only (not written to `Snapshot`; carried across
      in-run loads via `take_session`/`put_session`).
-  2. Load-order `GMST` records (`fnv_sim::FormStore::settings`): an ESM/ESP record always
-     takes precedence over a built-in default.
-  3. Seeded built-in engine defaults (`fnv_sim::settings::BUILTIN_DEFAULTS`), looked up
-     ASCII case-insensitively (`fnv_sim::settings::builtin_default`).
+  2. Load-order `GMST` records and modular INI overrides (`fnv_sim::FormStore::settings`):
+     an ESM/ESP record (or an explicit `FormStore::apply_setting_override` on a known
+     built-in default) always takes precedence over a built-in default.
+  3. Seeded built-in engine defaults (`fnv_sim::settings::BUILTIN_DEFAULTS` and
+     `fnv_sim::settings::builtin_default`), looked up ASCII case-insensitively.
   4. Unknown names are rejected (`SimError::MissingSetting`, `No game setting <name>`, or
-     `0` from `SetNumericGameSetting`), leaving `FormStore::settings` strictly limited to
-     loaded plugin records.
+     `0` from `SetNumericGameSetting`), so unknown keys are never inserted into
+     `FormStore::settings`.
 - **Case-insensitive GMST prefix decoding** `[hypothesis]`:
   `fnv_sim::settings::Setting::from_bytes` inspects the Editor ID's first ASCII byte
   case-insensitively (`f`/`F` -> `Float`, `i`/`I` -> `Int`, `s`/`S` -> `Str`), so a plugin
@@ -64,8 +65,10 @@ Unmodded vanilla gameplay is unchanged:
   `iSoundLevelLoud`, `iSoundLevelNormal`) match `crates/fnv-game/src/detection.rs::Settings::default()`,
   and `iActivatePickLength = 150` matches existing `fnv-ai`/`coop` defaults.
 - The remaining seeded settings (`fCombatSearchSightRadius`, `fSneakLostMin`, and the
-  earlier six store-parity settings) have no gameplay consumer reading them yet, and
-  `FormStore::settings` continues to hold only loaded plugin `GMST` records.
+  earlier six store-parity settings) have no live gameplay/HUD consumer reading them yet,
+  and unmodded `FormStore::settings` continues to hold only loaded plugin `GMST` records
+  until a modular INI explicitly overrides a known built-in default via
+  `apply_setting_override`.
 - Unknown setting names continue to fail cleanly (`No game setting <name>` / `0`).
 
 ## Wave 6D-9 Live Economy & Lockpick GMST Baseline (2026-11-25)

@@ -70,6 +70,11 @@ fn set_script_value(g: &mut Game<'_>, path: &str, count: Count, value: Value) ->
         return true;
     }
     let Some((tile, name)) = g.ui_tree.missing_user_trait_target(path, count)
+        .or_else(|| {
+            matches!(value, Value::Num(_))
+                .then(|| g.ui_tree.missing_builtin_numeric_trait_target(path, count))
+                .flatten()
+        })
         .filter(|&(tile, _)| accepts_missing_trait(g, tile))
     else {
         return false;

@@ -40,6 +40,10 @@ pub struct WeatherState {
     /// The weather shown before the one shown now (ClimateControl's
     /// GetOutgoingWeather), as the engine told the change.
     pub outgoing: Option<FormId>,
+    /// Most recent weather form reported by the live sky.
+    last_confirmed: Option<FormId>,
+    /// Sky transitions waiting for the next script tick with the live world.
+    itr_changes: Vec<(FormId, FormId)>,
     /// Last finite sky measurement; transient and absent before the host reports.
     measured_fraction: Option<f32>,
     /// Destination classification and settled state from the same finite report.
@@ -75,6 +79,8 @@ impl WeatherState {
     pub(crate) fn clear_measurement(&mut self) {
         self.measured_fraction = None;
         self.measured_classification = None;
+        self.last_confirmed = None;
+        self.itr_changes.clear();
     }
 }
 
@@ -92,8 +98,13 @@ impl Game<'_> {
     /// The sky tells which weather it shows, and whether it is a rainy one fully faded
     /// in.
     pub fn set_shown_weather(&mut self, weather: FormId, raining: bool) {
-        if self.weather.shown.is_some_and(|w| w != weather) {
-            self.weather.outgoing = self.weather.shown;
+        if let Some(old) = self.weather.shown.filter(|old| *old != weather) {
+            self.weather.outgoing = Some(old);
+        }
+        if let Some(old) = self.weather.last_confirmed.replace(weather) {
+            if old != weather && old.0 != 0 && weather.0 != 0 && self.handled("itr:onweatherchange") {
+                self.weather.itr_changes.push((old, weather));
+            }
         }
         self.weather.shown = Some(weather);
         self.weather.raining = raining;
@@ -101,6 +112,15 @@ impl Game<'_> {
         // supplies one separately; never retain a measurement across this write.
         self.weather.measured_fraction = None;
         self.weather.measured_classification = None;
+    }
+
+    pub(crate) fn dispatch_weather_changes(&mut self) {
+        use fnv_script::vm::XVal;
+        for (old, new) in std::mem::take(&mut self.weather.itr_changes) {
+            if self.handled("itr:onweatherchange") {
+                self.dispatch_event("ITR:OnWeatherChange", vec![XVal::Ref(old.0), XVal::Ref(new.0)], None);
+            }
+        }
     }
 
     /// Record the actual sky producer's progress after reporting shown weather.
@@ -343,6 +363,8 @@ mod tests {
     fn query(g: &mut Game, expr: &str) -> XVal {
         g.run_query(&format!("Begin Function {{}}\nSetFunctionValue ({expr})\nEnd\n"), Default::default()).unwrap()
     }
+
+    mod itr_weather;
 
     #[test]
     fn cold_start_resolves_nv_default_weather_when_present_in_load_order() {

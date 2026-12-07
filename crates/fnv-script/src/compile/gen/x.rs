@@ -9,7 +9,9 @@
 //! and `&&` binds tighter than `||` [documented; observed in the bytes the GECK with xNVSE
 //! wrote, docs/spec-notes/ext-bytecode.md]; the other binary operators group left to right
 //! and the compound assignments right to left [hypothesis, probes in
-//! tools/capture/ext-probes/expressions].
+//! tools/capture/ext-probes/expressions]. Unary bitwise NOT `~` is parsed as a
+//! right-associative prefix operator at precedence 12 [hypothesis/design: not listed in
+//! the GECK wiki NVSE Expressions table; see docs/spec-notes/ext-syntax.md].
 //!
 //! A function inside an expression takes up to as many arguments as it has parameters. An
 //! argument is an operand: `Player.GetActorValue Health + 50` is `(GetAV Health) + 50`
@@ -122,6 +124,7 @@ fn prefix(t: &XTok) -> Option<(XUnary, u8)> {
         "#" => (XUnary::Numericize, 25),
         "*" => (XUnary::Unbox, 25),
         "&" => (XUnary::Box, 25),
+        "~" => (XUnary::BitNot, 25),
         "!" => (XUnary::Not, 27),
         _ => return None,
     })
@@ -144,7 +147,7 @@ fn starts_operand(t: Option<&XTok>) -> bool {
     match t {
         Some(t) => match t.kind {
             XKind::Word | XKind::Num | XKind::Str | XKind::Open => true,
-            XKind::Op => matches!(t.text.as_str(), "$" | "#" | "!"),
+            XKind::Op => matches!(t.text.as_str(), "$" | "#" | "!" | "~"),
             _ => false,
         },
         None => false,
@@ -270,11 +273,12 @@ impl Gen<'_> {
             XKind::Num => Some(XExpr::Num { value: t.text.parse().unwrap_or(0.0), text: t.text.clone() }),
             XKind::Str => Some(XExpr::Str { s: t.text.clone() }),
             XKind::Open => {
-                // `(float f)` or `(int i = …)`: the type word of a variable declared there
-                // ([`crate::compile::parse::inline_decls`]) is dropped.
+                // `(float f)`, `(int i = …)`, `(Short bDone == 0)`: the type word of a
+                // variable declared there ([`crate::compile::parse::inline_decls`]) is
+                // dropped.
                 if p.peek().is_some_and(|w| w.kind == XKind::Word && DeclType::from_word(&w.text).is_some())
-                    && p.peek2().is_some_and(|n| n.kind == XKind::Word && self.var(&n.text).is_some())
-                    && p.t.get(p.i + 2).is_some_and(|a| a.kind == XKind::Close || a.is(XKind::Op, "=") || a.is(XKind::Op, ":="))
+                    && p.peek2().is_some_and(|n| n.kind == XKind::Word && !n.text.contains('.') && self.var(&n.text).is_some())
+                    && p.t.get(p.i + 2).is_some_and(|a| matches!(a.kind, XKind::Close | XKind::Op | XKind::LBracket))
                 {
                     p.next();
                 }
@@ -875,6 +879,13 @@ impl Gen<'_> {
                 self.runtime_refusal(f, args.len(), &a);
             }
             args.push(a);
+        }
+        if self.runtime && matches!(&f.func, FuncId::Name(name) if name.eq_ignore_ascii_case("GetEligiblePerksEx")) {
+            if args.is_empty() {
+                self.diag("missing_arguments", true, "GetEligiblePerksEx needs integer flags");
+            } else if args.iter().any(|a| matches!(a, XExpr::Ref { .. } | XExpr::Var { form: true, .. } | XExpr::Str { .. })) {
+                self.diag("wrong_parameter_type", true, "GetEligiblePerksEx accepts integers");
+            }
         }
         Some(args)
     }

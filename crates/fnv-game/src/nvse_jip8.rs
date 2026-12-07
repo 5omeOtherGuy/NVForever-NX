@@ -154,6 +154,14 @@ impl Game<'_> {
         }
         let mut v: Vec<FormId> = self.data.record_all(base, "SPLO").into_iter().filter_map(|v| json_form(Some(v))).collect();
         v.reverse();
+        let src = self.data.base_template_source(base, |d| d.template_spells);
+        if let Some(added) = self.forms.base_spells.get(&src) {
+            for &s in added {
+                if !v.contains(&s) {
+                    v.push(s);
+                }
+            }
+        }
         v
     }
 

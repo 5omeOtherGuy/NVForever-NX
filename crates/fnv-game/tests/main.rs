@@ -16,6 +16,7 @@ mod digest;
 mod abilities;
 mod actor_base_flags;
 mod actor_values;
+mod add_spell_base;
 mod aid;
 mod ammo_overrides;
 mod anim_script_line;

@@ -1476,7 +1476,8 @@ pub fn remove_script_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value
     let r = ctx.subject()?;
     if let Some(e) = g.extra.get_mut(&r) {
         e.script_package = None;
-        let asked = g.select_package(r);
+        // Chosen only for a held speaker: the choice draws a random roll, so single player must not make it.
+        let asked = if g.in_player_conversation(r) { g.select_package(r) } else { None };
         if g.hold_for_talk(r, asked) {
         } else if !g.runs_packages() {
             g.extra.entry(r).or_default().current_package = None;

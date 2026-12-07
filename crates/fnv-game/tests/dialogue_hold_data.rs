@@ -159,3 +159,17 @@ fn every_line_that_changes_a_package_holds_its_speaker_until_the_conversation_cl
     eprintln!("{handed} lines gave their speaker a script package or took it away; {held} of them gave one, taken up on the close");
     assert!(held > 10, "the sweep exercised speakers: {held}");
 }
+
+/// The count the spec note gives for the INFO conditions that read a package:
+/// `FNVLAB_DATA_DIR=<Data> cargo test -p fnv-game --test integration conditions_that_read_a_package -- --nocapture`
+/// prints how many of FalloutNV.esm's INFO records test GetIsCurrentPackage (function 161) and
+/// GetCurrentAIPackage (110).
+#[test]
+fn conditions_that_read_a_package_are_counted_for_the_spec_note() {
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let count = |f: u16| l.data.infos.values().filter(|d| d.conditions.iter().any(|c| c.function == f)).count();
+    let (is_current, current_ai) = (count(161), count(110));
+    eprintln!("INFO records testing GetIsCurrentPackage: {is_current}; GetCurrentAIPackage: {current_ai}");
+    assert_eq!((is_current, current_ai), (5, 8), "the numbers docs/spec-notes/dialogue.md gives");
+}

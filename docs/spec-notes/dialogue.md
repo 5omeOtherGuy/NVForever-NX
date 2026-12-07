@@ -699,13 +699,16 @@ All of it is in `GameSnapshot`.
   package meanwhile (GetIsCurrentPackage) reads the package that was asked for
   (`Game::asked_package`), so a later line of the same conversation sees what an earlier
   one set; 5 INFO conditions of FalloutNV.esm test it and 8 test GetCurrentAIPackage, which
-  reads Talking for the speaker either way [observed: scan of the INFO records' conditions].
+  reads Talking for the speaker either way [observed: FalloutNV.esm's INFO conditions, counted by
+  `cargo test -p fnv-game --test integration conditions_that_read_a_package -- --nocapture` with
+  `FNVLAB_DATA_DIR` set].
   The begin script of INFO 0x00105D09 (Ghost Town Gunfight, VMS16) gives Sunny Smiles a
   travel package, and she walked off in the middle of her own line [observed: FalloutNV.esm
-  records; the owner's co-op playtest]. Line scripts keep their own times: the begin result runs as
+  records, INFO 0x00105D09; the NVForever co-op playtest where she walked off is no source for
+  the original game]. Line scripts keep their own times: the begin result runs as
   the line starts and the end result when its last response is over, so a stage or item a
   line sets is there for the next topic of the same conversation as in single player
-  [design; hypothesis: the original's AI does not move an actor that is talking to the
+  [design: the co-op rule is ours; hypothesis: the original's AI does not move an actor that is talking to the
   player, and what it was asked then takes effect after the conversation]. Single player
   is unchanged.
 - **Co-op: combat breaks a conversation off after the line.** When the speaker is attacked
@@ -717,8 +720,8 @@ All of it is in `GameSnapshot`.
   closes (`ended::COMBAT`, logged as `co-op: dialogue interrupted after <INFO> by combat`);
   between lines it closes at once. The actor then fights, and the next talk starts from
   the stage reached [design: the owner's rule]. Single player is unchanged. A chain of
-  lines that never reaches a Goodbye keeps the conversation open as before [design; no stuck
-  chain was seen in the playtest or the tests: hypothesis].
+  lines that never reaches a Goodbye keeps the conversation open as before [design: not special-cased;
+  hypothesis: no stuck chain exists, none was seen in the NVForever playtest or the tests].
 - **A line.** The begin result script runs when the line starts, the end result script
   when its last response is over [documented: Category:Dialogue]. Responses follow each
   other in number order; each lasts `Game::response_seconds` of real time (the one place a response

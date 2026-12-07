@@ -42,7 +42,8 @@ pub fn reset_ai(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     // A weapon use (UseWeapon) stops too [design: the page's "current AI behaviour";
     // the shipped scripts call ResetAI to end one, FalloutNV.esm SCPT 0x000E07CE].
     g.drop_weapon_use(r);
-    let asked = g.select_package(r);
+    // Chosen only for a held speaker: the choice draws a random roll, so single player must not make it.
+    let asked = if g.in_player_conversation(r) { g.select_package(r) } else { None };
     if g.hold_for_talk(r, asked) {
         // Held with the package until the conversation closes (`Game::in_player_conversation`).
     } else if g.runs_packages() {

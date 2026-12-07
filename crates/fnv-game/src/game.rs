@@ -3170,6 +3170,10 @@ pub struct Session {
     object_effect_overrides: std::collections::HashMap<FormId, FormId>,
     /// Session `SetWeaponCritDamage` (`CRDT/critical_damage`) overrides on loaded base forms.
     weapon_crit_damage_overrides: std::collections::HashMap<FormId, fnv_script::vm::XVal>,
+    /// Session-only JIP `InsertNode` / `AttachModel` runtime node registrations on loaded
+    /// plugin forms (excluding transient `0xFF` dynamic references) so nodes inserted in
+    /// startup `Begin MenuMode 4` blocks survive save loads.
+    jippp_nodes: std::collections::HashMap<FormId, Vec<crate::nvse_jippp::RuntimeNode>>,
 }
 
 /// An event handler: the event (lower case), the function or lambda, the filters by
@@ -5351,7 +5355,11 @@ impl<'a> Game<'a> {
                 None
             })
             .collect();
-        Session { handlers, main_loop, main_loop_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), object_effect_overrides, weapon_crit_damage_overrides }
+        let jippp_nodes: std::collections::HashMap<FormId, Vec<crate::nvse_jippp::RuntimeNode>> = std::mem::take(&mut self.jippp.nodes)
+            .into_iter()
+            .filter(|(id, _)| (id.0 >> 24) != 0xFF)
+            .collect();
+        Session { handlers, main_loop, main_loop_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), object_effect_overrides, weapon_crit_damage_overrides, jippp_nodes }
     }
 
     /// Take over what lasts for the session ([`Game::take_session`]).
@@ -5384,6 +5392,7 @@ impl<'a> Game<'a> {
         for (form, val) in s.weapon_crit_damage_overrides {
             self.field_overrides.insert((form, "CRDT/critical_damage".into()), val);
         }
+        self.jippp.nodes = s.jippp_nodes;
     }
 
     /// Run every handler registered for `event` whose filters match, highest priority

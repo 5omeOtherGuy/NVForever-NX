@@ -373,39 +373,20 @@ screen instead of the menu, in this order [engineering choice: the order]:
    sets `fHostileActorExteriorDistance` or `fHostileActorInteriorDistance` is followed.
    NVForever's actors do not fight on their own yet, so this is "would attack", not "is
    attacking".
-6. **In combat** [design]: a drawn living actor hostile to the player refuses rest
-   if it is in Combat and its fighting target is the player. When no target is
-   currently detected, the Combat movement rule can still pursue the last detected
-   target at its last known position. This pursuit refuses rest while the target is
-   the player and within the detector's configured range, including beyond the
-   nearby-hostile radius. A player outside detection range can rest while the actor
-   still remembers the encounter. Alert and Lost searches alone allow rest outside
-   the nearby-hostile radius.
-   The script function `IsInCombat` can return 1 while enemies are searching for the
-   player [documented: GECK wiki IsInCombat]. Comparison of the original game's
-   Wait refusal on the Goodsprings route remains open.
-   The line is `sNoWaitInCombat` or `sNoSleepCombat` [documented names; no record in
-   FalloutNV.esm, so NVForever's wording unless a plugin sets them].
-
-   **History** [owner request 2026-10-17]: the earlier check followed the player's
-   `IsInCombat` rule for drawn actors in Alert, Combat or Lost with the player on
-   a target or alert list. It followed the nearby-hostile rule and could catch a
-   more distant hunter or one provoked by the player. The prior NVForever
-   corpse-respawn smoke run recorded cazadors still in combat 28,000 units away.
-   That result supported limiting the old check to drawn actors.
-7. **Trespassing** [owner request 2026-10-17]: the player is in an owned cell, not
+6. **Trespassing** [owner request 2026-10-17]: the player is in an owned cell, not
    public, that is not theirs (`fnv_game::crime`'s trespass cell, the one owners warn
    the player in): an NVForever line, no setting being known for it.
-8. **Someone else's bed** (sleeping only): the bed reference has an owner that is an
+7. **Someone else's bed** (sleeping only): the bed reference has an owner that is an
    actor other than the player, or a faction the player is not in: the
    `sNoSleepInOwnedBed` line [hypothesis: the reference's own owner, as `IsOwner` reads
    it; the cell's owner is not looked at]. The player still lies down on it.
 
-In NVForever's Goodsprings coyote replay (`wait-after-coyote-fight`, FalloutNV.esm
-only), the old combat check refused Wait in town with zero drawn living actors
-within the hostile radius. Coyote 00169B7A
-(VSpawnTier1CoyoteMed50) entered Alert after an ally started fighting the player
-and was still searching at the encounter site when Wait was requested outdoors.
+**Removed rule — In combat** [owner decision 2026-12-07, #5014]: Wait and Sleep are
+refused by nearby-hostile radius (`Refusal::HostilesNear`, rule 5) rather than by
+combat status at any distance (`Refusal::InCombat`, `sNoWaitInCombat` / `sNoSleepCombat`).
+An earlier rule followed drawn actors in Alert/Combat/Lost with the player on a target
+or alert list, which blocked outdoor Wait in Goodsprings (`wait-after-coyote-fight`)
+while a distant coyote remained in combat/search beyond the hostile radius.
 
 Where a text's setting has no record (all but the two about enemies), the line is
 NVForever's own wording; a plugin that sets the setting is followed.

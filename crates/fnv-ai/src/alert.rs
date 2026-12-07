@@ -474,7 +474,8 @@ impl Ai {
                 return true;
             }
             // The target it detects; just after losing it, the one detected last.
-            let Some((target, at)) = aw.combat_target().or_else(|| aw.last_detected_target()).map(|(id, t)| (id, t.at)) else { return true };
+            let latest = aw.targets.iter().filter(|(_, t)| t.detected.is_some()).max_by(|x, y| x.1.detected.unwrap_or(0.0).total_cmp(&y.1.detected.unwrap_or(0.0)));
+            let Some((target, at)) = aw.combat_target().or(latest.map(|(id, t)| (*id, t))).map(|(id, t)| (id, t.at)) else { return true };
             let sees = aw.combat_target().is_some();
             // A target it detects now is followed where it is, not where it was when
             // it was last measured [design: owner's playtest 2026-11-11, #2163: a player

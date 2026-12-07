@@ -11743,10 +11743,10 @@ order = [[
 
 [[scenario]]
 name = "wait-after-coyote-fight"
-source = "issue #4944 (docs/spec-notes/wait-menu.md §9): [design] the outdoor Wait request opens after leaving the encounter and reaching a spot outside detection reach of the remaining hostile"
+source = "issue #4944 (docs/spec-notes/wait-menu.md §9): [owner decision 2026-12-07] outdoor Wait opens once outside the nearby-hostile radius (Refusal::HostilesNear) even while a distant hostile remains in Combat"
 note = "Move near the placed coyote and turn it to face the player so it attacks. Kill two coyotes and return outdoors after allied coyote 001728AA enters Combat and loses sight of the player."
 areas = ["wait", "combat"]
-paths = ["engine/nvf-play/src/wait.rs", "engine/nvf-play/src/hitvol.rs", "crates/fnv-game/src/awareness.rs", "crates/fnv-ai/src/alert.rs"]
+paths = ["engine/nvf-play/src/wait.rs", "engine/nvf-play/src/wait/model.rs", "engine/nvf-play/src/hitvol.rs"]
 env = { NVFOREVER_HOME = "wait-after-coyote-fight-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "3:moveto:player:VERGSCoyote6REF:0:240:25,3.5:call:VERGSCoyote6REF:SetAngle:z:0,17:kill:0x00157B38,18:kill:0x00157B37", NVF_PLAY_TEST_GOTO = "21:-67900:1400:8500", NVF_PLAY_TEST_WAIT = "14:open,15:cancel,26:open,27:cancel" }
 args = ["--plugins", "FalloutNV.esm", "--play", "--pos=-59300,-753,9100", "--hour", "12", "--no-voice", "--no-music", "--no-messages", "--size", "800x600"]
 run_seconds = 34
@@ -11760,9 +11760,6 @@ order = [[
   { re = 'wait menu: \d+ living actors drawn, 0 within 2048 units, none hostile', label = "no hostile is near after the outdoor return" },
   { text = "wait menu: open as wait", label = "Wait opens after the outdoor return" },
 ]]
-forbid = [
-  { re = 'wait menu: refused \(wait\): .* is fighting the player', label = "no combat refusal during the route, including after the outdoor return" },
-]
 
 [[scenario]]
 name = "wait-cant-wait"

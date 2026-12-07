@@ -402,26 +402,6 @@ fn refusal(
                 return Some((Refusal::HostilesNear, format!("{} is hostile and within {distance:.0} units ({place})", g.data.name(a))));
             }
         }
-        // [design: wait-menu.md §9] During a break in sight, allow rest once
-        // the player has left detection range. Combat memory outlasts the encounter.
-        let player = FormId::PLAYER_REF;
-        let reach = fnv_game::detection::Settings::read(g).max_distance(!indoors) as f32;
-        let fighter = actors.iter().find_map(|&(id, pos)| {
-            let actor = FormId(id);
-            let target = g.fighting_target_of(actor).or_else(|| {
-                let awareness = g.awareness.get(actor)?;
-                if awareness.state != fnv_game::awareness::State::Combat
-                    || !feet.is_some_and(|p| (0..3).map(|k| (p[k] - pos[k]).powi(2)).sum::<f32>() < reach * reach)
-                {
-                    return None;
-                }
-                awareness.last_detected_target().map(|(id, _)| id)
-            });
-            (target == Some(player) && fnv_game::rest::hostile_to_player(g, actor)).then_some(actor)
-        });
-        if let Some(actor) = fighter {
-            return Some((Refusal::InCombat, format!("{} (0x{:08X}) is fighting the player", g.data.name(actor), actor.0)));
-        }
         // A cell flagged "Can't wait" (CELL header bit 19, docs/spec-notes/cells-refs.md §1)
         // [hypothesis: the line is the one a script's ban gives, "You cannot wait here"].
         if let Some(cell) = g.cant_wait_here() {
@@ -1215,9 +1195,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wait_outdoors_opens_after_leaving_a_hidden_pursuers_detection_range() {
+    fn distant_hostile_in_combat_does_not_block_wait_or_sleep() {
         use fnv_game::awareness::{Alarm, Cause, State as AwarenessState};
-        use fnv_game::detection::Band;
 
         let (mut script, sim) = crate::menu::classic_dialogue_tests::classic_merchant_world();
         let player = FormId::PLAYER_REF;
@@ -1235,6 +1214,8 @@ mod tests {
             raised: 0.0,
             refreshed: 0.0,
             expires: 30.0,
+            quick_drop: false,
+            hidden_since: None,
         });
 
         let mut phys = crate::phys::PhysState::default();
@@ -1263,42 +1244,31 @@ mod tests {
             .add_message::<OpenWait>()
             .add_systems(Update, open);
 
+        // Rule 5: a hostile actor inside the exterior radius blocks Wait.
         app.world_mut().write_message(OpenWait::default());
         app.update();
         assert_eq!(app.world().resource::<WaitStats>().turned_down[Refusal::HostilesNear as usize], 1);
         assert!(!app.world().resource::<WaitMenu>().is_open());
 
+        // Move the hostile fighter outside the nearby-hostile radius while still in Combat:
+        // neither Wait nor Sleep is blocked by combat status at a distance.
         app.world_mut().resource_mut::<crate::hitvol::HitVolumes>().living[0].1 = [4000.0, 0.0, 0.0];
-        app.world_mut().write_message(OpenWait::default());
-        app.update();
-        assert_eq!(app.world().resource::<WaitStats>().turned_down[Refusal::InCombat as usize], 1);
-        assert!(!app.world().resource::<WaitMenu>().is_open());
-
-        // The fighter loses sight but still pursues the player's last known position.
-        {
-            let mut script = app.world_mut().resource_mut::<ScriptState>();
-            let pursuit = script.rt.as_mut().unwrap().game.awareness.actors.get_mut(&fighter).unwrap();
-            assert_eq!(pursuit.state, AwarenessState::Combat);
-            let target = pursuit.targets.get_mut(&player).unwrap();
-            assert!(target.detected.is_some());
-            target.band = Band::Hidden;
-        }
-        app.world_mut().write_message(OpenWait::default());
-        app.update();
-        assert_eq!(app.world().resource::<WaitStats>().turned_down[Refusal::InCombat as usize], 2);
-        assert!(!app.world().resource::<WaitMenu>().is_open());
-
-        // The player returns to the outdoor rest spot beyond detection reach
-        // before the ally's combat memory has expired.
-        app.world_mut().resource_mut::<crate::phys::PhysState>().player.as_mut().unwrap().feet = [-3000.0, 0.0, 0.0];
         assert_eq!(
             app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.awareness.state(fighter),
             AwarenessState::Combat,
         );
         app.world_mut().write_message(OpenWait::default());
         app.update();
-        assert!(app.world().resource::<WaitMenu>().is_open());
-        assert_eq!(app.world().resource::<WaitStats>().turned_down[Refusal::InCombat as usize], 2);
+        assert!(app.world().resource::<WaitMenu>().is_open(), "Wait must open when Combat hostile is beyond hostile radius");
+
+        // Close Wait and verify Sleep also opens with the distant Combat hostile.
+        app.world_mut().resource_mut::<WaitMenu>().0 = None;
+        app.world_mut().resource_mut::<ActiveMenu>().0 = None;
+        app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.menu = None;
+        app.world_mut().write_message(OpenWait { sleep: Some(true), ..Default::default() });
+        app.update();
+        assert!(app.world().resource::<WaitMenu>().is_open(), "Sleep must open when Combat hostile is beyond hostile radius");
+        assert_eq!(app.world().resource::<WaitStats>().turned_down[Refusal::HostilesNear as usize], 1);
     }
 
     #[test]

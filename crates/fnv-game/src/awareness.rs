@@ -533,14 +533,6 @@ impl Awareness {
         Some(kept.unwrap_or(best))
     }
 
-    /// The last detected target, for movement towards its last known position.
-    pub fn last_detected_target(&self) -> Option<(FormId, &Target)> {
-        self.targets.iter()
-            .filter_map(|(&id, target)| target.detected.map(|at| (id, target, at)))
-            .max_by(|a, b| a.2.total_cmp(&b.2))
-            .map(|(id, target, _)| (id, target))
-    }
-
     /// The alarm a searching actor goes to: the latest raised or refreshed.
     pub fn search_alarm(&self) -> Option<&Alarm> {
         self.alarms.iter().max_by(|a, b| a.refreshed.total_cmp(&b.refreshed))

@@ -13,7 +13,9 @@
 //! [design]:
 //! Camera (camera mode, zoom, roll, depth of field's focus and blur), Look (brightness,
 //! contrast, saturation, warmth, vignette, film grain) and Frame (letterbox bars, a
-//! rule-of-thirds grid that is never in the photo, hide the player). The look and the
+//! rule-of-thirds grid that is never in the photo, hide the player); two more tabs hold
+//! the photo lights (`crate::photo_lights`) and the camera paths (`crate::photo_path_tab`:
+//! keys added at the camera and played back as one move, #6182). The look and the
 //! depth of field go through nvforever's image-space grade (`imagespace.rs`,
 //! [`PhotoMode::look`], [`PhotoMode::finish`], [`PhotoMode::depth_of_field`]), so the
 //! photo is graded as the screen is. Every option goes back to its default when photo mode
@@ -58,7 +60,20 @@
 //! camera turns to the player), `set=<option>=<value>` ([`Setting::key`]: degrees
 //! for zoom and roll, the place 0-100 for focus, an index for a choice, a factor for the
 //! rest), `tab=<n>`, `select=<row>`, `screen=<file>` (a screenshot of the window as it is,
-//! with the panel, for the docs).
+//! with the panel, for the docs). The Path tab's: `path=<row>` presses a row
+//! ([`PathRow::key`]: `add`, `remove`, `clear`, `play`, `loop`), `path=step=<seconds>`,
+//! `path=motion=smooth|eased`, `path=stop`, `path=clock=<seconds>` (a replay moves this
+//! much each frame instead of the real frame time) and `path=samples=<s>:<s>...` (the
+//! camera is logged at these seconds of every replay, and each replay compared with the one
+//! before). While a replay plays once the other actions wait for it to end; a started
+//! replay leaves the actions after it for the next frame.
+//!
+//! **A replay** (the Path tab's Play or Loop) moves the camera along the path: the lock,
+//! the eased look and the camera's keys stand aside, walls do not stop it, and the panel,
+//! the grid, the notice and the light markers are hidden. Any key but the F-keys, Print
+//! Screen and the modifiers alone, any mouse button and any controller button
+//! ([`photo_path_tab::STOP_BUTTONS`]) stop it where it is; that press does nothing else
+//! (Esc and B do not close Photo Mode then).
 
 use crate::bindings::{Bindings, Control, InputDevice};
 use crate::pad::PadInput;
@@ -68,7 +83,10 @@ use crate::interface::{amber, at, u};
 use crate::lockpick::screen::{Ctx, FontKind, Kit};
 use crate::phys::PhysState;
 use crate::photo_lights::{CameraHold, Inputs, PhotoLights, Route, Row};
+use crate::photo_path::{self, Here};
+use crate::photo_path_tab::{self, Added, Lens, PathEdit, PathPlay, PathRow};
 use crate::player::Player;
+use fnv_util::words::{self, tr, trf};
 use crate::{space, PlaySet, PlayState, PlayerCamera};
 use bevy::image::CompressedImageFormatSupport;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
@@ -135,10 +153,13 @@ pub enum Tab {
     Frame,
     /// Photo lights (`crate::photo_lights`): its rows are [`crate::photo_lights::Row`].
     Lights,
+    /// Camera paths (`crate::photo_path_tab`, #6182): its rows are [`PathRow`]. Last, so
+    /// the test aid's tab numbers keep their meaning.
+    Path,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Camera, Tab::Look, Tab::Frame, Tab::Lights];
+    pub const ALL: [Tab; 5] = [Tab::Camera, Tab::Look, Tab::Frame, Tab::Lights, Tab::Path];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -146,6 +167,7 @@ impl Tab {
             Tab::Look => "LOOK",
             Tab::Frame => "FRAME",
             Tab::Lights => "LIGHTS",
+            Tab::Path => tr("PATH"),
         }
     }
 
@@ -155,7 +177,7 @@ impl Tab {
             Tab::Camera => &[Setting::Camera, Setting::Zoom, Setting::Roll, Setting::Aperture, Setting::Focus],
             Tab::Look => &[Setting::Brightness, Setting::Contrast, Setting::Saturation, Setting::Warmth, Setting::Vignette, Setting::Grain],
             Tab::Frame => &[Setting::Letterbox, Setting::Grid, Setting::HidePlayer],
-            Tab::Lights => &[],
+            Tab::Lights | Tab::Path => &[],
         }
     }
 }
@@ -200,6 +222,12 @@ const APERTURE_NAMES: [&str; 9] = ["Off", "f/1.4", "f/2", "f/2.8", "f/4", "f/5.6
 pub fn f_number(choice: f32) -> Option<f32> {
     let i = choice.round() as usize;
     (i >= 1).then(|| APERTURES.get(i - 1).copied()).flatten()
+}
+
+/// The Aperture choice nearest an f-number (a path's aperture): [`f_number`] back again.
+pub fn aperture_choice(f_number: f32) -> f32 {
+    let nearest = APERTURES.iter().enumerate().min_by(|a, b| (a.1 - f_number).abs().total_cmp(&(b.1 - f_number).abs())).map_or(0, |(i, _)| i);
+    (nearest + 1) as f32
 }
 
 /// How strongly the blur works, 0 to 1, for a lens of this f-number at this vertical field of
@@ -647,6 +675,17 @@ pub struct PhotoMode {
     pub locked: bool,
     /// The look as eased (`eased_look`).
     look_eased: Vec2,
+    /// The camera path being made (the Path tab): kept when photo mode closes, so the same
+    /// move can be played again after a setting is changed [our choice, #6182].
+    pub path: PathEdit,
+    /// The Path tab's chosen row ([`PathRow::ALL`]).
+    pub path_row: usize,
+    /// A replay under way.
+    pub path_play: Option<PathPlay>,
+    /// A press stopped a replay this frame: it does nothing else.
+    path_swallow: bool,
+    /// Replays started since the game began (they number the test aid's lines).
+    path_replays: u32,
 }
 
 impl PhotoMode {
@@ -719,7 +758,16 @@ impl PhotoMode {
     /// The light markers are drawn: the Lights tab shown with the panel, or a light being
     /// edited; never while a photo is taken.
     pub fn markers_shown(&self) -> bool {
-        self.on && !self.capturing() && (self.lights.editing.is_some() || (self.lights_tab() && !self.panel_hidden))
+        self.on && !self.capturing() && self.path_play.is_none() && (self.lights.editing.is_some() || (self.lights_tab() && !self.panel_hidden))
+    }
+
+    fn path_row(&self) -> PathRow {
+        PathRow::ALL[self.path_row.min(PathRow::ALL.len() - 1)]
+    }
+
+    /// Photo mode's keys act: no replay is under way and no press stopped one this frame.
+    pub fn takes_input(&self) -> bool {
+        self.path_play.is_none() && !self.path_swallow
     }
 
     /// The camera's place (game space) and its heading and pitch (radians), this frame.
@@ -756,6 +804,205 @@ impl PhotoMode {
         } else {
             info!("photo mode: no more lights (at most {})", crate::photo_lights::MAX_LIGHTS);
         }
+    }
+
+    /// Photo mode's notice, logged as shown.
+    fn say(&mut self, line: String) {
+        info!("photo mode: notice: {line}");
+        self.notice = Some((line, NOTICE_SECONDS));
+    }
+
+    /// The Path tab's Add: a key at the camera with the lens as it is.
+    fn add_path_key(&mut self, here: Here) {
+        let s = &self.settings;
+        let lens = Lens { fov: s.fov, roll: s.roll(), focus: s.get(Setting::Focus), aperture: f_number(s.get(Setting::Aperture)) };
+        match self.path.add(self.camera_view(), lens, here) {
+            Added::Key(n) => {
+                let k = self.path.file.keys[n - 1];
+                info!("photo path: key {n} added at ({:.1}, {:.1}, {:.1}) heading {:.1} pitch {:.1}, step {:.1} s, zoom {:.1}", k.x, k.y, k.z, k.yaw, k.pitch, k.duration_secs, lens.fov);
+                self.say(trf("Key {n} added", &[("n", &n)]));
+            }
+            Added::Full => {
+                info!("photo path: no key added: the path is full ({} keys, {:.1} s)", self.path.len(), self.path.file.duration());
+                self.say(tr("The path is full").to_string());
+            }
+            Added::Elsewhere => {
+                info!("photo path: no key added: the path was made elsewhere");
+                self.say(tr("The path was made elsewhere").to_string());
+            }
+            Added::OutOfReach => {
+                info!("photo path: no key added: the camera is out of reach of the player");
+                self.say(tr("The path is out of reach").to_string());
+            }
+        }
+    }
+
+    /// Play or Loop: the camera follows the path from its first key (`place`). Refused,
+    /// with a notice, with fewer than two keys or from a place the path cannot be played.
+    fn start_replay(&mut self, looping: bool, here: Here) -> bool {
+        if !self.path.can_play() {
+            info!("photo path: not played: {} keys (a path plays with {} or more)", self.path.len(), photo_path::KEYS.start());
+            self.say(tr("Add two keys to play").to_string());
+            return false;
+        }
+        if let Some(why) = photo_path::refusal(&self.path.file, here) {
+            info!("photo path: not played: {why}");
+            let line = if photo_path::made_here(&self.path.file, here) { tr("The path is out of reach") } else { tr("The path was made elsewhere") };
+            self.say(line.to_string());
+            return false;
+        }
+        self.end_light_edit();
+        if !self.settings.free_camera() {
+            self.settings.set(Setting::Camera, 0.0);
+            info!("photo path: the camera is Free for the replay (it was Orbit)");
+        }
+        if let Some(a) = self.path.file.aperture {
+            self.settings.set(Setting::Aperture, aperture_choice(a));
+        }
+        self.look_eased = Vec2::ZERO;
+        self.path_replays += 1;
+        self.path_play = Some(PathPlay::new(looping, self.path_replays));
+        let motion = match self.path.file.motion {
+            crate::camera_path::Motion::Smooth => "smooth",
+            crate::camera_path::Motion::Eased => "eased",
+        };
+        info!("photo path: playing {} keys over {:.2} s ({motion}, {})", self.path.len(), self.path.file.duration(), if looping { "looping" } else { "once" });
+        true
+    }
+
+    /// Stop the replay where it is; the press that stopped it does nothing else this frame.
+    fn stop_replay(&mut self, aid: &mut PathAid) {
+        let Some(play) = self.path_play.take() else { return };
+        (self.path_swallow, self.look_eased) = (true, Vec2::ZERO);
+        info!("photo path: stopped at {:.2} s; the camera stays there", play.replay.elapsed);
+        aid.replay_over(play.number);
+    }
+
+    /// A press on a Path tab row.
+    fn path_row_press(&mut self, row: PathRow, dir: f32, here: Here) {
+        match row {
+            PathRow::Path => {}
+            PathRow::Add => self.add_path_key(here),
+            PathRow::Step => self.path.step_by(dir),
+            PathRow::Motion => self.path.toggle_motion(),
+            PathRow::Play | PathRow::Loop => {
+                self.start_replay(row == PathRow::Loop, here);
+            }
+            PathRow::Remove => {
+                if self.path.remove_last() {
+                    info!("photo path: last key removed, {} left", self.path.len());
+                    self.say(tr("Last key removed").to_string());
+                }
+            }
+            PathRow::Clear => {
+                if !self.path.is_empty() {
+                    self.path.clear();
+                    info!("photo path: cleared");
+                    self.say(tr("Path cleared").to_string());
+                }
+            }
+        }
+    }
+}
+
+/// One replay frame in `place`: the camera put on the path `dt` seconds on (the first frame
+/// at the first key). The lock and the eased look stand aside: the replay never adds to the
+/// look, and the lock is left as it was. `None` with no replay under way.
+fn follow_path(f: &mut PhotoMode, dt: f64) -> Option<(photo_path::ReplayStep, bool)> {
+    let play = f.path_play.as_mut()?;
+    let (step, wrapped) = play.advance(&f.path.file, dt);
+    let pose = step.pose;
+    f.settings.set(Setting::Camera, 0.0);
+    (f.free_at, f.heading, f.pitch, f.look_eased) = (Some(pose.eye), pose.heading, pose.pitch, Vec2::ZERO);
+    for (s, v) in [(Setting::Zoom, pose.fov), (Setting::Roll, pose.roll), (Setting::Focus, pose.focus)] {
+        if let Some(v) = v {
+            f.settings.set(s, v);
+        }
+    }
+    Some((step, wrapped))
+}
+
+/// The camera at one of the test aid's seconds: place, heading, pitch, zoom, roll.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Sample {
+    eye: [f32; 3],
+    heading: f32,
+    pitch: f32,
+    fov: f32,
+    roll: f32,
+}
+
+impl Sample {
+    /// The largest difference of any of its values from `o`.
+    fn differs(&self, o: &Sample) -> f32 {
+        let a = [self.eye[0], self.eye[1], self.eye[2], self.heading, self.pitch, self.fov, self.roll];
+        let b = [o.eye[0], o.eye[1], o.eye[2], o.heading, o.pitch, o.fov, o.roll];
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+    }
+}
+
+/// The test aid's replay clock and samples (`path=clock=`, `path=samples=`), and what the
+/// replays did: the camera at those seconds and its largest distance from the path.
+#[derive(Resource, Default)]
+struct PathAid {
+    clock: Option<f64>,
+    samples: Vec<f64>,
+    /// The replay measured now, its samples and the camera's largest distance from the
+    /// path's pose.
+    number: u32,
+    taken: Vec<Option<Sample>>,
+    worst: f32,
+    /// The last replay's number and samples.
+    last: Option<(u32, Vec<Option<Sample>>)>,
+}
+
+impl PathAid {
+    /// A replay frame drawn: `cam` (the camera as placed), `wanted` (the path's pose there).
+    fn frame(&mut self, number: u32, elapsed: f64, cam: Sample, wanted: [f32; 3]) {
+        if number != self.number {
+            (self.number, self.taken, self.worst) = (number, vec![None; self.samples.len()], 0.0);
+        }
+        let d = (0..3).map(|i| (cam.eye[i] - wanted[i]).powi(2)).sum::<f32>().sqrt();
+        self.worst = self.worst.max(d);
+        for (t, slot) in self.samples.iter().zip(self.taken.iter_mut()) {
+            if slot.is_none() && elapsed >= *t {
+                *slot = Some(cam);
+                info!(
+                    "photo path: replay {number} at {t:.2} s: camera ({:.2}, {:.2}, {:.2}) heading {:.3} pitch {:.3} zoom {:.1} roll {:.1}",
+                    cam.eye[0], cam.eye[1], cam.eye[2], cam.heading, cam.pitch, cam.fov, cam.roll
+                );
+            }
+        }
+    }
+
+    /// Replay `number` is over (played to the end or stopped).
+    fn replay_over(&mut self, number: u32) {
+        if number != self.number {
+            return;
+        }
+        info!("photo path: replay {number}: the camera followed the path (largest difference {:.4} units)", self.worst);
+        if self.samples.is_empty() {
+            return;
+        }
+        let taken = std::mem::take(&mut self.taken);
+        if let Some((before, prev)) = &self.last {
+            let mut same = 0;
+            let mut apart = None;
+            for (i, (a, b)) in taken.iter().zip(prev).enumerate() {
+                if let (Some(a), Some(b)) = (a, b) {
+                    if a == b {
+                        same += 1;
+                    } else if apart.is_none() {
+                        apart = Some((self.samples[i], a.differs(b)));
+                    }
+                }
+            }
+            match apart {
+                None => info!("photo path: replay {number} matches replay {before} at {same} times"),
+                Some((t, d)) => info!("photo path: replay {number} differs from replay {before} at {t:.2} s by {d:.4}"),
+            }
+        }
+        self.last = Some((number, taken));
     }
 }
 
@@ -997,9 +1244,11 @@ impl Plugin for PhotoModePlugin {
             .init_resource::<PhotoRequest>()
             .init_resource::<Darkroom>()
             .init_resource::<HeldView>()
+            .init_resource::<PathAid>()
             .add_systems(First, restore_live)
             .insert_resource(PhotoAid(aid))
             .add_systems(Update, toggle.after(PlaySet::Scripts).before(PlaySet::Ui))
+            .add_systems(Update, stop_path.after(PlaySet::Scripts).before(toggle))
             .add_systems(Update, hold_world.in_set(PlaySet::Sync))
             .add_systems(Update, place.in_set(PlaySet::Physics).after(crate::control::place_camera).after(crate::free_cam::fly))
             .add_systems(Update, (adjust, count_notice, developed, draw).chain().in_set(PlaySet::Ui))
@@ -1066,6 +1315,10 @@ fn toggle(
         if !photo.active || photo.capturing() {
             return;
         }
+        // A replay, or the press that stopped one: Esc, B and the binding do not close.
+        if !photo.takes_input() {
+            return;
+        }
         let back = input.key_just_pressed(KeyCode::Escape) || input.pad_just_pressed(GamepadButton::East);
         // Editing a light: Esc, B or the right button stop editing (the camera comes
         // back); photo mode stays open.
@@ -1119,6 +1372,8 @@ fn toggle(
     (f.tab, f.free_at, f.auto_focus, f.light_row) = (0, None, dist, 0);
     f.lights.clear();
     (f.locked, f.look_eased) = (false, Vec2::ZERO);
+    // The path stays from the last time (`close_photo`); its row and any replay start anew.
+    (f.path_row, f.path_play, f.path_swallow) = (0, None, false);
     f.settings = PhotoSettings::new(game_fov(vfov));
     control.pov = Pov::Third;
     if !coop {
@@ -1141,7 +1396,30 @@ fn close_photo(photo: &mut PhotoMode, control: &mut PlayerControl, next: &mut Ne
     }
     photo.lights.clear();
     photo.light_row = 0;
+    // The path is kept for the next time photo mode opens [our choice, #6182]; a replay ends.
+    (photo.path_play, photo.path_swallow) = (None, false);
+    if !photo.path.is_empty() {
+        info!("photo path: {} keys kept for the next time Photo Mode opens", photo.path.len());
+    }
     info!("photo mode: closed, the view is back on the player");
+}
+
+/// A press stops a replay (`photo_path_tab::stops_replay`, any mouse button,
+/// `photo_path_tab::STOP_BUTTONS`); mouse and stick movement and the wheel do not. After
+/// the scripts and before `toggle` and `adjust`, which then leave the press alone.
+fn stop_path(keys: Res<ButtonInput<KeyCode>>, mouse: Res<ButtonInput<MouseButton>>, pads: crate::pad::ActionPads, mut photo: ResMut<PhotoMode>, mut aid: ResMut<PathAid>) {
+    if photo.path_swallow {
+        photo.path_swallow = false;
+    }
+    if photo.path_play.is_none() {
+        return;
+    }
+    let key = keys.get_just_pressed().any(|&k| photo_path_tab::stops_replay(k));
+    let click = mouse.get_just_pressed().next().is_some();
+    let button = pads.iter().any(|g| photo_path_tab::STOP_BUTTONS.iter().any(|&b| g.just_pressed(b)));
+    if key || click || button {
+        photo.stop_replay(&mut aid);
+    }
 }
 
 /// The world stays held while photo mode is open (as the free camera's mode 1).
@@ -1170,6 +1448,7 @@ fn place(
     mut cams: Query<&mut Transform, With<PlayerCamera>>,
     time: crate::pause::AidTime,
     mut aid: Local<Option<Vec<(f32, String)>>>,
+    mut path_aid: ResMut<PathAid>,
 ) {
     // The aid's camera moves (orbit, near), on the aids' clock.
     let aid = aid.get_or_insert_with(|| {
@@ -1232,6 +1511,13 @@ fn place(
         }
         false
     });
+    // A replay puts the camera on the path (the Camera Free); the camera's own inputs, the
+    // lock and the aid's moves stand aside meanwhile.
+    let replay = follow_path(f, path_aid.clock.unwrap_or_else(|| real.delta_secs_f64()));
+    let replaying = replay.is_some();
+    if replaying {
+        (fly, lift, face, aid_light) = (0.0, 0.0, false, None);
+    }
     let free = f.settings.free_camera();
     let pivot = body.pivot.unwrap_or(p.eye());
     // Walls stop the camera; actors and the player's own capsule do not (`no_actors`: on
@@ -1260,11 +1546,11 @@ fn place(
     // stands still: `crate::photo_lights::route`).
     let mut camera_inputs = None;
     let lock_pressed = keys.just_pressed(KeyCode::KeyL) || pads.iter().any(|g| g.just_pressed(GamepadButton::RightThumb));
-    if f.active && !f.capturing() && (lock_pressed || aid_lock) {
+    if !replaying && f.active && !f.capturing() && (lock_pressed || aid_lock) {
         f.locked = !f.locked;
         info!("photo mode: the camera is {}", if f.locked { "locked" } else { "free again" });
     }
-    if f.active && !f.capturing() {
+    if !replaying && f.active && !f.capturing() {
         let stick_r = crate::pad::stick(&pads, false);
         let stick_l = crate::pad::stick(&pads, true);
         // Alt (or the left stick's click) is the fine-tune modifier: the fly speed and the look slow down.
@@ -1389,6 +1675,28 @@ fn place(
     }
     t.translation = space::to_bevy(out);
     t.rotation = space::look_rotation(f.heading, f.pitch) * Quat::from_rotation_z(-f.settings.roll().to_radians());
+    if let (Some((step, wrapped)), Some(play)) = (replay, f.path_play) {
+        replay_frame(f, &mut path_aid, play, step, wrapped);
+    }
+}
+
+/// After a replay frame is placed: the aid's samples, a loop's new lap, and the end of a
+/// replay played once (the camera stays at the last key, Photo Mode's own again).
+fn replay_frame(f: &mut PhotoMode, aid: &mut PathAid, play: PathPlay, step: photo_path::ReplayStep, wrapped: bool) {
+    if wrapped {
+        info!("photo path: loop {} begins", play.laps + 1);
+    }
+    let cam = Sample { eye: f.cam_at, heading: f.heading, pitch: f.pitch, fov: f.settings.fov, roll: f.settings.roll() };
+    let wanted = photo_path::pose_at(&f.path.file, play.replay.elapsed).eye;
+    aid.frame(play.number, play.replay.elapsed, cam, wanted);
+    if step.done {
+        (f.path_play, f.look_eased) = (None, Vec2::ZERO);
+        if let Some(last) = f.path.file.keys.last() {
+            let d = (0..3).map(|i| (f.cam_at[i] - [last.x, last.y, last.z][i]).powi(2)).sum::<f32>().sqrt();
+            info!("photo path: played to the end; the camera stands at key {} ({d:.3} units from it)", f.path.len());
+        }
+        aid.replay_over(play.number);
+    }
 }
 
 /// Take photo mode's zoom off the camera: what lies under it goes back before the game's
@@ -1456,6 +1764,47 @@ fn light_row_press(f: &mut PhotoMode, row: Row, dir: f32) {
     }
 }
 
+/// The names of where the player is, as a path records them: outside the worldspace's
+/// editor ID; inside the cell's editor ID, else its name. A record with neither is named by
+/// its FormID.
+fn place_names(world: Option<&crate::PlayWorld>, loc: Option<&crate::Location>) -> (Option<String>, Option<String>) {
+    let (Some(w), Some(l)) = (world, loc) else { return (None, None) };
+    let index = &w.0.index;
+    match l.interior {
+        Some(i) => (None, Some(index.cells.get(&i).and_then(|c| c.edid.clone().or_else(|| c.name.clone())).unwrap_or_else(|| format!("{i:08X}")))),
+        None => (Some(index.worldspaces.get(&l.world).and_then(|ws| ws.edid.clone()).unwrap_or_else(|| format!("{:08X}", l.world))), None),
+    }
+}
+
+/// What `adjust` reads of where the player is, for the Path tab.
+type PlaceParams<'w> = (Option<Res<'w, crate::PlayWorld>>, Option<Res<'w, crate::Location>>, Option<Res<'w, Player>>, Option<Res<'w, BodyView>>);
+
+/// The test aid's `path=` actions (but `path=stop`); `true` when one started a replay.
+fn path_aid_action(f: &mut PhotoMode, aid: &mut PathAid, act: &str, here: Here) -> bool {
+    if let Some(v) = act.strip_prefix("step=").and_then(|v| v.trim().parse::<f64>().ok()) {
+        f.path.set_step(v);
+        info!("test aid NVF_PLAY_TEST_PHOTO: path step {:.1} s", f.path.step);
+    } else if let Some(m) = act.strip_prefix("motion=") {
+        let want = if m.trim().eq_ignore_ascii_case("eased") { crate::camera_path::Motion::Eased } else { crate::camera_path::Motion::Smooth };
+        f.path.file.motion = want;
+        info!("test aid NVF_PLAY_TEST_PHOTO: path motion {}", f.path.text(PathRow::Motion));
+    } else if let Some(v) = act.strip_prefix("clock=").and_then(|v| v.trim().parse::<f64>().ok()) {
+        aid.clock = (v.is_finite() && v > 0.0).then_some(v);
+        info!("test aid NVF_PLAY_TEST_PHOTO: a replay moves {v} s a frame");
+    } else if let Some(v) = act.strip_prefix("samples=") {
+        aid.samples = v.split(':').filter_map(|t| t.trim().parse::<f64>().ok()).collect();
+        info!("test aid NVF_PLAY_TEST_PHOTO: replays sampled at {:?} s", aid.samples);
+    } else if act == "stop" {
+        info!("test aid NVF_PLAY_TEST_PHOTO: no replay to stop");
+    } else if let Some(row) = PathRow::by_name(act) {
+        f.path_row_press(row, 1.0, here);
+        return f.path_play.is_some();
+    } else {
+        warn!("test aid NVF_PLAY_TEST_PHOTO: path={act}: not an action");
+    }
+    false
+}
+
 /// The panel's keys and buttons, and the shutter.
 #[allow(clippy::too_many_arguments)]
 fn adjust(
@@ -1466,6 +1815,7 @@ fn adjust(
     mut aid: ResMut<PhotoAid>,
     mut photo: ResMut<PhotoMode>,
     mut commands: Commands,
+    (mut path_aid, (world, loc, player, body)): (ResMut<PathAid>, PlaceParams),
 ) {
     // `toggle` passed these on (it runs first and keeps `open` and `close`).
     let acts = due(&mut aid, time.elapsed_secs());
@@ -1484,6 +1834,43 @@ fn adjust(
         return;
     }
     let f = &mut *photo;
+    let mut acts = acts;
+    // A replay: the aid's `path=stop` stops a loop; the other actions wait for its end (a
+    // replay played once makes `path=stop` wait too, for the loop after it).
+    if let Some(play) = f.path_play {
+        if play.replay.looping {
+            if let Some(i) = acts.iter().position(|a| a == "path=stop") {
+                acts.remove(i);
+                f.stop_replay(&mut path_aid);
+            }
+        }
+        aid.0.extend(acts.into_iter().map(|a| (f32::NEG_INFINITY, a)));
+        return;
+    }
+    // The press that stopped a replay does nothing else.
+    if f.path_swallow {
+        aid.0.extend(acts.into_iter().map(|a| (f32::NEG_INFINITY, a)));
+        return;
+    }
+    // Where the player is, for the Path tab (an Add, Play or Loop checks the place).
+    let needs_place = f.tab() == Tab::Path || acts.iter().any(|a| a.starts_with("path="));
+    let (here_world, here_cell) = if needs_place { place_names(world.as_deref(), loc.as_deref()) } else { (None, None) };
+    let pivot = player.as_deref().map_or([0.0; 3], |p| body.as_deref().and_then(|b| b.pivot).unwrap_or(p.eye()));
+    let here = Here { world: here_world.as_deref(), cell: here_cell.as_deref(), player: pivot };
+    // The aid's path actions, in order; a replay started leaves the actions after it for
+    // the next frame.
+    let mut i = 0;
+    while i < acts.len() {
+        let Some(act) = acts[i].strip_prefix("path=").map(str::to_string) else {
+            i += 1;
+            continue;
+        };
+        acts.remove(i);
+        if path_aid_action(f, &mut path_aid, &act, here) {
+            aid.0.extend(acts.drain(i..).map(|a| (f32::NEG_INFINITY, a)));
+            break;
+        }
+    }
     // Next Tab and Previous Tab (Tab, Shift+Tab; the shoulders) change the tab.
     let shift = keys.key_pressed(KeyCode::ShiftLeft) || keys.key_pressed(KeyCode::ShiftRight);
     let tabs = Tab::ALL.len();
@@ -1496,8 +1883,17 @@ fn adjust(
         (f.tab, f.selected) = ((f.tab + tabs - 1) % tabs, 0);
     }
     let lights_tab = f.tab() == Tab::Lights;
-    let n = if lights_tab { Row::ALL.len() } else { f.tab().settings().len() };
-    let row_at = if lights_tab { &mut f.light_row } else { &mut f.selected };
+    let path_tab = f.tab() == Tab::Path;
+    let n = match f.tab() {
+        Tab::Lights => Row::ALL.len(),
+        Tab::Path => PathRow::ALL.len(),
+        t => t.settings().len(),
+    };
+    let row_at = match f.tab() {
+        Tab::Lights => &mut f.light_row,
+        Tab::Path => &mut f.path_row,
+        _ => &mut f.selected,
+    };
     *row_at = (*row_at).min(n - 1);
     if keys.just_pressed(PhotoKey::RowDown) {
         *row_at = (*row_at + 1) % n;
@@ -1515,8 +1911,15 @@ fn adjust(
     let dt = real.delta_secs();
     let setting = f.setting();
     let row = f.light_row();
+    let path_row = f.path_row();
     // A choice changes once a press; a slider repeats while held.
-    let choice = if lights_tab { row.slider().is_none() } else { setting.is_some_and(|s| s.choices().is_some()) };
+    let choice = if lights_tab {
+        row.slider().is_none()
+    } else if path_tab {
+        !path_row.slider()
+    } else {
+        setting.is_some_and(|s| s.choices().is_some())
+    };
     let mut press: Option<f32> = None;
     if dir == 0.0 {
         f.held = None;
@@ -1531,6 +1934,8 @@ fn adjust(
                         f.repeat_at -= REPEAT_EVERY;
                         if lights_tab {
                             f.lights.step(row, dir);
+                        } else if path_tab {
+                            f.path.step_by(dir);
                         } else if let Some(setting) = setting {
                             f.settings.step(setting, dir);
                         }
@@ -1557,12 +1962,12 @@ fn adjust(
     }
     // One press of Left/Right on a row: a value steps; an action acts.
     if let Some(dir) = press {
-        if !lights_tab {
-            if let Some(setting) = setting {
-                f.settings.step(setting, dir);
-            }
-        } else {
+        if lights_tab {
             light_row_press(f, row, dir);
+        } else if path_tab {
+            f.path_row_press(path_row, dir, here);
+        } else if let Some(setting) = setting {
+            f.settings.step(setting, dir);
         }
     }
     for a in &acts {
@@ -1591,7 +1996,11 @@ fn adjust(
         } else if a == "light-done" {
             f.end_light_edit();
         } else if let Some(i) = a.strip_prefix("select=").and_then(|i| i.parse::<usize>().ok()) {
-            f.selected = i.min(f.tab().settings().len().saturating_sub(1));
+            match f.tab() {
+                Tab::Lights => f.light_row = i.min(Row::ALL.len() - 1),
+                Tab::Path => f.path_row = i.min(PathRow::ALL.len() - 1),
+                t => f.selected = i.min(t.settings().len().saturating_sub(1)),
+            }
         } else if let Some(i) = a.strip_prefix("tab=").and_then(|i| i.parse::<usize>().ok()) {
             (f.tab, f.selected) = (i.min(tabs - 1), 0);
         }
@@ -1601,7 +2010,7 @@ fn adjust(
         f.panel_hidden = !f.panel_hidden;
         info!("photo mode: panel {}", if f.panel_hidden { "hidden" } else { "shown" });
     }
-    if keys.just_pressed(PhotoKey::Reset) && !lights_tab {
+    if keys.just_pressed(PhotoKey::Reset) && !lights_tab && !path_tab {
         f.settings.reset();
         info!("photo mode: sliders reset");
     }
@@ -1694,7 +2103,9 @@ fn hide_interface(
         }
         return;
     }
-    let clean = f.capturing() || f.panel_hidden;
+    // A replay is a take: nothing of photo mode's own is over it.
+    let replaying = f.path_play.is_some();
+    let clean = f.capturing() || f.panel_hidden || replaying;
     for (e, mut vis, panel, corner, grid, notice) in &mut roots {
         if panel {
             vis.set_if_neq(if clean { Visibility::Hidden } else { Visibility::Inherited });
@@ -1703,7 +2114,7 @@ fn hide_interface(
         // The grid helps frame the shot with the panel hidden too, but is not in it; so
         // does the notice.
         if grid || notice {
-            vis.set_if_neq(if f.capturing() { Visibility::Hidden } else { Visibility::Inherited });
+            vis.set_if_neq(if f.capturing() || replaying { Visibility::Hidden } else { Visibility::Inherited });
             continue;
         }
         // The corner messages hide and wait themselves while photo mode is open
@@ -1834,10 +2245,27 @@ pub fn help_lines(controller: bool, free: bool) -> [&'static str; 5] {
 
 fn view_key(f: &PhotoMode, controller: bool) -> Option<String> {
     f.on.then(|| {
+        // A replay hides the panel and moves the lens every frame: drawn once until it ends.
+        if f.path_play.is_some() {
+            return format!("replay:{controller}");
+        }
         let s = &f.settings;
         let values: Vec<String> = Setting::ALL.iter().map(|&x| s.text(x)).collect();
         let lights: Vec<String> = Row::ALL.iter().map(|&r| f.lights.text(r)).collect();
-        format!("{}:{}:{}:{controller}:{:?}:{}:{}:{}", f.tab, f.selected, values.join("|"), f.notice.as_ref().map(|n| &n.0), f.light_row, lights.join("|"), f.locked)
+        let path: Vec<String> = PathRow::ALL.iter().map(|&r| f.path.text(r)).collect();
+        format!(
+            "{}:{}:{}:{controller}:{:?}:{}:{}:{}:{}:{}:{}",
+            f.tab,
+            f.selected,
+            values.join("|"),
+            f.notice.as_ref().map(|n| &n.0),
+            f.light_row,
+            lights.join("|"),
+            f.locked,
+            f.path_row,
+            path.join("|"),
+            words::generation()
+        )
     })
 }
 
@@ -1907,6 +2335,49 @@ fn spawn_grid(commands: &mut Commands) {
     });
 }
 
+/// A row of a tab whose rows scroll (Lights, Path): its label, its value, the slider's place
+/// when it has a track, whether it can do anything now, and whether its value sits between
+/// arrows (it changes with Left/Right).
+struct ListRow {
+    label: &'static str,
+    text: String,
+    track: Option<f32>,
+    usable: bool,
+    arrows: bool,
+}
+
+/// The rows of the Lights or the Path tab, as the panel lists them.
+fn list_rows(f: &PhotoMode, tab: Tab) -> (Vec<ListRow>, usize) {
+    match tab {
+        Tab::Lights => {
+            let none = f.lights.current().is_none();
+            let rows = Row::ALL
+                .iter()
+                .map(|&r| {
+                    let track = (r.slider().is_some() && !none).then(|| f.lights.share(r));
+                    // Rows of a light that is not there yet are dim.
+                    ListRow { label: r.label(), text: f.lights.text(r), track, usable: !none || matches!(r, Row::Light | Row::Add), arrows: track.is_none() }
+                })
+                .collect();
+            (rows, f.light_row.min(Row::ALL.len() - 1))
+        }
+        Tab::Path => {
+            let rows = PathRow::ALL
+                .iter()
+                .map(|&r| {
+                    let track = r.slider().then(|| f.path.share());
+                    ListRow { label: r.label(), text: f.path.text(r), track, usable: f.path.usable(r), arrows: track.is_none() && r != PathRow::Path }
+                })
+                .collect();
+            (rows, f.path_row.min(PathRow::ALL.len() - 1))
+        }
+        _ => (Vec::new(), 0),
+    }
+}
+
+/// The least gap between two tabs' names on the strip.
+const TAB_GAP: f32 = 16.0;
+
 fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: bool) {
     let bright = amber(255.0);
     let dim = amber(DIM);
@@ -1914,18 +2385,26 @@ fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: 
     let rows = tab.settings();
     // The panel keeps the height of its longest tab, so it does not jump between tabs.
     let most = Tab::ALL.iter().map(|t| t.settings().len()).max().unwrap_or(1) as f32;
-    let lights_tab = tab == Tab::Lights;
-    let help = if lights_tab { light_help_lines(controller, f.lights.editing.is_some()) } else { help_lines(controller, f.settings.free_camera()) };
+    let (list, chosen) = list_rows(f, tab);
+    let help = match tab {
+        Tab::Lights => light_help_lines(controller, f.lights.editing.is_some()),
+        Tab::Path => photo_path_tab::path_help_lines(controller),
+        _ => help_lines(controller, f.settings.free_camera()),
+    };
     let help_step = c.font_size(FontKind::Body) + 4.0;
     let title_h = 56.0;
     let tabs_h = 44.0;
     let height = PAD + title_h + tabs_h + 30.0 + most * ROW_STEP + 14.0 + help.len() as f32 * help_step + PAD;
-    let panel = Node { position_type: PositionType::Absolute, right: u(PANEL_RIGHT), top: u(PANEL_TOP), width: u(PANEL_W), height: u(height), ..default() };
+    // The tabs' names, and the panel wide enough for all of them with a gap between (five
+    // tabs, and longer names in other languages, may not fit the usual width).
+    let widths: Vec<f32> = Tab::ALL.iter().map(|t| c.text_width(FontKind::Menu, t.label())).collect();
+    let panel_w = PANEL_W.max(widths.iter().sum::<f32>() + (Tab::ALL.len() - 1) as f32 * TAB_GAP + 2.0 * PAD);
+    let panel = Node { position_type: PositionType::Absolute, right: u(PANEL_RIGHT), top: u(PANEL_TOP), width: u(panel_w), height: u(height), ..default() };
     let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
     commands.spawn((PhotoRoot, full, GlobalZIndex(60))).with_children(|r| {
         r.spawn(panel).with_children(|p| {
             // The fade (up to SOFT_EDGE x SOFT_SCALE pixels) lies outside the text.
-            glass(p, -110.0, -80.0, PANEL_W + 220.0, height + 160.0);
+            glass(p, -110.0, -80.0, panel_w + 220.0, height + 160.0);
             let mut y = PAD;
             c.text_in(p, FontKind::Title, "PHOTO MODE", PAD, y - 4.0, false, bright);
             c.text_in(p, FontKind::Body, match (f.coop, f.locked) { (false, false) => "Paused", (true, false) => "Co-op: the world goes on", (false, true) => "Paused - camera locked", (true, true) => "Co-op - camera locked" }, PAD, y + title_h - 14.0, false, dim);
@@ -1933,8 +2412,7 @@ fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: 
             // The tabs: the one shown bright and underlined.
             // Spread by their text's widths with even gaps, so four tabs never run together
             // [observed: at even widths, "CAMERA" met "LOOK", photo lights frames 2026-11-19].
-            let widths: Vec<f32> = Tab::ALL.iter().map(|t| c.text_width(FontKind::Menu, t.label())).collect();
-            let gap = ((PANEL_W - 2.0 * PAD - widths.iter().sum::<f32>()) / (Tab::ALL.len() - 1) as f32).max(8.0);
+            let gap = ((panel_w - 2.0 * PAD - widths.iter().sum::<f32>()) / (Tab::ALL.len() - 1) as f32).max(8.0);
             let mut x = PAD;
             for (t, w) in Tab::ALL.into_iter().zip(widths) {
                 let on = t == tab;
@@ -1945,35 +2423,31 @@ fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: 
                 x += w + gap;
             }
             y += tabs_h;
-            c.image(p, "interface\\shared\\line\\solid.dds", at(PAD, y - 12.0, PANEL_W - 2.0 * PAD, 2.0), dim);
-            let track_w = PANEL_W - 2.0 * PAD - 24.0;
-            if lights_tab {
-                // The Lights rows scroll: as many as the longest other tab, round the one
-                // chosen.
+            c.image(p, "interface\\shared\\line\\solid.dds", at(PAD, y - 12.0, panel_w - 2.0 * PAD, 2.0), dim);
+            let track_w = panel_w - 2.0 * PAD - 24.0;
+            if !list.is_empty() {
+                // The Lights and Path rows scroll: as many as the longest other tab, round
+                // the one chosen.
                 let shown = most as usize;
-                let chosen = f.light_row.min(Row::ALL.len() - 1);
-                let first = chosen.saturating_sub(shown / 2).min(Row::ALL.len() - shown);
-                let none = f.lights.current().is_none();
-                for (i, &r) in Row::ALL.iter().enumerate().skip(first).take(shown) {
+                let first = photo_path_tab::row_window(chosen, list.len(), shown);
+                for (i, r) in list.iter().enumerate().skip(first).take(shown) {
                     let on = i == chosen;
-                    // Rows of a light that is not there yet are dim.
-                    let usable = !none || matches!(r, Row::Light | Row::Add);
-                    let col = if on && usable { bright } else if on || usable { amber(DIM + 50.0) } else { amber(DIM - 50.0) };
+                    let col = if on && r.usable { bright } else if on || r.usable { amber(DIM + 50.0) } else { amber(DIM - 50.0) };
                     let x = PAD + 24.0;
                     if on {
                         c.text_in(p, FontKind::Menu, ">", PAD - 2.0, y, false, bright);
                     }
-                    c.text_in(p, FontKind::Menu, r.label(), x, y, false, col);
-                    let text = f.lights.text(r);
-                    if r.slider().is_some() && !none {
-                        c.text_in(p, FontKind::Menu, &text, PANEL_W - PAD, y, true, col);
+                    c.text_in(p, FontKind::Menu, r.label, x, y, false, col);
+                    if let Some(share) = r.track {
+                        c.text_in(p, FontKind::Menu, &r.text, panel_w - PAD, y, true, col);
                         let ty = y + TRACK_DROP;
-                        let share = f.lights.share(r);
                         c.image(p, "interface\\shared\\line\\solid.dds", at(x, ty, track_w, 2.0), dim);
                         c.image(p, "interface\\shared\\line\\solid.dds", at(x, ty - 1.0, track_w * share, 4.0), col);
                         c.image(p, "interface\\shared\\line\\solid.dds", at(x + track_w * share - 3.0, ty - 8.0, 6.0, 18.0), col);
+                    } else if r.arrows {
+                        c.text_in(p, FontKind::Menu, &format!("< {} >", r.text), panel_w - PAD, y, true, col);
                     } else {
-                        c.text_in(p, FontKind::Menu, &format!("< {text} >"), PANEL_W - PAD, y, true, col);
+                        c.text_in(p, FontKind::Menu, &r.text, panel_w - PAD, y, true, col);
                     }
                     y += ROW_STEP;
                 }
@@ -1981,9 +2455,9 @@ fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: 
                 // last row shown (the chosen row sits in the middle then, so ">" is not
                 // there), clear of the sliders' tracks.
                 if first > 0 {
-                    c.text_in(p, FontKind::Menu, "^", PAD - 2.0, y - shown as f32 * ROW_STEP, false, dim);
+                    c.text_in(p, FontKind::Menu, "^", PAD - 2.0, y - shown.min(list.len()) as f32 * ROW_STEP, false, dim);
                 }
-                if first + shown < Row::ALL.len() {
+                if first + shown < list.len() {
                     c.text_in(p, FontKind::Menu, "v", PAD - 2.0, y - ROW_STEP, false, dim);
                 }
             }
@@ -1997,9 +2471,9 @@ fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: 
                 c.text_in(p, FontKind::Menu, s.label(), x, y, false, col);
                 if s.choices().is_some() {
                     // A choice: its value between arrows, no track.
-                    c.text_in(p, FontKind::Menu, &format!("< {} >", f.settings.text(s)), PANEL_W - PAD, y, true, col);
+                    c.text_in(p, FontKind::Menu, &format!("< {} >", f.settings.text(s)), panel_w - PAD, y, true, col);
                 } else {
-                    c.text_in(p, FontKind::Menu, &f.settings.text(s), PANEL_W - PAD, y, true, col);
+                    c.text_in(p, FontKind::Menu, &f.settings.text(s), panel_w - PAD, y, true, col);
                     let ty = y + TRACK_DROP;
                     c.image(p, "interface\\shared\\line\\solid.dds", at(x, ty, track_w, 2.0), dim);
                     let share = f.settings.share(s);
@@ -2008,7 +2482,7 @@ fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: 
                 }
                 y += ROW_STEP;
             }
-            let used = if lights_tab { most } else { rows.len() as f32 };
+            let used = if list.is_empty() { rows.len() as f32 } else { (list.len() as f32).min(most) };
             y += (most - used) * ROW_STEP + 14.0;
             for line in help {
                 c.text_in(p, FontKind::Body, line, PAD, y, false, dim);
@@ -2448,6 +2922,118 @@ mod tests {
         f.on = false;
         assert!(!f.holds_world());
         assert_eq!(f.look(), None);
+    }
+
+    #[test]
+    fn the_aperture_choice_reads_back_from_its_f_number() {
+        for choice in 1..=8 {
+            let c = choice as f32;
+            assert_eq!(aperture_choice(f_number(c).unwrap()), c);
+        }
+        assert_eq!(aperture_choice(3.0), 3.0, "f/3 is nearest f/2.8");
+        assert_eq!(aperture_choice(99.0), 8.0);
+    }
+
+    #[test]
+    fn the_path_tab_comes_last_so_the_tab_numbers_stay() {
+        assert_eq!(Tab::ALL[2..], [Tab::Frame, Tab::Lights, Tab::Path]);
+        assert!(Tab::Path.settings().is_empty());
+        assert_eq!(Tab::Path.label(), "PATH");
+    }
+
+    const HERE: Here = Here { world: Some("WastelandNV"), cell: None, player: [0.0; 3] };
+
+    /// Photo mode open with a path of two keys, 2 s apart, the second at a narrower zoom.
+    fn with_path() -> PhotoMode {
+        let mut f = PhotoMode { on: true, active: true, ..Default::default() };
+        f.path.set_step(2.0);
+        f.cam_at = [0.0, 0.0, 100.0];
+        f.add_path_key(HERE);
+        (f.cam_at, f.heading, f.pitch) = ([300.0, 0.0, 100.0], 1.0, -0.3);
+        f.settings.set(Setting::Zoom, 40.0);
+        f.add_path_key(HERE);
+        assert_eq!(f.path.len(), 2);
+        f
+    }
+
+    #[test]
+    fn a_replay_steps_past_the_lock_and_the_eased_look() {
+        let mut f = with_path();
+        f.settings.set(Setting::Camera, 1.0);
+        f.settings.set(Setting::Aperture, 0.0);
+        f.path.file.aperture = Some(2.8);
+        assert!(f.start_replay(false, HERE));
+        assert!(f.settings.free_camera(), "Play in Orbit switches the camera to Free");
+        assert_eq!(f.settings.text(Setting::Aperture), "f/2.8", "the path's aperture is set once");
+        (f.locked, f.look_eased) = (true, Vec2::new(0.3, -0.1));
+        let (first, _) = follow_path(&mut f, 0.7).unwrap();
+        assert_eq!(first.pose.eye, [0.0, 0.0, 100.0], "the first frame is key 1");
+        let (step, _) = follow_path(&mut f, 0.7).unwrap();
+        let want = photo_path::pose_at(&f.path.file, 0.7);
+        assert_eq!(step.pose, want);
+        assert_eq!((f.free_at, f.heading, f.pitch, f.look_eased), (Some(want.eye), want.heading, want.pitch, Vec2::ZERO));
+        assert_eq!(f.settings.fov, want.fov.unwrap());
+        assert_eq!((f.settings.roll(), f.settings.get(Setting::Focus)), (want.roll.unwrap(), want.focus.unwrap()));
+        assert!(f.locked, "the lock is left as it was");
+        // The end: done at the last key, where the lens stays.
+        let (end, _) = follow_path(&mut f, 5.0).unwrap();
+        assert!(end.done && end.pose.eye == [300.0, 0.0, 100.0]);
+        assert!((f.settings.fov - 40.0).abs() < 1e-4, "{}", f.settings.fov);
+        f.path_play = None;
+        assert!(follow_path(&mut f, 0.1).is_none());
+    }
+
+    #[test]
+    fn play_is_refused_with_one_key_or_from_elsewhere() {
+        let mut f = with_path();
+        assert!(!f.start_replay(false, Here { world: Some("Strip"), ..HERE }));
+        assert_eq!(f.notice.as_ref().map(|n| n.0.as_str()), Some("The path was made elsewhere"));
+        assert!(!f.start_replay(true, Here { player: [9000.0, 0.0, 0.0], ..HERE }));
+        assert_eq!(f.notice.as_ref().map(|n| n.0.as_str()), Some("The path is out of reach"));
+        f.path_row_press(PathRow::Remove, 1.0, HERE);
+        assert!(!f.start_replay(false, HERE) && f.path_play.is_none());
+        assert_eq!(f.notice.as_ref().map(|n| n.0.as_str()), Some("Add two keys to play"));
+    }
+
+    #[test]
+    fn a_press_stops_the_replay_and_photo_mode_stays_open() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>().init_resource::<ButtonInput<MouseButton>>().init_resource::<PathAid>().insert_resource(with_path()).add_systems(Update, stop_path);
+        app.world_mut().resource_mut::<PhotoMode>().start_replay(true, HERE);
+        // A recorder's hotkey and a held modifier leave it playing.
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F9);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ShiftLeft);
+        app.update();
+        assert!(app.world().resource::<PhotoMode>().path_play.is_some());
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+        app.update();
+        let f = app.world().resource::<PhotoMode>();
+        assert!(f.path_play.is_none() && f.path_swallow && f.on && !f.takes_input());
+        // The next frame the keys are photo mode's again.
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear();
+        app.update();
+        assert!(app.world().resource::<PhotoMode>().takes_input());
+    }
+
+    #[test]
+    fn the_path_outlives_closing_photo_mode() {
+        let mut f = with_path();
+        f.start_replay(false, HERE);
+        let mut next = NextState::<PlayState>::default();
+        close_photo(&mut f, &mut PlayerControl::default(), &mut next);
+        assert!(f.path_play.is_none() && !f.on);
+        assert_eq!(f.path.len(), 2, "the keys are kept for the next time");
+    }
+
+    #[test]
+    fn light_markers_hide_during_a_replay() {
+        let mut f = with_path();
+        f.tab = Tab::ALL.iter().position(|&t| t == Tab::Lights).unwrap();
+        assert!(f.markers_shown());
+        f.start_replay(false, HERE);
+        assert!(!f.markers_shown());
+        assert_eq!(view_key(&f, false), Some("replay:false".into()), "the hidden panel is not drawn again each frame");
     }
 
     /// Photo mode's keys are fixed but its opener [design]: Enter or the left

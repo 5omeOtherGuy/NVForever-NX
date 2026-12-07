@@ -432,6 +432,10 @@ fn every_world_material_compiles_with_physical_aerial_lut() {
                     .iter()
                     .any(|e| e.stage == naga::ShaderStage::Fragment),
                 "{shader} {defs:?}: a fragment entry point"
+            );
+        }
+    }
+}
 
 /// #6075: grass.wesl's backlit-scrub fallback (Physical lighting, subsurface scattering off)
 /// takes the sun as the surface's own light loop does: the contact shadow where the view has

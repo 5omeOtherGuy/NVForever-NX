@@ -3284,17 +3284,27 @@ impl Vm<'_, '_> {
             }
             // The extender's math [documented: each page; the trigonometric functions in
             // degrees, observed: `Sin 90 > 0.5` is 1 in the original game].
-            "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "log" | "log10" | "exp" | "floor" | "ceil"
-            | "squareroot" | "sqrt" => {
+            // `dSin`/`dCos`/`dTan`/`dASin`/`dACos`/`dATan` follow OBSE degree-mode
+            // aliases [documented: https://obse.silverlock.org/obse_command_doc.html
+            // (`(sin:float) dsin arg:float`, `dcos`, `dtan`, `dasin`, `dacos`, `datan`,
+            // "All of the trig functions now use degrees")]; 1-arg degree-only
+            // signatures, unprobed `|x| > 1` / `NaN` returning `NaN` (matching
+            // `asin`/`acos` rather than JIP `fasin`/`facos` clamping), and xNVSE
+            // runtime presence are [hypothesis]/[design].
+            "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "dsin" | "dcos" | "dtan" | "dasin" | "dacos" | "datan" | "sinh" | "cosh"
+            | "tanh" | "log" | "log10" | "exp" | "floor" | "ceil" | "squareroot" | "sqrt" => {
                 let x = val(self, 0)?.num()?;
                 let d = x.to_radians();
                 XVal::Num(match n {
                     "sin" => if opt(self, 1)?.is_some_and(|v| v.truthy()) { x.asin().to_degrees() } else { d.sin() },
                     "cos" => if opt(self, 1)?.is_some_and(|v| v.truthy()) { x.acos().to_degrees() } else { d.cos() },
                     "tan" => if opt(self, 1)?.is_some_and(|v| v.truthy()) { x.atan().to_degrees() } else { d.tan() },
-                    "asin" => x.asin().to_degrees(),
-                    "acos" => x.acos().to_degrees(),
-                    "atan" => x.atan().to_degrees(),
+                    "dsin" => d.sin(),
+                    "dcos" => d.cos(),
+                    "dtan" => d.tan(),
+                    "asin" | "dasin" => x.asin().to_degrees(),
+                    "acos" | "dacos" => x.acos().to_degrees(),
+                    "atan" | "datan" => x.atan().to_degrees(),
                     "sinh" => x.sinh(),
                     "cosh" => x.cosh(),
                     "tanh" => x.tanh(),

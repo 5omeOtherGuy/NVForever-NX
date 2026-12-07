@@ -16,6 +16,8 @@ struct Ssgi {
     proj: vec4<f32>,
     // x, y: depth render size, z, w: picture size (all 1 when native).
     render_scale: vec4<f32>,
+    // x: 1.0 under Physical lighting (contact-shadow preservation), 0.0 in display-value mode.
+    flags: vec4<f32>,
 }
 
 @if(MULTISAMPLED) @group(0) @binding(0) var depth: texture_depth_multisampled_2d;
@@ -289,12 +291,15 @@ fn march_slice_side(
         let inv_dist = inverseSqrt(dd);
         let wi = delta * inv_dist;
         let s_cos = dot(wi, v) - HORIZON_BIAS;
-        let vis = smoothstep(h_cos - 0.38, h_cos + 0.02, s_cos);
+        let phys = gi.flags.x > 0.5;
+        let vis_lo = select(0.38, 0.12, phys);
+        let vis_hi = select(0.02, 0.04, phys);
+        let vis = smoothstep(h_cos - vis_lo, h_cos + vis_hi, s_cos);
         let recv_cos = max(dot(n, wi) - 0.03, 0.0);
         if recv_cos > 0.0 && vis > 1e-4 {
             let zq = max(-q_pos.z, gi.params.z);
             let step_world = step_px * (2.0 * zq / proj_scale);
-            let d_theta = clamp(step_world * inv_dist, 0.025, 0.32);
+            let d_theta = clamp(step_world * inv_dist, 0.025, select(0.32, 0.26, phys));
             let df = recv_cos * d_theta * vis;
             if df > 1e-5 {
                 let l_clamped = prefiltered_light(st, step_px);
@@ -309,7 +314,9 @@ fn march_slice_side(
                 }
             }
         }
-        h_cos = select(mix(h_cos, max(s_cos, lowest), 0.55), mix(h_cos, s_cos, 0.40), s_cos > h_cos);
+        let h_decay = select(0.55, 0.35, phys);
+        let h_rise = select(0.40, 0.72, phys);
+        h_cos = select(mix(h_cos, max(s_cos, lowest), h_decay), mix(h_cos, s_cos, h_rise), s_cos > h_cos);
     }
     return bounce;
 }
@@ -496,10 +503,10 @@ fn denoise(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return vec4(safe_rgb, min(z, SKY));
 }
 
-// Stage 2: 7x7 distance-adaptive Gaussian a-trous bilateral denoise (up to 50x50 px).
-@fragment
-fn denoise_wide(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let half = vec2<i32>(floor(in.position.xy));
+// Stage 2: separable 7+7 distance-adaptive Gaussian a-trous bilateral denoise (14 taps total
+// instead of 49), preserving plane-aware depth stopping along each axis.
+fn denoise_wide_axis(pos: vec2<f32>, axis: vec2<i32>) -> vec4<f32> {
+    let half = vec2<i32>(floor(pos));
     let px = half_origin(half);
     let d = raw_depth_at(px);
     if d <= 0.0 {
@@ -526,38 +533,45 @@ fn denoise_wide(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var plane_w = 0.0;
     var dist_sum = vec3(0.0);
     var dist_w = 0.0;
-    for (var dy = -3; dy <= 3; dy++) {
-        let wy = g_w[dy + 3];
-        for (var dx = -3; dx <= 3; dx++) {
-            let spatial = wy * g_w[dx + 3];
-            let q = clamp(half + vec2(dx, dy) * stride, vec2(0), size - 1);
-            let t = textureLoad(gi_tex, q, 0);
-            if t.a <= 0.0 || t.a >= SKY * 0.99 {
-                continue;
-            }
-            let tc = karis_compress(t.rgb);
-            let expected = d + dot(grad, vec2<f32>(q - half) * to_picture);
-            let plane = near / max(expected, 1e-7);
-            let gap = select(3.4e38, abs(t.a - plane), expected > 0.0);
-            let plane_tol = (0.045 + 0.22 * dist_blur) * plane + 1.5 + 30.0 * dist_blur;
-            let wp = max(1.0 - gap / plane_tol, 0.0) * spatial;
-            plane_sum += tc * wp;
-            plane_w += wp;
-
-            let own_gap = abs(t.a - z);
-            let wd = max(1.0 - own_gap / own_tol, 0.0) * spatial;
-            dist_sum += tc * wd;
-            dist_w += wd;
+    for (var k = -3; k <= 3; k++) {
+        let spatial = g_w[k + 3];
+        let q = clamp(half + axis * (k * stride), vec2(0), size - 1);
+        let t = textureLoad(gi_tex, q, 0);
+        if t.a <= 0.0 || t.a >= SKY * 0.99 {
+            continue;
         }
+        let tc = karis_compress(t.rgb);
+        let expected = d + dot(grad, vec2<f32>(q - half) * to_picture);
+        let plane = near / max(expected, 1e-7);
+        let gap = select(3.4e38, abs(t.a - plane), expected > 0.0);
+        let plane_tol = (0.045 + 0.22 * dist_blur) * plane + 1.5 + 30.0 * dist_blur;
+        let wp = max(1.0 - gap / plane_tol, 0.0) * spatial;
+        plane_sum += tc * wp;
+        plane_w += wp;
+
+        let own_gap = abs(t.a - z);
+        let wd = max(1.0 - own_gap / own_tol, 0.0) * spatial;
+        dist_sum += tc * wd;
+        dist_w += wd;
     }
     let fallback = select(vec3(0.0), karis_compress(center.rgb), center.a > 0.0 && center.a < SKY * 0.99);
-    let planar = smoothstep(400.0, 1600.0, plane_w) * (1.0 - 0.75 * dist_blur);
+    let planar = smoothstep(20.0, 48.0, plane_w) * (1.0 - 0.75 * dist_blur);
     let sum = mix(dist_sum, plane_sum, planar);
     let sum_w = mix(dist_w, plane_w, planar);
     let out_c = select(fallback, sum / sum_w, sum_w > 1e-4);
     let out_rgb = karis_expand(out_c);
     let safe_rgb = select(vec3(0.0), max(out_rgb, vec3(0.0)), out_rgb == out_rgb);
     return vec4(safe_rgb, min(z, SKY));
+}
+
+@fragment
+fn denoise_wide_h(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    return denoise_wide_axis(in.position.xy, vec2(1, 0));
+}
+
+@fragment
+fn denoise_wide_v(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    return denoise_wide_axis(in.position.xy, vec2(0, 1));
 }
 
 // Depth-aware 3x3 tent upsample and additive HDR composite onto world geometry.
@@ -614,9 +628,12 @@ fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     let safe_src = select(vec3(0.0), max(src.rgb, vec3(0.0)), src.rgb == src.rgb);
     let y_lum = dot(safe_src, vec3(0.2126, 0.7152, 0.0722));
-    let y_s = y_lum / (y_lum + 0.006);
-    let black_guard = smoothstep(0.0008, 0.006, y_lum);
-    let refl_mag = 0.68 * y_s * black_guard;
+    // Under Physical lighting, preserve deep AO crevices and contact shadows while allowing open
+    // shadowed faces to pick up subtle warm desert/wall color bleed; keep display-value exact.
+    let phys = gi.flags.x > 0.5;
+    let y_s = y_lum / (y_lum + select(0.006, 0.028, phys));
+    let black_guard = smoothstep(select(0.0008, 0.004, phys), select(0.006, 0.035, phys), y_lum);
+    let refl_mag = select(0.68, 0.52, phys) * y_s * black_guard;
     let chroma = clamp(safe_src / max(y_lum, 1e-4), vec3(0.45), vec3(1.6));
     let rho_est = refl_mag * mix(vec3(1.0), chroma, 0.30);
     let emissive_mask = 1.0 - smoothstep(1.2, 3.5, y_lum);

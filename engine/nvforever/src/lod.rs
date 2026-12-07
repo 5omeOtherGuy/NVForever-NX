@@ -108,8 +108,9 @@ use std::sync::Arc;
 /// Terrain LOD levels in the data, finest first [observed: WastelandNV has 1,024 / 256 /
 /// 64 / 16 chunks; its `.dlodsettings` reads 4 and 32 as the smallest and largest].
 pub const LEVELS: [i32; 4] = [4, 8, 16, 32];
-/// The finest level: object blocks and generated terrain use its squares.
-const LEVEL: i32 = LEVELS[0];
+/// The finest level: object blocks and generated terrain use its squares (so does the
+/// sun heightfield's object-block rasterising, `sun_heightfield.rs`).
+pub(crate) const LEVEL: i32 = LEVELS[0];
 /// Cells in a level-4 square (bit `y * LEVEL + x` of the masks below).
 const CELLS: usize = (LEVEL * LEVEL) as usize;
 
@@ -229,7 +230,7 @@ pub fn block_squares(p: Vec2, s: &LodSettings, origin: Grid) -> Vec<Grid> {
 }
 
 /// The first cell of the level-`l` chunk holding cell `c`, on a grid starting at `o`.
-fn align(c: i32, o: i32, l: i32) -> i32 {
+pub(crate) fn align(c: i32, o: i32, l: i32) -> i32 {
     o + (c - o).div_euclid(l) * l
 }
 
@@ -237,13 +238,29 @@ fn align(c: i32, o: i32, l: i32) -> i32 {
 /// (bytes 12–15, two i16 [observed: WastelandNV -64, -64; FreesideWorld -10, -8;
 /// FreesideNorthWorld -9, -7; world.md §7]); (0, 0) without the file.
 pub fn grid_origin(game: &nvf_assets::GameData, world: &WorldData) -> Grid {
-    // A child with Use LOD Data shows its parent's files (`WorldIndex::lod_world`, #2345).
-    let name = world.index.worldspaces.get(&world.index.lod_world(world.world)).and_then(|w| w.edid.clone()).unwrap_or_default().to_ascii_lowercase();
+    named_grid_origin(game, &lod_world_name(world.index, world.world))
+}
+
+/// The lower-case editor ID of the worldspace whose LOD files `world` shows: a child with
+/// Use LOD Data shows its parent's files (`WorldIndex::lod_world`, #2345). Empty when that
+/// worldspace has no editor ID.
+pub(crate) fn lod_world_name(index: &fnv_world::WorldIndex, world: u32) -> String {
+    index.worldspaces.get(&index.lod_world(world)).and_then(|w| w.edid.clone()).unwrap_or_default().to_ascii_lowercase()
+}
+
+/// [`grid_origin`] for a LOD world named as [`lod_world_name`] gives it.
+pub(crate) fn named_grid_origin(game: &nvf_assets::GameData, name: &str) -> Grid {
     game.read(&format!("lodsettings\\{name}.dlodsettings")).as_deref().and_then(settings_origin).unwrap_or((0, 0))
 }
 
+/// The object LOD block file of the level-4 square whose south-west cell is (`x`, `y`) in
+/// the LOD world `world_name` (module docs).
+pub(crate) fn block_path(world_name: &str, x: i32, y: i32) -> String {
+    format!("meshes\\landscape\\lod\\{world_name}\\blocks\\{world_name}.level{LEVEL}.x{x}.y{y}.nif")
+}
+
 /// The south-west cell a `.dlodsettings` file names.
-fn settings_origin(b: &[u8]) -> Option<Grid> {
+pub(crate) fn settings_origin(b: &[u8]) -> Option<Grid> {
     let i = |k: usize| b.get(k..k + 2).map(|s| i16::from_le_bytes([s[0], s[1]]) as i32);
     Some((i(12)?, i(14)?))
 }
@@ -658,7 +675,7 @@ impl LodState {
     }
 
     fn block_path(&self, x: i32, y: i32) -> String {
-        format!("meshes\\landscape\\lod\\{0}\\blocks\\{0}.level{LEVEL}.x{x}.y{y}.nif", self.world_name)
+        block_path(&self.world_name, x, y)
     }
 }
 
@@ -1757,6 +1774,7 @@ mod tests {
         assert!(chosen.contains(&(4, -2, -4)), "the camera's own square, freesideworld.level4.x-2.y-4");
         assert_eq!((align(-3, -10, 4), align(-6, -8, 4)), (-6, -8));
         assert_eq!((align(-11, -10, 4), align(0, 0, 32)), (-14, 0));
+        assert_eq!(block_path("freesideworld", -2, -4), "meshes\\landscape\\lod\\freesideworld\\blocks\\freesideworld.level4.x-2.y-4.nif");
     }
 
     #[test]

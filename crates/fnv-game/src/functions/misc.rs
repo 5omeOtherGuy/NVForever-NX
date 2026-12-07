@@ -482,6 +482,16 @@ pub fn show_recipe_menu(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
     }
     let station = ctx.subject().ok();
     g.recipe_requests.push(crate::crafting::RecipeRequest { station, category });
+    // Sync the recipe menu category before `open_menu` fires `OnMenuOpen 1077` so
+    // handlers calling `GetRecipeMenuCategory` see the opening category immediately,
+    // preserving any existing selection when re-opening the same category [design].
+    let selection = g
+        .other
+        .jip12
+        .recipe_menu
+        .and_then(|(cat, sel)| (cat == Some(category)).then_some(sel))
+        .flatten();
+    g.set_recipe_menu(Some((Some(category), selection)));
     open(g, crate::crafting::RECIPE_MENU)
 }
 

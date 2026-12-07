@@ -92,7 +92,7 @@ fn always_loaded(name: &str) -> bool {
 }
 
 /// A nonpersistent menu can still have tiles during its synchronous close callback.
-/// In that interval existing traits remain writable, but the numeric setters create none.
+/// In that interval existing traits remain writable, but single-trait setters create none.
 pub(crate) fn accepts_new_user_traits(game: &Game<'_>, root: fnv_ui::TileId) -> bool {
     let tile = game.ui_tree.tile(root);
     if !tile.kind.eq_ignore_ascii_case("menu") {
@@ -140,6 +140,7 @@ pub(crate) fn prepare_opening(game: &mut Game<'_>, code: u16) -> LifetimeReport 
 
 fn sync_open(game: &mut Game<'_>, open: BTreeSet<u16>, retire_closed: bool) -> LifetimeReport {
     let mut report = LifetimeReport::default();
+    game.refresh_ui_player_text();
     let Some(files) = game.ui_files.as_deref() else { return report };
     if retire_closed {
         let roots: Vec<_> = game.ui_tree.menus().collect();
@@ -345,6 +346,8 @@ fn keep_modern_minimap_on_hud(ui: &mut Ui) {
 
 pub fn load(game: &mut Game<'_>, files: Box<dyn Source + Send + Sync>, paths: impl IntoIterator<Item = String>) -> LoadReport {
     let mut ui = Ui::new();
+    let texts = game.ui_player_text();
+    ui.set_player_text(texts.each_ref().map(String::as_str));
     ui.configure_uio(files.as_ref(), |name| game.data.load_order.iter().any(|p| p.eq_ignore_ascii_case(name)));
     keep_modern_minimap_on_hud(&mut ui);
     if !ui.load_globals(files.as_ref()) {

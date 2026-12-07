@@ -55,7 +55,8 @@
     "ptMiscStat": "enum:misc_stat",
     "ptCriticalStage": "enum:critical_stage",
     "ptFormType": "enum:form_type",
-    "ptAlignment": "enum:alignment"
+    "ptAlignment": "enum:alignment",
+    "ptEquipType": "enum:equip_type"
   },
   "enums": {
     "actor_value": {
@@ -104,6 +105,12 @@
     },
     "alignment": {
       "0": "Good", "1": "Neutral", "2": "Evil", "3": "VeryGood", "4": "VeryEvil"
+    },
+    "equip_type": {
+      "0": "BigGuns", "1": "EnergyWeapons", "2": "SmallGuns", "3": "MeleeWeapons",
+      "4": "UnarmedWeapons", "5": "ThrowWeapons", "6": "Mine", "7": "BodyWear",
+      "8": "HeadWear", "9": "HandWear", "10": "Chems", "11": "Stimpack",
+      "12": "Food", "13": "Alcohol"
     }
   }
 }

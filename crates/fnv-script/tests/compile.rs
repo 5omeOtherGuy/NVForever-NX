@@ -2563,3 +2563,16 @@ fn inline_declarations_in_if_testexpr_and_typed_colon_equals() {
     assert!(warnings(&c, "unknown_function").is_empty(), "{:?}", c.diags);
     assert!(c.variables.iter().any(|v| v.name == "iElem"), "{:?}", c.variables);
 }
+
+#[test]
+fn get_is_used_item_equip_type_resolves_equip_type_enum() {
+    let src = "scn TestEquipType
+begin GameMode
+\tif player.GetIsUsedItemEquipType UnarmedWeapons != 1
+\t\treturn
+\tendif
+end
+";
+    let c = fnv_script::compile::compile_mod_runtime(src, &table(), &World);
+    assert_eq!(c.errors().count(), 0, "unexpected compile errors: {:?}", c.diags);
+}

@@ -3570,7 +3570,7 @@ impl Vm<'_, '_> {
             // SetTextInputString `"text" values…`] (fnv_game::nvse_jip12).
             "settextinputstring" => Some(0),
             "showtextinputmenu" => Some(3),
-            "setuistringex" | "setuistringalt" | "injectuicomponent" | "attachuicomponent" => Some(1),
+            "setuistringex" | "setuistringalt" | "injectuicomponent" | "attachuicomponent" | "modelhasblock" => Some(1),
             _ => None,
         };
         if let Some(at) = format_at {

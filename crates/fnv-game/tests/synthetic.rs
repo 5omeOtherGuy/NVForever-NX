@@ -845,11 +845,11 @@ fn reset_quest_keeps_the_set_quest_delay() {
     assert!(s.stages_done.is_empty());
 }
 
-/// External ResetQuest keeps running Start Game Enabled quests running and stops the
-/// manual-start control (observed, scripts.md §5). The stopped case follows NVForever's
-/// reset rule. Self-reset keeping an already running quest alive remains a hypothesis.
+/// External ResetQuest leaves Start Game Enabled quests running, a stopped one too, and
+/// stops the manual-start control (observed, scripts.md §5, #3916). Self-reset keeping an
+/// already running quest alive, and a self-reset of a stopped one, remain hypotheses.
 #[test]
-fn reset_quest_preserves_existing_running_state_for_start_enabled_or_self_reset() {
+fn reset_quest_runs_start_enabled_quests_and_keeps_a_self_reset_running() {
     const RESET_QUEST: u16 = 0x11DB;
     let f = fixture();
     let mut g = game(&f);
@@ -875,9 +875,10 @@ fn reset_quest_preserves_existing_running_state_for_start_enabled_or_self_reset(
 
     g.quest(q()).running = false;
     reset(&mut g, QUEST, None);
-    assert!(!g.quest(q()).running, "a reset from another script leaves a stopped start-enabled quest stopped");
+    assert!(g.quest(q()).running, "a reset from another script restarts a stopped start-enabled quest (#3916)");
+    g.quest(q()).running = false;
     reset(&mut g, QUEST, Some(q()));
-    assert!(!g.quest(q()).running, "a self-reset leaves a stopped start-enabled quest stopped");
+    assert!(g.quest(q()).running, "a self-reset runs a start-enabled quest as well [hypothesis]");
 }
 
 #[test]

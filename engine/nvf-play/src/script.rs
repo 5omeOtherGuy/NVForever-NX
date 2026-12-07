@@ -2342,6 +2342,7 @@ pub(crate) fn start_world_aids(
 type UsesAndLoads<'w> = (
     MessageWriter<'w, crate::furniture::UseFurniture>,
     MessageWriter<'w, crate::terminal::OpenTerminal>,
+    MessageWriter<'w, crate::lockpick::OpenLockpick>,
     Option<ResMut<'w, crate::doors::Doors>>,
     MessageWriter<'w, crate::save::LoadRefused>,
     Option<Res<'w, crate::save::PendingEngine>>,
@@ -2475,7 +2476,7 @@ pub(crate) fn run_scripts(
     mut travel: MessageWriter<TravelRequest>,
     mut open: MessageWriter<OpenContainer>,
     mut used: MessageReader<ItemUsed>,
-    (mut sit, mut terminals, mut doors, mut refused, pending_engine, joining, tweak_settings, new_game_clock): UsesAndLoads,
+    (mut sit, mut terminals, mut lockpicks, mut doors, mut refused, pending_engine, joining, tweak_settings, new_game_clock): UsesAndLoads,
     (paused, hold): (Res<crate::pause::Paused>, Option<Res<crate::coop_hold::CoopHold>>),
     (mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open, mut active): ScreenAndMenus,
 ) {
@@ -3093,6 +3094,10 @@ pub(crate) fn run_scripts(
                 info!("script: terminal {reference:08X} opens (a script's Activate)");
                 terminals.write(crate::terminal::OpenTerminal { reference });
             }
+            ScriptEffect::OpenLockpick(reference) => {
+                info!("script: lock of {reference:08X}: the lockpicking menu is asked for (a script's Activate)");
+                lockpicks.write(crate::lockpick::OpenLockpick { reference });
+            }
         }
     }
     rt.game.hud.sync_corner_queue(corner.total());
@@ -3176,7 +3181,7 @@ fn hold_player(
     active: Res<ActiveMenu>,
     (paused, wait): (Res<crate::pause::Paused>, Res<crate::wait::WaitMenu>),
     (terminal, lockpick, console, recipe, roulette, repair): EngineMenus,
-    (blackjack, poker, caravan, wheel, slots): (Option<Res<crate::blackjack::BlackjackScreen>>, Res<crate::poker::PokerScreen>, Option<Res<crate::caravan::CaravanScreen>>, Option<Res<crate::companion_wheel::WheelScreen>>, Option<Res<crate::slots::SlotsScreen>>),
+    (blackjack, poker, caravan, wheel, slots, darts, fillet, pool): (Option<Res<crate::blackjack::BlackjackScreen>>, Res<crate::poker::PokerScreen>, Option<Res<crate::caravan::CaravanScreen>>, Option<Res<crate::companion_wheel::WheelScreen>>, Option<Res<crate::slots::SlotsScreen>>, Option<Res<crate::minigames::DartsScreen>>, Option<Res<crate::minigames::FilletScreen>>, Option<Res<crate::pool::PoolScreen>>),
     state: Res<State<PlayState>>,
     mut next: ResMut<NextState<PlayState>>,
 ) {
@@ -3186,7 +3191,7 @@ fn hold_player(
     // menu (`crate::crafting`), the repair services (`crate::repair`), the blackjack table (`crate::blackjack`), the roulette
     // table (`crate::roulette`), the slot machines (`crate::slots`), the poker table (`crate::poker`), the Caravan table (`crate::caravan`) and the
     // companion wheel (`crate::companion_wheel`).
-    let table = blackjack.is_some_and(|b| b.0.is_some()) || roulette.is_some_and(|r| r.0.is_some()) || poker.0.is_some() || caravan.is_some_and(|c| c.0.is_some()) || wheel.is_some_and(|w| w.0.is_some()) || slots.is_some_and(|s| s.0.is_some());
+    let table = blackjack.is_some_and(|b| b.0.is_some()) || roulette.is_some_and(|r| r.0.is_some()) || poker.0.is_some() || caravan.is_some_and(|c| c.0.is_some()) || wheel.is_some_and(|w| w.0.is_some()) || slots.is_some_and(|s| s.0.is_some()) || darts.is_some_and(|d| d.0.is_some()) || fillet.is_some_and(|f| f.0.is_some()) || pool.is_some_and(|p| p.0.is_some());
     if active.0.is_some() || paused.0 || wait.is_open() || terminal.0.is_some() || lockpick.0.is_some() || console.open || recipe.is_some_and(|r| r.is_open()) || repair.is_some_and(|r| r.is_open()) || table {
         return;
     }

@@ -51,6 +51,12 @@ pub enum ScriptEffect {
     /// OnActivate blocks end in `Activate` on every branch [observed: FalloutNV.esm SCPT
     /// 0x001746C1 on Lucky38MrHouseTerminal]; before, nothing opened (#1532).
     OpenTerminal(u32),
+    /// A script's `Activate` with the player as action ref found its reference locked
+    /// and the player without the key: the lockpicking menu, or the line saying why not,
+    /// as pressing the activate key does (`crate::lockpick`, docs/spec-notes/
+    /// lockpicking.md §4). Doors whose OnActivate ends in `Activate` (TTW's Overseer's
+    /// office door, #6146) only said they were locked before.
+    OpenLockpick(u32),
 }
 
 /// A short line for the top left of the view (`crate::corner_messages`). A message
@@ -363,6 +369,12 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
                 // A terminal's default activation, as by hand (`activate.rs`).
                 if *by == player && matches!(a.outcome, Outcome::Activated) && ctx.is_terminal(*reference) {
                     out.push(ScriptEffect::OpenTerminal(reference.0));
+                    continue;
+                }
+                // Locked, without the key: the lockpicking menu or its refusal, as by hand
+                // (`activate.rs`, #6146).
+                if *by == player && matches!(a.outcome, Outcome::Locked { .. }) {
+                    out.push(ScriptEffect::OpenLockpick(reference.0));
                     continue;
                 }
                 for eff in ctx.activation_effects(&a, *reference) {
@@ -1084,10 +1096,15 @@ mod tests {
         assert_eq!(e, vec![ScriptEffect::DoorTravel(Travel { world: Some(WORLD), interior: None, feet: [1004.3, 8722.3, 1024.0], heading_deg: 0.0, pitch_deg: None })]);
         // Another actor going through the same door does not move the player.
         assert!(run(vec![EventKind::Activated { reference: DOOR, by: FormId(0x99), outcome: o }]).is_empty());
-        // A locked door says so.
-        let locked = Activation { outcome: Outcome::Locked { level: 255 }, unlocked_with: None, script: None };
-        let e = run(vec![EventKind::Activated { reference: DOOR, by: FormId::PLAYER_REF, outcome: Some(serde_json::to_value(&locked).unwrap()) }]);
-        assert_eq!(e, vec![ScriptEffect::Notify("Gate is locked (Requires Key)".into())]);
+        // A locked door goes to the lockpicking menu, which picks it or says why not
+        // (here: Requires Key), as by hand (#6146); not for another actor.
+        for level in [0, 255] {
+            let locked = Activation { outcome: Outcome::Locked { level }, unlocked_with: None, script: None };
+            let o = Some(serde_json::to_value(&locked).unwrap());
+            let e = run(vec![EventKind::Activated { reference: DOOR, by: FormId::PLAYER_REF, outcome: o.clone() }]);
+            assert_eq!(e, vec![ScriptEffect::OpenLockpick(DOOR.0)]);
+            assert!(run(vec![EventKind::Activated { reference: DOOR, by: FormId(0x99), outcome: o }]).is_empty());
+        }
     }
 
     #[test]

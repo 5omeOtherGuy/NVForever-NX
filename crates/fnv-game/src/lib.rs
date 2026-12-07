@@ -58,6 +58,7 @@ pub mod caravan;
 pub mod challenges;
 pub mod casino;
 pub mod chargen;
+pub mod code_mod;
 pub mod combat;
 pub mod combat_group;
 pub mod combat_lines;

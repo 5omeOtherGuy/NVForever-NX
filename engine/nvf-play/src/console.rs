@@ -2998,7 +2998,7 @@ mod tests {
         assert_eq!(clip.0.as_deref(), Some("echo hello world 100"));
 
         // Ctrl+V pastes back at cursor
-        c.type_keys_with_clipboard(&[paste.clone()], &keys, &mut Vec::new(), &mut clip);
+        c.type_keys_with_clipboard(std::slice::from_ref(&paste), &keys, &mut Vec::new(), &mut clip);
         assert_eq!(c.input, "echo hello world 100");
 
         // Replace middle word via Ctrl+V

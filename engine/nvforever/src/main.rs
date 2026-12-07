@@ -158,6 +158,7 @@ mod physical_ibl;
 mod lut;
 mod tone_presets;
 mod tool_panel;
+mod preset_editor;
 mod limbs;
 mod lips;
 mod memory_budget;
@@ -3062,6 +3063,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if args.play {
         // Panels of live in-game tools (#5831); idle until a tool opens one.
         app.add_plugins(tool_panel::ToolPanelPlugin);
+        // The visual preset editor (#5831) on that panel; closed until its binding.
+        app.add_plugins(preset_editor::PresetEditorPlugin);
     }
     if play_settings {
         settings::register(&mut app);

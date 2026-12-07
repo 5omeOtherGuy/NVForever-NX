@@ -16,7 +16,7 @@ use fnv_sim::{FormId, World};
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The last hit an actor took (`crate::combat`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -738,6 +738,15 @@ pub struct ActiveEffect {
     /// value change and no script running (aid-items.md §13).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub inactive: bool,
+}
+
+struct ItrEffectEvent {
+    key: &'static str,
+    name: &'static str,
+    target: FormId,
+    source: FormId,
+    index: usize,
+    caster: Option<FormId>,
 }
 
 /// An image space modifier playing on the screen (docs/spec-notes/image-modifiers.md §3).
@@ -2590,6 +2599,8 @@ pub struct Game<'a> {
     pub image_modifiers: Vec<ActiveImageModifier>,
     /// ScriptEffectElapsedSeconds inside a ScriptEffectUpdate block (0 elsewhere).
     pub effect_elapsed: f64,
+    itr_effect_events: VecDeque<ItrEffectEvent>,
+    itr_effect_dispatch_held: bool,
     pub(crate) depth: u32,
     /// Script runs open now (result scripts, blocks, user-defined functions, queries)
     /// and the steps the outermost of them and every run under it have taken: one budget
@@ -3637,6 +3648,8 @@ impl<'a> Game<'a> {
             idle_rad_stage_check_due: 0.0,
             image_modifiers: Vec::new(),
             effect_elapsed: 0.0,
+            itr_effect_events: VecDeque::new(),
+            itr_effect_dispatch_held: false,
             depth: 0,
             runs_open: 0,
             run_steps: 0,
@@ -8290,6 +8303,7 @@ impl<'a> Game<'a> {
         if items.is_empty() {
             return Vec::new();
         }
+        let ingestible = self.data.sig(self.unclone(source)) == Some(*b"ALCH");
         let mut started: Vec<crate::aid::Applied> = Vec::new();
         // The effects that took, kept here: one of duration 0 has finished by the hit check
         // and is a hit all the same [observed: gaps2, a used stimpak raises OnMagicEffectHit
@@ -8308,10 +8322,13 @@ impl<'a> Game<'a> {
             // holds once the head is crippled (crippled-limbs.md §2) [hypothesis: the
             // original rechecks a spell's effects as it does an ability's].
             let pass = self.conditions_pass(&e.conditions, Some(target), caster, &label);
+            let mgef = self.magic_effect_def(e.effect);
             if !pass && !permanent && e.duration == 0 {
+                if ingestible && (!mods.hit || self.resisted(target, mgef.as_ref()) < 1.0) {
+                    self.itr_effect_event(true, target, source, index, caster);
+                }
                 continue;
             }
-            let mgef = self.magic_effect_def(e.effect);
             let seconds = mods.seconds(mgef.as_ref(), e);
             if !permanent && e.duration > 0 {
                 let active = self
@@ -8370,15 +8387,22 @@ impl<'a> Game<'a> {
             });
             self.emit(EventKind::EffectStarted { id, target, source, effect: e.effect });
             if !pass {
+                // The Stimpak probe reports every slot even when the slot's condition fails.
+                if ingestible {
+                    self.itr_effect_event(true, target, source, index, caster);
+                }
                 started.push(crate::aid::Applied { id, effect: e.effect, change, duration: seconds, extended: false, inactive: true });
                 continue;
             }
-            self.start_change(id);
+            let change = self.with_itr_effect_application(target, source, index, caster, |g| {
+                g.start_change(id);
+                let change = g.effects.iter().find(|x| x.id == id).and_then(|x| x.change);
+                g.effect_archetype_start(id);
+                g.effect_event(id, event::SCRIPT_EFFECT_START, 0.0);
+                change
+            });
             took_ids.push(id);
-            let change = self.effects.iter().find(|x| x.id == id).and_then(|x| x.change);
             started.push(crate::aid::Applied { id, effect: e.effect, change, duration: seconds, extended: false, inactive: false });
-            self.effect_archetype_start(id);
-            self.effect_event(id, event::SCRIPT_EFFECT_START, 0.0);
             if !permanent && e.duration == 0 && self.effects.iter().any(|x| x.id == id) {
                 self.finish_effect(id, true);
             }
@@ -8412,6 +8436,58 @@ impl<'a> Game<'a> {
         }
         self.emit(EventKind::ItemRemoved { from: actor, item, count: 1, silent: false });
         Ok(self.ingest(actor, item).effects)
+    }
+
+    /// Queue the application before its start hooks can remove it. Hold delivery until
+    /// those hooks finish, including any nested effect transitions they cause.
+    pub(crate) fn with_itr_effect_application<T>(
+        &mut self, target: FormId, source: FormId, index: usize, caster: Option<FormId>, apply: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let held = std::mem::replace(&mut self.itr_effect_dispatch_held, true);
+        self.itr_effect_event(true, target, source, index, caster);
+        let result = apply(self);
+        self.itr_effect_dispatch_held = held;
+        self.dispatch_itr_effect_events();
+        result
+    }
+
+    /// Notify ITR listeners of an active-effect transition (docs/spec-notes/ext-itr.md §14).
+    pub(crate) fn itr_effect_event(&mut self, applied: bool, target: FormId, source: FormId, index: usize, caster: Option<FormId>) {
+        let (key, name) = if applied {
+            ("itr:oneffectapplied", "ITR:OnEffectApplied")
+        } else {
+            ("itr:oneffectremoved", "ITR:OnEffectRemoved")
+        };
+        if self.handled(key) {
+            self.itr_effect_events.push_back(ItrEffectEvent { key, name, target, source, index, caster });
+            self.dispatch_itr_effect_events();
+        }
+    }
+
+    fn dispatch_itr_effect_events(&mut self) {
+        if self.itr_effect_dispatch_held || self.itr_effect_events.is_empty() {
+            return;
+        }
+        use fnv_script::vm::XVal;
+        self.itr_effect_dispatch_held = true;
+        // A handler can dispel and recast its own spell forever. Limit a single
+        // synchronous drain while preserving FIFO order for delivered events.
+        const MAX_EVENTS_PER_DRAIN: usize = 256;
+        for _ in 0..MAX_EVENTS_PER_DRAIN {
+            let Some(ItrEffectEvent { key, name, target, source, index, caster }) = self.itr_effect_events.pop_front() else { break };
+            if self.handled(key) {
+                self.dispatch_event(
+                    name,
+                    vec![XVal::Ref(target.0), XVal::Ref(source.0), XVal::Num(index as f64), XVal::Ref(caster.map_or(0, |r| r.0))],
+                    Some(target),
+                );
+            }
+        }
+        if !self.itr_effect_events.is_empty() {
+            tracing::warn!("ITR effect event dispatch limit reached; dropping queued notifications");
+            self.itr_effect_events.clear();
+        }
+        self.itr_effect_dispatch_held = false;
     }
 
     /// ScriptEffectStart of an effect taking hold later (`crate::abilities`).
@@ -8463,6 +8539,10 @@ impl<'a> Game<'a> {
             self.instances.remove(&InstKey::Effect { id });
             self.emit(EventKind::EffectFinished { id, target: e.target, source: e.source });
             self.drug_wore_off(e.target, e.source);
+            let ingestible = self.data.sig(self.unclone(e.source)) == Some(*b"ALCH");
+            if (e.permanent || e.duration > 0.0) && (!e.inactive || ingestible) {
+                self.itr_effect_event(false, e.target, e.source, e.index, e.caster);
+            }
         }
     }
 

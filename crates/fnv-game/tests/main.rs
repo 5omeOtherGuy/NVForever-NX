@@ -50,6 +50,7 @@ mod coop_encounters;
 mod coop_kills;
 mod difficulty;
 mod effect_updates;
+mod itr_effect_events;
 mod experience;
 mod explosion_overrides;
 mod extra_camera;

@@ -716,6 +716,50 @@ NAME_FIXES = {
 }
 
 
+
+# Drivables 1.0.2 GetCommandOpcode observations and documented command signatures.
+DRIVABLES_STATUS = (
+    ("DrvGetPlayerVehicle", 0x42E3, "ref", None, False, None),
+    ("DrvGetVehicleHealth", 0x42E4, "float", "vehicle", False, "optional_vehicle"),
+    ("DrvGetFuel", 0x42E5, "float", "vehicle", False, "optional_vehicle"),
+    ("DrvHasVehicleFault", 0x42F3, "int", "vehicle", False, "optional_vehicle"),
+    ("IsDriving", 0x42FA, "int", "actor", True, None),
+    ("IsRiding", 0x42FB, "int", "actor", True, None),
+    ("DrvGetActorVehicle", 0x42FC, "ref", "actor", False, None),
+    ("DrvGetVehicleDriver", 0x42FD, "ref", "vehicle", False, None),
+    ("IsPassenger", 0x42FE, "int", "actor", True, None),
+    ("IsInVehicle", 0x42FF, "int", "actor", True, "vehicle"),
+    ("DrvGetVehicleType", 0x4301, "int", "vehicle", True, None),
+    ("DrvGetPassengerCount", 0x4302, "int", "vehicle", True, None),
+    ("DrvGetPassenger", 0x4303, "ref", "vehicle", False, "seat"),
+    ("DrvGetVehicleSpeed", 0x4304, "float", "vehicle", True, None),
+    ("IsEngineRunning", 0x4305, "int", "vehicle", True, None),
+    ("IsVehicleLocked", 0x4306, "int", "vehicle", True, None),
+    ("IsVehicleOccupied", 0x4307, "int", "vehicle", True, None),
+    ("IsVehicleWrecked", 0x4308, "int", "vehicle", True, None),
+    ("DrvGetVehicleCondition", 0x4309, "int", "vehicle", True, None),
+    ("DrvGetFuelCapacity", 0x430A, "float", "vehicle", True, None),
+)
+for name, opcode, returns, receiver, condition, argument in DRIVABLES_STATUS:
+    params = {
+        "vehicle": [_R("vehicle")],
+        "optional_vehicle": [_R("vehicle", True)],
+        "seat": [_I("seat")],
+    }.get(argument, [])
+    row = _x(name, "Drivables", returns, params, ref=receiver)
+    row.update(opcodes=[f"0x{opcode:04X}"], opcode_evidence="observed",
+               wiki=f"https://into-the-rough.github.io/new-vegas-drivables/modders.html#{name}")
+    # Registration and signatures do not establish a native argument layout.
+    # Also defer the actor-vehicle receiver-only form pending a native capture.
+    if params or name == "DrvGetActorVehicle":
+        row["native_decode_deferred"] = True
+    if condition:
+        row["categories"].append("Condition Functions")
+        row.update(condition_index=opcode - 0x1000,
+                   xedit_param_types=["ptReference"] if argument == "vehicle" else [])
+    PAGELESS.append(row)
+
+
 def parse_page(title, text):
     body = _template_body(text, "Function")
     if body is None:

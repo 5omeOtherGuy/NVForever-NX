@@ -19,6 +19,10 @@ const VFS_PREFIX: &str = "nvse\\plugins\\soundextender\\";
 /// Data-relative directory name passed to [`crate::mod_files`].
 const MOD_FILES_DIR: &str = "nvse\\plugins\\soundextender";
 
+/// Suffix appended to weapon `SOUN` EditorIDs for Sound Extender's dedicated interior
+/// weapon firing sound switching (`[observed: docs/spec-notes/sound-extender.md §4]`).
+const INTERIOR_SUFFIX: &str = "interior";
+
 /// ESM record header flag for a deleted record [documented: xEdit record header flags].
 const RECORD_FLAG_DELETED: u32 = 0x0000_0020;
 
@@ -54,25 +58,34 @@ impl SoundExtenderReport {
     }
 }
 
-/// Resolved per-form collision sound overrides loaded from
-/// `Data\NVSE\Plugins\SoundExtender\` (`*.json` and `*.txt`).
+/// Resolved SoundExtender overrides loaded from `Data\NVSE\Plugins\SoundExtender\`
+/// (`*.json` / `*.txt` per-form collision sounds) and active `LoadOrder` `<base>INTERIOR`
+/// `SOUN` pairs (dedicated interior weapon firing sounds).
 #[derive(Debug, Default, Clone)]
 pub struct SoundExtenderTable {
     overrides: HashMap<FormId, FormId>,
+    interior_sounds: HashMap<FormId, FormId>,
     report: SoundExtenderReport,
 }
 
 impl SoundExtenderTable {
-    /// True when no valid per-form sound overrides are loaded (fast vanilla no-op path).
+    /// True when no valid per-form collision overrides and no `*INTERIOR` weapon sound
+    /// overrides are loaded (fast vanilla no-op path).
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.overrides.is_empty()
+        self.overrides.is_empty() && self.interior_sounds.is_empty()
     }
 
-    /// Number of distinct target forms mapped to a replacement `SOUN`.
+    /// Number of distinct target forms mapped to a replacement collision `SOUN`.
     #[inline]
     pub fn len(&self) -> usize {
         self.overrides.len()
+    }
+
+    /// Number of live `SOUN` forms paired with a `<base>INTERIOR` replacement `SOUN`.
+    #[inline]
+    pub fn interior_len(&self) -> usize {
+        self.interior_sounds.len()
     }
 
     /// Concise load statistics (files parsed, malformed files, rules applied, skipped).
@@ -82,7 +95,7 @@ impl SoundExtenderTable {
 
     /// Resolve a SoundExtender per-form collision sound override for `base`.
     ///
-    /// Returns `None` immediately with zero lookups when no overrides are loaded
+    /// Returns `None` immediately with zero lookups when no collision overrides are loaded
     /// (`[design]`).
     #[inline]
     pub fn resolve(&self, base: FormId) -> Option<FormId> {
@@ -92,8 +105,29 @@ impl SoundExtenderTable {
         self.overrides.get(&base).copied()
     }
 
-    /// Parse and resolve `(source_name, json_text)` pairs against `lo` in deterministic
-    /// case-insensitive filename order (`[design]`).
+    /// Resolve a SoundExtender dedicated interior weapon `SOUN` override (`<edid>INTERIOR`)
+    /// for `sound`, returning `Some(interior_sound)` only when a paired interior `SOUN`
+    /// exists.
+    ///
+    /// Returns `None` immediately with zero lookups when no interior overrides are loaded
+    /// (unmodded vanilla fast path) `[design]`.
+    #[inline]
+    pub fn resolve_interior_override(&self, sound: FormId) -> Option<FormId> {
+        if self.interior_sounds.is_empty() {
+            return None;
+        }
+        self.interior_sounds.get(&sound).copied()
+    }
+
+    /// Resolve a SoundExtender dedicated interior weapon `SOUN` override for `sound`,
+    /// returning `sound` unchanged when no `<edid>INTERIOR` pair exists.
+    #[inline]
+    pub fn resolve_interior(&self, sound: FormId) -> FormId {
+        self.resolve_interior_override(sound).unwrap_or(sound)
+    }
+
+    /// Parse and resolve `(source_name, json_text)` pairs and `<base>INTERIOR` `SOUN`
+    /// pairs against `lo` in deterministic case-insensitive filename order (`[design]`).
     ///
     /// Malformed JSON files fail closed (`files_malformed += 1`) without panicking and do
     /// not prevent sibling valid files from loading.
@@ -102,9 +136,6 @@ impl SoundExtenderTable {
         sources: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> SoundExtenderTable {
         let mut items: Vec<(&'a str, &'a str)> = sources.into_iter().collect();
-        if items.is_empty() {
-            return SoundExtenderTable::default();
-        }
         items.sort_by(|a, b| {
             a.0.to_ascii_lowercase()
                 .cmp(&b.0.to_ascii_lowercase())
@@ -133,6 +164,7 @@ impl SoundExtenderTable {
 
             for entry in entries {
                 let Some(obj) = entry.as_object() else {
+                    tracing::debug!(file = name, "sound extender: skipping non-object entry");
                     table.report.skipped_malformed += 1;
                     continue;
                 };
@@ -141,25 +173,30 @@ impl SoundExtenderTable {
                     string_field(obj, "form"),
                     string_field(obj, "sound"),
                 ) else {
+                    tracing::debug!(file = name, "sound extender: skipping entry missing mod/form/sound string fields");
                     table.report.skipped_malformed += 1;
                     continue;
                 };
                 let target = match resolver.resolve_form(plugin, form_hex) {
                     Ok(id) => id,
                     Err(FormErr::Malformed) => {
+                        tracing::debug!(file = name, plugin, form = form_hex, sound = sound_edid, "sound extender: skipping entry with malformed hex form ID");
                         table.report.skipped_malformed += 1;
                         continue;
                     }
                     Err(FormErr::MissingPlugin) => {
+                        tracing::debug!(file = name, plugin, form = form_hex, sound = sound_edid, "sound extender: skipping entry for inactive plugin");
                         table.report.skipped_missing_plugin += 1;
                         continue;
                     }
                     Err(FormErr::UnknownForm) => {
+                        tracing::debug!(file = name, plugin, form = form_hex, sound = sound_edid, "sound extender: skipping entry whose form does not exist in active load order");
                         table.report.skipped_unknown_form += 1;
                         continue;
                     }
                 };
                 let Some(sound) = resolver.resolve_sound(sound_edid) else {
+                    tracing::debug!(file = name, plugin, form = form_hex, sound = sound_edid, "sound extender: skipping entry with unknown SOUN EditorID");
                     table.report.skipped_unknown_sound += 1;
                     continue;
                 };
@@ -168,20 +205,18 @@ impl SoundExtenderTable {
             }
         }
 
+        table.interior_sounds = resolver.build_interior_sounds();
         table
     }
 
     /// Discover and load `Data\NVSE\Plugins\SoundExtender\` (`*.json` and `*.txt`) through
     /// the engine [`fnv_vfs::Vfs`] (case-insensitive, deterministic sorted order, layered
-    /// roots and archives included).
+    /// roots and archives included) plus `<base>INTERIOR` `SOUN` pairs from `lo`.
     pub fn load_from_vfs(lo: &LoadOrder<'_>, vfs: &fnv_vfs::Vfs) -> SoundExtenderTable {
         let paths = vfs.paths(|p| {
             p.strip_prefix(VFS_PREFIX)
                 .is_some_and(|rest| !rest.is_empty() && !rest.contains('\\') && is_config_filename(rest))
         });
-        if paths.is_empty() {
-            return SoundExtenderTable::default();
-        }
         let mut files: Vec<(String, String)> = Vec::with_capacity(paths.len());
         let mut malformed = 0usize;
         for path in paths {
@@ -215,15 +250,13 @@ impl SoundExtenderTable {
     }
 
     /// Discover and load `Data\NVSE\Plugins\SoundExtender\` (`*.json` and `*.txt`) through
-    /// [`crate::mod_files`] (case-insensitive, deterministic sorted order).
+    /// [`crate::mod_files`] (case-insensitive, deterministic sorted order) plus
+    /// `<base>INTERIOR` `SOUN` pairs from `lo`.
     pub fn load_from_mod_files(lo: &LoadOrder<'_>) -> SoundExtenderTable {
         let names: Vec<String> = crate::mod_files::files_in(MOD_FILES_DIR)
             .into_iter()
             .filter(|name| is_config_filename(name))
             .collect();
-        if names.is_empty() {
-            return SoundExtenderTable::default();
-        }
         let mut files: Vec<(String, String)> = Vec::with_capacity(names.len());
         let mut malformed = 0usize;
         for name in names {
@@ -350,6 +383,66 @@ impl<'a> Resolver<'a> {
         let map = self.sounds.get_or_insert_with(|| build_sound_edid_map(self.lo));
         map.get(&edid.to_ascii_lowercase()).copied()
     }
+
+    /// Build `base_soun -> interior_soun` pairs for Sound Extender's dedicated interior
+    /// weapon firing sounds (`<base_edid>INTERIOR`, paired via case-insensitive suffix
+    /// matching `[design]`, `<edid>INTERIOR` naming `[observed: docs/spec-notes/sound-extender.md §4]`).
+    ///
+    /// When no live `SOUN` EditorID ends with `INTERIOR` (e.g. unmodded vanilla
+    /// `FalloutNV.esm` and official DLCs), returns an empty map without building or
+    /// allocating a `SOUN` EditorID index (`[design]`).
+    fn build_interior_sounds(&mut self) -> HashMap<FormId, FormId> {
+        if self.sounds.is_none() && !has_any_interior_soun_edid(self.lo) {
+            return HashMap::new();
+        }
+        let map = self.sounds.get_or_insert_with(|| build_sound_edid_map(self.lo));
+        let mut pairs = HashMap::new();
+        for (edid, &interior_id) in map.iter() {
+            let Some(base_edid) = edid.strip_suffix(INTERIOR_SUFFIX) else {
+                continue;
+            };
+            if base_edid.is_empty() {
+                continue;
+            }
+            if let Some(&base_id) = map.get(base_edid) {
+                if base_id != interior_id {
+                    pairs.insert(base_id, interior_id);
+                }
+            }
+        }
+        pairs
+    }
+}
+
+/// Zero-allocation fast check for whether any winning live `SOUN` record in `lo` has an
+/// EditorID ending in `INTERIOR` (case-insensitive). Uses byte slicing so multi-byte
+/// UTF-8 EditorIDs spanning `len - 8` never panic.
+fn has_any_interior_soun_edid(lo: &LoadOrder<'_>) -> bool {
+    let suffix = INTERIOR_SUFFIX.as_bytes();
+    let suffix_len = suffix.len();
+    for defs in lo.index.values() {
+        let Some(&d) = defs.last() else { continue };
+        let rec = lo.records[d.plugin as usize][d.ordinal as usize];
+        if &rec.header.sig != b"SOUN" || rec.header.flags & RECORD_FLAG_DELETED != 0 {
+            continue;
+        }
+        let Ok(subs) = rec.subrecords() else { continue };
+        for s in subs {
+            if &s.sig == b"EDID" {
+                let end = s.data.iter().position(|&b| b == 0).unwrap_or(s.data.len());
+                if let Ok(edid) = std::str::from_utf8(&s.data[..end]) {
+                    let bytes = edid.trim().as_bytes();
+                    if bytes.len() > suffix_len
+                        && bytes[bytes.len() - suffix_len..].eq_ignore_ascii_case(suffix)
+                    {
+                        return true;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    false
 }
 
 /// Build a case-insensitive winning `EDID -> SOUN FormId` index over live (non-deleted)
@@ -630,5 +723,90 @@ mod tests {
         assert_eq!(table.resolve(FormId(0x0100_0E4B)), Some(FormId(0x0100_0901)));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn interior_weapon_sound_pairs_resolve_case_insensitively_and_skip_deleted_and_unpaired() {
+        // Base synthetic plugins have zero *INTERIOR SOUN records -> fast vanilla no-op.
+        let vanilla_plugins = synthetic_plugins();
+        let vanilla_lo = LoadOrder::new(&vanilla_plugins).unwrap();
+        let vanilla_table = SoundExtenderTable::load_from_sources(&vanilla_lo, std::iter::empty());
+        assert!(vanilla_table.is_empty());
+        assert_eq!(vanilla_table.interior_len(), 0);
+        assert_eq!(vanilla_table.resolve_interior_override(FormId(0x0000_0801)), None);
+        assert_eq!(vanilla_table.resolve_interior(FormId(0x0000_0801)), FormId(0x0000_0801));
+
+        // Modded plugin with uppercase *INTERIOR, mixed-case *Interior, deleted *INTERIOR, and orphan.
+        let mut modded = rec(
+            b"TES4",
+            0,
+            &[sub(b"HEDR", &[0, 0, 0x80, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0])],
+        );
+        let mut sounds = Vec::new();
+        sounds.extend(rec(b"SOUN", 0x0000_0901, &[sub(b"EDID", &z("WpnTest2D"))]));
+        sounds.extend(rec(b"SOUN", 0x0000_0902, &[sub(b"EDID", &z("WpnTest2DINTERIOR"))]));
+        sounds.extend(rec(b"SOUN", 0x0000_0903, &[sub(b"EDID", &z("WpnTest3D"))]));
+        sounds.extend(rec(b"SOUN", 0x0000_0904, &[sub(b"EDID", &z("WpnTest3DInterior"))]));
+        sounds.extend(rec(b"SOUN", 0x0000_0905, &[sub(b"EDID", &z("WpnDeletedPair"))]));
+        sounds.extend(rec_with_flags(
+            b"SOUN",
+            RECORD_FLAG_DELETED,
+            0x0000_0906,
+            &[sub(b"EDID", &z("WpnDeletedPairINTERIOR"))],
+        ));
+        sounds.extend(rec(b"SOUN", 0x0000_0907, &[sub(b"EDID", &z("OrphanINTERIOR"))]));
+        sounds.extend(rec(b"SOUN", 0x0000_0908, &[sub(b"EDID", &z("INTERIOR"))]));
+        modded.extend(top(b"SOUN", &sounds));
+
+        let plugins = vec![Plugin::parse(&modded, "ModdedAudio.esm".into()).unwrap()];
+        let lo = LoadOrder::new(&plugins).unwrap();
+        let table = SoundExtenderTable::load_from_sources(&lo, std::iter::empty());
+        assert!(!table.is_empty());
+        assert_eq!(table.len(), 0);
+        assert_eq!(table.interior_len(), 2);
+        assert_eq!(table.resolve_interior_override(FormId(0x0000_0901)), Some(FormId(0x0000_0902)));
+        assert_eq!(table.resolve_interior(FormId(0x0000_0901)), FormId(0x0000_0902));
+        assert_eq!(table.resolve_interior_override(FormId(0x0000_0903)), Some(FormId(0x0000_0904)));
+        assert_eq!(table.resolve_interior(FormId(0x0000_0903)), FormId(0x0000_0904));
+        assert_eq!(table.resolve_interior_override(FormId(0x0000_0905)), None);
+        assert_eq!(table.resolve_interior_override(FormId(0x0000_0907)), None);
+        assert_eq!(table.resolve_interior_override(FormId(0x0000_0908)), None);
+    }
+
+    #[test]
+    fn multibyte_utf8_soun_edid_spanning_suffix_boundary_does_not_panic() {
+        // "aé1234567" is 10 UTF-8 bytes ('é' occupies bytes 1..3), so len - 8 == 2 falls
+        // inside a multi-byte character. Both the no-match fast path and a real UTF-8
+        // <base>INTERIOR pair must execute without panicking.
+        let mut no_pair = rec(
+            b"TES4",
+            0,
+            &[sub(b"HEDR", &[0, 0, 0x80, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0])],
+        );
+        no_pair.extend(top(
+            b"SOUN",
+            &rec(b"SOUN", 0x0000_0950, &[sub(b"EDID", &z("a\u{00e9}1234567"))]),
+        ));
+        let p1 = vec![Plugin::parse(&no_pair, "Utf8NoPair.esm".into()).unwrap()];
+        let lo1 = LoadOrder::new(&p1).unwrap();
+        let t1 = SoundExtenderTable::load_from_sources(&lo1, std::iter::empty());
+        assert!(t1.is_empty());
+        assert_eq!(t1.interior_len(), 0);
+
+        let mut with_pair = rec(
+            b"TES4",
+            0,
+            &[sub(b"HEDR", &[0, 0, 0x80, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0])],
+        );
+        let mut souns = Vec::new();
+        souns.extend(rec(b"SOUN", 0x0000_0951, &[sub(b"EDID", &z("a\u{00e9}1234567"))]));
+        souns.extend(rec(b"SOUN", 0x0000_0952, &[sub(b"EDID", &z("Caf\u{00e9}Gun"))]));
+        souns.extend(rec(b"SOUN", 0x0000_0953, &[sub(b"EDID", &z("Caf\u{00e9}GunINTERIOR"))]));
+        with_pair.extend(top(b"SOUN", &souns));
+        let p2 = vec![Plugin::parse(&with_pair, "Utf8Pair.esm".into()).unwrap()];
+        let lo2 = LoadOrder::new(&p2).unwrap();
+        let t2 = SoundExtenderTable::load_from_sources(&lo2, std::iter::empty());
+        assert_eq!(t2.interior_len(), 1);
+        assert_eq!(t2.resolve_interior_override(FormId(0x0000_0952)), Some(FormId(0x0000_0953)));
     }
 }

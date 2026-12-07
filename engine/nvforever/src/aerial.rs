@@ -498,8 +498,20 @@ const PATCH_PENDING: u8 = 0;
 const PATCH_IN_PLACE: u8 = 1;
 const PATCH_FAILED: u8 = 2;
 
+pub(crate) fn edits_in_place() -> bool {
+    PATCH.load(Ordering::Relaxed) == PATCH_IN_PLACE
+}
+
+pub(crate) fn edits_failed() -> bool {
+    PATCH.load(Ordering::Relaxed) == PATCH_FAILED
+}
+
+pub(crate) fn patch_aerial_system(state: ResMut<AerialShader>, shaders: ResMut<Assets<Shader>>) {
+    patch_aerial(state, shaders);
+}
+
 #[derive(Resource)]
-struct AerialShader {
+pub(crate) struct AerialShader {
     handle: Handle<Shader>,
     patched: bool,
 }
@@ -557,7 +569,7 @@ impl Plugin for AerialPlugin {
 /// reflection camera in PostUpdate (reflection.rs), so neither shows a frame with the sun's
 /// side not yet turned at a horizon crossing, or without the haze.
 fn add_systems(app: &mut App) {
-    app.add_systems(PreUpdate, patch_aerial.after(crate::haze::patch_haze)).add_systems(Update, update_aerial.after(crate::sky::update_sky).in_set(crate::fog::FogWriters));
+    app.add_systems(PreUpdate, patch_aerial_system.after(crate::haze::patch_haze)).add_systems(Update, update_aerial.after(crate::sky::update_sky).in_set(crate::fog::FogWriters));
 }
 
 /// What the log last said.

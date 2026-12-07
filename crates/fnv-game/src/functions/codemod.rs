@@ -183,6 +183,12 @@ impl Registry {
 
 /// An attached runtime services explicit name-only calls from the script VM.
 pub trait Runtime: Send + Sync {
+    fn gameplay_stage(&self, _game: &mut Game<'_>, _dt: Option<f32>) {}
+
+    fn hook(&self, _game: &mut Game<'_>, _hook: crate::code_mod::Hook, value: f64) -> f64 {
+        value
+    }
+
     fn call(
         &self,
         game: &mut Game<'_>,
@@ -196,6 +202,8 @@ pub trait Runtime: Send + Sync {
 /// A code-mod target is delegated to the caller's runtime.
 impl Game<'_> {
     pub fn set_code_mod_runtime(&mut self, runtime: Option<std::sync::Arc<dyn Runtime>>) {
+        self.scene.track_code_mod_transitions(runtime.is_some());
+        self.code_mod_events = runtime.as_ref().map(|_| Default::default());
         self.code_mod_runtime = runtime;
     }
 

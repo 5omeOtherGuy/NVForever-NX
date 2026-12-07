@@ -108,7 +108,7 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 @if(NVF_PBR_VIEW_OCCLUSION && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT;
 @if(NVF_PBR_VIEW_HEIGHT && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::height_texel;
 @if(NVF_PBR_VIEW_HEIGHT && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_DEPTH_MAP_BIT;
-@if((NVF_SKIN_SSS || NVF_OUTFIT) && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT;
+@if((NVF_SKIN_SSS || NVF_OUTFIT || NVF_PHYSICAL_PBR) && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT;
 @if(NVF_PBR_PARALLAX_MASK && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types as parallax_mask_types;
 @if(MESH_TERRAIN_BLEND) import nvf_assets::nif_surface_bindings::{mesh_terrain_lookup, mesh_terrain_view, mesh_terrain_shading, mesh_terrain_unlit_view, mesh_terrain_diagnostic, mesh_terrain_blend_normal, mesh_terrain_target_colour, mesh_terrain_target_normal, mesh_terrain_face_up, MeshTerrainInputs, LOOKUP_SUCCESS, LAND_ROUGHNESS, LAND_REFLECTANCE};
 @if(!NIF_SURFACE_BLEND) import nvf_assets::nif_surface_bindings::{env_cube_texel, env_mask_texel, env_mask_alpha};
@@ -1090,6 +1090,45 @@ fn nif_fragment(
             let fold_ao = mix(0.76, 1.0, saturate(1.0 - 1.25 * outfit_tilt)) * mix(0.90, 1.0, m_ao);
             pbr_input.diffuse_occlusion = pbr_input.diffuse_occlusion * fold_ao;
             pbr_input.material.thickness = cloth_sheen;
+        }
+    }
+    // Dry desert roughness calibration + Kaplanyan & Hill (2016) Specular AA for un-authored
+    // vanilla opaque/mask dielectrics under Physical lighting: folds low normal-alpha specular
+    // masks into higher roughness, caps dielectric reflectance at 0.38 (F0 <= 0.023), and
+    // filters sub-pixel normal variance so rocky ridges and cracked roads do not sparkle wet
+    // at low grazing sun angles. Authored PBR sets, env-mapped metals, glass, outfits, skin,
+    // eyes, hair, and display-value lighting are untouched.
+    @if(NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !NVF_OUTFIT && !BLEND_MULTIPLY) {
+        let desert_dndx = dpdx(pbr_input.N);
+        let desert_dndy = dpdy(pbr_input.N);
+        let desert_n_var = dot(desert_dndx, desert_dndx) + dot(desert_dndy, desert_dndy);
+        @if(VERTEX_UVS_A) let desert_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
+        @if(VERTEX_UVS_A) let desert_raw_mask = normal_map_texel(in.instance_index, desert_uv).a;
+        var desert_has_env = false;
+        @if(!NIF_SURFACE_BLEND) {
+            desert_has_env = surface.env.x > 0.0;
+        }
+        let desert_am = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+        let desert_opaque_or_mask = desert_am != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND
+            && desert_am != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED
+            && desert_am != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD;
+        if surface.emissive_rule.w < 0.5
+            && !desert_has_env
+            && desert_opaque_or_mask
+            && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u
+            && pbr_input.material.metallic < 0.05
+        {
+            var r_cal = pbr_input.material.perceptual_roughness;
+            @if(VERTEX_UVS_A) {
+                if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT) != 0u {
+                    let mask_r = mix(0.94, r_cal, smoothstep(0.10, 0.85, desert_raw_mask));
+                    r_cal = max(r_cal, mask_r);
+                }
+            }
+            let a_aa = r_cal * r_cal;
+            let a_filtered = sqrt(clamp(a_aa * a_aa + clamp(0.25 * desert_n_var, 0.0, 0.18), 0.002, 1.0));
+            pbr_input.material.perceptual_roughness = clamp(sqrt(a_filtered), r_cal, 0.98);
+            pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(0.38));
         }
     }
     // NVF_PBR_PARALLAX_MASK (nvf-assets authored.rs `parallax_mask`, a development switch, off

@@ -1510,6 +1510,31 @@ fn a_broken_weapon_is_not_equipped() {
     w.equip(p, id(SUIT)).unwrap();
 }
 
+/// A script that holsters a weapon by its base form and equips it again (UnequipItem then
+/// EquipItem, as a handheld Pip-Boy mod does) gets a plain copy of the weapon, not the
+/// modded one it took off, as the original does (#6145; captures o36c_equip_6145,
+/// o36g_equip2_6145); from nothing in hand too.
+#[test]
+fn a_scripted_re_equip_takes_a_plain_copy_first() {
+    use fnv_sim::inventory::{Extra, Pick};
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let p = FormId::PLAYER_REF;
+    let gun = id(PISTOL);
+    w.add_item_extra(p, gun, 1, Extra { mods: 2, ..Extra::default() }).unwrap();
+    w.add_item(p, gun, 1).unwrap();
+    let mods = |w: &mut World| w.peek(p).unwrap().inventory.as_ref().unwrap().equipped_mods(gun);
+    w.equip_at(p, gun, Pick::row(None, 2)).unwrap();
+    assert_eq!(mods(&mut w), 2);
+    assert!(w.unequip(p, gun).unwrap());
+    w.equip_scripted(p, gun).unwrap();
+    assert_eq!(mods(&mut w), 0, "the plain copy, not the scoped one taken off");
+    assert!(w.unequip(p, gun).unwrap());
+    w.equip_scripted(p, gun).unwrap();
+    assert_eq!(mods(&mut w), 0);
+    assert_eq!(w.item_count(p, gun).unwrap(), 2);
+}
+
 /// A live unit (a planted explosive, `Extra::live`, #1640) stays with its holder: no
 /// equip, removal, drop or transfer takes it, while the ordinary units of the same item
 /// are used as usual; it is kept in snapshots.

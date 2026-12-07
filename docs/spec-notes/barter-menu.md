@@ -210,6 +210,32 @@ screen's height):
 - The container menu's note shows for a container whose record has the Respawns flag
   [hypothesis: every such container]; a refused trade's words show in the same place
   [design].
+- [documented, #5920] The deployed Stewie Tweaks `nvse_stewie_tweaks.ini` under
+  `[Tweaks]` reads `; add a warning in the subtitles bar if the opened container is set to respawn`
+  and `bContainerRespawnsMessage = 1`. Under `[Container Respawn Warning]` it reads
+  `sWarningText = Storing items here seems unsafe.`. The deployed Stewie Tweaks readme
+  describes the same subtitle and lists `sWarningText` and `bHideOnNPCs`.
+  The deployed text does not identify its release version. Only the INI and readme
+  were consulted for this behavior, with no DLL or third-party implementation
+  source inspection. [Stewie Tweaks documentation](https://www.nexusmods.com/newvegas/mods/66347?tab=docs)
+- [design, #5920] At open, the ordinary ContainerMenu uses
+  `World::container_respawns` for the container base, so the session's
+  `SetContainerRespawns` override takes precedence over the authored flag.
+  For a respawning container, an off toggle suppresses the warning. An on toggle
+  uses the non-empty `sWarningText` or the existing note. The shared Stewie INI
+  parser trims the value and removes inline `;` comments outside double quotes.
+  Both `"Safe warning." ; comment` and `Safe warning. ; comment` yield
+  `Safe warning.`. A semicolon inside a quoted span stays in the text, including
+  after an unmatched opening quote (`"unclosed ; comment`). The warning removes
+  double quotes only when one matching pair encloses the whole value and the
+  interior contains no double quotes. A lone `"`, unmatched quotes and multiple
+  quoted spans such as `"foo" "bar"` stay literal. The unwrapped text is trimmed,
+  so `""` and `"   "` use the existing note. An absent or invalid toggle (such as
+  `maybe`) also uses the existing note. The mod-owned lookup merges the base INI
+  beneath modular INIs as in [Stewie modular INIs](stewie-modular-inis.md).
+  Tiled `CM_Subtitle/string` and the hand-built menu share the open-time result.
+  The actor-container `bHideOnNPCs` behavior and refreshes of the flag while a
+  container stays open are outside this behavior.
 - The world behind is darkened by a third [observed] with the background picture's soft
   edges; its blur is not built (the message box note has the same gap).
 - `ShowBarterMenu` (fnv-game) opens the menu for scripts (MenuMode 1053) and asks the
@@ -891,3 +917,7 @@ unchanged, and physical-phone acceptance remains open.
 ## Wave 6D-9 `SetMerchantContainer` non-persistent handling
 
 - **`SetMerchantContainer` non-persistent refusal is non-aborting** [observed: 2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated clean-room staging (read-only PrintToConsole; zero writes to game install or Saves), committed catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`, `w6d9_35_merchant_container_get_set_persistent_vs_temp`: `PROBE|w6d9_35_merchant_container_get_set_persistent_vs_temp|chet=1,trudy=1,doc=1|npc(0=0,pers=1)|tmp(st=2,keepD=1,nowT=0)`; no DLL, PDB, or third-party source consulted]: passing a dynamically spawned non-persistent container completes the calling script (`st=2`) and leaves the prior persistent merchant container intact (`keepD=1, nowT=0`).
+
+### Synchronous item-menu filter updates on script clicks
+
+**[design, #6422]** When a script invokes `ClickMenuButton` or `ClickMenuTile` on an open `ContainerMenu` (1008) or `BarterMenu` (1053) category heading or filter arrow (`CM_ItemsTitle`, `CM_ContainerTitle`, `BM_ItemsTitle`, `BM_ContainerTitle`, or the corresponding `*FilterArrow` tiles), `fnv-game` synchronously advances that menu's JIP item filter state (honoring `bSynchronizeContainerCategories`), queues one pending model category delta, and records the already-applied script clicks so `tiles::input::follow_item_menu` does not double-advance when `ui_pointer` drains on the next frame. `MenuPlugin` forwards those pending deltas into `MenuInput` on the same frame and publishes `ItemMenuView` / `BarterView` after `apply_input`, so an immediate `GetMenuItemFilter` call in the same click handler and subsequent polls read the updated category filter without lag.

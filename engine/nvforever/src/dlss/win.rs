@@ -487,10 +487,38 @@ fn narrowed_probe(full: &Snapshot) -> Option<Snapshot> {
             Some(narrowed)
         }
         Err(why) => {
-            note(Level::INFO, format!("NVIDIA's driver alone ({}={}): {why}; not used", preflight::DRIVERS_SELECT, preflight::NVIDIA_DRIVER_GLOB));
+            // An elevated process: the loader reads the filter only through its secure lookup
+            // and so ignores it (docs/dlss.md, "Started as administrator").
+            let elevated = if elevated() { "; this process runs elevated (as administrator, or with UAC off), where the Vulkan loader ignores the variable: see docs/dlss.md, Started as administrator" } else { "" };
+            note(Level::INFO, format!("NVIDIA's driver alone ({}={}): {why}{elevated}; not used", preflight::DRIVERS_SELECT, preflight::NVIDIA_DRIVER_GLOB));
             None
         }
     }
+}
+
+/// Whether this process runs elevated: started as administrator, or any process with User
+/// Account Control off. The Vulkan loader then reads its environment variables only through
+/// its secure lookup [documented: Vulkan-Loader `docs/LoaderInterfaceArchitecture.md`,
+/// "Elevated Privilege Caveats"], and `VK_LOADER_DRIVERS_SELECT` is ignored [observed
+/// 2026-12-04: loader 1.4.363, UAC off, `vulkaninfo --summary` with the variable set still listed
+/// every driver's GPUs]. `false` when the token cannot be read.
+fn elevated() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: the current process's pseudo-handle; `token` receives a handle closed below.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return false;
+    }
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut written = 0u32;
+    // SAFETY: a TOKEN_ELEVATION-sized buffer for the TokenElevation class, and an open token.
+    let read = unsafe { GetTokenInformation(token, TokenElevation, (&raw mut elevation).cast(), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut written) } != 0;
+    // SAFETY: the handle OpenProcessToken gave, closed once.
+    unsafe { CloseHandle(token) };
+    read && elevation.TokenIsElevated != 0
 }
 
 /// The loader's filter to NVIDIA's driver kept for the rest of the run (#2921): the renderer's

@@ -114,6 +114,17 @@ fn query(g: &mut Game, body: &str) -> Result<XVal, String> {
 fn value(g: &mut Game, expression: &str) -> XVal {
     query(g, &format!("SetFunctionValue ({expression})")).unwrap()
 }
+
+#[test]
+fn level_abbreviation_has_a_string_default_and_accepts_overrides() {
+    let mut f = fixture();
+    assert_eq!(value(&mut game(&f), "GetStringSetting \"sLevelAbbrev\""), XVal::Str("Level".into()));
+    f.forms.settings.insert("slevelabbrev".into(), Setting::Str("Lvl.".into()));
+    let mut g = game(&f);
+    assert_eq!(value(&mut g, "GetStringSetting \"SLEVELABBREV\""), XVal::Str("Lvl.".into()));
+    query(&mut g, "SetStringSetting \"sLevelAbbrev\" \"Lv\"").unwrap();
+    assert_eq!(value(&mut g, "GetStringSetting \"sLevelAbbrev\""), XVal::Str("Lv".into()));
+}
 #[test]
 fn source_driver_and_local_values_preserve_case_empty_and_percent_strings() {
     let f = fixture();

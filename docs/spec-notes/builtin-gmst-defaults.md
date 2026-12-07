@@ -30,7 +30,8 @@ or the base add-ons, yet mods and console commands read or mutate them at run ti
 Each seeded default below is absent as a `GMST` record in `FalloutNV.esm` and is
 documented with its default value on the GECK wiki
 (`https://geckwiki.com/index.php?title=FCombatEnvironmentBloodChance` and
-`https://geckwiki.com/index.php?title=Complete_List_of_GameSettings`). Settings already
+`https://geckwiki.com/index.php?title=Complete_List_of_GameSettings`), or uses
+NVForever's `[design]` default where noted. Settings already
 shipped in `FalloutNV.esm` (such as `fKnockbackForceMax`) are not seeded here.
 
 | Editor ID | Type | Default | Provenance | Live engine consumer |
@@ -42,14 +43,14 @@ shipped in `FalloutNV.esm` (such as `fKnockbackForceMax`) are not seeded here.
 | `FCharacterDefaultTurningSpeed` | `Float` | `90.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fCharacterDefaultTurningSpeed, 90.000000"; setting name also on https://geckwiki.com/index.php?title=Settings, docs/spec-notes/actors.md §8.9]` | None yet (`actors.md §8.9` keeps `WALK_TURN_RATE`) |
 | `iAntiCheatDuration` | `Int` | `60` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iAntiCheatDuration, 60.000000"]` | None yet (script/console store parity) |
 | `fSeenDataUpdateRadius` | `Float` | `1024.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSeenDataUpdateRadius, 1024.000000"]` | None yet (script/console store parity) |
-| `fPlayerPipBoyLightTimer` | `Float` | `0.8` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fPlayerPipBoyLightTimer, 0.800000"]` | `engine/nvf-play/src/flashlight.rs` (`menu_key` hold threshold via `World::setting_f32`) |
+| `fPlayerPipBoyLightTimer` | `Float` | `1.0` | `[design: matches nvf_play::flashlight::HOLD_SECONDS (1.0s); not seeded at 0.8 from the bulk GECK wiki GMST list so unmodded vanilla hold is unchanged]` | `engine/nvf-play/src/flashlight.rs` (`menu_key` hold threshold via `World::setting_f32`) |
 
 ## 3. Vanilla impact
 
-- `fPlayerPipBoyLightTimer` (`0.8`) is read by `engine/nvf-play/src/flashlight.rs`
+- `fPlayerPipBoyLightTimer` (`1.0`) is read by `engine/nvf-play/src/flashlight.rs`
   (`menu_key` hold threshold via `World::setting_f32`): unmodded vanilla Pip-Boy light hold
-  duration (`nvf_play::flashlight::HOLD_SECONDS`) intentionally changes from the prior `1.0`s
-  `[design]` placeholder to the GECK-wiki-documented `0.8`s `fPlayerPipBoyLightTimer` default.
+  duration stays at the owner's `1.0`s (`nvf_play::flashlight::HOLD_SECONDS`), while any
+  plugin, script, or modular INI overriding `fPlayerPipBoyLightTimer` takes effect.
 - `fCombatEnvironmentBloodChance` already defaulted to `0.75` (`WORLD_BLOOD_CHANCE`) when
   absent from the load order.
 - The remaining six of the eight seeded settings listed above have no gameplay consumer

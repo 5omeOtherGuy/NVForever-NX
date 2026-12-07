@@ -29,10 +29,9 @@ use crate::menu::OpenInventory;
 use crate::{PlaySet, PlayState};
 use bevy::prelude::*;
 
-/// Default hold duration (seconds) on Menu Mode to switch the Pip-Boy light
-/// [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
-/// `fPlayerPipBoyLightTimer, 0.800000`].
-pub const HOLD_SECONDS: f32 = 0.8;
+/// How long Menu Mode is held to switch the flashlight [design: within the owner's "1–2
+/// seconds", at the quick end].
+pub const HOLD_SECONDS: f32 = 1.0;
 
 /// Resolve the Menu Mode hold threshold (seconds) from `fPlayerPipBoyLightTimer`:
 /// finite values are clamped non-negative (`>= 0.0`) so fast/instant overrides work
@@ -282,7 +281,8 @@ mod tests {
         };
         assert_eq!(hold_for_threshold(0.35, 0.3), vec![KeyOutcome::ToggleLight]);
         assert_eq!(hold_for_threshold(0.15, 0.3), vec![KeyOutcome::OpenInventory]);
-        // At default 0.8s, 0.35s is still a tap.
+        // At default 1.0s, 0.35s is still a tap.
+        assert_eq!(HOLD_SECONDS, 1.0);
         assert_eq!(hold_for_threshold(0.35, HOLD_SECONDS), vec![KeyOutcome::OpenInventory]);
         // At 0.0s, the first held frame toggles immediately.
         assert_eq!(hold_for_threshold(0.02, 0.0), vec![KeyOutcome::ToggleLight]);

@@ -341,13 +341,13 @@ fn player_pipboy_light_timer_default_and_stewie_modular_gmst_override() {
     let roots = TempDataRoots::new("pipboy-light-timer");
     let mut f = fixture();
 
-    // 1. Default without any modular INI: GetGameSetting "fPlayerPipBoyLightTimer" returns 0.8.
+    // 1. Default without any modular INI: GetGameSetting "fPlayerPipBoyLightTimer" returns 1.0.
     let mut g_default = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
     let default_val = match eval_expr(&mut g_default, r#"GetGameSetting "fPlayerPipBoyLightTimer""#) {
         XVal::Num(n) => n,
         other => panic!("expected numeric fPlayerPipBoyLightTimer default, got {other:?}"),
     };
-    assert!((default_val - 0.8).abs() < 1e-5, "expected default 0.8, got {default_val}");
+    assert!((default_val - 1.0).abs() < 1e-5, "expected default 1.0, got {default_val}");
 
     // 2. With a modular GameSettings INI override:
     //    both FormStore (SimState::new path) and Game::new apply 1 override and report 0.3.
@@ -389,5 +389,5 @@ fn esm_record_overrides_builtin_player_pipboy_light_timer_default() {
         XVal::Num(n) => n,
         other => panic!("expected numeric fPlayerPipBoyLightTimer from ESM, got {other:?}"),
     };
-    assert!((val - 1.25).abs() < 1e-5, "ESM record must override built-in 0.8 default, got {val}");
+    assert!((val - 1.25).abs() < 1e-5, "ESM record must override built-in 1.0 default, got {val}");
 }

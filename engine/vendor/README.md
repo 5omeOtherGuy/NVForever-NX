@@ -788,6 +788,19 @@ docs/design/graphics-enhanced.md §3.17 "Rewrite of 2026-11-24"):
   without a soft size: with size 0 there is no search, a fixed filter of
   `NVF_SOFT_FILTER_MIN` texels and `NVF_PLAIN_FILTER_TAPS` taps (the camera's filter spans
   a fraction of a texel of the lamps' maps, whose texels then showed as blocks).
+- **Physical directional PCSS** (#6076, docs/design/graphics-enhanced.md §3.25), in
+  `src/render/shadow_sampling.wesl` (`nvf_load_directional_depth`,
+  `nvf_sample_directional_pcss`) and `src/render/shadows.wesl` (`sample_directional_cascade`):
+  when `soft_shadow_size > 0` on cascades 0 and 1, runs a world-unit orthographic blocker
+  search (1 centre tap + 8 rotated Vogel taps via point-sampled `textureLoad`, with uphill
+  receiver-plane depth adjustment `dz_dtexel`; where no tap finds a blocker, the camera's
+  plain filter `sample_shadow_map` at the fragment, so thin casters keep their shadow)
+  followed by a 16-tap
+  (12 under `TEMPORAL_JITTER` or `SHADOW_FILTER_METHOD_TEMPORAL`) IGN-rotated Vogel-disk
+  PCF held to the search radius. Under `SHADOW_FILTER_METHOD_HARDWARE_2X2` (the Fast shadow
+  filter row) the branch is compiled out (`@if(!SHADOW_FILTER_METHOD_HARDWARE_2X2)`) and
+  every cascade takes the plain filter. `src/render/mesh_view_bindings.rs` also adds binding 56
+  (`bent_normal`) to `NvfAmbientOcclusionBindings` for Physical GTAO bent normals.
 - **ALCS soft sizes**, marked `NVForever ALCS soft sizes`, in `src/render/light.rs`:
   `HoldLightShadowMaps::soft_size` gives a light's soft-shadow size while the hold is
   active, in place of `soft_shadows_enabled` and `radius` (upstream takes the size from the

@@ -367,6 +367,7 @@ fn scheduled_restore_reads_current_settings_at_restart_and_deferred_load() {
         .add_message::<ItemUsed>()
         .add_message::<crate::furniture::UseFurniture>()
         .add_message::<crate::terminal::OpenTerminal>()
+        .add_message::<crate::lockpick::OpenLockpick>()
         .add_message::<crate::save::LoadRefused>();
 
     let world = app.world_mut();

@@ -410,6 +410,9 @@ pub struct FosPlayer {
     pub teammates: Vec<Option<u32>>,
     /// The inventory changes, `None` when the record's layout was not understood.
     pub inventory: Option<Vec<FosItem>>,
+    /// Why [`FosPlayer::inventory`] is `None` though the actor values were read: the
+    /// reader's error (an extra-data type of unknown size, #6235), for the import's report.
+    pub inventory_error: Option<String>,
     /// Active equipped weapon magazine round count from `ACHR 0x14` process-block `tok[76]`
     /// (`u32 |`) when `tok[70] != u32::MAX` (weapon equipped) [observed: vanilla 1.4.0.525 A/B
     /// save pairs].
@@ -1762,7 +1765,7 @@ impl Fos {
     }
 
     /// Parse an extra-data `0x0D` script-variable instance (`ref3 | vsval nv | nv * (u32 |
-    /// ref3/f64 |) | vsval 0 | u8 init_flag |`) [observed: vanilla 1.4.0.525 A/B save pairs
+    /// ref3/f64 |) | u8 n | n * (8 bytes |) | u8 init_flag |`, `n` 0 in vanilla saves) [observed: vanilla 1.4.0.525 A/B save pairs
     /// across non-created `REFR`, `ACHR`, and inventory items].
     fn parse_script_extra(&self, c: &mut Cur<'_>) -> Result<FosScriptVars, FosError> {
         let script = self.reference(c.ref3()?).ok().flatten();
@@ -1781,10 +1784,24 @@ impl Fos {
             c.bar()?;
             vars.push((idx & 0x7FFF_FFFF, value));
         }
-        if c.vsval()? != 0 {
-            return err("non-empty trailing ref list in script extra");
+        // After the variables: a count byte, then that many 8-byte values each followed by
+        // `|` [observed: framing in six of the owner's original saves (nvNCR.fos,
+        // quicksave.fos, nvfLanius.fos, nvfSlides.fos, "systemsave Courier.fos", "Save 485
+        // ... Lucky 38 Floor 22 Suite"): a player inventory item's 0x0D extra with 0
+        // variables reads `01 | 00 00 00 00 00 00 00 00 | 00 |` and the next extra (`24 |`
+        // stack count) follows aligned; what the 8 bytes hold is [hypothesis]]. Vanilla
+        // writes `00 |` here (save-files.md §6.4); read as a vsval, `01` was a broken
+        // two-byte value, and the whole player inventory and the perks after it were lost
+        // (#6235).
+        let trailing = c.u8()?;
+        if trailing > 0x10 {
+            return err(format!("script extra trailing count {trailing:#04x} out of the observed range (script {script:?}, {nv} vars)"));
         }
         c.bar()?;
+        for _ in 0..trailing {
+            c.take(8)?;
+            c.bar()?;
+        }
         let init_flag = c.u8()?;
         if init_flag > 1 {
             return err(format!("unexpected script extra init flag {init_flag:#04x}"));
@@ -2889,9 +2906,11 @@ impl Fos {
             p.av_base = base;
             p.av_damage = dmg;
             p.health_damage = health_damage;
-            if let Ok((items, scale, factions, teammates, post_inv)) =
-                self.player_inventory_and_extras(av_cur, r.flags)
-            {
+            let read = self.player_inventory_and_extras(av_cur, r.flags);
+            if let Err(e) = &read {
+                p.inventory_error = Some(e.0.clone());
+            }
+            if let Ok((items, scale, factions, teammates, post_inv)) = read {
                 p.inventory = Some(items);
                 p.scale = scale;
                 p.factions = factions;
@@ -2909,7 +2928,10 @@ impl Fos {
                 }
                 p.notes = self.parse_player_notes(tail);
                 p.power_armor_training = self.parse_player_power_armor_training(tail);
-                p.perks = self.parse_player_perks(tail);
+                p.perks = match self.walk_player_notes_and_perks(tail) {
+                    Some((_, perks)) if !perks.is_empty() => perks,
+                    _ => self.parse_player_perks(tail),
+                };
                 if let Some((ae_end, tm_perks)) = self.parse_player_teammate_perks_and_anchor(tail) {
                     p.teammate_perks = tm_perks;
                     p.active_effects = self.parse_player_active_effects(tail, ae_end);
@@ -3124,13 +3146,24 @@ impl Fos {
     /// known-actors / perks / 5-zero-`u32` section (§6.4) [observed: vanilla 1.4.0.525 A/B
     /// save pairs]. Fails closed if any structural separator or count does not match.
     fn parse_player_notes(&self, buf: &[u8]) -> Vec<u32> {
+        self.walk_player_notes_and_perks(buf).map(|(notes, _)| notes).unwrap_or_default()
+    }
+
+    /// The walk behind [`Self::parse_player_notes`], which also yields the perk list it passes
+    /// (`vsval kp | kp × (ref3 | u8 rank |)`). The walk is accepted when the fields after the
+    /// perks match the vanilla boundary, or, when they do not, when every perk entry names a
+    /// form and has a rank of 1 to 20 [observed: mid-game original saves with DLC (nvNCR.fos,
+    /// nvfLanius.fos, quicksave.fos) carry more lists after the perks, `00 | 00 | 30 | 12 ×
+    /// (ref3 |) ...`, where a starting save has `4 × (u8 |) 5 × (u32 |)`; the 61-entry perk
+    /// list before it reads cleanly; the list before the notes is not empty there either,
+    /// #6235].
+    #[allow(clippy::type_complexity)]
+    fn walk_player_notes_and_perks(&self, buf: &[u8]) -> Option<(Vec<u32>, Vec<(Option<u32>, u8)>)> {
         const DEAD_MARK: &[u8] = b"\xAD\xDE\xAD\xDE\x7C";
-        let Some(dead) = buf.windows(DEAD_MARK.len()).rposition(|w| w == DEAD_MARK) else {
-            return Vec::new();
-        };
+        let dead = buf.windows(DEAD_MARK.len()).rposition(|w| w == DEAD_MARK)?;
         let start = dead + DEAD_MARK.len();
         if buf.len() < start + 28 + 44 + 35 {
-            return Vec::new();
+            return None;
         }
         // Scan for the 11-slot `ref3 |` array preceded by `4*(u32 |) + u8 | + u32 |`
         // (27 bytes + leading `|`) and followed by `vsval(0) |`, `vsval(n_notes) | n_notes*(ref3 |)`,
@@ -3151,7 +3184,11 @@ impl Fos {
                 continue;
             }
             let mut c = Cur::new(buf, i + 44);
-            if c.vsval().ok() != Some(0) || c.bar().is_err() {
+            // A `vsval n | n × (ref3 |)` list, empty in the vanilla A/B pairs and 215 entries
+            // long in mid-game original saves [observed: nvNCR.fos, #6235; what it lists is
+            // [hypothesis]].
+            let Ok(n_pre) = c.vsval() else { continue };
+            if n_pre > 4096 || c.bar().is_err() || (0..n_pre).any(|_| c.ref3().is_err() || c.bar().is_err()) {
                 continue;
             }
             let Ok(n_notes) = c.vsval() else { continue };
@@ -3210,10 +3247,16 @@ impl Fos {
             if kp > 512 || c.bar().is_err() {
                 continue;
             }
+            let mut perks = Vec::with_capacity(kp as usize);
+            let mut perks_resolve = true;
             for _ in 0..kp {
-                if c.ref3().is_err() || c.bar().is_err() || c.u8().is_err() || c.bar().is_err() {
+                let (Ok(r3), Ok(()), Ok(rank), Ok(())) = (c.ref3(), c.bar(), c.u8(), c.bar()) else {
                     ok = false;
                     break;
+                };
+                match self.reference(r3) {
+                    Ok(Some(fid)) if (1..=20).contains(&rank) => perks.push((Some(fid), rank)),
+                    _ => perks_resolve = false,
                 }
             }
             if !ok {
@@ -3250,11 +3293,14 @@ impl Fos {
                     }
                 }
             }
-            if tail_ok {
-                return notes;
+            if tail_ok || (kp > 0 && perks_resolve && c.u8().is_ok() && c.bar().is_ok()) {
+                if !perks_resolve {
+                    perks.clear();
+                }
+                return Some((notes, perks));
             }
         }
-        Vec::new()
+        None
     }
 
     /// Extract the player's Power Armor Training flag (`SetPCCanUsePowerArmor`) from the
@@ -3382,7 +3428,7 @@ impl Fos {
         Vec::new()
     }
 
-    /// Locate the 54-byte end trailer (`00 | 01 | 01 | 8*(u32 |) | 4*(u8 |)`) and extract the
+    /// Locate the 54-byte end trailer (`00 | 0/1 | 0/1 | 8*(u32 |) | 4*(u8 |)`) and extract the
     /// teammate-perks list (`vsval n | n * (ref3 | u8 rank |)`) plus the exact byte offset of
     /// the preceding 3×`u32(0) |` anchor (which immediately follows the active-effects list)
     /// (§6.4) [observed: vanilla 1.4.0.525 A/B save pairs].
@@ -3395,7 +3441,11 @@ impl Fos {
             return None;
         }
         let end54 = tail.len() - 54;
-        if &tail[end54..end54 + 6] != b"\x00\x7C\x01\x7C\x01\x7C" {
+        // `00 | f | f |` with each `f` 0 or 1: `00 | 01 | 01 |` in the vanilla A/B pairs, `00 |
+        // 00 | 01 |` in nvfstrip.fos and `00 | 00 | 00 |` in nvNCR.fos [observed: owner's saves,
+        // #6235]; what the two flags mean is not known.
+        let t = &tail[end54..end54 + 6];
+        if t[0] != 0 || t[1] != BAR || t[2] > 1 || t[3] != BAR || t[4] > 1 || t[5] != BAR {
             return None;
         }
         // Verify all 8 u32 | + 4 u8 | bar markers in the trailer.
@@ -4982,6 +5032,88 @@ mod tests {
         });
         assert_eq!(f.note_records(), [0x0017_5AB0, 0x0017_7875]);
         assert_eq!(f.notes(), [0x0017_5AB0, 0x000E_88A0, 0x0017_7875]);
+    }
+
+    /// #6235: a mid-game original save's player tail, laid out as in nvNCR.fos: a non-empty
+    /// `ref3 |` list before the notes, more lists after the perks where a starting save has
+    /// `4 × (u8 |) 5 × (u32 |)`, and an end trailer starting `00 | 00 | 00 |`.
+    #[test]
+    fn reads_perks_and_teammate_perks_from_a_mid_game_player_tail() {
+        let mut f = Fos::parse(&save()).unwrap();
+        // 9 = NOTE, 10/11 = PERK, 12 = teammate PERK
+        f.form_ids.extend([0x0017_5AB0u32, 0x5500, 0x5501, 0x5600]);
+
+        let mut p = Build { b: Vec::new() };
+        p.r(3).f32(1.0).f32(2.0).f32(3.0).f32(0.0).f32(0.0).f32(0.0).bar();
+        for _ in 0..AV_ENTRIES {
+            p.f32(0.0).bar();
+        }
+        p.u8(0).bar();
+        p.vs(0).bar(); // 0 actor extras
+        p.vs(0).bar(); // 0 inventory items
+        p.b.extend_from_slice(b"\xAD\xDE\xAD\xDE\x7C");
+        p.u8(0).bar();
+        for _ in 0..4 {
+            p.u32(0).bar();
+        }
+        p.u8(1).bar().u32(200).bar();
+        for slot in 0..11 {
+            p.r(if slot == 4 { 8 } else { 0 }).bar();
+        }
+        // The list before the notes, not empty here.
+        p.vs(3).bar().r(8).bar().r(7).bar().r(6).bar();
+        p.vs(1).bar().r(9).bar(); // notes
+        p.vs(0).bar();
+        p.vs(1).bar().r(8).bar().u8(0).bar().u8(0).bar(); // known actors
+        p.vs(2).bar().r(10).bar().u8(1).bar().r(11).bar().u8(2).bar(); // perks
+        // More lists after the perks: `00 | 00 | vsval 2 | 2 × (ref3 |)`.
+        p.u8(0).bar().u8(0).bar().vs(2).bar().r(8).bar().r(7).bar();
+        p.u32(0).bar().u32(0x3F80_0000).bar().u32(0x3F33_F7D1).bar();
+        p.vs(1).bar().r(12).bar().u8(1).bar(); // teammate perks
+        p.u8(0).bar().u8(0).bar().u8(0).bar(); // end trailer, flags 0 and 0
+        for _ in 0..8 {
+            p.u32(0).bar();
+        }
+        for _ in 0..4 {
+            p.u8(0).bar();
+        }
+
+        let pl_cf = f.changed.iter_mut().find(|c| c.form == PLAYER_REF).unwrap();
+        pl_cf.flags = (1 << 1) | (1 << 5) | (1 << 28) | (1 << 31);
+        pl_cf.data = p.b;
+
+        let pl = f.player().unwrap();
+        assert_eq!(pl.inventory_error, None);
+        assert_eq!(pl.notes, [0x0017_5AB0]);
+        assert_eq!(pl.perks, [(Some(0x5500), 1), (Some(0x5501), 2)]);
+        assert_eq!(pl.teammate_perks, [(Some(0x5600), 1)]);
+    }
+
+    /// #6235: an inventory item's `0x0D` script extra ending `01 | <8 bytes> | 00 |` (count,
+    /// one 8-byte value, init flag) instead of vanilla's `00 | 00 |`.
+    #[test]
+    fn a_script_extra_with_a_trailing_value_leaves_the_next_extra_aligned() {
+        let f = Fos::parse(&save()).unwrap();
+        let mut b = Build { b: Vec::new() };
+        b.r(1).bar().vs(0).bar().u8(1).bar();
+        b.b.extend([0u8; 8]);
+        b.bar().u8(0).bar();
+        let next = b.b.len();
+        b.u8(0x24).bar().u16(21).bar();
+        let mut c = Cur::new(&b.b, 0);
+        let sv = f.parse_script_extra(&mut c).unwrap();
+        assert!(sv.vars.is_empty());
+        assert_eq!(c.p, next);
+
+        let mut v = Build { b: Vec::new() };
+        v.r(1).bar().vs(1).bar().u32(1).bar().f64(2.0).bar().vs(0).bar().u8(1).bar();
+        let mut c = Cur::new(&v.b, 0);
+        assert_eq!(f.parse_script_extra(&mut c).unwrap().vars.len(), 1);
+        assert_eq!(c.p, v.b.len());
+
+        let mut bad = Build { b: Vec::new() };
+        bad.r(1).bar().vs(0).bar().u8(0x40).bar();
+        assert!(f.parse_script_extra(&mut Cur::new(&bad.b, 0)).is_err());
     }
 
     #[test]

@@ -140,6 +140,10 @@ pub struct FosInspectReport {
     pub player_tag_skill_count: usize,
     pub player_av_parsed: bool,
     pub player_inventory_items: Option<usize>,
+    /// Why the player's inventory (and the perks after it) was not read, when it was not
+    /// (#6235).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_inventory_error: Option<String>,
 }
 
 /// Structured conversion summary emitted alongside the `.nvfsave`.
@@ -295,7 +299,7 @@ pub fn inspect_fos_with_cosave(
     };
     let active_quest = fos.active_quest().map(|id| format!("0x{id:08X}"));
 
-    let (player_has_place, player_has_special, player_tag_skill_count, player_av_parsed, player_inventory_items) =
+    let (player_has_place, player_has_special, player_tag_skill_count, player_av_parsed, player_inventory_items, player_inventory_error) =
         match fos.player() {
             Ok(p) => {
                 decoded_counts.insert("player_base_av_overrides".into(), p.base_av_overrides.len());
@@ -318,11 +322,12 @@ pub fn inspect_fos_with_cosave(
                     p.tag_skills.len(),
                     p.av_parsed,
                     p.inventory.as_ref().map(Vec::len),
+                    p.inventory_error.clone(),
                 )
             }
             Err(_) => {
                 *parse_errors.entry("player".into()).or_default() += 1;
-                (false, false, 0, false, None)
+                (false, false, 0, false, None, None)
             }
         };
 
@@ -344,6 +349,7 @@ pub fn inspect_fos_with_cosave(
         player_tag_skill_count,
         player_av_parsed,
         player_inventory_items,
+        player_inventory_error,
     }
 }
 
@@ -1181,9 +1187,12 @@ pub fn convert_fos_with_cosave(
                         &mut inc_skip,
                     );
                 }
-                None => {
-                    inc_skip("player_inventory", "not read (missing player record or unmapped layout)");
-                }
+                None => match &p.inventory_error {
+                    // The reason reaches the import log line, so a player's report names the
+                    // byte layout that stopped the read (#6235).
+                    Some(why) => inc_skip("player_inventory", &format!("not read, inventory and perks not carried over: {why}")),
+                    None => inc_skip("player_inventory", "not read (missing player record or unmapped layout)"),
+                },
             }
 
             // Player timed active magic effects (ACHR tail; [observed: vanilla 1.4.0.525 A/B

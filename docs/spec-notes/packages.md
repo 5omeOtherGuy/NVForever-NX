@@ -257,7 +257,15 @@ Day package chosen within the last 24 hours, and whose conditions pass (the acto
 the subject, the package's target as the target); with none valid the actor keeps its
 current list package (§4). `EvaluatePackage` always chooses; the periodic choice leaves
 a Must Complete / Must Reach Location package that has not met its goal, and a Continue
-If PC Near package while the player is in the actor's cell.
+If PC Near package while the player is in the actor's cell. For a type with no done state
+(Guard, Sandbox, Sleep, Eat, Wander, Follow, Accompany: its goal is never met, #2012),
+Must Complete holds for good, but Must Reach Location ends once the actor reaches the
+package's location [design, from the flag's name and the wiki's "Must Complete" wording
+above; issue #6045: TrudyRef's gunfight Guard package `GSTrudyGunfightPackage`, Must Reach
+Location, held her at her post after stage 100 of VMS16 cleared `bGunFightStart`, until a
+script ran EvaluatePackage. FalloutNV.esm has 276 such packages: Guard 34, Sandbox 60,
+Sleep 70, Eat 100, Follow 11, Wander 1, observed with `fnvtool ai packages` by the issue's
+analysis].
 
 **Locations** ("Standard Location"): near editor location (default), near current
 location, in cell (radius ignored), near reference; the radius is editable.

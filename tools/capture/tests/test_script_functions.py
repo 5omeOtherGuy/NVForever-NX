@@ -239,6 +239,21 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(skip["wiki"], "https://geckwiki.com/index.php?title=SkipAnim")
         self.assertNotIn("opcodes", skip)
 
+    def test_drivables_lifecycle_survives_generation_without_plugin_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scan = sf.scan_masters(directory, sf.canonical_map([], {}))
+        generated = {row["name"]: row for row in sf.build([], scan, {}, {})["functions"]}
+        catalogue = os.path.join(CAPTURE_DIR, "..", "..", "schemas", "script", "functions.json")
+        with open(catalogue, encoding="utf-8") as inp:
+            committed = {row["name"]: row for row in json.load(inp)["functions"]}
+        self.assertEqual(len(sf.DRIVABLES_LIFECYCLE), 13)
+        for name, opcode, returns, _ in sf.DRIVABLES_LIFECYCLE:
+            with self.subTest(name=name):
+                self.assertEqual(generated[name], committed[name])
+                self.assertEqual(generated[name]["opcodes"], [f"0x{opcode:04X}"])
+                self.assertEqual(generated[name]["returns"]["type"], returns)
+                self.assertNotIn("condition_index", generated[name])
+
     def test_drivables_status_survives_generation_without_plugin_data(self):
         with tempfile.TemporaryDirectory() as directory:
             scan = sf.scan_masters(directory, sf.canonical_map([], {}))

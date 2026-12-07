@@ -1143,6 +1143,48 @@ Foot` (12 in 25 s), their conscious sound now and then, 4 hits and a death of
 00109A39 with its Hit and Death sounds, the player's jump and landing on dirt, 10
 casing knocks of 5 10mm casings. Smoke test in CLAUDE.md.
 
+### 14.8 Occlusion (#6028)
+
+[design] NVForever's own feature, off by default; nothing here is a claim about the
+original game. How, or whether, the original muffles a sound behind a wall is not known
+and is not used to explain any difference. Sound tab switch `sound-occlusion` (Sound
+occlusion, kept in the INI) or `nvforever --sound-occlusion`.
+As built (`nvf_play::occlusion`, the decoders in `nvf_play::sfx`):
+
+- **Which sounds**: every panned sound whose place is known (§14.5's list: effects at a
+  place, objects' and creatures' sources, radios in the world, placed loops and random
+  markers) and lines said at a place, not those said through a talking activator (they
+  are heard from the activator's speaker). Sounds at the listener, interface sounds,
+  background loops, music and 2D lines have no place and are untouched.
+- **Rays**: from the eye of the nearer listener (the player, or split screen's second
+  one) to 3 points: the sound's place, and that place moved 40 units to either side,
+  level and across the line from the eye. Each ray stops 48 units short of its point, so
+  the sound's own door, the wall a shot hit, the floor under a footstep or the ceiling a
+  fan hangs from does not hide it. No point is moved up or down: a first build aimed 16
+  units above each sound and one ray higher still, and a ceiling fan in Doc Mitchell's
+  house read as wholly blocked from inside its own room, the rays grazing the ceiling
+  [observed: smoke run, 2026-12-05]. The share of the rays stopped (0, ⅓, ⅔, 1) is the
+  sound's muffle. They meet walls, floors, terrain, doors and the other static and
+  animated-static layers, props and glass (Transparent); not actors, bodies physics
+  moves, clutter, weapons, projectiles, debris, shell casings, trees, small transparent
+  objects, water, triggers or invisible walls (`occlusion::sound_filter`).
+- **How often**: a place is cast again when its last check is 0.1 s old; places within
+  16 units share one check, and a check unused for 1 s is dropped. The rays are cast after
+  every sound of the frame has started and been panned, before the output takes them, so
+  a shot behind a wall is muffled from its first sample.
+- **The sound**: the decoder eases its muffle `k` toward the target by at most a whole
+  unit in 150 ms (slower than the pan's 20 ms: the rays' steps of a third glide, a door
+  frame passing fades); its first frame takes the target as it is. The mono sample `x`,
+  after the voice filter and before the pan gains, plays as
+  `(x + k (low(x) − x)) (1 − 0.7 k)`, `low` a one-pole low-pass at 1 kHz: a wholly muffled
+  sound is the low-passed sound 10.5 dB down. At `k` = 0 the sample is untouched, bit for
+  bit, so with the switch off nothing changes. The reverb takes the muffled sound.
+- **Not built**: sound around corners through interior portals (`rooms.rs`'s room and
+  portal graph), reverb shaped by the space around the listener, HRTF.
+- **Check**: the `sound occlusion summary` line at the end of a run with the switch on
+  (checks, rays, checks at least half and wholly blocked, frames that cast and their mean
+  time); smoke scenario `sound-occlusion-doc-mitchell`.
+
 ## 15. Sounds the records name that were not played (ESM audit group 5)
 
 From the ESM gap audit (docs/handoff/esm-gap-audit-2026-10-21.md, "Sound"). Counts are

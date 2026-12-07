@@ -672,6 +672,18 @@ pub struct Checked {
 /// [`Checked::tab_missed`]: the page does without its click, the keys and the knob turning the tabs
 /// [design]. The hit test is one walk of the menu however many rows there are.
 pub fn usable(ui: &Ui, menu: TileId, view: &MenuTiles, tabs: &[RowTile<usize>], tab: usize, pieces: &[Piece]) -> Result<Checked, String> {
+    // A mod overlay (such as The Weapon Mod Menu) may intentionally hide `IM_MainRect`
+    // (and `IM_Tabline`) to render its own child tiles inside `InventoryMenu`. Accept
+    // that layout as long as visible overlay pieces are being painted, while still
+    // rejecting a completely empty menu and keeping normal `IM_MainRect` checks intact
+    // when visible [design].
+    if ui.get_float(glow!("IM_MainRect/visible")) == Some(0.0) {
+        if pieces.is_empty() {
+            return Err("IM_MainRect is hidden and nothing else is shown".into());
+        }
+        let total = view.shown().map_or(view.rows[Side::Player as usize].len(), |shown| shown.lists[Side::Player as usize].rows.len());
+        return Ok(Checked { rows: total, rows_in_clip: 0, hit_tests: 0, candidates: 0, tab_missed: None });
+    }
     let is_text = |x: &&Piece| matches!(x.look, Look::Text { .. });
     let texts: HashMap<TileId, &Piece> = pieces.iter().filter(is_text).map(|x| (x.tile, x)).collect();
     let rows = &view.rows[Side::Player as usize];
@@ -2911,5 +2923,33 @@ mod tests {
         assert_eq!(check(Some(Folder::Cards), 3), (0.0, 1.0, 1.0));
         // Tab root: Repair shown, Cancel/_KeyringOpen hidden.
         assert_eq!(check(None, 0), (1.0, 0.0, 0.0));
+    }
+    #[test]
+    fn hidden_main_rect_overlay_usability_checks() {
+        let mut ui = tree_changed(|xml| {
+            xml.replace(
+                r#"<rect name="IM_MainRect">"#,
+                r#"<rect name="IM_MainRect"><visible>1</visible>"#,
+            )
+        });
+        let mut t = InventoryTiles::default();
+        let menu = run(&mut ui, Some(shown(2, 0)), &mut t).unwrap();
+        let pieces = TestFonts.set_out(&ui, menu);
+        assert!(!pieces.is_empty());
+
+        // 1. IM_MainRect/visible == 0 with visible overlay pieces passes usable().
+        assert!(ui.set_float(glow!("IM_MainRect/visible"), 0.0));
+        let ok = usable(&ui, menu, &t.view, &t.written.tabs, 0, &pieces).expect("hidden IM_MainRect with overlay pieces must stay on tiles");
+        assert_eq!(ok.rows, 2);
+        assert_eq!(ok.rows_in_clip, 0);
+
+        // 2. IM_MainRect/visible == 0 with zero visible pieces still fails usable().
+        let err = usable(&ui, menu, &t.view, &t.written.tabs, 0, &[]).expect_err("hidden IM_MainRect with no pieces must fall back");
+        assert!(err.contains("nothing else is shown"), "unexpected err: {err}");
+
+        // 3. IM_MainRect/visible != 0 with no visible rows still returns "no row shows whole".
+        assert!(ui.set_float(glow!("IM_MainRect/visible"), 1.0));
+        let err = usable(&ui, menu, &t.view, &t.written.tabs, 0, &[]).expect_err("visible IM_MainRect with no visible rows must fail");
+        assert_eq!(err, "no row shows whole");
     }
 }

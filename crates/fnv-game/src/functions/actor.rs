@@ -1527,7 +1527,9 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
         e.ai_reset = true;
     }
     e.script_package = Some(p);
-    if g.runs_packages() {
+    if g.hold_for_talk(r, Some(p)) {
+        // The speaker of a co-op conversation takes it up once the conversation closes.
+    } else if g.runs_packages() {
         g.set_package(r, Some(p));
     } else {
         g.extra.entry(r).or_default().current_package = Some(p);
@@ -1552,7 +1554,10 @@ pub fn remove_script_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value
         if let Some(p) = e.script_package.take() {
             g.package_idle_stops.push((r, p));
         }
-        if !g.runs_packages() {
+        // Chosen only for a held speaker: the choice draws a random roll, so single player must not make it.
+        let asked = if g.in_player_conversation(r) { g.select_package(r) } else { None };
+        if g.hold_for_talk(r, asked) {
+        } else if !g.runs_packages() {
             g.extra.entry(r).or_default().current_package = None;
         } else {
             g.evaluate_package(r);
@@ -1587,7 +1592,7 @@ pub fn evaluate_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, Str
 pub fn get_is_current_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let p = a.form(0)?;
-    yes(g.current_package(r) == Some(p))
+    yes(g.asked_package(r) == Some(p))
 }
 
 /// `GetActorValue Health` over `GetBaseActorValue Health`, 1.0 when the base is 0, with

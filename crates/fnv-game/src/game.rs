@@ -475,6 +475,10 @@ pub struct RefExtra {
     /// Spells added with AddSpell, in order (the authored abilities among them).
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub spells: Vec<FormId>,
+    /// Base-added spells (`FormChanges::base_spells`) explicitly removed from this
+    /// reference by `RemoveSpell`, so sibling/base sync does not re-add them (`crate::abilities`).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub removed_spells: Vec<FormId>,
     /// The actor's authored abilities (record and race SPLO) were given
     /// (`crate::abilities`), and the race they were given for.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
@@ -655,6 +659,11 @@ pub struct FormChanges {
     /// 3 friend), over the FACT XNAM list.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub faction_reactions: BTreeMap<FormId, BTreeMap<FormId, i64>>,
+    /// AddSpell on non-player actor bases: actor base (or its "Actor Effect List"
+    /// template source) → spells added in insertion order (`functions::magic::add_spell`).
+    /// Saved so sibling and newly spawned references inherit the spell across saves.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
+    pub base_spells: BTreeMap<FormId, Vec<FormId>>,
     /// SetEssential on actor bases.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub essential: BTreeMap<FormId, bool>,

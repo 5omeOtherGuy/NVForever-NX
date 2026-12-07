@@ -103,8 +103,18 @@ fn vertex(vertex: GlowVertex) -> GlowOut {
     let centre = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0)).xyz;
     let d = distance(centre, view.world_position.xyz);
     let own = max(vertex.size.x, 1e-3);
-    let half = max(own, floor_half(d));
+    var half = max(own, floor_half(d));
     var share = clamp((own / half) * (own / half), glow.extra.x, 1.0);
+    @if(NVF_PHYSICAL_PBR) {
+        // Physical lighting only: far glows (35,000 to 82,000 units, a smoothstep) are drawn
+        // up to 2.15 times wider (1 + 1.15) with 0.72 of the light per pixel, so a far town
+        // reads as a soft haze for the HDR bloom rather than hard round dots. The band and
+        // both factors are look choices of ours, fitted by picture, not an atmosphere model
+        // or a fact about the original [design].
+        let far_mist = smoothstep(35000.0, 82000.0, d);
+        half *= 1.0 + 1.15 * far_mist;
+        share *= mix(1.0, 0.72, far_mist);
+    }
     let reach = 1.0 - smoothstep(glow.shape.y, glow.shape.z, d);
     let motion = floor(vertex.size.y);
     let phase = fract(vertex.size.y) * 6.2831853;
@@ -242,8 +252,36 @@ fn fragment(in: GlowOut) -> @location(0) vec4<f32> {
         discard;
     }
     // The card's profile, in display values.
-    let display = in.color.rgb * shape;
-    let linear = pow(max(display, vec3<f32>(0.0)), vec3<f32>(2.2));
-    let added = max(post(linear, in.world_position, in.position.xy) - post(vec3<f32>(0.0), in.world_position, in.position.xy), vec3<f32>(0.0));
-    return vec4<f32>(add_display(added, behind(in.position.xy)), 0.0);
+    // Physical lighting only: round cards and placed lights' cores and halos fade from
+    // their own profile toward a wider soft spot over the same 35,000 to 82,000 unit band as
+    // the vertex stage; the colour (which already carries the peak, night share, reach fade
+    // and shimmer from the vertex stage) is made linear with an exponent of 1.85 in place of
+    // the display branch's 2.2, and the profile multiplies the linear value instead of being
+    // raised with it. The band, the profile weights and the 1.85 are look choices of ours
+    // [design].
+    // The result is returned as linear radiance with no `add_display(…, behind(…))`: the
+    // material is AlphaMode::Add, which Bevy draws with its premultiplied blend (source × 1
+    // + frame × (1 − alpha)), so with alpha 0 the value is added to the HDR frame as it is,
+    // without the display-value sum and its 2.0 ceiling, and may exceed it to feed the bloom.
+    // This is a look choice for the Physical frame, not a model of how the original adds
+    // light; the NIF materials' additive shapes still form the display-value sum under
+    // Physical lighting (nif_material.wesl, unless ADD_LINEAR) [design].
+    @if(NVF_PHYSICAL_PBR) {
+        let r2 = dot(corner, corner);
+        let cam_d = distance(in.world_position, view.world_position.xyz);
+        let far_mist = smoothstep(35000.0, 82000.0, cam_d);
+        let round_card = in.kind < 0.5 || in.kind > 2.5;
+        let soft_gauss = exp(-3.2 * r2) * max(1.0 - r2, 0.0);
+        let wide_mist = exp(-1.8 * r2) * max(1.0 - r2, 0.0);
+        let prof = select(shape, mix(shape, soft_gauss * 0.65 + wide_mist * 0.35, far_mist * 0.85), round_card);
+        let linear = pow(max(in.color.rgb, vec3<f32>(0.0)), vec3<f32>(1.85)) * prof;
+        let added = max(post(linear, in.world_position, in.position.xy) - post(vec3<f32>(0.0), in.world_position, in.position.xy), vec3<f32>(0.0));
+        return vec4<f32>(added, 0.0);
+    }
+    @if(!NVF_PHYSICAL_PBR) {
+        let display = in.color.rgb * shape;
+        let linear = pow(max(display, vec3<f32>(0.0)), vec3<f32>(2.2));
+        let added = max(post(linear, in.world_position, in.position.xy) - post(vec3<f32>(0.0), in.world_position, in.position.xy), vec3<f32>(0.0));
+        return vec4<f32>(add_display(added, behind(in.position.xy)), 0.0);
+    }
 }

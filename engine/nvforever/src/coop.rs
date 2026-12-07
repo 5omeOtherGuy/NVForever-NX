@@ -1306,7 +1306,17 @@ fn lobby(
             players.push(if p.lost { format!("{n}{}", tr(" (reconnecting)")) } else { n });
         }
     }
-    let guests = if coop.is_host() { coop.peers.iter().map(|(&id, p)| (id, label(id, &p.name))).collect() } else { Vec::new() };
+    let mut guests: Vec<(u8, String)> = if coop.is_host() { coop.peers.iter().map(|(&id, p)| (id, label(id, &p.name))).collect() } else { Vec::new() };
+    // Test aid: NVF_COOP_TEST_FAKE_GUESTS=<n> lists n made-up guests on the host's page (their
+    // lines and Kick / Ban buttons; nothing is connected), to look at a full lobby alone.
+    if coop.is_host() {
+        let fake = std::env::var("NVF_COOP_TEST_FAKE_GUESTS").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(5);
+        for i in 0..fake {
+            let name = format!("Guest {}{}", i + 1, path_label(Some(nvf_coop::stack::Path::Direct), Some(std::time::Duration::from_millis(30 + 7 * u64::from(i)))));
+            players.push(name.clone());
+            guests.push((200 + i, name));
+        }
+    }
     let asks = if coop.is_host() { coop.asking.clone() } else { Vec::new() };
     let host = coop.is_host();
     state.set_if_neq(LobbyState {

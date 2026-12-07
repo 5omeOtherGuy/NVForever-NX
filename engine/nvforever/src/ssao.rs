@@ -208,6 +208,10 @@ pub struct AmbientOcclusion {
     /// View-space direction toward the primary shadow-casting directional light (xyz) and
     /// sun contact shadow strength (w: 0..1) under Physical lighting.
     pub sun_view: Vec4,
+    /// Camera world-space right basis (xyz); w = 1 when Physical GTAO bent normals are active.
+    pub cam_right_world: Vec4,
+    /// Camera world-space up basis (xyz); w unused.
+    pub cam_up_world: Vec4,
 }
 
 impl Default for AmbientOcclusion {
@@ -243,6 +247,8 @@ impl AmbientOcclusion {
             variant: debug.variant_at(lighting, level).uniform(),
             up_view: Vec4::ZERO,
             sun_view: Vec4::ZERO,
+            cam_right_world: Vec4::X,
+            cam_up_world: Vec4::Y,
         }
     }
 
@@ -778,12 +784,26 @@ pub(crate) fn follow_projection(
         // `frame_shift`): a temporal method then averages what the 4 x 4 denoise cannot.
         variant.w = frame_code(frame.0, jitters && moving_pattern());
         let (up_view, sun_view) = physical_occlusion_vectors(cam_gt.rotation(), sky_interior, sun_info, physical);
-        if ao.params != params || ao.proj != projv || ao.variant != variant || ao.up_view != up_view || ao.sun_view != sun_view {
+        let (cam_right_world, cam_up_world) = if physical {
+            (cam_gt.right().as_vec3().extend(1.0), cam_gt.up().as_vec3().extend(0.0))
+        } else {
+            (Vec4::X, Vec4::Y)
+        };
+        if ao.params != params
+            || ao.proj != projv
+            || ao.variant != variant
+            || ao.up_view != up_view
+            || ao.sun_view != sun_view
+            || ao.cam_right_world != cam_right_world
+            || ao.cam_up_world != cam_up_world
+        {
             ao.params = params;
             ao.proj = projv;
             ao.variant = variant;
             ao.up_view = up_view;
             ao.sun_view = sun_view;
+            ao.cam_right_world = cam_right_world;
+            ao.cam_up_world = cam_up_world;
         }
     }
 }
@@ -826,6 +846,15 @@ pub(crate) struct AoPipelines {
     denoise: HashMap<bool, CachedRenderPipelineId>,
     denoise_wide_base: RenderPipelineDescriptor,
     denoise_wide: HashMap<bool, CachedRenderPipelineId>,
+    /// Physical lighting MRT bent-normal pipelines (outputting AO to location 0 and
+    /// `Rgba8Snorm` world-space bent normal to location 1); queued only when Physical PBR is on.
+    occlusion_bent_base: RenderPipelineDescriptor,
+    occlusion_bent: HashMap<bool, CachedRenderPipelineId>,
+    denoise_bent_layouts: [BindGroupLayoutDescriptor; 2],
+    denoise_bent_base: RenderPipelineDescriptor,
+    denoise_bent: HashMap<bool, CachedRenderPipelineId>,
+    denoise_wide_bent_base: RenderPipelineDescriptor,
+    denoise_wide_bent: HashMap<bool, CachedRenderPipelineId>,
     /// Under multisampling: the resolve of the depth to one sample ([`resolve_depth`]), its
     /// layout (the multisampled depth alone) and pipeline (queued the first time a view needs
     /// it).
@@ -900,9 +929,28 @@ pub(crate) struct AoLighting {
     /// between the stages (Stage 1 `denoise` writes it, Stage 2 `denoise_wide` reads it).
     /// `None` without the row, so vanilla compiles and holds neither (#5207).
     wide: Option<(CachedRenderPipelineId, CachedTexture)>,
+    /// Physical lighting MRT GTAO bent-normal pipelines and half-res `Rgba8Snorm` textures
+    /// (`None` outside Physical lighting so Default/Enhanced allocate and compile nothing).
+    physical_bent: Option<AoPhysicalBent>,
     /// Per half-resolution texel the denoised factor and the distance (ssao.wesl `denoise_wide`).
     denoised: CachedTexture,
 }
+
+/// Physical lighting MRT bent-normal state attached to [`AoLighting`].
+pub(crate) struct AoPhysicalBent {
+    occlusion: CachedRenderPipelineId,
+    denoise: CachedRenderPipelineId,
+    denoise_wide: CachedRenderPipelineId,
+    raw: CachedTexture,
+    mid: CachedTexture,
+    denoised: CachedTexture,
+}
+
+/// World-space bent normal (xyz in [-1, 1], w confidence in [0, 1]) texture format, at the
+/// occlusion texture's half resolution [design: cost].
+const BENT_NORMAL_FORMAT: TextureFormat = TextureFormat::Rgba8Snorm;
+/// Fallback bent normal clear color (confidence 0: keep shading normal).
+const ZERO_BENT: wgpu::Color = wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
 
 /// What [`ao_lighting_pass`] clears the denoised texture to when it cannot run: open (factor
 /// 1) at the farthest distance (ssao.wesl `SKY`), with sky-vis 1 and sun-contact 1.
@@ -983,7 +1031,11 @@ fn extract_lighting(
     }
     let Some(buffer) = buffer.buffer() else { return };
     for e in &plan.insert {
-        commands.entity(*e).try_insert(NvfAmbientOcclusionBindings { uniform: buffer.clone(), texture: zero.texture_view.clone() });
+        commands.entity(*e).try_insert(NvfAmbientOcclusionBindings {
+            uniform: buffer.clone(),
+            texture: zero.texture_view.clone(),
+            bent_normal: zero.texture_view.clone(),
+        });
     }
 }
 
@@ -1129,6 +1181,21 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
             ),
         )
     };
+    let denoise_bent_layout = |multi: bool| {
+        let depth = if multi { texture_depth_2d_multisampled() } else { texture_depth_2d() };
+        BindGroupLayoutDescriptor::new(
+            "ssao_denoise_bent_layout",
+            &BindGroupLayoutEntries::with_indices(
+                ShaderStages::FRAGMENT,
+                (
+                    (0, depth),
+                    (1, uniform_buffer::<AmbientOcclusion>(true)),
+                    (4, texture_2d(TextureSampleType::Float { filterable: false })),
+                    (6, texture_2d(TextureSampleType::Float { filterable: false })),
+                ),
+            ),
+        )
+    };
     // Under multisampling: the resolve's (the multisampled depth alone, ssao.wesl; the uniform
     // it also took went with variant `nearest` in #5170).
     let resolve_layout = BindGroupLayoutDescriptor::new(
@@ -1193,6 +1260,13 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
         denoise: HashMap::default(),
         denoise_wide_base: base("ssao_denoise_wide_pipeline", "denoise_wide"),
         denoise_wide: HashMap::default(),
+        occlusion_bent_base: base("ssao_occlusion_bent_pipeline", "occlusion_bent"),
+        occlusion_bent: HashMap::default(),
+        denoise_bent_layouts: [denoise_bent_layout(false), denoise_bent_layout(true)],
+        denoise_bent_base: base("ssao_denoise_bent_pipeline", "denoise_bent"),
+        denoise_bent: HashMap::default(),
+        denoise_wide_bent_base: base("ssao_denoise_wide_bent_pipeline", "denoise_wide_bent"),
+        denoise_wide_bent: HashMap::default(),
         resolve_layout,
         resolve_base,
         resolve: None,
@@ -1212,6 +1286,28 @@ fn depth_pass_pipeline(base: &RenderPipelineDescriptor, layout: &BindGroupLayout
     d.layout = vec![layout.clone()];
     if let Some(f) = d.fragment.as_mut() {
         f.targets = vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })];
+        if multi {
+            f.shader_defs.push("MULTISAMPLED".into());
+        }
+    }
+    d
+}
+
+/// Physical lighting MRT pipeline drawing AO (`format0`) and world-space bent normal (`format1`).
+fn depth_pass_mrt_pipeline(
+    base: &RenderPipelineDescriptor,
+    layout: &BindGroupLayoutDescriptor,
+    format0: TextureFormat,
+    format1: TextureFormat,
+    multi: bool,
+) -> RenderPipelineDescriptor {
+    let mut d = base.clone();
+    d.layout = vec![layout.clone()];
+    if let Some(f) = d.fragment.as_mut() {
+        f.targets = vec![
+            Some(ColorTargetState { format: format0, blend: None, write_mask: ColorWrites::ALL }),
+            Some(ColorTargetState { format: format1, blend: None, write_mask: ColorWrites::ALL }),
+        ];
         if multi {
             f.shader_defs.push("MULTISAMPLED".into());
         }
@@ -1249,6 +1345,9 @@ fn prepare(
     for mut b in &mut orphans {
         if b.texture.id() != zero.texture_view.id() {
             b.texture = zero.texture_view.clone();
+        }
+        if b.bent_normal.id() != zero.texture_view.id() {
+            b.bent_normal = zero.texture_view.clone();
         }
     }
     for (entity, view, msaa, settings, bindings, camera) in &mut views {
@@ -1400,9 +1499,61 @@ fn prepare(
                 });
                 (id, textures.get(&device, half("ssao_mid")))
             });
+            let physical_bent = nvf_assets::authored::physical_pbr().then(|| {
+                let p = &mut *pipelines;
+                let occ_id = *p.occlusion_bent.entry(reads_multi).or_insert_with(|| {
+                    cache.queue_render_pipeline(depth_pass_mrt_pipeline(
+                        &p.occlusion_bent_base,
+                        &p.occlusion_layouts[reads_multi as usize],
+                        occlusion_format(),
+                        BENT_NORMAL_FORMAT,
+                        reads_multi,
+                    ))
+                });
+                let denoise_id = *p.denoise_bent.entry(reads_multi).or_insert_with(|| {
+                    cache.queue_render_pipeline(depth_pass_mrt_pipeline(
+                        &p.denoise_bent_base,
+                        &p.denoise_bent_layouts[reads_multi as usize],
+                        occlusion_format(),
+                        BENT_NORMAL_FORMAT,
+                        reads_multi,
+                    ))
+                });
+                let wide_id = *p.denoise_wide_bent.entry(reads_multi).or_insert_with(|| {
+                    cache.queue_render_pipeline(depth_pass_mrt_pipeline(
+                        &p.denoise_wide_bent_base,
+                        &p.denoise_bent_layouts[reads_multi as usize],
+                        occlusion_format(),
+                        BENT_NORMAL_FORMAT,
+                        reads_multi,
+                    ))
+                });
+                let bent_desc = |label: &'static str| TextureDescriptor {
+                    label: Some(label),
+                    size: Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: BENT_NORMAL_FORMAT,
+                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                };
+                AoPhysicalBent {
+                    occlusion: occ_id,
+                    denoise: denoise_id,
+                    denoise_wide: wide_id,
+                    raw: textures.get(&device, bent_desc("ssao_bent_raw")),
+                    mid: textures.get(&device, bent_desc("ssao_bent_mid")),
+                    denoised: textures.get(&device, bent_desc("ssao_bent_denoised")),
+                }
+            });
             let denoised = textures.get(&device, half("ssao_denoised"));
             if b.texture.id() != denoised.default_view.id() {
                 b.texture = denoised.default_view.clone();
+            }
+            let bent_view = physical_bent.as_ref().map_or(&zero.texture_view, |pb| &pb.denoised.default_view);
+            if b.bent_normal.id() != bent_view.id() {
+                b.bent_normal = bent_view.clone();
             }
             let uniform = AO_DEBUG.lighting_uniform(settings);
             let gpu = &mut *gpu;
@@ -1415,7 +1566,7 @@ fn prepare(
                 }
                 _ => {}
             }
-            AoLighting { denoise, wide, denoised }
+            AoLighting { denoise, wide, physical_bent, denoised }
         });
         // Said once per change: whether the passes read the depth resolved to one sample.
         if multi && *resolving != Some(resolve.is_some()) {
@@ -1754,6 +1905,14 @@ pub(crate) fn ao_pass(
 /// toggle), and clears inactive slots (`resolve` when MSAA turns off, all slots when lighting
 /// AO disables or is not ready) so dead full-resolution MSAA depth textures are never pinned
 /// in VRAM.
+type DenoiseBgKey = (
+    bevy::render::render_resource::TextureViewId,
+    bevy::render::render_resource::BufferId,
+    bevy::render::render_resource::TextureViewId,
+    Option<bevy::render::render_resource::TextureViewId>,
+    bool,
+);
+
 #[derive(Resource, Default)]
 pub(crate) struct AoBindGroupCache {
     resolve: Option<(bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BindGroup)>,
@@ -1764,15 +1923,9 @@ pub(crate) struct AoBindGroupCache {
         (bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bevy::render::render_resource::TextureViewId, bool),
         bevy::render::render_resource::BindGroup,
     )>,
-    denoise: Option<(
-        (bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bevy::render::render_resource::TextureViewId, bool),
-        bevy::render::render_resource::BindGroup,
-    )>,
+    denoise: Option<(DenoiseBgKey, bevy::render::render_resource::BindGroup)>,
     /// The wide stage's (#4287, under Physical lighting): the first stage's output in place of the occlusion.
-    denoise_wide: Option<(
-        (bevy::render::render_resource::TextureViewId, bevy::render::render_resource::BufferId, bevy::render::render_resource::TextureViewId, bool),
-        bevy::render::render_resource::BindGroup,
-    )>,
+    denoise_wide: Option<(DenoiseBgKey, bevy::render::render_resource::BindGroup)>,
 }
 
 impl AoBindGroupCache {
@@ -1836,6 +1989,15 @@ pub(crate) fn ao_lighting_pass(
     // shadow it smooths; otherwise the first stage writes the denoised texture itself and the
     // occlusion costs what it did before the two stages (#4287).
     let ready = prepass.and_then(|p| {
+        let bent_ready = match &lighting.physical_bent {
+            Some(pb) => Some((
+                cache.get_render_pipeline(pb.occlusion)?,
+                cache.get_render_pipeline(pb.denoise)?,
+                cache.get_render_pipeline(pb.denoise_wide)?,
+                pb,
+            )),
+            None => None,
+        };
         Some((
             p,
             cache.get_render_pipeline(ao.occlusion)?,
@@ -1844,13 +2006,14 @@ pub(crate) fn ao_lighting_pass(
                 Some((id, mid)) => Some((cache.get_render_pipeline(*id)?, mid)),
                 None => None,
             },
+            bent_ready,
             pyramid_pipelines(&cache, ao)?,
             uniforms.uniforms().binding()?,
             uniforms.uniforms().buffer()?.id(),
             index?.index(),
         ))
     });
-    let ready = ready.and_then(|(p, occlusion, denoise, denoise_wide, downsample, binding, buf_id, index)| {
+    let ready = ready.and_then(|(p, occlusion, denoise, denoise_wide, bent_ready, downsample, binding, buf_id, index)| {
         let depth = if let Some(resolve) = ao.resolve.as_ref() {
             let source = p.depth.as_ref()?;
             if source.texture.texture.sample_count() <= 1 || source.texture.texture.size() != resolve.texture.texture.size() {
@@ -1880,11 +2043,11 @@ pub(crate) fn ao_lighting_pass(
             bg_cache.resolve = None;
             p.depth_only_view().filter(|_| depth_multisampled(p) == Some(ao.multi))?
         };
-        Some((depth, occlusion, denoise, denoise_wide, downsample, binding, buf_id, index))
+        Some((depth, occlusion, denoise, denoise_wide, bent_ready, downsample, binding, buf_id, index))
     });
-    let Some((depth, occlusion, denoise, denoise_wide, downsample, binding, buf_id, index)) = ready else {
+    let Some((depth, occlusion, denoise, denoise_wide, bent_ready, downsample, binding, buf_id, index)) = ready else {
         bg_cache.clear();
-        clear_open(&mut ctx, &lighting.denoised);
+        clear_open(&mut ctx, &lighting.denoised, lighting.physical_bent.as_ref().map(|pb| &pb.denoised));
         span.end(ctx.command_encoder());
         return;
     };
@@ -1914,6 +2077,81 @@ pub(crate) fn ao_lighting_pass(
             )
         },
     );
+    if let (Some((occ_bent, denoise_bent, wide_bent, pb)), Some((_, mid))) = (bent_ready, denoise_wide) {
+        {
+            let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+                label: Some("ssao_occlusion_bent_pass"),
+                color_attachments: &[
+                    Some(RenderPassColorAttachment { view: &ao.texture.default_view, depth_slice: None, resolve_target: None, ops: overwrite_ops() }),
+                    Some(RenderPassColorAttachment { view: &pb.raw.default_view, depth_slice: None, resolve_target: None, ops: overwrite_ops() }),
+                ],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(occ_bent);
+            pass.set_bind_group(0, &occ_bg, &[index]);
+            pass.draw(0..3, 0..1);
+        }
+        let bent_layout = cache.get_bind_group_layout(&pipelines.denoise_bent_layouts[reads_multi as usize]);
+        let bind_group = AoBindGroupCache::get_or_replace(
+            &mut bg_cache.denoise,
+            (depth.id(), buf_id, ao.texture.default_view.id(), Some(pb.raw.default_view.id()), reads_multi),
+            || {
+                device.create_bind_group(
+                    "ssao_denoise_bent_bind_group",
+                    &bent_layout,
+                    &BindGroupEntries::with_indices(((0, depth), (1, binding.clone()), (4, &ao.texture.default_view), (6, &pb.raw.default_view))),
+                )
+            },
+        );
+        {
+            let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+                label: Some("ssao_denoise_bent_pass"),
+                color_attachments: &[
+                    Some(RenderPassColorAttachment { view: &mid.default_view, depth_slice: None, resolve_target: None, ops: overwrite_ops() }),
+                    Some(RenderPassColorAttachment { view: &pb.mid.default_view, depth_slice: None, resolve_target: None, ops: overwrite_ops() }),
+                ],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(denoise_bent);
+            pass.set_bind_group(0, &bind_group, &[index]);
+            pass.draw(0..3, 0..1);
+        }
+        let wide_group = AoBindGroupCache::get_or_replace(
+            &mut bg_cache.denoise_wide,
+            (depth.id(), buf_id, mid.default_view.id(), Some(pb.mid.default_view.id()), reads_multi),
+            || {
+                device.create_bind_group(
+                    "ssao_denoise_wide_bent_bind_group",
+                    &bent_layout,
+                    &BindGroupEntries::with_indices(((0, depth), (1, binding), (4, &mid.default_view), (6, &pb.mid.default_view))),
+                )
+            },
+        );
+        {
+            let mut wide_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+                label: Some("ssao_denoise_wide_bent_pass"),
+                color_attachments: &[
+                    Some(RenderPassColorAttachment { view: &lighting.denoised.default_view, depth_slice: None, resolve_target: None, ops: overwrite_ops() }),
+                    Some(RenderPassColorAttachment { view: &pb.denoised.default_view, depth_slice: None, resolve_target: None, ops: overwrite_ops() }),
+                ],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            wide_pass.set_pipeline(wide_bent);
+            wide_pass.set_bind_group(0, &wide_group, &[index]);
+            wide_pass.draw(0..3, 0..1);
+        }
+        span.end(ctx.command_encoder());
+        return;
+    }
     {
         let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
             label: Some("ssao_occlusion_pass"),
@@ -1930,7 +2168,7 @@ pub(crate) fn ao_lighting_pass(
     let layout = cache.get_bind_group_layout(&pipelines.denoise_layouts[reads_multi as usize]);
     let bind_group = AoBindGroupCache::get_or_replace(
         &mut bg_cache.denoise,
-        (depth.id(), buf_id, ao.texture.default_view.id(), reads_multi),
+        (depth.id(), buf_id, ao.texture.default_view.id(), None, reads_multi),
         || device.create_bind_group("ssao_denoise_bind_group", &layout, &BindGroupEntries::with_indices(((0, depth), (1, binding.clone()), (4, &ao.texture.default_view)))),
     );
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
@@ -1953,7 +2191,7 @@ pub(crate) fn ao_lighting_pass(
     };
     let wide_group = AoBindGroupCache::get_or_replace(
         &mut bg_cache.denoise_wide,
-        (depth.id(), buf_id, mid.default_view.id(), reads_multi),
+        (depth.id(), buf_id, mid.default_view.id(), None, reads_multi),
         || device.create_bind_group("ssao_denoise_wide_bind_group", &layout, &BindGroupEntries::with_indices(((0, depth), (1, binding), (4, &mid.default_view)))),
     );
     let mut wide_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
@@ -1973,8 +2211,8 @@ pub(crate) fn ao_lighting_pass(
     span.end(ctx.command_encoder());
 }
 
-/// The denoised texture cleared to open ([`OPEN_TEXEL`]).
-fn clear_open(ctx: &mut RenderContext, texture: &CachedTexture) {
+/// The denoised texture cleared to open ([`OPEN_TEXEL`]), plus the bent-normal target when present.
+fn clear_open(ctx: &mut RenderContext, texture: &CachedTexture, bent: Option<&CachedTexture>) {
     let ops = Operations { load: LoadOp::Clear(OPEN_TEXEL), store: StoreOp::Store };
     let pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssao_denoised_clear"),
@@ -1985,6 +2223,18 @@ fn clear_open(ctx: &mut RenderContext, texture: &CachedTexture) {
         multiview_mask: None,
     });
     drop(pass);
+    if let Some(bent) = bent {
+        let bent_ops = Operations { load: LoadOp::Clear(ZERO_BENT), store: StoreOp::Store };
+        let pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+            label: Some("ssao_bent_denoised_clear"),
+            color_attachments: &[Some(RenderPassColorAttachment { view: &bent.default_view, depth_slice: None, resolve_target: None, ops: bent_ops })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        drop(pass);
+    }
 }
 
 #[cfg(test)]
@@ -2034,7 +2284,19 @@ mod tests {
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default())
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("multisampled {multisampled}: {e:?}"));
-            for entry in ["downsample_depth_0", "downsample_depth_mip", "occlusion", "apply", "multiply", "denoise", "denoise_wide", "resolve_depth"] {
+            for entry in [
+                "downsample_depth_0",
+                "downsample_depth_mip",
+                "occlusion",
+                "occlusion_bent",
+                "apply",
+                "multiply",
+                "denoise",
+                "denoise_bent",
+                "denoise_wide",
+                "denoise_wide_bent",
+                "resolve_depth",
+            ] {
                 assert!(module.entry_points.iter().any(|e| e.name == entry), "entry point {entry}");
             }
         }
@@ -2046,7 +2308,7 @@ mod tests {
         for line in [format!("const SLICES: i32 = {GTAO_SLICES};"), format!("const STEPS: i32 = {GTAO_STEPS};")] {
             assert!(source.contains(&line), "ssao.wesl must declare `{line}` (ssao.rs mirrors it)");
         }
-        // The uniform's eight fields in the order of the Rust struct.
+        // The uniform's ten fields in the order of the Rust struct.
         let fields = [
             "params: vec4<f32>,",
             "proj: vec4<f32>,",
@@ -2056,10 +2318,12 @@ mod tests {
             "variant: vec4<f32>,",
             "up_view: vec4<f32>,",
             "sun_view: vec4<f32>,",
+            "cam_right_world: vec4<f32>,",
+            "cam_up_world: vec4<f32>,",
         ];
         let at: Vec<usize> = fields.iter().map(|f| source.find(f).unwrap_or_else(|| panic!("{f}"))).collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]), "the uniform's fields in the Rust order");
-        assert_eq!(<AmbientOcclusion as ShaderType>::min_size().get(), 8 * 16, "eight vec4 fields, nothing else");
+        assert_eq!(<AmbientOcclusion as ShaderType>::min_size().get(), 10 * 16, "ten vec4 fields, nothing else");
         // The variant flags.
         for line in [format!("const VARIANT_SOFT: u32 = {VARIANT_SOFT}u;"), format!("const VARIANT_THIN: u32 = {VARIANT_THIN}u;")] {
             assert!(source.contains(&line), "ssao.wesl must declare `{line}` (ssao.rs mirrors it)");
@@ -2809,7 +3073,7 @@ mod tests {
             let at = source.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name}"));
             source[at..at + source[at..].find("\n}\n").expect("its end")].to_string()
         };
-        for march in ["gtao_visibility", "macro_sky_visibility"] {
+        for march in ["gtao_visibility_and_bent", "macro_sky_visibility"] {
             let body = body(march);
             assert!(body.contains("let use_pyramid = ao.render_scale.x == ao.render_scale.z;"), "{march}");
             assert!(body.contains("let mip = select(0, clamp(i32(floor(log2(max(reach * 0.25, 1.0)))), 0, pyramid_mips), use_pyramid);"), "{march}");

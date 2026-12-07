@@ -495,3 +495,56 @@ end
     assert_eq!(env2.form("BaseNonEngineGlob").map(|info| info.form), Some(BASE_MOD_GLOB));
     assert_eq!(env2.local_form(BASE_MOD_GLOB), Some(BASE_MOD_GLOB));
 }
+
+#[test]
+fn masterless_quest_stage_resolves_builtin_bobbypin_alias() {
+    use fnv_script::compile::{compile, env::LoadOrderIndex};
+
+    let base_misc = record(b"MISC", 0x0000_000A, &[sub(b"EDID", z("Lockpick"))]);
+    let base_bytes = [tes4(&[]), top(b"MISC", &base_misc)].concat();
+    let masterless_bytes = [
+        tes4(&[]),
+        top(b"QUST", &record(b"QUST", 0x0000_0ADE, &[sub(b"EDID", z("TestQuest"))])),
+    ]
+    .concat();
+    let plugins = vec![
+        Plugin::parse(&base_bytes, "Base.esm".into()).unwrap(),
+        Plugin::parse(&masterless_bytes, "Masterless.esp".into()).unwrap(),
+    ];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let (units, _) = read_load_order(&lo, &schema());
+    let ix = LoadOrderIndex::build(&lo, &units);
+    let t = table();
+
+    // Quest-stage result script in a masterless plugin naming built-in alias BobbyPin.
+    let c = compile("Player.AddItem BobbyPin 1 1\nPlayer.RemoveItem bobbypin 1 1\n", &t, &ix.env(1), None);
+    assert_eq!(c.errors().count(), 0, "{:?}", c.diags);
+    assert!(c.refs.contains(&RefSlot::Form(0x0000_0014)), "Player resolved: {:?}", c.refs);
+    assert!(c.refs.contains(&RefSlot::Form(0x0000_000A)), "BobbyPin resolved to 0x0000000A: {:?}", c.refs);
+}
+
+#[test]
+fn plugin_defined_bobbypin_overrides_builtin_alias() {
+    use fnv_script::compile::{compile, env::LoadOrderIndex};
+
+    let custom_id = 0x0000_0F01;
+    let base_misc = record(b"MISC", 0x0000_000A, &[sub(b"EDID", z("Lockpick"))]);
+    let custom_misc = record(b"MISC", custom_id, &[sub(b"EDID", z("BobbyPin"))]);
+    let base_bytes = [tes4(&[]), top(b"MISC", &base_misc)].concat();
+    let plugin_bytes = [tes4(&[]), top(b"MISC", &custom_misc)].concat();
+    let plugins = vec![
+        Plugin::parse(&base_bytes, "Base.esm".into()).unwrap(),
+        Plugin::parse(&plugin_bytes, "CustomBobbyPin.esp".into()).unwrap(),
+    ];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let (units, _) = read_load_order(&lo, &schema());
+    let ix = LoadOrderIndex::build(&lo, &units);
+    let t = table();
+
+    // Plugin-defined BobbyPin takes precedence over the built-in 0x0000000A fallback.
+    let c = compile("Player.AddItem BobbyPin 1 1\n", &t, &ix.env(1), None);
+    assert_eq!(c.errors().count(), 0, "{:?}", c.diags);
+    let expected = 0x0100_0000 | custom_id;
+    assert!(c.refs.contains(&RefSlot::Form(expected)), "plugin BobbyPin resolved to {expected:#010X}: {:?}", c.refs);
+    assert!(!c.refs.contains(&RefSlot::Form(0x0000_000A)), "built-in alias must not shadow plugin def: {:?}", c.refs);
+}

@@ -192,7 +192,7 @@ fn check_use_failures(g: &mut Game) {
     g.other.drivables.references.insert(
         HORSE,
         VehicleState {
-            passengers: [PLAYER].into(),
+            passengers: [(1, PLAYER)].into(),
             ..Default::default()
         },
     );

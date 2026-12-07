@@ -1,4 +1,7 @@
-use super::{nvforever::api::script::CallCtx, types, Game, Host, Tier, XVal};
+use super::{
+    nvforever::api::{events, hooks, script::CallCtx},
+    types, Game, Host, Tier, XVal,
+};
 use fnv_game::functions::codemod::ParamKind;
 use std::future::{poll_fn, Future};
 use std::sync::{Arc, Mutex};
@@ -154,10 +157,16 @@ pub(super) fn to_wit(value: XVal, kind: ParamKind) -> Result<types::Value, Guest
 }
 
 pub(super) type FunctionArgs = (u32, Vec<types::Value>, CallCtx);
-pub(super) type GuestOutput = Option<Result<types::Value, String>>;
+pub(super) enum GuestOutput {
+    Unit,
+    Function(Result<types::Value, String>),
+    Hook(Vec<u8>),
+}
 
 pub(super) enum GuestCall<'a> {
     Config(&'a str),
+    Event(events::Event),
+    Hook(hooks::Hook, Vec<u8>),
     Shutdown,
     Function {
         id: u32,
@@ -170,9 +179,19 @@ impl GuestCall<'_> {
     pub(super) async fn run(self, tier: &mut Tier) -> wasmtime::Result<GuestOutput> {
         match self {
             Self::Config(key) => {
-                tier.bindings
-                    .call_on_config_changed(&mut tier.store, key)
-                    .await?
+                if let Some(f) = tier.on_config {
+                    f.call_async(&mut tier.store, (key.to_owned(),)).await?;
+                }
+            }
+            Self::Event(event) => {
+                if let Some(f) = tier.on_event {
+                    f.call_async(&mut tier.store, (event,)).await?;
+                }
+            }
+            Self::Hook(hook, input) => {
+                let f = tier.on_hook.expect("registered hook has an export");
+                let (value,) = f.call_async(&mut tier.store, (hook, input)).await?;
+                return Ok(GuestOutput::Hook(value));
             }
             Self::Shutdown => tier.bindings.call_on_shutdown(&mut tier.store).await?,
             Self::Function { id, args, context } => {
@@ -182,9 +201,9 @@ impl GuestCall<'_> {
                 let (value,) = f
                     .call_async(&mut tier.store, (id, args.to_vec(), context.clone()))
                     .await?;
-                return Ok(Some(value));
+                return Ok(GuestOutput::Function(value));
             }
         }
-        Ok(None)
+        Ok(GuestOutput::Unit)
     }
 }

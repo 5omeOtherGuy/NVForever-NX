@@ -1,5 +1,5 @@
 use crate::files::MAX_MANIFEST_BYTES;
-use crate::{read_bounded_file, validate_id, Manifest, MAX_COMPONENT_BYTES};
+use crate::{validate_id, Manifest, MAX_COMPONENT_BYTES};
 use anyhow::{ensure, Context, Result};
 use fnv_vfs::{
     anchored::{AnchoredDir, PackageIdentity},
@@ -128,6 +128,7 @@ pub struct DiscoveryOptions {
 pub struct Package {
     pub manifest: Manifest,
     folder: PathBuf,
+    identity: PackageIdentity,
     vfs_component: Option<VfsComponent>,
 }
 
@@ -140,11 +141,40 @@ struct VfsComponent {
 
 impl Package {
     pub fn open(folder: &Path) -> Result<Self> {
+        let folder = folder.canonicalize()?;
+        let anchor = AnchoredDir::open(&folder)?;
+        let (file, meta) = anchor.open_file(std::ffi::OsStr::new("codemod.toml"), true)?;
+        let bytes = crate::read_bounded_handle(file, meta, MAX_MANIFEST_BYTES)?;
         Ok(Self {
-            manifest: Manifest::read(folder)?,
-            folder: folder.to_path_buf(),
+            manifest: Manifest::parse(std::str::from_utf8(&bytes)?)?,
+            folder,
+            identity: anchor.identity()?,
             vfs_component: None,
         })
+    }
+
+    fn anchor(&self) -> Result<AnchoredDir> {
+        let path = self
+            .vfs_component
+            .as_ref()
+            .map_or(&self.folder, |vfs| &vfs.root);
+        let anchor = AnchoredDir::open(path)?;
+        ensure!(
+            anchor.identity()? == self.identity,
+            "code-mod folder was replaced after discovery"
+        );
+        Ok(anchor)
+    }
+
+    pub fn config_schema(&self) -> Result<crate::ConfigSchema> {
+        crate::ConfigSchema::read(&self.anchor()?)
+    }
+
+    pub fn ui_xml(&self) -> Result<Vec<crate::UiXml>> {
+        if !self.manifest.permissions.contains("ui") {
+            return Ok(Vec::new());
+        }
+        crate::ui_files::read(&self.anchor()?)
     }
 
     pub fn bytes(&self) -> Result<Vec<u8>> {
@@ -154,13 +184,9 @@ impl Package {
                 component.path
             );
         }
-        let folder = self.folder.canonicalize()?;
-        let path = folder.join(&self.manifest.component).canonicalize()?;
-        ensure!(
-            path.starts_with(&folder),
-            "component resolves outside its code-mod folder"
-        );
-        Ok(read_bounded_file(&path, MAX_COMPONENT_BYTES)?)
+        let anchor = self.anchor()?;
+        let (file, meta) = anchor.open_relative_file(Path::new(&self.manifest.component))?;
+        Ok(crate::read_bounded_handle(file, meta, MAX_COMPONENT_BYTES)?)
     }
 
     pub(crate) fn read_bytes(&self, vfs: Option<&Vfs>) -> Result<Vec<u8>> {
@@ -188,10 +214,14 @@ impl Package {
 pub struct Discovery {
     pub packages: BTreeMap<String, Package>,
     pub diagnostics: Vec<String>,
+    pub(crate) home: Option<PathBuf>,
 }
 
 pub fn discover(home: &Path, vfs: Option<&Vfs>, options: &DiscoveryOptions) -> Result<Discovery> {
-    let mut found = Discovery::default();
+    let mut found = Discovery {
+        home: Some(home.to_path_buf()),
+        ..Default::default()
+    };
     if options.no_codemods {
         return Ok(found);
     }
@@ -224,6 +254,7 @@ pub fn discover(home: &Path, vfs: Option<&Vfs>, options: &DiscoveryOptions) -> R
                             root_identity: anchor.identity()?,
                         }),
                         folder,
+                        identity: anchor.identity()?,
                         manifest,
                     })
                 })();

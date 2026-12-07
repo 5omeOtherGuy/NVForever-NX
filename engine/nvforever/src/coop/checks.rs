@@ -181,7 +181,10 @@ pub fn hit(w: &dyn HostWorld, g: &Guest, h: &HitView) -> Verdict {
     let object = h.location == HitView::OBJECT;
     match (object, t.kind) {
         (false, ThingKind::Actor) => {}
-        (true, ThingKind::Actor | ThingKind::Other) => return Err(why::HIT_KIND),
+        (true, ThingKind::Actor) => return Err(why::HIT_KIND),
+        // A havok-enabled static (a bottle made as one, a crate) takes a shot like any
+        // loose thing; the world's own scenery does not.
+        (true, ThingKind::Other) if !t.loose => return Err(why::HIT_KIND),
         (true, _) => {}
         (false, _) => return Err(why::HIT_KIND),
     }
@@ -431,20 +434,32 @@ impl HostWorld for SimWorld<'_> {
     fn thing(&self, reference: u32) -> Option<Thing> {
         let w = &self.sim.world;
         let r = fnv_sim::FormId(reference);
-        let s = w.peek(r)?;
-        if s.deleted() || !w.is_enabled(r).unwrap_or(false) {
+        // A reference nobody has touched has no state yet (`World::peek`): it is what the
+        // plugins place, and a guest's shot on a bottle on a fence is the first thing to
+        // touch it [observed: buckallobill, in game, NVForever co-op: a bottle a guest
+        // shot fell on the guest's screen only, the host's checks found nothing there].
+        let (base, pos, deleted, player_drop) = match w.peek(r) {
+            Some(s) => (s.base, s.pos, s.deleted(), s.player_drop),
+            None => {
+                let p = w.placed.get(r)?;
+                (p.base, p.pos, false, false)
+            }
+        };
+        if deleted || !w.is_enabled(r).unwrap_or(false) {
             return None;
         }
-        let kind = self.kind_of(s.base);
-        let lock = s.lock.as_ref();
+        // A placed actor whose base is a leveled list (ACHR on an LVLN) is an actor too, as
+        // the game's own shots take it (`SimState::is_actor`).
+        let kind = if self.sim.is_actor(reference) { ThingKind::Actor } else { self.kind_of(base) };
+        let lock = w.lock_of(r);
         Some(Thing {
             kind,
             space: super::space_of_ref(w, r),
-            pos: s.pos,
-            locked: lock.is_some_and(|l| l.locked),
-            key_only: lock.is_some_and(|l| l.locked && l.level == u8::MAX),
-            player_drop: s.player_drop,
-            loose: self.phys.is_some_and(|p| p.placed_dynamic.contains_key(&reference) || p.created.contains_key(&reference)),
+            pos,
+            locked: lock.as_ref().is_some_and(|l| l.locked),
+            key_only: lock.as_ref().is_some_and(|l| l.locked && l.level == u8::MAX),
+            player_drop,
+            loose: self.phys.is_some_and(|p| p.placed_dynamic.contains_key(&reference) || p.created.get(&reference).is_some_and(|c| c.dynamic)),
         })
     }
 
@@ -539,6 +554,45 @@ mod tests {
         // An actor hit as an object, a static as an actor.
         assert_eq!(hit(&w, &guest(), &HitView { location: HitView::OBJECT, ..shot(NPC, PISTOL, 30.0) }), Err(why::HIT_KIND));
         assert_eq!(hit(&w, &guest(), &shot(ROCK, PISTOL, 30.0)), Err(why::HIT_KIND));
+    }
+
+    #[test]
+    fn a_shot_on_a_loose_havok_static_is_taken_but_not_on_scenery() {
+        let mut w = world();
+        // A bottle made as a havok-enabled static: the physics moves it (`loose`).
+        w.things.insert(0x300, Thing { loose: true, ..thing(ThingKind::Other, [60.0, 0.0, 0.0]) });
+        assert_eq!(hit(&w, &guest(), &HitView { location: HitView::OBJECT, ..shot(0x300, PISTOL, 30.0) }), Ok(()));
+        // The rock does not move: scenery takes no guest's shot.
+        assert_eq!(hit(&w, &guest(), &HitView { location: HitView::OBJECT, ..shot(ROCK, PISTOL, 30.0) }), Err(why::HIT_KIND));
+    }
+
+    /// A placed reference nothing has touched has no state in the host's world, only its
+    /// placement; a guest's shot on it (a bottle on a fence) must still find it there.
+    #[test]
+    fn an_untouched_placed_reference_is_a_thing_at_its_placement() {
+        let mut table = fnv_sim::RefTable::default();
+        let mut p = fnv_sim::refs::PlacedRef {
+            id: fnv_sim::FormId(0x00F0_0002), sig: *b"REFR", edid: None, base: fnv_sim::FormId(0x00F0_0001), cell: None, stored_in: None, plugin: 0,
+            flags: 0, in_persistent_group: false, pos: [10.0, 20.0, 30.0], rot: [0.0; 3], scale: None, count: None, ammo: None,
+            health: None, owner: None, lock: None, teleport: None, enable_parent: None, linked: None,
+            patrol_idle: None, patrol_topic: None, merchant_container: None, marker_reputation: None,
+            open_by_default: false, primitive: None, activate_parents: Vec::new(), parent_activate_only: false,
+            prompt: None, radiation: None, radius: None, encounter_zone: None, level_modifier: None, map_marker: None, radio: None,
+        };
+        table.refs.insert(p.id, p.clone());
+        p.id = fnv_sim::FormId(0x00F0_0003);
+        p.flags = fnv_sim::refs::FLAG_INITIALLY_DISABLED;
+        table.refs.insert(p.id, p);
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::default());
+        let refs: &'static fnv_sim::RefTable = Box::leak(Box::new(table));
+        let sim = nvf_play::sim::SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) };
+        assert!(sim.world.peek(fnv_sim::FormId(0x00F0_0002)).is_none(), "untouched: no state");
+        let w = SimWorld { sim: &sim, combat: None, phys: None };
+        let t = w.thing(0x00F0_0002).expect("found by its placement");
+        assert_eq!(t.pos, [10.0, 20.0, 30.0]);
+        assert!(!t.locked && !t.player_drop);
+        assert!(w.thing(0x00F0_0003).is_none(), "placed disabled: not in the world");
+        assert!(w.thing(0x00F0_00FF).is_none(), "not placed at all");
     }
 
     #[test]

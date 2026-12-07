@@ -32,7 +32,10 @@
 //! own rule is not known; docs/spec-notes/nif.md §6 "Soft intersections"]. Where the
 //! shape lies along that surface (its facing within about 25° of the surface's, both
 //! taken from screen derivatives) it is not faded, so light pools and grime cards laid on
-//! a floor or wall stay. One rule for every such shape, not a setting per model.
+//! a floor or wall stay. One rule for every such shape, not a setting per model. The same
+//! shapes fade out near the eye (gone within 8 units, whole from 32: `NEAR_FADE_GONE`,
+//! `NEAR_FADE_FULL` in the shader), so a beam the camera runs through is not cut along the
+//! near plane [design, #5500].
 //!
 //! Soft edges: where the view is multisampled, the cut-out edges of alpha-tested shapes
 //! (plants, fences, hair) are anti-aliased ([`soft_edges`]), as the game's transparency
@@ -208,6 +211,19 @@ fn depth_prepass_fragment(descriptor: &mut RenderPipelineDescriptor, shader: Han
         None => (defs.clone(), Vec::new()),
     };
     descriptor.fragment = Some(FragmentState { shader, shader_defs, targets, ..default() });
+}
+
+/// Draw both sides of a shape in the shadow maps only ([`NifSurface::shadow_both_sides`]).
+/// A shadow view's key says its projection (bevy_pbr light.rs
+/// `check_views_lights_need_specialization`: the sun's orthographic, lamps' perspective); a
+/// camera's prepass key says none (prepass/mod.rs `check_prepass_views_need_specialization`),
+/// and its depth has to hold the same faces as the main pass, so it keeps its culling.
+fn shadow_both_sides(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey) {
+    let shadow = descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE"))
+        && mesh_key.intersects(MeshPipelineKey::VIEW_PROJECTION_RESERVED_BITS);
+    if shadow {
+        descriptor.primitive.cull_mode = None;
+    }
 }
 
 /// The pipeline of a first-person shape (module notes, "First-person depth"): in the main
@@ -438,9 +454,10 @@ pub fn ambient_occlusion_opt_out(descriptor: &mut RenderPipelineDescriptor) {
 
 /// A main-pass pipeline that takes the ambient occlusion although bevy_pbr's rule (depth
 /// written) leaves it out: a blended surface drawn on the surface the depth prepass holds
-/// (the landscape's blended texture layers), whose crease would otherwise show the base's
-/// occlusion through unoccluded patches. Only on a view that has the bindings (the key's
-/// bit), never in a prepass.
+/// (the landscape's blended texture layers and surface decals), whose crease would otherwise
+/// show the base's occlusion through unoccluded patches. Blended depth-writing shapes
+/// (hair, blended cut-outs) stay out because Bevy leaves blended draws out of the depth
+/// prepass. Only on a view that has the bindings (the key's bit), never in a prepass.
 pub fn ambient_occlusion_opt_in(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey) {
     if !mesh_key.contains(MeshPipelineKey::NVF_AMBIENT_OCCLUSION) || descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
         return;
@@ -453,6 +470,21 @@ pub fn ambient_occlusion_opt_in(descriptor: &mut RenderPipelineDescriptor, mesh_
     }
     if !descriptor.vertex.shader_defs.contains(&def) {
         descriptor.vertex.shader_defs.push(def);
+    }
+}
+
+/// Applies the NIF material's ambient occlusion shader-def policy: refracting shapes opt out,
+/// while landscape layers and surface decals (which lie on the prepass surface) opt in.
+/// Blended `depth_write` shapes (hair, blended cut-outs) stay out because they are not in
+/// Bevy's depth prepass. A multiply-blended shape stays out as well: its colour is a factor
+/// on the surface behind it, which already took the occlusion, so opting in would darken
+/// the crease twice [design].
+fn apply_ambient_occlusion_policy(descriptor: &mut RenderPipelineDescriptor, key: &NifSurfaceKey, mesh_key: MeshPipelineKey) {
+    let multiply = mesh_key & MeshPipelineKey::BLEND_RESERVED_BITS == MeshPipelineKey::BLEND_MULTIPLY;
+    if key.refract {
+        ambient_occlusion_opt_out(descriptor);
+    } else if (key.terrain_layer || key.decal) && !multiply {
+        ambient_occlusion_opt_in(descriptor, mesh_key);
     }
 }
 
@@ -675,6 +707,10 @@ pub struct NifSurface {
     /// arrays hold filterable textures, and the offsets are Rgba16Float, which is.
     #[texture(53)]
     pub facegen_offset: Option<Handle<Image>>,
+    /// Drawn from both sides in the shadow maps, whatever its culling elsewhere
+    /// ([`shadow_both_sides`]): an actor's head, whose mesh is open at the eyes and the mouth
+    /// and whose parts behind those openings cast no shadow (#5423). CPU only.
+    pub shadow_both_sides: bool,
     /// World units per texture repeat of a landscape material (module notes, "Landscape
     /// anti-tiling"; set by nvforever `terrain.rs` only); 0 on every other shape.
     pub terrain_repeat: f32,
@@ -689,6 +725,10 @@ pub struct NifSurface {
     /// kept for shapes that may take one, so a change of diffuse can apply the new one's set
     /// or go back; `None` for every other material. CPU only.
     pub legacy: Option<crate::authored::LegacyLook>,
+    /// Path only until an external emissive track drives this actor shape.
+    pub actor_clip_glow_path: Option<std::sync::Arc<str>>,
+    /// The active track owns the emissive binding and clears it when the track ends.
+    pub actor_clip_glow_image: Option<AssetId<Image>>,
     /// An authored height map (#2981 stage 4) is on the material: `crate::authored` put its
     /// depth map and parallax settings over the legacy look's (`apply_height`), and takes
     /// them off only while this is set. Tracked explicitly, not by comparing handles, so a
@@ -721,7 +761,7 @@ pub struct NifSurface {
     /// The environment mask (texture-set slot 5); `None` when the set has none.
     #[texture(56)]
     pub env_mask: Option<Handle<Image>>,
-    /// The shape uses the game's skin shader (`SHADER_SKIN`). CPU only; enables
+    /// The shape uses the game's skin shader (`fnv_pbr::shape::SHADER_SKIN`). CPU only; enables
     /// `NVF_SKIN_SSS` when `NVF_SSS=1`.
     pub skin: bool,
     /// The shape is placed NIF foliage (`nif_spawn::is_foliage_shape`). CPU only;
@@ -862,10 +902,13 @@ impl Default for NifSurface {
             soft: Vec4::ZERO,
             holes_texture: None,
             facegen_offset: None,
+            shadow_both_sides: false,
             terrain_repeat: 0.0,
             anti_tiling: false,
             metal_gain: 0.0,
             legacy: None,
+            actor_clip_glow_path: None,
+            actor_clip_glow_image: None,
             height_overlay: false,
             env: Vec4::ZERO,
             env_how: Vec4::ZERO,
@@ -917,6 +960,8 @@ pub struct NifSurfaceKey {
     /// The window shows HDR output ([`hdr_output`]) when the material was prepared: `specialize`
     /// adds `NVF_HDR`. A live switch makes [`respecialize_on_hdr_switch`] prepare every material again.
     pub hdr: bool,
+    /// Not culled in the shadow maps ([`NifSurface::shadow_both_sides`]).
+    pub shadow_both_sides: bool,
 }
 
 impl From<&NifSurface> for NifSurfaceKey {
@@ -947,6 +992,7 @@ impl NifSurfaceKey {
             outfit: surface.outfit_kind > 0.5,
             soft: surface.soft.x > 0.0,
             hdr,
+            shadow_both_sides: surface.shadow_both_sides,
         }
     }
 }
@@ -979,6 +1025,9 @@ impl MaterialExtension for NifSurface {
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         nif_prepass(descriptor, key.mesh_key);
+        if key.bind_group_data.shadow_both_sides {
+            shadow_both_sides(descriptor, key.mesh_key);
+        }
         // HDR output (nvforever hdr.rs): hot light keeps the strength it emits above white.
         if key.bind_group_data.hdr {
             if let Some(fragment) = descriptor.fragment.as_mut() {
@@ -1028,12 +1077,10 @@ impl MaterialExtension for NifSurface {
         }
         // The ambient occlusion in the lighting (module notes of nvforever ssao_lighting.rs):
         // a refracting shape is in no prepass, so the texels under it are the surface behind;
-        // the landscape's blended layers lie on the prepass's surface.
-        if key.bind_group_data.refract {
-            ambient_occlusion_opt_out(descriptor);
-        } else if key.bind_group_data.terrain_layer {
-            ambient_occlusion_opt_in(descriptor, key.mesh_key);
-        }
+        // the landscape's blended layers and surface decals lie on the prepass's surface.
+        // Blended depth-writing shapes (hair, cut-outs) stay out because Bevy leaves blended
+        // draws out of the depth prepass.
+        apply_ambient_occlusion_policy(descriptor, &key.bind_group_data, key.mesh_key);
         rtgi_volume_opt_in(descriptor, &key.bind_group_data, key.mesh_key);
         if key.bind_group_data.refract {
             refraction_pipeline(descriptor);
@@ -1745,7 +1792,7 @@ mod tests {
     #[test]
     fn only_opaque_single_sampled_world_skin_takes_the_skin_split() {
         use bevy::render::render_resource::BlendState;
-        let skin = NifSurfaceKey { decal: false, refract: false, hard_edges: false, shade_light: false, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false };
+        let skin = NifSurfaceKey { decal: false, refract: false, hard_edges: false, shade_light: false, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false };
         let view = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NVF_SKIN_ALBEDO | MeshPipelineKey::VIEW_PROJECTION_PERSPECTIVE;
         let main = main_pipeline(1, None);
         assert!(skin_split_applies(true, &main, view, &skin, true), "a face in the world view");
@@ -1770,6 +1817,26 @@ mod tests {
         ] {
             assert!(!skin_split_applies(true, &main, view, &key, true), "{what}");
         }
+    }
+
+    #[test]
+    fn both_sides_are_drawn_in_the_shadow_maps_only() {
+        use bevy::render::render_resource::Face;
+        let culled = |mut d: RenderPipelineDescriptor, key| {
+            d.primitive.cull_mode = Some(Face::Back);
+            shadow_both_sides(&mut d, key);
+            d.primitive.cull_mode == Some(Face::Back)
+        };
+        let prepass = MeshPipelineKey::DEPTH_PREPASS;
+        assert!(!culled(prepass_pipeline(1), prepass | MeshPipelineKey::VIEW_PROJECTION_PERSPECTIVE), "a lamp's map");
+        assert!(!culled(prepass_pipeline(1), prepass | MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC | MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO), "the sun's map");
+        assert!(culled(prepass_pipeline(1), prepass), "the camera's depth prepass");
+        assert!(culled(prepass_pipeline(1), prepass | MeshPipelineKey::MOTION_VECTOR_PREPASS), "with motion vectors");
+        assert!(culled(main_pipeline(1, None), prepass | MeshPipelineKey::VIEW_PROJECTION_PERSPECTIVE), "the main pass");
+        let mut surface = NifSurface::default();
+        assert!(!NifSurfaceKey::from(&surface).shadow_both_sides);
+        surface.shadow_both_sides = true;
+        assert!(NifSurfaceKey::from(&surface).shadow_both_sides);
     }
 
     #[test]
@@ -2000,7 +2067,7 @@ mod tests {
         // Only the switches in `NifSurfaceKey` select the pipeline; the falloff and the
         // alpha cut are uniforms.
         let mut surface = NifSurface::default();
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: false, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: false, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
         assert_eq!(surface.alpha_cut, 0.0);
         assert_eq!(surface.emissive_rule, Vec4::ZERO);
         assert_eq!(NifSurfaceUniform::from(&surface).emissive_rule, Vec4::ZERO);
@@ -2010,19 +2077,19 @@ mod tests {
         assert_eq!(NifSurfaceUniform::from(&surface).emissive_rule, surface.emissive_rule);
         assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey::from(&NifSurface::default()));
         surface.decal = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
         surface.hard_edges = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
         surface.shade_light = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
         // The refraction strength is a uniform; whether the shape refracts is the pipeline's.
         surface.refraction = 0.1;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
         surface.refract = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
         // A FaceGen offset selects the tinting shader and also enables the skin key bit.
         surface.facegen_offset = Some(Handle::default());
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, shade_light: true, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { decal: true, refract: true, hard_edges: true, shade_light: true, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false });
         assert!(NifSurfaceKey::from(&NifSurface { skin: true, ..default() }).skin);
         assert!(NifSurfaceKey::from(&NifSurface { foliage: true, ..default() }).foliage);
         assert!(NifSurfaceKey::from(&NifSurface { eye: true, ..default() }).eye);
@@ -2342,5 +2409,74 @@ mod tests {
         assert_eq!(blend_colour_scale(1.0), 1.0);
         assert_eq!(blend_colour_scale(0.0), 0.0);
         assert_eq!(blend_colour_scale(2.0), 1.0);
+    }
+
+    #[test]
+    fn ambient_occlusion_policy_opts_in_decals_and_terrain_leaves_hair_out_and_opts_out_refract() {
+        let ao_def = ShaderDefVal::from(AMBIENT_OCCLUSION_DEF);
+        let ao_key = MeshPipelineKey::NVF_AMBIENT_OCCLUSION;
+        let has_ao = |d: &RenderPipelineDescriptor| {
+            d.vertex.shader_defs.contains(&ao_def) && d.fragment.as_ref().is_some_and(|f| f.shader_defs.contains(&ao_def))
+        };
+
+        for surface in [
+            NifSurface { decal: true, ..default() },
+            NifSurface { terrain_repeat: 256.0, ..default() },
+        ] {
+            let key = NifSurfaceKey::from(&surface);
+            // Main pass on a view with AO bindings opts in (and never duplicates).
+            let mut d = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+            apply_ambient_occlusion_policy(&mut d, &key, ao_key);
+            assert!(has_ao(&d), "{key:?} should opt in to {AMBIENT_OCCLUSION_DEF}");
+            apply_ambient_occlusion_policy(&mut d, &key, ao_key);
+            assert_eq!(d.vertex.shader_defs.iter().filter(|s| **s == ao_def).count(), 1);
+            assert_eq!(d.fragment.as_ref().unwrap().shader_defs.iter().filter(|s| **s == ao_def).count(), 1);
+
+            // Without the view key bit, nothing is added.
+            let mut no_key = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+            apply_ambient_occlusion_policy(&mut no_key, &key, MeshPipelineKey::NONE);
+            assert!(!has_ao(&no_key), "{key:?} without view bit");
+
+            // Prepasses never get NVF_AMBIENT_OCCLUSION.
+            let mut prepass = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+            prepass.vertex.shader_defs.push("PREPASS_PIPELINE".into());
+            apply_ambient_occlusion_policy(&mut prepass, &key, ao_key);
+            assert!(!has_ao(&prepass), "{key:?} in prepass");
+        }
+
+        // Refracting shapes always opt out, even if already tagged or combined with decal.
+        for surface in [
+            NifSurface { refract: true, ..default() },
+            NifSurface { refract: true, decal: true, ..default() },
+        ] {
+            let key = NifSurfaceKey::from(&surface);
+            let mut d = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+            d.vertex.shader_defs.push(ao_def.clone());
+            d.fragment.as_mut().unwrap().shader_defs.push(ao_def.clone());
+            apply_ambient_occlusion_policy(&mut d, &key, ao_key);
+            assert!(!d.vertex.shader_defs.contains(&ao_def), "{key:?} vertex opt-out");
+            assert!(!d.fragment.as_ref().unwrap().shader_defs.contains(&ao_def), "{key:?} fragment opt-out");
+        }
+
+        // A multiply-blended decal or layer scales the surface behind it, which already took
+        // the occlusion: it stays out. An alpha-blended decal still opts in.
+        for surface in [NifSurface { decal: true, ..default() }, NifSurface { terrain_repeat: 256.0, ..default() }] {
+            let key = NifSurfaceKey::from(&surface);
+            let mut d = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+            apply_ambient_occlusion_policy(&mut d, &key, ao_key | MeshPipelineKey::BLEND_MULTIPLY);
+            assert!(!has_ao(&d), "{key:?} multiply-blended must stay without AO");
+            let mut d = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+            apply_ambient_occlusion_policy(&mut d, &key, ao_key | MeshPipelineKey::BLEND_ALPHA);
+            assert!(has_ao(&d), "{key:?} alpha-blended still opts in");
+        }
+
+        // Plain blended shapes and blended depth-writing shapes (hair, blended cut-outs)
+        // are not in the depth prepass and stay without AO.
+        for surface in [NifSurface::default(), NifSurface { depth_write: true, ..default() }] {
+            let key = NifSurfaceKey::from(&surface);
+            let mut d = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+            apply_ambient_occlusion_policy(&mut d, &key, ao_key);
+            assert!(!has_ao(&d), "{key:?} must stay without AO");
+        }
     }
 }

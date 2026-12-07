@@ -1,5 +1,7 @@
 //! The host's story on a guest (design):
-//! the host sends its quests' states and quest script variables (`nvf_coop::story`), and
+//! the host sends its quests' states, quest script variables, the placed references'
+//! variables other scripts read (`SomeREF.var`) and the deaths GetDeadCount is asked of
+//! (`nvf_coop::story`; `fnv_game::coop::StoryReads`), and
 //! a guest's game keeps them where the world's scripts read them
 //! (`fnv_game::coop::HostStory`). So a door or activator whose script asks the story (a
 //! gate that opens once a quest variable is set by talking to a guard, which the host
@@ -39,6 +41,20 @@ pub(super) struct Shared {
     sent_at: Option<f32>,
     /// A guest's: entries kept when the last log line was written.
     logged: usize,
+    /// The host's: every quest its story has sent ([`keep_stopped`]).
+    sent_quests: std::collections::BTreeSet<FormId>,
+}
+
+/// The host's: a quest sent before and gone from its story now (stopped with no stage
+/// done, so `Game::story_view` leaves it out) goes on being sent, not running. A guest
+/// only adds and updates what it hears, so it kept such a quest running for good: the
+/// co-op pilot saw quests the host ran for half a second stay running on the guest
+/// (2026-12-01 [observed]), where a script reading GetQuestRunning would be wrong.
+fn keep_stopped(view: &mut HostStory, sent: &mut std::collections::BTreeSet<FormId>) {
+    for q in sent.iter() {
+        view.quests.entry(*q).or_insert_with(|| HostQuestState { running: false, ..Default::default() });
+    }
+    sent.extend(view.quests.keys().copied());
 }
 
 /// The host's story as entries for the link.
@@ -61,7 +77,8 @@ pub(super) fn entries(s: &HostStory) -> Vec<StoryEntry> {
             Value::Ref(r) => StoryValue::Ref(*r),
         },
     });
-    quests.chain(vars).collect()
+    let dead = s.dead.iter().map(|(b, n)| StoryEntry::Dead { base: b.0, count: *n });
+    quests.chain(vars).chain(dead).collect()
 }
 
 /// The host's texture swaps as entries for the link: every reference's last swap per shape.
@@ -86,6 +103,9 @@ pub(super) fn take(story: &mut HostStory, swaps: &mut fnv_game::functions::misc:
                 };
                 story.vars.insert((FormId(quest), index), v);
             }
+            StoryEntry::Dead { base, count } => {
+                story.dead.insert(FormId(base), count);
+            }
             StoryEntry::Swap { reference, shape, texture } => {
                 if swaps.follow_host(FormId(reference), shape, texture.clone()) {
                     new.push((reference, texture));
@@ -109,6 +129,7 @@ pub(super) fn share_story(time: Res<Time>, mut coop: ResMut<Coop>, mut script: O
         if coop.story.sent_at.is_none_or(|t| now - t >= SEND_EVERY) {
             coop.story.sent_at = Some(now);
             let mut view = g.story_view();
+            keep_stopped(&mut view, &mut coop.story.sent_quests);
             // The host's quest list's order, for the guests'.
             if let Some(st) = data.as_deref() {
                 for (q, s) in view.quests.iter_mut() {
@@ -131,10 +152,15 @@ pub(super) fn share_story(time: Res<Time>, mut coop: ResMut<Coop>, mut script: O
     for (on, texture) in take(&mut g.coop_host_story, &mut g.texture_swaps, std::mem::take(&mut coop.story.heard)) {
         info!("co-op: the host's texture swap: {texture} on {on:#010X}");
     }
-    let n = g.coop_host_story.quests.len() + g.coop_host_story.vars.len();
+    let n = g.coop_host_story.quests.len() + g.coop_host_story.vars.len() + g.coop_host_story.dead.len();
     if coop.story.logged == 0 || n > coop.story.logged + coop.story.logged / 10 {
         let shown = g.coop_host_story.quests.values().filter(|q| !q.objectives.is_empty()).count();
-        info!("co-op: the host's story: {} quests ({shown} with objectives shown, for the quest list), {} quest variables (the world's scripts here read them)", g.coop_host_story.quests.len(), g.coop_host_story.vars.len());
+        info!(
+            "co-op: the host's story: {} quests ({shown} with objectives shown, for the quest list), {} quest and reference variables, {} death counts (the world's scripts here read them)",
+            g.coop_host_story.quests.len(),
+            g.coop_host_story.vars.len(),
+            g.coop_host_story.dead.len()
+        );
         coop.story.logged = n;
     }
 }
@@ -150,6 +176,10 @@ mod tests {
         s.quests.insert(FormId(0x0010_4C1D), HostQuestState { stage: 80, running: false, ended: true, done: vec![70, 80], failed: true, objectives: [(10, true)].into(), seen: 2 });
         s.vars.insert((FormId(0x1E00_2B11), 1), Value::Num(1.0));
         s.vars.insert((FormId(0x1E00_2B11), 2), Value::Ref(0x0010_C0DE));
+        // A placed reference's variable another script reads, and a death count (#5178).
+        s.vars.insert((FormId(0x0011_85D4), 1), Value::Num(1.0));
+        s.dead.insert(FormId(0x0011_8374), 0);
+        s.dead.insert(FormId(0x0011_8375), 3);
         let mut back = HostStory::default();
         let mut swaps = Default::default();
         assert!(take(&mut back, &mut swaps, entries(&s)).is_empty());
@@ -169,6 +199,23 @@ mod tests {
         assert!(take(&mut story, &mut here, sent).is_empty(), "the same swap again is not drawn again");
         assert_eq!(here.generation, generation);
         assert!(story.quests.is_empty() && story.vars.is_empty());
+    }
+
+    #[test]
+    fn a_quest_the_host_stopped_goes_out_not_running() {
+        let mut sent = std::collections::BTreeSet::new();
+        let mut first = HostStory::default();
+        first.quests.insert(FormId(0x0016_72BC), HostQuestState { stage: 0, running: true, ..Default::default() });
+        keep_stopped(&mut first, &mut sent);
+        let mut guest = HostStory::default();
+        let mut swaps = Default::default();
+        take(&mut guest, &mut swaps, entries(&first));
+        assert!(guest.quests[&FormId(0x0016_72BC)].running);
+        // Stopped with no stage done: the host's story_view leaves it out.
+        let mut later = HostStory::default();
+        keep_stopped(&mut later, &mut sent);
+        take(&mut guest, &mut swaps, entries(&later));
+        assert!(!guest.quests[&FormId(0x0016_72BC)].running, "the guest hears it stopped");
     }
 
     #[test]

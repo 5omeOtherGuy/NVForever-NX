@@ -75,6 +75,18 @@ pub fn present(s: &RefState) -> bool {
     !s.deleted() && s.enabled() && !s.shot
 }
 
+/// Whether a created reference of base `edid` is an ash or goo pile (`DefaultAshPile1`,
+/// `DefaultAshPile2`, `fnv_game::ash_piles`; any `DefaultAshPile*` or `DefaultGooPile*`):
+/// static once made, no physics and no collision, whatever its model says (owner
+/// decision 2026-12-04, #5909; ash-piles.md §3). It lies where the body was, is drawn,
+/// targeted by its bounds and searched.
+pub fn is_static_pile(edid: Option<&str>) -> bool {
+    edid.is_some_and(|e| {
+        let e = e.to_ascii_lowercase();
+        e.starts_with("defaultashpile") || e.starts_with("defaultgoopile")
+    })
+}
+
 /// Where a created reference is drawn (or should be).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placed {
@@ -174,11 +186,16 @@ pub fn model_path(d: &crate::PlayData, base: FormId, mods: u8) -> Option<String>
 /// their identity, with immutable metadata from their known authored original.
 pub fn created_model_path(d: &crate::PlayData, world: &fnv_sim::World<'_>, base: FormId, mods: u8) -> Option<String> {
     match world.temporary_scene_base(base) {
-        Some(descriptor) => match &descriptor.model_override {
-            Some(path) if path.trim().is_empty() => None,
-            Some(path) => Some(fnv_actor::resolve::mesh_path(path)).filter(|p| !p.ends_with(".spt")),
-            None => model_path(d, descriptor.original, mods),
-        },
+        Some(descriptor) => {
+            let path = match &descriptor.model_override {
+                Some(path) if path.trim().is_empty() => None,
+                Some(path) => Some(fnv_actor::resolve::mesh_path(path)).filter(|p| !p.ends_with(".spt")),
+                None => model_path(d, descriptor.original, mods),
+            };
+            // A magazine using a marker model is hidden by the draw gate. It should
+            // not acquire collision through the same path.
+            path.filter(|path| world.forms.sig(descriptor.original) != Some(*b"MISC") || !crate::script_draw::is_marker(path))
+        }
         None => model_path(d, base, mods),
     }
 }
@@ -188,7 +205,9 @@ fn created_draws_model(d: &crate::PlayData, world: &fnv_sim::World<'_>, base: Fo
     // A selected replacement NIF may differ from an authored SpeedTree model.
     // Type comes from the original; drawable model kind comes from the same
     // selected path physics consumes, rather than the original's stale path.
-    fnv_world::placed::base_object(d.lo, d.schema, descriptor.original.0).is_some_and(|b| matches!(&b.sig, b"STAT" | b"MSTT" | b"PROJ")) && created_model_path(d, world, base, mods).is_some_and(|path| !crate::script_draw::is_marker(&path))
+    fnv_world::placed::base_object(d.lo, d.schema, descriptor.original.0)
+        .is_some_and(|b| fnv_sim::world::TemporarySceneBase::supports_kind(b.sig))
+        && created_model_path(d, world, base, mods).is_some_and(|path| !crate::script_draw::is_marker(&path))
 }
 
 /// Whether a created reference draws the model [`model_path`] gives: the rule placed
@@ -197,6 +216,19 @@ fn created_draws_model(d: &crate::PlayData, world: &fnv_sim::World<'_>, base: Fo
 /// reference itself stays for scripts, and [`model_path`] stays the collision's model.
 pub fn draws_model(d: &crate::PlayData, base: FormId, mods: u8) -> bool {
     fnv_world::placed::base_object(d.lo, d.schema, base.0).is_none_or(|b| crate::script_draw::drawn_type(&b)) && !model_path(d, base, mods).is_some_and(|m| crate::script_draw::is_marker(&m))
+}
+
+/// The mod flags a weapon reference of `base` (an authored base, not a session alias) is
+/// drawn with: `mods`, or none when the combination's own model is in no archive or
+/// folder (`exists`, asked its `meshes\` path), so it draws its plain model instead of
+/// nothing, as a held weapon does (`fnv_actor::records::Weapon::forget_missing_mod_models`,
+/// #6087).
+pub fn drawn_mods(d: &crate::PlayData, base: FormId, mods: u8, exists: impl Fn(&str) -> bool) -> u8 {
+    if mods != 0 && modded_model(fnv_actor::records::ActorForms::weapon_record(d.lo, d.schema, base).as_ref(), mods).is_some_and(|p| !exists(&p)) {
+        0
+    } else {
+        mods
+    }
 }
 
 /// The alternate textures of the model [`model_path`] gives: the base's world-model
@@ -387,6 +419,12 @@ fn sync_drawn(
         let w = wanted[&id];
         let (cell_e, origin) = loaded[&w.cell];
         let Some((base, mods)) = sim.world.peek(FormId(id)).map(|s| (s.base, s.extra.mods)) else { continue };
+        let original = sim.world.temporary_scene_base(base).map_or(base, |descriptor| descriptor.original);
+        let shown_mods = drawn_mods(&d, original, mods, |p| models.data.vfs.exists(p));
+        if shown_mods != mods {
+            warn_once!("dropped reference 0x{id:08X}: the model of its mods is in no archive or folder; it draws its plain model (#6087)");
+        }
+        let mods = shown_mods;
         let light = is_light(&d, base);
         let t = Transform::from_matrix(Mat4::from(Affine3A::from_translation(-origin) * w.affine()));
         // A created light with no model (a script's `PlaceAtMe` of a LIGH): a root that
@@ -411,7 +449,6 @@ fn sync_drawn(
             pending_spawn = true;
             continue;
         };
-        let original = sim.world.temporary_scene_base(base).map_or(base,|descriptor|descriptor.original);
         let swaps = model_swaps(&d, original, mods);
         let Some(model) = models.model_swapped(&path, false, &swaps) else {
             warn_once!("dropped reference 0x{id:08X}: model {path} could not be loaded");

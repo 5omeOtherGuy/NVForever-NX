@@ -3,6 +3,9 @@
 
 use crate::common;
 
+#[path = "factions/local_allies.rs"]
+mod local_allies;
+
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::actor_values as av;
@@ -73,6 +76,7 @@ const HOUND_REF: u32 = 0x331;
 const PELT: u32 = 0x880;
 
 const CELL: u32 = 0x200;
+const OTHER_CELL: u32 = 0x201;
 const LEADER_REF: u32 = 0x320;
 const MEMBER_REF: u32 = 0x321;
 const SECOND_REF: u32 = 0x322;
@@ -221,6 +225,7 @@ fn plugin_bytes() -> Vec<u8> {
     ]
     .concat();
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("TestCell"))]);
+    let other = record(b"CELL", 0, OTHER_CELL, &[sub(b"EDID", z("OtherCell"))]);
     let mut refs = [
         placed(b"ACHR", LEADER_REF, LEADER),
         placed(b"ACHR", MEMBER_REF, MEMBER),
@@ -266,7 +271,7 @@ fn plugin_bytes() -> Vec<u8> {
         ),
         top(b"CREA", &creatures),
         top(b"LVLC", &lists),
-        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
+        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children, other].concat()))),
     ]
     .concat()
 }
@@ -1347,6 +1352,29 @@ fn allies_stay_out_of_a_scripted_fight_the_player_did_not_provoke() {
 }
 
 #[test]
+fn allies_do_not_take_up_a_disabled_actors_scripted_fight() {
+    // #2520's smoke: the Silver Rush customer flees his scripted fight to a trigger that
+    // disables him. Disabling ends his StartCombat order (settle_awareness), so the
+    // "unprovoked" rule no longer holds; his allies must still leave the fight alone.
+    let f = fixture();
+    let mut g = game(&f);
+    let (own, helper, player) = (FormId(OWN_REF), FormId(HELPER_REF), FormId::PLAYER_REF);
+    only_near(&mut g, &[OWN_REF, HELPER_REF]);
+    g.start_combat(own, player);
+    g.detection.pairs.insert((helper, own), (Detection { value: 5.0, band: Band::Detected, ..Default::default() }, g.time));
+    assert_eq!(g.call_allies(), 0);
+    // He has the player as his target, as in the game.
+    g.observe_threat(own, player, &Detection { value: 50.0, band: Band::Detected, ..Default::default() }, [500.0, 0.0, 0.0]);
+    // Disabled: settle_awareness drops his order first; the round's call_allies can
+    // come while his state is still Combat (the game's order of systems).
+    g.world.set_enabled(own, false).unwrap();
+    g.awareness.forced.remove(&(own, player));
+    assert!(g.awareness.state(own).in_combat());
+    assert_eq!(g.call_allies(), 0);
+    assert!(!g.would_attack(helper, player));
+}
+
+#[test]
 fn an_actor_hostile_by_its_records_is_helped_after_a_start_combat_too() {
     // #2520: the rule leaves alone a fight the actor would have started anyway.
     let f = fixture();
@@ -2246,6 +2274,64 @@ fn an_alarm_about_a_disguised_player_turns_nobody_the_disguise_fools() {
     assert!(!g.would_attack(helper, player), "no grudge");
 }
 
+/// `w` sees the player now (a crime witness).
+fn sees_player(g: &mut Game, w: u32) {
+    let t = g.time;
+    g.detection.pairs.insert((FormId(w), FormId::PLAYER_REF), (Detection { value: 10.0, band: Band::Detected, ..Default::default() }, t));
+}
+
+/// Own and the helper stand for two legionaries (Rats for VCaesarsLegionFaction, Evil and
+/// tracking crime), Idlers for their disguise faction (ArmorVCaesarsLegionFaction), the
+/// player's friend while the armour is on.
+fn disguised_as_rats(g: &mut Game) {
+    call(g, ADD_TO_FACTION, OWN_REF, &[form(IDLERS), num(0.0)]);
+    call(g, ADD_TO_FACTION, HELPER_REF, &[form(IDLERS), num(0.0)]);
+    call(g, SET_ALLY, PLAYER, &[form(PLAYER_FACTION), form(IDLERS), num(1.0), num(1.0)]);
+}
+
+#[test]
+fn a_crime_against_the_disguise_faction_seen_by_a_member_ends_the_disguise() {
+    // Owner 2026-12-02 (a tester's report: disguised as the Legion at Nipton, the player
+    // killed Vulpes and the other legionaries never turned): a crime against one of the
+    // disguise's people that another of them sees makes the player an enemy of the
+    // disguise faction, and its friendship no longer shields them.
+    use fnv_game::crime::faction_flags::{EVIL, TRACK_CRIME};
+    let player = FormId::PLAYER_REF;
+    let (own, helper) = (FormId(OWN_REF), FormId(HELPER_REF));
+    let mut f = fixture();
+    f.data.faction_flags.insert(FormId(RATS), EVIL | TRACK_CRIME);
+    // The kill at Nipton, seen by a fellow legionary.
+    {
+        let mut g = game(&f);
+        only_near(&mut g, &[OWN_REF, HELPER_REF]);
+        disguised_as_rats(&mut g);
+        assert!(!g.would_attack(helper, player), "fooled");
+        sees_player(&mut g, HELPER_REF);
+        g.player_kills(own);
+        assert!(g.player.enemy_of.contains(&FormId(IDLERS)), "the disguise faction is flagged");
+        assert!(g.would_attack(helper, player), "the disguise is blown");
+    }
+    f.data.faction_flags.insert(FormId(RATS), TRACK_CRIME);
+    // The same kill unseen leaves the disguise.
+    {
+        let mut g = game(&f);
+        disguised_as_rats(&mut g);
+        g.player_kills(own);
+        assert!(!g.player.enemy_of.contains(&FormId(IDLERS)));
+        assert!(!g.would_attack(helper, player), "nobody saw it");
+    }
+    // An assault the victim feels: it saw who hit it, and so did the helper.
+    {
+        let mut g = game(&f);
+        disguised_as_rats(&mut g);
+        sees_player(&mut g, HELPER_REF);
+        let hits = (0..20).take_while(|_| !g.attacked_by(own, player)).count();
+        assert!(hits < 20, "the friend turns once its friendly hits run out");
+        assert!(g.player.enemy_of.contains(&FormId(IDLERS)));
+        assert!(g.would_attack(helper, player));
+    }
+}
+
 #[test]
 fn set_combat_disabled_blocks_combat_entry_allows_being_attacked_and_resets_on_load() {
     use fnv_game::awareness::Change;
@@ -2590,3 +2676,172 @@ fn hostility_text_names_every_grudge_kind_and_neutral_aggression() {
     let aggro_text = g.hostility_text(lurker, player).expect("aggro grudge");
     assert!(aggro_text.contains("stayed inside its aggro radius"), "{aggro_text}");
 }
+
+/// #5553 (docs/spec-notes/npc-behaviour-compare.md §16.7): a Frenzied actor
+/// (Aggression 3) attacks members of its own faction, forms no combat groups,
+/// sends/takes no ally alarms, and fellow faction members fight back when hit.
+#[test]
+fn frenzied_actor_attacks_own_faction_and_forms_no_combat_group() {
+    const SET_AV: u16 = 0x100F;
+    let f = fixture();
+    let mut g = game(&f);
+    let (leader, member, second, player) = (FormId(LEADER_REF), FormId(MEMBER_REF), FormId(SECOND_REF), FormId::PLAYER_REF);
+    // Make Raiders self-allied (like GoodspringsFaction in §16.7).
+    g.forms.faction_reactions.entry(FormId(RAIDERS)).or_default().insert(FormId(RAIDERS), 2);
+    only_near(&mut g, &[LEADER_REF, MEMBER_REF, SECOND_REF]);
+    for r in [LEADER_REF, MEMBER_REF, SECOND_REF] {
+        call(&mut g, SET_AV, r, &[ArgValue::Enum(av::AGGRESSION), ArgValue::Value(Value::Num(1.0))]);
+        call(&mut g, SET_AV, r, &[ArgValue::Enum(av::ASSISTANCE), ArgValue::Value(Value::Num(2.0))]);
+    }
+    // Before frenzy: kin do not attack each other and share comradeship / bark cooldowns.
+    assert!(!g.is_frenzied(leader));
+    assert!(!g.would_attack(leader, member));
+    assert!(g.comrades(leader, member));
+    assert!(g.bark_mates(leader, member));
+
+    // SetAV Aggression 3: attacks same-faction kin (both direct and round_hostility).
+    call(&mut g, SET_AV, LEADER_REF, &[ArgValue::Enum(av::AGGRESSION), ArgValue::Value(Value::Num(3.0))]);
+    assert!(g.is_frenzied(leader));
+    assert!(g.would_attack(leader, member));
+    assert!(g.would_attack(leader, second));
+    g.begin_detection_round();
+    g.prepare_round_hostility(&[leader, member]);
+    assert_eq!(g.round_hostility(leader, member), Some(true));
+    g.end_detection_round();
+
+    // Never forms combat groups or shares comradeship / bark cooldowns.
+    assert!(!g.comrades(leader, member));
+    assert!(!g.comrades(member, leader));
+    assert!(!g.bark_mates(leader, member));
+    fighting(&mut g, LEADER_REF, PLAYER);
+    fighting(&mut g, MEMBER_REF, PLAYER);
+    assert_eq!(g.combat_group(leader), vec![leader]);
+    assert_eq!(g.combat_group(member), vec![member]);
+
+    // When the Frenzied actor attacks its former kin (§16.7), the kin fights back
+    // rather than ignoring the hit as friendly fire.
+    g.stop_combat(leader);
+    g.stop_combat(member);
+    assert!(g.attacked_by_actor(member, leader));
+    assert!(g.would_attack(member, leader));
+
+    // A Frenzied actor sends no ally alarm to former kin.
+    let mut g2 = game(&f);
+    g2.forms.faction_reactions.entry(FormId(RAIDERS)).or_default().insert(FormId(RAIDERS), 2);
+    only_near(&mut g2, &[LEADER_REF, MEMBER_REF]);
+    call(&mut g2, SET_AV, LEADER_REF, &[ArgValue::Enum(av::AGGRESSION), ArgValue::Value(Value::Num(3.0))]);
+    call(&mut g2, SET_AV, MEMBER_REF, &[ArgValue::Enum(av::AGGRESSION), ArgValue::Value(Value::Num(1.0))]);
+    call(&mut g2, SET_AV, MEMBER_REF, &[ArgValue::Enum(av::ASSISTANCE), ArgValue::Value(Value::Num(2.0))]);
+    let near: std::collections::BTreeMap<FormId, [f32; 3]> = [(leader, [0.0; 3]), (member, [200.0, 0.0, 0.0]), (player, [400.0, 0.0, 0.0])].into_iter().collect();
+    g2.awareness.changes.push(fnv_game::awareness::Change {
+        actor: leader,
+        from: State::Normal,
+        to: State::Combat,
+        time: g2.time,
+        about: Some(player),
+        cause: None,
+        at: Some([400.0, 0.0, 0.0]),
+        value: Some(50.0),
+    });
+    assert_eq!(g2.raise_alarms(&near), 0, "Frenzied actor sends no combat alarm");
+
+    // A Frenzied actor also ignores incoming ally alarms from former kin.
+    g2.awareness.changes.clear();
+    g2.awareness.changes.push(fnv_game::awareness::Change {
+        actor: member,
+        from: State::Normal,
+        to: State::Combat,
+        time: g2.time,
+        about: Some(player),
+        cause: None,
+        at: Some([400.0, 0.0, 0.0]),
+        value: Some(50.0),
+    });
+    assert_eq!(g2.raise_alarms(&near), 0, "Frenzied actor takes no ally alarm");
+
+    // A Very Aggressive actor whose faction is allied to a Frenzied actor's faction
+    // (not kin) treats the Frenzied target as Neutral and attacks it.
+    let (ganger_a, ganger_b) = (FormId(GANGER_A_REF), FormId(GANGER_B_REF));
+    g2.forms.faction_reactions.entry(FormId(GANG_A)).or_default().insert(FormId(GANG_B), 2);
+    assert!(!g2.would_attack(ganger_a, ganger_b), "allied before frenzy");
+    call(&mut g2, SET_AV, GANGER_B_REF, &[ArgValue::Enum(av::AGGRESSION), ArgValue::Value(Value::Num(3.0))]);
+    assert!(g2.would_attack(ganger_a, ganger_b), "Very Aggressive attacks Frenzied former ally");
+
+    // Combat-disabled / restrained guards still apply to Frenzied actors.
+    g2.gaps.combat_disabled.insert(leader);
+    assert!(!g2.would_attack(leader, member));
+}
+
+/// #5554 (docs/spec-notes/npc-behaviour-compare.md §16.4): the StartCombat script
+/// function does not start combat when the caller is in a faction making it an Ally
+/// or Friend of the target, unless either actor is Frenzied; non-script callers such
+/// as ITR2 ForceCombatTarget are unaffected.
+#[test]
+fn start_combat_ignores_allies_and_friends_unless_frenzied() {
+    const SET_AV: u16 = 0x100F;
+    const START_COMBAT: u16 = 0x1016;
+    let f = fixture();
+    let mut g = game(&f);
+    let (leader, member, ganger_a, ganger_b, player) = (FormId(LEADER_REF), FormId(MEMBER_REF), FormId(GANGER_A_REF), FormId(GANGER_B_REF), FormId::PLAYER_REF);
+
+    // Self-allied faction (Ally = 2, like GoodspringsFaction in §16.4): StartCombat script is ignored.
+    g.forms.faction_reactions.entry(FormId(RAIDERS)).or_default().insert(FormId(RAIDERS), 2);
+    call(&mut g, START_COMBAT, LEADER_REF, &[form(MEMBER_REF)]);
+    assert_eq!(g.awareness.state(leader), State::Normal);
+    assert_eq!(g.combat_target_of(leader), None);
+    assert!(!g.awareness.forced.contains(&(leader, member)));
+
+    // Friend faction reaction (Friend = 3): StartCombat script is also ignored.
+    g.forms.faction_reactions.entry(FormId(GANG_A)).or_default().insert(FormId(GANG_B), 3);
+    call(&mut g, START_COMBAT, GANGER_A_REF, &[form(GANGER_B_REF)]);
+    assert_eq!(g.awareness.state(ganger_a), State::Normal);
+    assert!(!g.awareness.forced.contains(&(ganger_a, ganger_b)));
+
+    // Asymmetric relation: GangB has no Friend/Ally reaction toward GangA, so GangB -> GangA works.
+    call(&mut g, START_COMBAT, GANGER_B_REF, &[form(GANGER_A_REF)]);
+    assert_eq!(g.awareness.state(ganger_b), State::Combat);
+    assert_eq!(g.combat_target_of(ganger_b), Some(ganger_a));
+    g.stop_combat(ganger_b);
+
+    // Neutral factions (0): StartCombat works as normal.
+    g.forms.faction_reactions.entry(FormId(GANG_A)).or_default().insert(FormId(GANG_B), 0);
+    call(&mut g, START_COMBAT, GANGER_A_REF, &[form(GANGER_B_REF)]);
+    assert_eq!(g.awareness.state(ganger_a), State::Combat);
+    assert_eq!(g.combat_target_of(ganger_a), Some(ganger_b));
+
+    // Player allied to GangA: StartCombat player is ignored until the player becomes a crime enemy.
+    g.forms.faction_reactions.entry(FormId(GANG_A)).or_default().insert(FormId(PLAYER_FACTION), 2);
+    g.stop_combat(ganger_a);
+    call(&mut g, START_COMBAT, GANGER_A_REF, &[form(PLAYER)]);
+    assert_eq!(g.awareness.state(ganger_a), State::Normal);
+    g.player.enemy_of.insert(FormId(GANG_A));
+    call(&mut g, START_COMBAT, GANGER_A_REF, &[form(PLAYER)]);
+    assert_eq!(g.awareness.state(ganger_a), State::Combat);
+    assert_eq!(g.combat_target_of(ganger_a), Some(player));
+
+    // Non-script caller: ITR2 ForceCombatTarget still forces combat against an Ally.
+    let res = fnv_game::nvse::call(
+        &mut g,
+        &Default::default(),
+        "forcecombattarget",
+        Some(leader),
+        &[fnv_script::vm::XVal::Ref(MEMBER_REF)],
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(res, fnv_script::vm::XVal::Num(1.0));
+    assert_eq!(g.awareness.state(leader), State::Combat);
+    assert_eq!(g.combat_target_of(leader), Some(member));
+    g.stop_combat(leader);
+
+    // Frenzied (Aggression 3) has no Friend/Ally relations: StartCombat succeeds in both directions.
+    call(&mut g, SET_AV, LEADER_REF, &[ArgValue::Enum(av::AGGRESSION), ArgValue::Value(Value::Num(3.0))]);
+    call(&mut g, START_COMBAT, LEADER_REF, &[form(MEMBER_REF)]);
+    assert_eq!(g.awareness.state(leader), State::Combat);
+    assert_eq!(g.combat_target_of(leader), Some(member));
+    call(&mut g, START_COMBAT, MEMBER_REF, &[form(LEADER_REF)]);
+    assert_eq!(g.awareness.state(member), State::Combat);
+    assert_eq!(g.combat_target_of(member), Some(leader));
+}
+
+mod silver_rush_tests;

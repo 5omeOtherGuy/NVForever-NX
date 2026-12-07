@@ -59,13 +59,19 @@ pub(crate) struct WeaponHidden;
 /// The chest, as a fraction of the eye height (as `detection.rs` measures).
 const CHEST: f32 = 0.75;
 
-type Actors<'w> = (Entity, &'w ActorRig, Option<&'w mut WeaponHold>, Option<&'w LookOverride>, Option<&'w AlertLook>, Has<WeaponHidden>);
+type Actors<'w> = (Entity, &'w ActorRig, Option<&'w mut WeaponHold>, Option<&'w LookOverride>, Option<&'w AlertLook>, Has<WeaponHidden>, (Has<crate::coop::Remote>, Has<crate::coop::Puppet>));
 
 fn show(mut commands: Commands, script: Option<Res<ScriptState>>, world: Option<Res<ActorWorld>>, mut actors: Query<Actors>) {
     let Some(game) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
     let drawn_by_default = world.is_some_and(|w| w.weapon_mode == WeaponMode::Drawn);
-    for (e, rig, hold, forced, ours, hidden) in &mut actors {
+    for (e, rig, hold, forced, ours, hidden, (remote, puppet)) in &mut actors {
         let id = FormId(rig.reference);
+        // A co-op copy of another game's actor (a guest's copy of the host's NPC, a
+        // player's puppet) draws and holsters as that game sends: decided here from this
+        // game's own alarm, the White Glove Society's drawn weapons were holstered again
+        // every frame on a guest and they fought empty-handed (Beyond the Beef,
+        // 2026-12-01 [observed]).
+        let hold = hold.filter(|_| !remote && !puppet);
         if let Some(mut hold) = hold {
             let fighting = game.awareness.state(id).in_combat();
             let unequipped = !fighting && game.package_has(id, flags::WEAPONS_UNEQUIPPED);

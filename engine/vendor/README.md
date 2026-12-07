@@ -159,6 +159,18 @@ back over the prepass depth (upscaler/prep.rs `expand_depth`), visible rocks, po
 plants were culled. The culling stays an experiment behind `NVF_OCCLUSION_CULLING=1`
 (nvforever gpu_occlusion.rs).
 
+Sectional colour grading (#6072), marked `NVForever patch (#6072)`: `src/tonemapping.wesl`
+`sectional_color_grading`, the band where shadows blend into midtones (the branch
+`level < midtone_range.x + LEVEL_MARGIN`). 0.20.1 gives what the midtones do not take there
+to the highlights (`levels.z = 1.0 - levels.y`); it belongs to the shadows (`levels.x`).
+With the three sections graded alike the picture is the same either way, so the default
+look is unchanged; a preset that grades the highlights differently put that grade on a band
+of dark tones, with a hard step at its lower edge. Upstream reported it as bevy#26460 and
+fixed it in bevy#26477 (merged 2026-11-10), which is not in 0.20.1: drop this patch when
+the vendored crate is upgraded to a release that has it. The test
+`sectional_color_grading_blends_shadows_into_midtones` (nvforever `tone_presets.rs`) guards
+the line.
+
 Source: crates.io `bevy_core_pipeline` 0.20.1, archive SHA-256
 `2463cf477b683bfe8567c43142295d00ed980f8e2a293c0a69e2f9e10e9c0aaf`.
 
@@ -341,6 +353,18 @@ caller or that readiness check is retired. Retries for meshes not yet uploaded a
 per-view visibility filter of pending entries were tried with it and dropped: the
 `pipboy-first-open` scenarios passed with a clean first opening without them
 (2026-11-07).
+
+Another change (#5340), in `src/material.rs`, marked `NVForever moving transparent sort`:
+`queue_material_meshes` takes the sort centre of every retained transparent and
+transmissive item again each frame from its mesh's current transform
+(`refresh_sort_center`). Upstream keeps the centre an item was queued with, and a mesh
+that only moves is not queued again, so a moving blended mesh sorted by where it was when
+it was last queued. The sky's parts follow the camera, and a cloud layer is queued again
+whenever its material changes (its scroll, a few times a second), so each layer sorted
+by a different past camera position: walking, a layer fell behind the sky dome for single
+frames (the owner's Lonesome Road capture, 2026-12-02; 300 screenshots 1/60 s apart at the
+spot: 19-26 frames with a whole layer gone before, none after). Drop it when upstream
+refreshes retained sort keys for moved meshes.
 
 Another change (held shadow maps, docs/design/frame-rate-audit.md §9 and §10; the game's
 Sun shadows' Performance mode and staggered cascades, nvforever shadow_rate.rs), marked
@@ -705,7 +729,14 @@ nvforever's `ssao_lighting.rs`, built the same way as the sun visibility's:
   def of the same name, pushed only for a pipeline that writes depth (opaque, alpha mask,
   alpha to coverage), the rule Bevy's own `SCREEN_SPACE_AMBIENT_OCCLUSION` def follows: a
   blended draw is not in the depth prepass the occlusion is worked out from. A blended
-  pipeline of such a view keeps the bindings in its layout and leaves them unread.
+  pipeline of such a view keeps the bindings in its layout and leaves them unread (except
+  the explicit opt-ins for surfaces that project onto the prepass depth: landscape layers
+  and NIF surface decals in `nif_material.rs`, and forward decals below).
+- `src/decal/forward.rs`: `ForwardDecalMaterialExt::specialize` pushes
+  `NVF_AMBIENT_OCCLUSION` to vertex and fragment shader defs (when not already present and
+  not `PREPASS_PIPELINE`) whenever `key.mesh_key` has
+  `MeshPipelineKey::NVF_AMBIENT_OCCLUSION`, since forward decals project onto the prepass
+  depth surface without writing depth (#5169).
 
 The shader that reads the bindings is nvforever's (`ssao_lighting.wesl`, patched into
 `apply_pbr_lighting` at run time after the sun visibility's hook). Bevy inserts no such
@@ -1021,6 +1052,10 @@ The third (graphics pass 2026-11-23), marked `NVForever small casters`, in
 diagonal times the largest scale) is below `nvf_small_caster_texels()` texels of a
 cascade's map (`Cascade::texel_size`) is left out of that cascade; `NVF_SMALL_CASTER_TEXELS`
 (default 1, 0 off). Meshes with `NoFrustumCulling` are never left out.
+
+Extended for #4720 [design]. Directional mesh culling compares squared bounding radii
+and computes each caster's affine transform once. For orthographic cascades it checks
+the caster's projected X/Y bounds conservatively before the full frustum test.
 
 Directional shadow cascades ([design, #4931]): `src/cascade.rs` builds cascades
 only for active `Camera3d` views on layers shared with the light. Missing

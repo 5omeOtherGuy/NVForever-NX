@@ -39,6 +39,28 @@ handlers (`ItrKept` in `Game::take_session`).
 | GetHairColorAlt `[channel] [npc]`, SetHairColorAlt `r g b [npc]` | the NPC base's HCLR: channel 1-3 red, green, blue, else red + green·256 + blue·65536 (GetHairColor's packing) [documented; the packing observed for GetHairColor]; the setter keeps each channel's low 8 bits [documented; observed: red 300 reads 44, Doc Mitchell's packed 12040127]; 0 for no NPC. The NPC given as an argument raised a script error in the game for both a base and a reference [observed]; the calling reference works. NVForever still reads the argument [decision: a superset that harms nothing] |
 | SetCreatureCombatSkill `value [creature]` | the creature base's DATA combat skill, at most 255 (below 0: 0 [hypothesis]); GetCreatureCombatSkill reads it [documented] |
 
+
+### ITR:OnFrenzy (#5770)
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] ITR dispatches this event when an actor becomes frenzied as
+  their brain condition crosses to zero. The event passes the actor reference.
+  [GECK Wiki](https://geckwiki.com/index.php?title=ITR:OnFrenzy)
+- [documented] BrainCondition is actor value 31.
+  [GECK actor-value table](https://geckwiki.com/index.php/Actor_Value_Codes)
+- [design] The crate dispatches from the actor-value write path when effective
+  BrainCondition falls from positive to zero or below. It uses the base,
+  modifiers and damage together. Further damage at or below zero stays silent.
+  Recovery to a positive value allows the next crossing to dispatch again.
+  The applied delta of an effect modifier is recorded before dispatch so
+  a callback can dispel the effect and remove its contribution.
+- [design] A callback gets one explicit actor reference and no implicit receiver.
+  A callback cannot recursively fire frenzy for the same actor. Crossing
+  detection uses the effective value immediately before each write, so after a
+  save reload it starts from the restored actor values. The in-flight dispatch
+  guard belongs to the active game and is fresh on reload.
+
 ## 3. Camera, keys, eyes (batch 1)
 
 | Function | NVForever |
@@ -106,6 +128,27 @@ events.
 | Ragdoll `[limb] [x y z] [spin] [duration] [flags]`, RagdollLimb `limb [x y z]` | kept for the engine's physics (follow-up); 1 on an actor [hypothesis]. Ragdoll's page in the export is the ragdoll form's, so its arguments are the catalogue's |
 | IsRigidBodyAtRest `[node] [recursive]` | 0 for an actor, which has a character controller and no rigid body [observed: the player; hypothesis for other actors]; 1 for another reference: the engine does not report its bodies to the game [hypothesis; follow-up] |
 | CreateDetectionSoundAt `x y z level`, CreateAnonymousDetectionSoundAt `x y z level radius [flags] [topic]` | a detection event at the point (`Game::queue_detection_event`), the calling actor's or no one's, the level in place of the action sound as CreateDetectionEvent's [hypothesis: the scale]; radius, flags and topic are not read (a radius ≤ 0 refuses) |
+
+### ITR:OnPreHitDamage (#5776)
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] ITR NVSE 2.2.0 updated the event to “report final damage only for applied hits”.
+  [Nexus Mods changelog](https://www.nexusmods.com/newvegas/mods/96922)
+- [documented] The GECK Wiki specifies the argument order
+  (target, attacker, weapon, damage, hit_location). It describes scaling
+  health, limb, and fatigue damage.
+  [GECK Wiki](https://geckwiki.com/index.php?title=ITR%3AOnPreHitDamage)
+- [design] Combat hits send the target, attacker, weapon, difficulty-scaled
+  health damage at float precision, and integer hit location. An absent attacker
+  or weapon is sent as a null reference. Damage is reported before the health
+  floor limits subtraction. Each finite explicit numeric return multiplies health
+  damage. Zero or a negative multiplier cancels that health subtraction.
+  Omitted and non-finite values leave it unchanged. Limb and fatigue damage
+  use their existing paths. The health-only scaling behavior awaits a runtime probe.
+- [design] DamageActorValue, effect damage, and anonymous unlocated hazards
+  such as falls and drowning stay silent. A nested hit during the callback
+  applies ordinary damage without dispatching this event again.
 
 ## 9. Paths, navmeshes, ground, doors, references (batch 2)
 

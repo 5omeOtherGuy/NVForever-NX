@@ -194,6 +194,13 @@ pub struct DrawItem {
 pub type Measure<'a> = dyn Fn(f64, &str, Option<f64>) -> (f64, f64) + 'a;
 
 #[derive(Clone, Copy)]
+enum Locus {
+    Additive,
+    Full,
+    ExplicitFalse,
+}
+
+#[derive(Clone, Copy)]
 struct Context {
     rect: Rect,
     depth: f64,
@@ -203,14 +210,12 @@ struct Context {
     /// The crop without the parent's own window, for a tile marked outside it.
     clip_above: Option<Rect>,
     t15: bool,
-    /// Children are placed from a tile only when its `locus` is on, else from where the
-    /// tile itself was placed from ([`layout_by_locus`]).
-    by_locus: bool,
+    locus: Locus,
 }
 
 impl Default for Context {
     fn default() -> Self {
-        Self { rect: Rect::default(), depth: 0.0, alpha: 255.0, visible: true, clip: None, clip_above: None, t15: false, by_locus: false }
+        Self { rect: Rect::default(), depth: 0.0, alpha: 255.0, visible: true, clip: None, clip_above: None, t15: false, locus: Locus::Additive }
     }
 }
 
@@ -310,7 +315,7 @@ fn place(tile: &Tile, kind: &Kind, parent: Context, measure: &Measure<'_>) -> Co
         clip: if tile.get(fnv_ui::input::OUTSIDE_CLIP).is_some_and(Value::truthy) { parent.clip_above } else { parent.clip },
         clip_above: parent.clip_above,
         t15: parent.t15,
-        by_locus: parent.by_locus,
+        locus: parent.locus,
     }
 }
 
@@ -322,7 +327,11 @@ fn children_context(tile: &Tile, mut context: Context, above: Context) -> Contex
         context.clip = Some(context.clip.map_or(context.rect, |clip| clip.intersect(context.rect)));
     }
     // A mark only a menu's model writes (`fnv_ui::input::NO_ORIGIN`), the same under the pointer.
-    let no_locus = context.by_locus && !tile.get("locus").is_some_and(Value::truthy);
+    let no_locus = match context.locus {
+        Locus::Additive => false,
+        Locus::Full => !tile.get("locus").is_some_and(Value::truthy),
+        Locus::ExplicitFalse => tile.get("locus").is_some_and(|value| !value.truthy()),
+    };
     if no_locus || tile.get(fnv_ui::input::NO_ORIGIN).is_some_and(Value::truthy) {
         context.rect.left = above.rect.left;
         context.rect.top = above.rect.top;
@@ -351,15 +360,21 @@ pub fn layout_visible(ui: &Ui, root: TileId, measure: &Measure<'_>, t15: bool) -
 /// tile's place; observed: MCM's window, its `MCM` rect without `locus` and its background
 /// copying that rect's `x` and `y`, stood at the rect's place in the original, the owner's
 /// screenshots 2026-11-12, menu-xml.md §10.1]. Used for the start menu's Mods page only
-/// (`super::mods`); the HUD and the other tile menus keep [`layout`]'s rule until they are
-/// checked against it (a follow-up) [design].
+/// (`super::mods`). The HUD mod overlay uses [`layout_hud_overlay`]. Other tile menus
+/// keep [`layout`]'s rule until they are checked against it [design].
 pub fn layout_by_locus(ui: &Ui, root: TileId, measure: &Measure<'_>, t15: bool) -> Vec<DrawItem> {
-    layout_in(ui, root, measure, Context { t15, by_locus: true, ..Default::default() }, false)
+    layout_in(ui, root, measure, Context { t15, locus: Locus::Full, ..Default::default() }, false)
 }
 
 /// [`layout_by_locus`] pruning hidden subtrees (`visible == false`) [design].
 pub fn layout_by_locus_visible(ui: &Ui, root: TileId, measure: &Measure<'_>, t15: bool) -> Vec<DrawItem> {
-    layout_in(ui, root, measure, Context { t15, by_locus: true, ..Default::default() }, true)
+    layout_in(ui, root, measure, Context { t15, locus: Locus::Full, ..Default::default() }, true)
+}
+
+/// [design] The HUD mod overlay keeps additive placement unless a tile explicitly
+/// turns off its locus. Its children then use the same origin as that tile.
+pub(super) fn layout_hud_overlay(ui: &Ui, root: TileId, measure: &Measure<'_>, t15: bool) -> Vec<DrawItem> {
+    layout_in(ui, root, measure, Context { t15, locus: Locus::ExplicitFalse, ..Default::default() }, true)
 }
 
 /// [design] Lay out an isolated live subtree rooted at `root` without inheriting ancestor

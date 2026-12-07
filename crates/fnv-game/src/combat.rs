@@ -654,6 +654,7 @@ impl Game<'_> {
         // docs/spec-notes/ext-events.md].
         let killer_val = fnv_script::vm::XVal::Ref(killer.map_or(0, |k| k.0));
         self.dispatch_event("OnDeath", vec![fnv_script::vm::XVal::Ref(r.0), killer_val], Some(r));
+        self.queue_code_mod_event(crate::code_mod::Event::Death { actor: r, killer });
         self.jg_event(crate::nvse_jip3::JgEvent::Dying, Some(r));
         self.ref_event(r, event::ON_DEATH, killer.map(|k| Value::Ref(k.0)), killer);
         // "Teammate state is cleared on death of the actor" [documented: GECK wiki
@@ -859,6 +860,7 @@ impl Game<'_> {
                 return result;
             }
         }
+        let damage = self.code_mod_hook(crate::code_mod::Hook::Damage { target, attacker: info.attacker, weapon: info.weapon }, damage);
         // ToggleImmortalMode [documented]: 1 keeps the player's Health at 1 or more, as an
         // essential actor's; 2 takes no Health or limb damage at all (`crate::nvse_jip9`).
         let immortal = if target == FormId::PLAYER_REF { self.immortal_mode() } else { 0 };
@@ -946,6 +948,22 @@ impl Game<'_> {
         // docs/spec-notes/unconscious.md §2.9) [hypothesis: after the target's blocks].
         if let (Some(a), Some(w)) = (info.attacker, info.weapon) {
             self.item_event(a, w, event::ON_HIT, Some(Value::Ref(target.0)));
+        }
+        if self.code_mod_events.is_some() {
+            let part = crate::challenges::body_part(info.limb.map(|l| l.condition), info.location);
+            let body_part = part.and_then(|part| match part {
+                1 => Some("head"), 2 => Some("torso"), 3 => Some("left-arm"),
+                4 => Some("right-arm"), 5 => Some("left-leg"), 6 => Some("right-leg"),
+                _ => None,
+            });
+            self.queue_code_mod_event(crate::code_mod::Event::Hit {
+                target,
+                info: crate::code_mod::Hit {
+                    attacker: info.attacker, weapon: info.weapon, projectile: info.projectile,
+                    damage: dealt.min(f64::from(f32::MAX)) as f32, body_part,
+                    critical: info.critical, sneak: info.sneak_attack,
+                },
+            });
         }
         let health = actor::actor_value(self, target, HEALTH).unwrap_or(before - dealt);
         self.hits_running.pop();

@@ -409,7 +409,7 @@ impl<'a> Gen<'a> {
         self.loops = saved.4;
         self.line = saved.5;
         self.text = saved.6;
-        let body = crate::decode::decode(&bytes, self.table).program.top;
+        let body = crate::decode::decode_source(&bytes, self.table).program.top;
         let index = self.next_lambda();
         Some(crate::ir::XExpr::Lambda { params, body, value: None, index })
     }

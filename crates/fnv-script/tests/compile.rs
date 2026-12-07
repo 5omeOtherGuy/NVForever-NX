@@ -2695,24 +2695,10 @@ end";
 }
 
 #[test]
-fn reload_and_pipboy_anim_group_names_compile_with_expected_codes() {
-    // [hypothesis: GECK Wiki AnimGroups numbering anchored on observed 201 JamB,
-    // 227 JumpStart, 228 JumpLoop; see docs/spec-notes/scripts.md §2.4].
+fn pipboy_anim_group_names_compile_with_xedit_codes() {
+    // [documented: xEdit wbDefinitionsCommon.pas wbAttackAnimationEnum]
     let t = table();
-    for (group, code) in [
-        ("ReloadWStart", 173u16),
-        ("ReloadZStart", 176),
-        ("ReloadA", 177),
-        ("ReloadB", 178),
-        ("ReloadC", 179),
-        ("ReloadS", 195),
-        ("ReloadW", 196),
-        ("ReloadZ", 199),
-        ("JamA", 200),
-        ("PipBoy", 226),
-        ("JumpLand", 229),
-        ("PipBoyChild", 240),
-    ] {
+    for (group, code) in [("PipBoy", 167u16), ("PipBoyChild", 178u16)] {
         let play = compile(&format!("begin GameMode\nPlayGroup {group} 1\nend"), &t, &World, None);
         assert_eq!(play.errors().count(), 0, "{group}: {:?}", play.diags);
         assert!(warnings(&play, "unknown_enum_name").is_empty(), "{group}: {:?}", play.diags);

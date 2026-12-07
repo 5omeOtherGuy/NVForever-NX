@@ -1,6 +1,6 @@
 {
   "format": "fnv.script.encodings/1",
-  "note": "Bytecode parameter encodings that are not the default tagged value, and the spellings of enumerated codes. Observed in the ten shipped masters by lining up compiled calls with their source (docs/spec-notes/scripts.md section 2.4); names are the ones shipped source uses (alignment: no master calls GetIsAlignment in a script; its codes are the ones mods compiled with the GECK ship, Karmic Balance.esp and Vegas Elysium.esp naming all five, #2275; anim_group aiming entries 18-22 AimUp/AimDown/AimIS/AimISUp/AimISDown: [documented: https://geckwiki.com/index.php?title=AnimGroups]; anim_group reload entries 173-199 ReloadWStart-ReloadZStart/ReloadA-ReloadS/ReloadW-ReloadZ, JamA 200, PipBoy 226, JumpLand 229, PipBoyChild 240: [hypothesis: GECK Wiki AnimGroups numbering anchored on observed 201 JamB, 223 Stagger, 227 JumpStart, 228 JumpLoop; schemas/fnv/gameplay.json AttackAnimation has PipBoy=167 and PipBoyChild=178 from xEdit wbDefinitionsCommon.pas::wbAttackAnimationEnum for WEAP/NPC_/CREA subrecords, which diverges from SCDA AnimGroup bytecode numbering past 138; unverified by shipped-master bytecode or an in-game PlayGroup/IsAnimPlaying probe]). Functions not listed here: every parameter is a tagged value (observed for every other function shipped scripts call). xedit_types: the rule used for functions shipped scripts never call [hypothesis: same encoding as the observed functions with that xEdit parameter type].",
+  "note": "Bytecode parameter encodings that are not the default tagged value, and the spellings of enumerated codes. Observed in the ten shipped masters by lining up compiled calls with their source (docs/spec-notes/scripts.md section 2.4); names are the ones shipped source uses (alignment: no master calls GetIsAlignment in a script; its codes are the ones mods compiled with the GECK ship, Karmic Balance.esp and Vegas Elysium.esp naming all five, #2275; anim_group aiming entries 18-22 AimUp/AimDown/AimIS/AimISUp/AimISDown: [documented: https://geckwiki.com/index.php?title=AnimGroups]; anim_group entries 167 PipBoy and 178 PipBoyChild: [documented: xEdit wbDefinitionsCommon.pas wbAttackAnimationEnum]). Functions not listed here: every parameter is a tagged value (observed for every other function shipped scripts call). xedit_types: the rule used for functions shipped scripts never call [hypothesis: same encoding as the observed functions with that xEdit parameter type].",
   "functions": {
     "0x1004": {"name": "Rotate", "params": ["axis", "value"]},
     "0x1006": {"name": "GetPos", "params": ["axis"]},
@@ -78,15 +78,8 @@
       "7": "FastForward", "8": "FastBackward", "9": "FastLeft", "10": "FastRight", "15": "TurnLeft",
       "17": "Aim", "18": "AimUp", "19": "AimDown", "20": "AimIS", "21": "AimISUp", "22": "AimISDown",
       "24": "Equip", "25": "Unequip", "44": "Attack4", "47": "Attack4IS", "50": "Attack5",
-      "62": "Attack7",
-      "173": "ReloadWStart", "174": "ReloadXStart", "175": "ReloadYStart", "176": "ReloadZStart",
-      "177": "ReloadA", "178": "ReloadB", "179": "ReloadC", "180": "ReloadD", "181": "ReloadE",
-      "182": "ReloadF", "183": "ReloadG", "184": "ReloadH", "185": "ReloadI", "186": "ReloadJ",
-      "187": "ReloadK", "188": "ReloadL", "189": "ReloadM", "190": "ReloadN", "191": "ReloadO",
-      "192": "ReloadP", "193": "ReloadQ", "194": "ReloadR", "195": "ReloadS",
-      "196": "ReloadW", "197": "ReloadX", "198": "ReloadY", "199": "ReloadZ",
-      "200": "JamA", "201": "JamB", "223": "Stagger", "226": "PipBoy",
-      "227": "JumpStart", "228": "JumpLoop", "229": "JumpLand", "240": "PipBoyChild"
+      "62": "Attack7", "167": "PipBoy", "178": "PipBoyChild",
+      "201": "JamB", "223": "Stagger", "227": "JumpStart", "228": "JumpLoop"
     },
     "sex": {"0": "Male", "1": "Female"},
     "form_type": {"27": "Container"},

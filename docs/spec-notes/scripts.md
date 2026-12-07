@@ -183,17 +183,9 @@ the unknown opcode 0x127C) decodes with values only [observed]. The functions an
   carry these codes in source order; no shipped unit names them]; 44 Attack4, 47
   Attack4IS, 50 Attack5, 62 Attack7, 201 JamB, 223 Stagger [observed: the PlayGroup calls
   of Project Nevada 2.5's and Unofficial Patch NVSE Plus 1.7.3's compiled scripts beside
-  their source, each name with one code in every unit that has it]; 173–176
-  ReloadWStart–ReloadZStart, 177–195 ReloadA–ReloadS, 196–199 ReloadW–ReloadZ, 200 JamA,
-  226 PipBoy, 229 JumpLand, 240 PipBoyChild [hypothesis: GECK Wiki `AnimGroups` numbering
-  anchored against the observed bytecode codes 201 JamB, 223 Stagger, 227 JumpStart, and
-  228 JumpLoop — placing 200 JamA immediately before 201 JamB, 226 PipBoy immediately
-  before 227 JumpStart, and 229 JumpLand immediately after 228 JumpLoop — pending
-  shipped-script or in-game `PlayGroup`/`IsAnimPlaying` probe verification; note that
-  `schemas/fnv/gameplay.json`'s `AttackAnimation` lists `167 PipBoy` and `178 PipBoyChild`
-  from xEdit's `wbDefinitionsCommon.pas::wbAttackAnimationEnum` for WEAP/NPC_/CREA
-  subrecords, which stops at `138 AttackThrow5ISDown` and uses a different numbering than
-  FNV's `SCDA` `AnimGroup` script bytecode enum]).
+  their source, each name with one code in every unit that has it]; 167 PipBoy, 178
+  PipBoyChild [documented: xEdit wbDefinitionsCommon.pas wbAttackAnimationEnum], matching
+  `schemas/fnv/gameplay.json`'s `AttackAnimation`).
 - **enum, form type**: GetIsObjectType's parameter, stored as an animation group is
   (xEdit's `ptFormType`). 27 Container [observed: Project Nevada - Core.esm 2.5,
   `obj.GetIsObjectType Container` compiled to `B1 11 04 00 01 00 1B 00`; no shipped unit

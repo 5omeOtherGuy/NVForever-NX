@@ -75,9 +75,10 @@ fn a_damage_type_takes_its_resistance_as_well_as_dr() {
     let d = hit(&laser, 1, &skilled(), &Target { dt: 5.0, dr: 50.0, ..Target::default() }, &[], HitPart::default(), 0.99);
     assert!(close(d.dealt, 7.5));
     // Named resistance caps at 100% (full immunity), bypassing fMaxArmorRating and dt_floor,
-    // while `armour_penetrated` still reflects the DT/DR check (observed ap100=1 at DT=0, DR=0).
+    // and reports armour_penetrated=false in unpatched FNV (observed ap100=0 at DT=0, DR=0
+    // with bIgnoreDTDRFix=0).
     let d = hit(&laser, 1, &skilled(), &Target { resist: 100.0, ..Target::default() }, &[], HitPart::default(), 0.99);
-    assert!(close(d.dr, 0.0) && close(d.dealt, 0.0) && d.armour_penetrated, "{d:?}");
+    assert!(close(d.dr, 0.0) && close(d.dealt, 0.0) && !d.armour_penetrated, "{d:?}");
     // None and Damage Resistance keep DR.
     for r in ["None", "Damage Resistance"] {
         let w = WeaponStats { resist: Some(r.into()), ..gun(20) };
@@ -97,13 +98,13 @@ fn named_resistance_caps_at_100_and_bypasses_dt_floor_while_dr_stays_capped_at_8
 
     // Named resistance at 100%, 120%, and 999% clamps at 100% (0 HP and 0 limb damage,
     // no negative damage/healing), even on a 2x headshot or with Ignores Normal Weapon
-    // Resistance set; armour_penetrated remains true at DT=0, DR=0 (observed ap100=1).
+    // Resistance set; armour_penetrated is false at >= 100% (observed unpatched ap100=0).
     for w in [&emp, &emp_piercing] {
         for resist in [100.0, 120.0, 999.0] {
             let d = hit(w, 1, &skilled(), &Target { resist, ..Target::default() }, &[], head.clone(), 0.99);
             assert!(close(d.dealt, 0.0), "resist={resist}: {d:?}");
             assert!(close(d.limb_damage(1.0), 0.0), "resist={resist}: {d:?}");
-            assert!(d.armour_penetrated, "resist={resist}: {d:?}");
+            assert!(!d.armour_penetrated, "resist={resist}: {d:?}");
         }
     }
 
@@ -119,7 +120,8 @@ fn named_resistance_caps_at_100_and_bypasses_dt_floor_while_dr_stays_capped_at_8
 
     // Partial named resistance (50% Fire Resistance) scales post-armour damage cleanly
     // and is not bypassed by Ignores Normal Weapon Resistance (observed ign_fr50, ign_er50),
-    // while Ignores Normal Weapon Resistance still bypasses DT=50 (observed ign_dt50).
+    // while NVForever keeps Ignores Normal Weapon Resistance bypassing DT/DR per
+    // docs/spec-notes/weapon-data-fields.md §6 [decision].
     let d_fire = hit(&fire, 1, &skilled(), &Target { resist: 50.0, ..Target::default() }, &[], HitPart::default(), 0.99);
     assert!(close(d_fire.dealt, 10.0) && d_fire.armour_penetrated, "{d_fire:?}");
     let d_fire_ign = hit(&fire_piercing, 1, &skilled(), &Target { dt: 50.0, resist: 50.0, ..Target::default() }, &[], HitPart::default(), 0.99);

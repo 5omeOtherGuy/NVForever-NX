@@ -307,11 +307,13 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         // ---- the player's state (sweep ranking) ----
         "getautomove" => yes(g.jip2.told.auto_move),
-        // Aiming with a gun whose record has a scope model (MOD3) is the scope, without
-        // one the iron sights [hypothesis].
+        // Aiming with a weapon whose effective scope is active (`DNAM/flags1` "Has Scope",
+        // zoom mod attached when `DNAM/flags2` "Scope from Mod" is set, and non-empty
+        // effective `MOD3` scope model path, honoring runtime session overrides) is the
+        // scope; otherwise iron sights [design].
         "getpcusingscope" | "getpcusingironsights" => {
             let w = crate::functions::items::equipped_weapon(g, FormId::PLAYER_REF);
-            let scoped = w.is_some_and(|w| matches!(crate::nvse::record_value(g, w, "MOD3", ""), Some(XVal::Str(s)) if !s.is_empty()));
+            let scoped = w.is_some_and(|w| equipped_weapon_has_active_scope(g, FormId::PLAYER_REF, w));
             let aiming = g.jip2.told.aiming && w.is_some();
             yes(aiming && (scoped == (name == "getpcusingscope")))
         }
@@ -673,4 +675,34 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
     };
     let _ = (ArrayKind::List, XKey::Num(0.0));
     Some(Ok(v))
+}
+
+/// Whether `weapon` equipped on `actor` currently has an active scope: `DNAM/flags1`
+/// "Has Scope" set, an "Increase Zoom" mod attached when `DNAM/flags2` "Scope from Mod"
+/// is set, and a non-empty effective `MOD3` scope model path (honoring runtime session
+/// overrides from `SetWeaponFlag`, `SetScopeModelPath`, and `RemoveScopeModelPath`,
+/// matching `nvf_play::combat::Combat::player_scope`) [design].
+fn equipped_weapon_has_active_scope(g: &Game, actor: FormId, weapon: FormId) -> bool {
+    let has_scope = matches!(
+        crate::nvse::record_value(g, weapon, "DNAM", "flags1"),
+        Some(XVal::Num(f)) if (f as u64) & (1 << 2) != 0
+    );
+    if !has_scope {
+        return false;
+    }
+    let scope_from_mod = matches!(
+        crate::nvse::record_value(g, weapon, "DNAM", "flags2"),
+        Some(XVal::Num(f)) if (f as u64) & (1 << 13) != 0
+    );
+    if scope_from_mod {
+        let mods = g.world.peek(actor).and_then(|s| s.inventory.as_ref()).map_or(0, |inv| inv.equipped_mods(weapon));
+        let zoom_mod_on = (1..=3u8).any(|slot| {
+            mods & (1 << (slot - 1)) != 0
+                && crate::nvse_jip11::mod_effect(g, weapon, slot).as_deref() == Some("Increase Zoom")
+        });
+        if !zoom_mod_on {
+            return false;
+        }
+    }
+    matches!(crate::nvse::record_value(g, weapon, "MOD3", ""), Some(XVal::Str(s)) if !s.is_empty())
 }

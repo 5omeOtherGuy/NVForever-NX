@@ -223,12 +223,9 @@ fn drop_clean_draft(p: &mut impl std::ops::DerefMut<Target = TonePresets>) {
 // when it may open, what takes the screen from it, the open and the close. No world hold,
 // no free camera; the HUD stays.
 //
-// After #5375: photo_mode::toggle's open test adds `&& !live_tool.holds()`, so the Photo
-// Mode binding (read through its own `PhotoInput`, not the held `ControlInput`) cannot open
-// photo mode over the editor. Until then photo mode opening closes the editor (photo mode
-// takes the screen: the draft is kept). `PhotoInput` reads raw keys and does not honour
-// `KeyboardCapture` either, so a Photo Mode key typed into the panel's name field opens
-// it too; the same open test (or a `KeyboardCapture` check in `PhotoInput`) covers that.
+// Photo Mode's binding (read through its own `PhotoInput`) opens nothing while the editor holds
+// the controls or a panel text field has the keys (`photo_mode::PhotoInput`); the editor
+// still refuses to open while photo mode is on, and photo mode taking the screen closes it.
 
 /// What holds the screen, as the editor's open test sees it.
 #[derive(SystemParam)]

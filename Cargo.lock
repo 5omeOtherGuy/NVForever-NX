@@ -1442,7 +1442,12 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bytes",
+ "fnv-esm",
+ "fnv-game",
  "fnv-install",
+ "fnv-save",
+ "fnv-script",
+ "fnv-sim",
  "fnv-vfs",
  "getrandom 0.4.3",
  "hex",
@@ -1765,6 +1770,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "tracing-subscriber",
+ "zip",
 ]
 
 [[package]]

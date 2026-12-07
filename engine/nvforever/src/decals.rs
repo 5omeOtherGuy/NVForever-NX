@@ -932,12 +932,12 @@ mod tests {
             assert_eq!(image.texture_descriptor.format, expected_linear);
             assert_eq!(world.get::<ChildOf>(world.resource::<Decals>().live.back().unwrap().entity).unwrap().parent(), root);
         }
-        let old = emit_decal(&mut world, Some("old.dds"), false);
+        let old = emit_decal(&mut world, Some("painted.dds"), false);
         assert_eq!(old.reflectance, 2.0);
         assert_eq!(old.specular_texture, old.normal_map_texture);
         let image = world.resource::<Assets<Image>>().get(old.normal_map_texture.as_ref().unwrap()).unwrap();
         assert_eq!(image.texture_descriptor.format, TextureFormat::Bc3RgbaUnorm);
-        assert_eq!(image.data.as_deref(), Some([255u8; 16].as_slice()));
+        assert_eq!(image.data.as_deref(), Some(bc5_fixture::PAINTED.as_slice()));
         for path in [None, Some("missing.dds")] {
             let missing = emit_decal(&mut world, path, false);
             assert!(missing.normal_map_texture.is_none());

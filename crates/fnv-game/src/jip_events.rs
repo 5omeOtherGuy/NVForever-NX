@@ -658,6 +658,7 @@ impl Game<'_> {
         let buttons = self.jip2.told.pad.buttons | self.jip2.told.pad.held_buttons;
         let triggers = self.trigger_mask();
         self.jip_key_edges();
+        self.itr_key_gestures();
         self.control_edges(controls);
         self.button_edges(buttons);
         self.trigger_edges(triggers);

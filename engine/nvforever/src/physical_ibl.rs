@@ -49,8 +49,13 @@ impl Plugin for PhysicalIblPlugin {
         if !nvf_assets::authored::physical_pbr() {
             return;
         }
-        app.init_resource::<PhysicalIblState>()
-            .add_systems(Update, update_physical_ibl.after(crate::sky::update_sky).after(crate::emittance::update_emittance));
+        app.init_resource::<PhysicalIblState>().add_systems(
+            Update,
+            update_physical_ibl
+                .after(crate::sky::update_sky)
+                .after(crate::emittance::update_emittance)
+                .after(crate::reflection_sky::produce),
+        );
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render
                 .init_resource::<PhysicalIblUpload>()
@@ -640,6 +645,45 @@ fn write_physical_ibl(mut upload: ResMut<PhysicalIblUpload>, images: Res<RenderA
     write_cubemap_texture(&queue, spec_gpu, spec_bytes, SPECULAR_SIZE, SPECULAR_MIPS);
 }
 
+/// Choose the specular cubemap handle for a world camera under Physical lighting: when the
+/// camera carries a ready authored `ReflectionCube` (#5367) and the reflection pairing is in
+/// the light loop (`gate_installed`, nvforever lights.rs, lights/reflection_gate.rs
+/// `PHYSICAL_PAIR_EDITS`), pair its specular cube with the sky's physical diffuse irradiance
+/// cube; otherwise keep the sky's own specular cube. Without the pairing every fragment would
+/// read the cube's specular, so the cube stays off then.
+fn select_specular_map<'a>(
+    physical_specular: &'a Handle<Image>,
+    cube: Option<&'a nvf_assets::reflection_cube::ReflectionCube>,
+    gate_installed: bool,
+) -> &'a Handle<Image> {
+    paired_cube(cube, gate_installed).map_or(physical_specular, |c| &c.specular)
+}
+
+/// The view's reflection cube when its specular is paired onto the view's light
+/// ([`select_specular_map`]): ready, with the reflection pairing installed.
+fn paired_cube(
+    cube: Option<&nvf_assets::reflection_cube::ReflectionCube>,
+    gate_installed: bool,
+) -> Option<&nvf_assets::reflection_cube::ReflectionCube> {
+    cube.filter(|c| gate_installed && c.ready())
+}
+
+/// The intensity of a view's environment map light, and whether it is exact (the
+/// unscaled `light_unit()`, for [`ibl_intensity_needs_write`]). A view whose reflection cube is
+/// paired keeps `light_unit()`, the cube's own unit (nvf_assets `ReflectionCube`, "Units", and
+/// `attach_one`, which writes the same): the visual preset's `sky`/`ambient` scale is not
+/// applied to it, so the cube's reflections keep their calibration (review of #6124). Bevy's
+/// `EnvironmentMapLight` has one intensity for its diffuse and specular maps, so on that view
+/// the sky's diffuse cube stays unscaled too. Every other view takes the preset's scale
+/// [design].
+fn view_ibl_intensity(scale: f32, paired: bool) -> (f32, bool) {
+    if paired || scale == 1.0 {
+        (light_unit(), true)
+    } else {
+        (light_unit() * scale, false)
+    }
+}
+
 fn ibl_preset_scale(slot: crate::tone_presets::LightingSlot, interior: bool) -> f32 {
     if slot.is_default() {
         return 1.0;
@@ -675,17 +719,14 @@ fn update_physical_ibl(
     mut images: ResMut<Assets<Image>>,
     mut state: ResMut<PhysicalIblState>,
     mut cameras: Query<
-        (Entity, Option<&mut EnvironmentMapLight>),
+        (
+            Entity,
+            Option<&mut EnvironmentMapLight>,
+            Option<&nvf_assets::reflection_cube::ReflectionCube>,
+        ),
         (With<Camera3d>, Or<(With<FlyCam>, With<ReflectionCamera>, With<LensCamera>)>),
     >,
 ) {
-    // When this run's world camera gets the reflection cube (under Physical lighting only where
-    // the mount has authored sets, main.rs, reflection_sky.rs `run_switch`), the cube keeps the
-    // view's environment map (lights.rs `gating`): the sky's light is not made or attached.
-    // Otherwise (no pack, reflections or Authored materials off) it is, on every world camera.
-    if nvf_assets::reflection_cube::enabled() {
-        return;
-    }
     let daylight = emittance.as_deref().map_or(0.0, |e| e.weather_daylight_luma);
     let params = IblParams::from_sky_with_daylight(&sky, daylight);
     if params.needs_rebuild(state.last) {
@@ -719,24 +760,26 @@ fn update_physical_ibl(
         t.effective_lighting(in_studio, sky.interior.is_some(), sky.sun_elevation())
     });
     let scale = ibl_preset_scale(slot, sky.interior.is_some());
-    let intensity = if scale == 1.0 { light_unit() } else { light_unit() * scale };
 
+    let gate_installed = nvf_assets::reflection_cube::gate_state() == nvf_assets::reflection_cube::GateState::Installed;
     let mut attached = false;
-    for (entity, existing) in &mut cameras {
+    for (entity, existing, cube) in &mut cameras {
+        let want_spec = select_specular_map(specular_map, cube, gate_installed);
+        let (intensity, exact) = view_ibl_intensity(scale, paired_cube(cube, gate_installed).is_some());
         if let Some(mut env) = existing {
             if env.diffuse_map != *diffuse_map {
                 env.diffuse_map = diffuse_map.clone();
             }
-            if env.specular_map != *specular_map {
-                env.specular_map = specular_map.clone();
+            if env.specular_map != *want_spec {
+                env.specular_map = want_spec.clone();
             }
-            if ibl_intensity_needs_write(env.intensity, intensity, scale == 1.0) {
+            if ibl_intensity_needs_write(env.intensity, intensity, exact) {
                 env.intensity = intensity;
             }
         } else {
             commands.entity(entity).insert(EnvironmentMapLight {
                 diffuse_map: diffuse_map.clone(),
-                specular_map: specular_map.clone(),
+                specular_map: want_spec.clone(),
                 intensity,
                 rotation: Quat::IDENTITY,
                 affects_lightmapped_mesh_diffuse: true,
@@ -1036,6 +1079,122 @@ mod tests {
         let night_irr = convolve_diffuse(&CompiledEnvironment::new(night), Vec3::Y);
         let day_irr = convolve_diffuse(&CompiledEnvironment::new(day), Vec3::Y);
         assert!(day_irr.x > night_irr.x * 1.4, "day={day_irr} night={night_irr}");
+    }
+
+    #[test]
+    fn select_specular_map_falls_back_until_reflection_cube_is_ready() {
+        let mut images = Assets::<Image>::default();
+        let phys_spec = images.add(Image::default());
+        let mut cube = nvf_assets::reflection_cube::ReflectionCube::new(&mut images);
+        for gate_installed in [false, true] {
+            assert_eq!(select_specular_map(&phys_spec, None, gate_installed), &phys_spec);
+            assert!(!cube.ready());
+            assert_eq!(select_specular_map(&phys_spec, Some(&cube), gate_installed), &phys_spec);
+        }
+        // Filled but not yet written to the GPU: still the sky's specular.
+        cube.fill(|_, _| Vec3::splat(0.5));
+        assert!(!cube.ready());
+        assert_eq!(select_specular_map(&phys_spec, Some(&cube), true), &phys_spec);
+    }
+
+    /// Review of #6124: a view whose reflection cube is paired keeps the cube's unit intensity
+    /// under any visual preset; an unpaired view takes the preset's scale. With the default
+    /// preset (scale 1) both are the unit, exactly.
+    #[test]
+    fn a_paired_view_keeps_the_unit_intensity_and_an_unpaired_one_takes_the_preset_scale() {
+        let unit = light_unit();
+        assert_eq!(view_ibl_intensity(1.0, false), (unit, true));
+        assert_eq!(view_ibl_intensity(1.0, true), (unit, true));
+        assert_eq!(view_ibl_intensity(1.5, true), (unit, true));
+        assert_eq!(view_ibl_intensity(0.0, true), (unit, true));
+        assert_eq!(view_ibl_intensity(1.5, false), (unit * 1.5, false));
+        assert_eq!(view_ibl_intensity(0.0, false), (0.0, false));
+    }
+
+    /// Puts the reflection gate back to Pending when dropped, also when the test fails: the
+    /// gate is the one process-wide state these tests touch.
+    struct GateGuard;
+
+    impl Drop for GateGuard {
+        fn drop(&mut self) {
+            nvf_assets::reflection_cube::set_gate_state(nvf_assets::reflection_cube::GateState::Pending);
+        }
+    }
+
+    /// Review of #6124: `update_physical_ibl` and the cube's attach step together, in either
+    /// order within the frame, under a visual preset that scales the IBL by 1.5. The camera
+    /// with a reflection cube takes the preset-scaled sky light until its cube is
+    /// ready, then holds the unit intensity with the cube's specular frame after frame (the
+    /// attach step's write is no longer overwritten); a camera without a cube keeps the
+    /// scaled value throughout.
+    #[test]
+    fn physical_ibl_and_the_cube_attach_keep_a_paired_view_at_the_unit_intensity() {
+        use crate::tone_presets::{LightingPreset, LightingSlot, TonePreset, TonePresets};
+        use nvf_assets::reflection_cube::{GateState, ReflectionCube, set_gate_state, test_support};
+
+        fn attach(
+            mut commands: Commands,
+            mut cubes: Query<(Entity, &ReflectionCube, Option<Mut<EnvironmentMapLight>>)>,
+            mut told: Local<bool>,
+        ) {
+            for (entity, cube, existing) in &mut cubes {
+                test_support::attach_one(entity, cube, existing, GateState::Installed, true, &mut commands, &mut told);
+            }
+        }
+
+        let _gate = GateGuard;
+        set_gate_state(GateState::Installed);
+        let slot = LightingSlot { sky: 1.2, ambient: 1.25, ..LightingSlot::default() };
+        let preset = TonePreset {
+            name: "IBL Scale Test".into(),
+            lighting: LightingPreset { day: slot, sunset: slot, night: slot, interior: slot },
+            ..TonePreset::default_preset()
+        };
+        let presets = TonePresets { presets: vec![preset], active: "IBL Scale Test".into(), ..TonePresets::default() };
+        let unit = light_unit();
+        let scaled = unit * 1.5;
+
+        for attach_first in [false, true] {
+            let mut app = App::new();
+            app.init_resource::<Assets<Image>>()
+                .insert_resource(SkyState::default())
+                .insert_resource(presets.clone())
+                .init_resource::<PhysicalIblState>()
+                .add_systems(Update, update_physical_ibl);
+            if attach_first {
+                app.add_systems(PreUpdate, attach);
+            } else {
+                app.add_systems(PostUpdate, attach);
+            }
+            let mut cube = ReflectionCube::new(&mut app.world_mut().resource_mut::<Assets<Image>>());
+            cube.fill(|_, _| Vec3::splat(0.5));
+            let cube_spec = cube.specular.clone();
+            // Any camera `update_physical_ibl` serves will do (the game's cube is on the world
+            // camera, `FlyCam`).
+            let paired = app.world_mut().spawn((Camera3d::default(), ReflectionCamera, cube)).id();
+            let plain = app.world_mut().spawn((Camera3d::default(), ReflectionCamera)).id();
+            let light = |app: &App, e: Entity| app.world().get::<EnvironmentMapLight>(e).expect("light attached").clone();
+
+            // The cube's fill is not on the GPU yet: both cameras take the sky's scaled light.
+            app.update();
+            for e in [paired, plain] {
+                let env = light(&app, e);
+                assert_ne!(env.specular_map, cube_spec, "attach_first={attach_first}");
+                assert!((env.intensity - scaled).abs() <= 1e-3 * scaled, "attach_first={attach_first}: {} vs {scaled}", env.intensity);
+            }
+
+            // The fill is written: the cube pairs and its view holds the unit, frame after frame.
+            test_support::mark_uploaded(app.world().get::<ReflectionCube>(paired).unwrap());
+            for frame in 0..3 {
+                app.update();
+                let env = light(&app, paired);
+                assert_eq!(env.specular_map, cube_spec, "attach_first={attach_first} frame {frame}");
+                assert_eq!(env.intensity, unit, "attach_first={attach_first} frame {frame}: the paired view's intensity");
+                let env = light(&app, plain);
+                assert_ne!(env.specular_map, cube_spec, "attach_first={attach_first} frame {frame}");
+                assert!((env.intensity - scaled).abs() <= 1e-3 * scaled, "attach_first={attach_first} frame {frame}: {} vs {scaled}", env.intensity);
+            }
+        }
     }
 
     /// A visual preset's blend moves the intensity a little each step: written only past a

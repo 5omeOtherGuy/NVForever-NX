@@ -339,3 +339,12 @@ via `#3678` / PR `#3679`, `tools/capture/nvse/catalogs/wave4b_extenders.json`: `
 `aL = [30, 10, 20]`, `Ar_Find 999 aL` returns `-99999` (`Ar_BadNumericIndex`), `Ar_Sort aL`
 sorts ascending (`aS[0] == 10`), and an upper-past-end slice `aS[1:99]` clamps to the
 remaining elements (`ar_Size == 2`, `aSl[0] == 20`: `miss=-99999,s0=10,slSz=2,sl0=20`).
+
+### Uninitialized (`Ar_Null`) array handling (`[design]`)
+
+When called on an uninitialized `array_var` (`0`) or `Ar_Null` (`Array(0)`), NVForever
+matches `Ar_Resize` / `Ar_InsertRange` / `Ar_HasKey` by returning a safe sentinel instead
+of aborting the script with `VmError::Type`: `Ar_Find` returns `Ar_BadNumericIndex`
+(`-99999.0`), `Ar_Erase` (full, single key, or slice) returns `0`, and `Ar_Unique` returns
+`Ar_Null`. Non-zero non-array values (strings, non-zero numbers, refs) still raise
+`VmError::Type`.

@@ -133,6 +133,12 @@ pub enum Target {
     Prefab(String),
 }
 
+fn is_entry_line(text: &str) -> bool {
+    let delimiter = if text.contains("::") { "::" } else { ":" };
+    let parts: Vec<_> = text.split(delimiter).map(str::trim).collect();
+    (2..=3).contains(&parts.len()) && !parts.iter().any(|s| s.is_empty()) && parts[0].to_ascii_lowercase().ends_with(".xml")
+}
+
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub list: String,
@@ -204,15 +210,18 @@ impl Lists {
                 if !(2..=3).contains(&parts.len()) || parts.iter().any(|s| s.is_empty()) || !parts[0].to_ascii_lowercase().ends_with(".xml") {
                     return Err("malformed include/target".into());
                 }
-                let Some(&(_, condition)) = lines.get(i) else {
-                    return Err("condition missing".into());
+                let condition = match lines.get(i) {
+                    // [design] 1-line UIO public lists (e.g. `<prefab>::<target>` with no
+                    // line-2 condition, or consecutive `<prefab>::<target>` entries omitting
+                    // conditions) default the omitted condition to `Condition::True` (always
+                    // inject) while retaining any following entry.
+                    None => Condition::True,
+                    Some(&(_, next)) if is_entry_line(next) => Condition::True,
+                    Some(&(_, cond_text)) => {
+                        i += 1;
+                        Condition::parse(cond_text)?
+                    }
                 };
-                // [design] A following entry is retained when this one's condition is missing.
-                if condition.contains(':') {
-                    return Err("condition missing".into());
-                }
-                i += 1;
-                let condition = Condition::parse(condition)?;
                 // [observed: `w4e_c10_uio_230_conditions_and_3line` (`wave4e_mods.json`,
                 // PR #3803 / #3802):
                 // `PROBE|w4e_c10_uio_230_conditions_and_3line|ok=1|3line=1|false=-999|vuip=-999|darn=-999|darnui=-999`
@@ -369,14 +378,66 @@ mod tests {
 
     #[test]
     fn forgiving_pairs_comments_bom_and_recovery() {
-        // [design] Malformed synthetic inputs retain subsequent valid entries.
+        // [design] Malformed synthetic inputs retain subsequent valid entries, while
+        // valid include/target entries that omit line 2 default to Condition::True.
         let lists = Lists::parse(
             "test.txt",
             "\u{feff}; comment\r\nbad entry\r\ntrue\r\nx.xml::HUD\r\ny.xml::HUD\r\ntrue\r\nz.xml::HUD\r\n?\r\nw.xml::HUD\r\n",
         );
-        assert_eq!(lists.entries.len(), 1);
-        assert_eq!(lists.entries[0].include, "y.xml");
-        assert_eq!(lists.warnings.len(), 5);
+        assert_eq!(lists.entries.len(), 3);
+        assert_eq!(lists.entries[0].include, "x.xml");
+        assert_eq!(lists.entries[0].condition, Condition::True);
+        assert_eq!(lists.entries[1].include, "y.xml");
+        assert_eq!(lists.entries[1].condition, Condition::True);
+        assert_eq!(lists.entries[2].include, "w.xml");
+        assert_eq!(lists.entries[2].condition, Condition::True);
+        assert_eq!(lists.warnings.len(), 3);
+    }
+
+    #[test]
+    fn one_line_public_entries_default_condition_to_true() {
+        // 1-line public file (no condition line, comments/blank lines allowed).
+        let single = Lists::parse(
+            "uio\\public\\SingleEntry.txt",
+            "; comment\r\n\r\nCustomMod\\HudCard.xml::hudmainmenu\r\n",
+        );
+        assert!(single.warnings.is_empty(), "{:?}", single.warnings);
+        assert_eq!(single.entries.len(), 1);
+        assert_eq!(single.entries[0].include, "custommod\\hudcard.xml");
+        assert_eq!(single.entries[0].target, Target::Menu("hudmainmenu".into()));
+        assert_eq!(single.entries[0].condition, Condition::True);
+
+        // Consecutive 1-line entries mixed with explicit true/false/plugin conditions and
+        // a malformed condition containing ':' (rejected, not treated as next entry).
+        let mixed = Lists::parse(
+            "uio\\public\\Mixed.txt",
+            "a.xml::hudmainmenu\nb.xml::hudmainmenu\nfalse\nc.xml::hudmainmenu\n?TestMod.esp\nd.xml::hudmainmenu\nfoo:bar\ne.xml::MessageMenu\n",
+        );
+        assert_eq!(mixed.warnings.len(), 1);
+        assert!(mixed.warnings[0].contains("malformed condition"));
+        assert_eq!(mixed.entries.len(), 4);
+        assert_eq!((mixed.entries[0].include.as_str(), &mixed.entries[0].condition), ("a.xml", &Condition::True));
+        assert_eq!((mixed.entries[1].include.as_str(), &mixed.entries[1].condition), ("b.xml", &Condition::False));
+        assert_eq!((mixed.entries[2].include.as_str(), &mixed.entries[2].condition), ("c.xml", &Condition::Plugin("testmod.esp".into())));
+        assert_eq!((mixed.entries[3].include.as_str(), &mixed.entries[3].target, &mixed.entries[3].condition), ("e.xml", &Target::Menu("messagemenu".into()), &Condition::True));
+
+        // End-to-end injection on both HUDMainMenu (1-line public file) and MessageMenu.
+        let src = MemSource::default()
+            .with("uio/public/SingleEntry.txt", "CustomMod\\HudCard.xml::hudmainmenu\n")
+            .with("uio/public/MessageCard.txt", "CustomMod\\MessageCard.xml::MessageMenu\ntrue\n")
+            .with("menus/prefabs/CustomMod/HudCard.xml", r#"<rect name="HudCard"><visible>1</visible></rect>"#)
+            .with("menus/prefabs/CustomMod/MessageCard.xml", r#"<rect name="MessageCard"><visible>1</visible></rect>"#)
+            .with("menus/main/hud_main_menu.xml", r#"<menu name="HUDMainMenu"></menu>"#)
+            .with("menus/message_menu.xml", r#"<menu name="MessageMenu"></menu>"#);
+        let mut ui = Ui::new();
+        ui.configure_uio(&src, |_| false);
+        assert!(ui.uio.warnings.is_empty(), "{:?}", ui.uio.warnings);
+        ui.load_menu(&src, "menus/main/hud_main_menu.xml").unwrap();
+        ui.load_menu(&src, "menus/message_menu.xml").unwrap();
+        ui.update();
+        assert_eq!(ui.get_float("HUDMainMenu/HudCard/visible"), Some(1.0));
+        assert_eq!(ui.get_float("MessageMenu/MessageCard/visible"), Some(1.0));
+        assert_eq!(ui.uio.applied(), 2);
     }
 
     #[test]
@@ -727,5 +788,82 @@ mod tests {
         assert_eq!(edge.entries[2].condition, Condition::True);
         // Warnings: line 4 (4th true), line 7 (3rd false), line 10 (garbage), line 11 (broken ?), line 13 (stray true after broken entry).
         assert_eq!(edge.warnings.len(), 5, "{:?}", edge.warnings);
+    }
+
+    #[test]
+    fn menu_named_targets_patch_template_tiles_and_nested_includes() {
+        // [design] Synthetic menu with root and descendant templates exercises Target::Menu
+        // patching of template tiles, stacked overrides, chained injections, nested prefab
+        // UIO rules, live-tile precedence, and both add_from_template and prepared code-tile
+        // instantiation.
+        let src = MemSource::default()
+            .with(
+                "menus/map_menu.xml",
+                r#"<menu name="MapMenu">
+                    <rect name="LiveTile"><_tag>0</_tag></rect>
+                    <rect name="ListHost">
+                        <template name="RowTemplate">
+                            <hotrect name="RowRect">
+                                <text name="RowExtra"><systemcolor>1</systemcolor></text>
+                            </hotrect>
+                        </template>
+                    </rect>
+                    <template name="MapMarkerTemplate">
+                        <image name="MapMarker">
+                            <systemcolor>1</systemcolor>
+                            <depth>10</depth>
+                            <rect name="LiveTile"><_tag>99</_tag></rect>
+                        </image>
+                    </template>
+                </menu>"#,
+            )
+            .with_loose("menus/prefabs/patch_color.xml", r#"<systemcolor>0</systemcolor><red>255</red>"#)
+            .with_loose("menus/prefabs/patch_marker.xml", r#"<depth>504</depth><image name="OverlayIcon"><include src="overlay_inner.xml"/></image>"#)
+            .with_loose("menus/prefabs/overlay_inner.xml", r#"<alpha>128</alpha>"#)
+            .with_loose("menus/prefabs/overlay_prefab_patch.xml", r#"<brightness>200</brightness>"#)
+            .with_loose("menus/prefabs/overlay_child_patch.xml", r#"<zoom>50</zoom>"#)
+            .with_loose("menus/prefabs/row_extra_patch.xml", r#"<systemcolor>4</systemcolor>"#)
+            .with_loose("menus/prefabs/live_patch.xml", r#"<_tag>7</_tag>"#)
+            .with(
+                "uio/public/a_first.txt",
+                "patch_color.xml::MapMenu::MapMarker\ntrue\n\
+                 patch_marker.xml::MapMenu::MapMarker\ntrue\n\
+                 overlay_child_patch.xml::MapMenu::OverlayIcon\ntrue\n\
+                 overlay_prefab_patch.xml::@Prefabs\\overlay_inner.xml\ntrue\n\
+                 row_extra_patch.xml::MapMenu::RowExtra\ntrue\n\
+                 live_patch.xml::MapMenu::LiveTile\ntrue\n\
+                 live_patch.xml::MapMenu::NonExistentTile\ntrue\n",
+            );
+
+        let mut ui = Ui::new();
+        ui.configure_uio(&src, |_| false);
+        assert!(ui.uio.warnings.is_empty(), "{:?}", ui.uio.warnings);
+        ui.load_menu(&src, "menus/map_menu.xml").unwrap();
+        ui.update();
+
+        assert_eq!(ui.uio.applied(), 6);
+        assert_eq!(
+            ui.uio.decisions.iter().map(|d| d.reason.as_str()).collect::<Vec<_>>(),
+            ["applied", "applied", "applied", "applied", "applied", "applied", "target missing"]
+        );
+
+        // Live tile takes precedence over an identically named tile inside a template.
+        assert_eq!(ui.get_float("MapMenu/LiveTile/_tag"), Some(7.0));
+
+        // Instantiate root template via add_from_template and verify stacked + chained + nested prefab UIO edits.
+        ui.add_from_template(&src, "MapMenu", "MapMarkerTemplate", Some("Marker0")).unwrap();
+        ui.update();
+        assert_eq!(ui.get_float("MapMenu/Marker0/systemcolor"), Some(0.0));
+        assert_eq!(ui.get_float("MapMenu/Marker0/red"), Some(255.0));
+        assert_eq!(ui.get_float("MapMenu/Marker0/depth"), Some(504.0));
+        assert_eq!(ui.get_float("MapMenu/Marker0/OverlayIcon/alpha"), Some(128.0));
+        assert_eq!(ui.get_float("MapMenu/Marker0/OverlayIcon/brightness"), Some(200.0));
+        assert_eq!(ui.get_float("MapMenu/Marker0/OverlayIcon/zoom"), Some(50.0));
+        assert_eq!(ui.get_float("MapMenu/Marker0/LiveTile/_tag"), Some(99.0));
+
+        // Instantiate descendant template via add_code_tile_from_template (the list-row path).
+        ui.add_code_tile_from_template(&src, "MapMenu/ListHost", "RowTemplate", Some("Row0")).unwrap();
+        ui.update();
+        assert_eq!(ui.get_float("MapMenu/ListHost/Row0/RowExtra/systemcolor"), Some(4.0));
     }
 }

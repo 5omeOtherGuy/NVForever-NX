@@ -534,6 +534,20 @@ fn remove_item_of_none_is_a_no_op() {
     assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::ItemRemoved { .. })));
 }
 
+/// 0-arg `Activate` (`0x100D`) with no `ActionRef` is a silent no-op (no failed call and
+/// no `Activated` event), while providing an explicit activator still activates normally.
+#[test]
+fn activate_zero_arg_without_action_ref_is_a_silent_no_op() {
+    let f = fixture();
+    let mut g = game(&f);
+    // `call` panics on a failed call.
+    assert_eq!(call(&mut g, 0x100D, Some(ACTI_REF), &[]), 0.0);
+    assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::Activated { .. })));
+    // Explicit activator still activates normally.
+    assert_eq!(call(&mut g, 0x100D, Some(ACTI_REF), &[r(PLAYER)]), 0.0);
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::Activated { reference, by, .. } if reference == FormId(ACTI_REF) && by == FormId(PLAYER))));
+}
+
 /// `AddItem` (`0x1002`) and `AddItemHealthPercent` (`0x11BC`) with a non-positive count
 /// (`0` or negative) add nothing, emit no `ItemAdded` event, and do not fail the call,
 /// while positive counts continue to add items normally.

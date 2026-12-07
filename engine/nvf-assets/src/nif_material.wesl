@@ -1287,7 +1287,10 @@ fn nif_fragment(
     // specular_occlusion, set here for the lighting call below: the authored mark (every other
     // material gets 0, and the gate then skips the cube lookup), the ORM's occlusion (red;
     // pbr_input.diffuse_occlusion holds it alone, Bevy's screen-space occlusion being unused)
-    // and the mesh's share under the mesh terrain blend.
+    // and the mesh's share under the mesh terrain blend. Under Physical lighting the same 0
+    // keeps a material that is not authored off the cube's specular: the physical light loop's
+    // pairing (nvforever lights/reflection_gate.rs `PHYSICAL_PAIR_EDITS`, #5367) gives such a
+    // fragment the sky's linear diffuse cube along its reflection instead.
     @if(!PREPASS_PIPELINE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) {
         let reflect_weight = select(0.0, reflect_share * reflect_occ, surface.emissive_rule.w > 0.5 && nvf_view_has_cube());
         pbr_input.specular_occlusion = pbr_input.specular_occlusion * reflect_weight;

@@ -2487,6 +2487,14 @@ impl Ui {
                 Self::record_dep(&mut struct_deps, StructDep::Children { tile: p, seen: self.tile(p).children_changed });
                 let kids = &self.tile(p).children;
                 match n {
+                    // When a tile looks up a sibling with its own name (e.g. stacked
+                    // dynamic list rows referencing `sibling(Entry)`), search preceding
+                    // siblings in reverse order so row 0 resolves to `None` instead of
+                    // forming a forward/backward cycle with row 1 [hypothesis].
+                    Some(n) if self.tile(me).name.eq_ignore_ascii_case(n) => {
+                        let at = kids.iter().position(|&c| c == me)?;
+                        kids[..at].iter().rev().copied().find(|&c| self.tile(c).name.eq_ignore_ascii_case(n))
+                    }
                     Some(n) => kids.iter().copied().find(|&c| c != me && self.tile(c).name.eq_ignore_ascii_case(n)),
                     None => {
                         let at = kids.iter().position(|&c| c == me)?;

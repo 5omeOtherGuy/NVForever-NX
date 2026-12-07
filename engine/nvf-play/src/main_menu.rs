@@ -692,7 +692,7 @@ type ChooseParts<'w, 's> = (
 );
 
 #[allow(clippy::too_many_arguments)]
-fn choose(
+pub(crate) fn choose(
     keys: crate::pad::ActionButtons<KeyCode>,
     time: AidTime,
     mut aid: ResMut<MenuAid>,

@@ -1363,7 +1363,7 @@ impl MenuModel {
     }
 
     #[cfg(test)]
-    pub(super) fn test_empty(mode: Mode) -> MenuModel {
+    pub(crate) fn test_empty(mode: Mode) -> MenuModel {
         Self::empty(mode, String::new())
     }
 

@@ -91,7 +91,22 @@ fn numeric_setters_reject_invalid_targets_and_only_numeric_single_setters_create
     }
     let image = "ContainerMenu/Pane/BC_CategoryAid";
     let missing = format!("{image}/_name");
-    assert_eq!(call(&mut game, "SetUIStringAlt", &[path(&missing), path("text")]), 0.0);
+    for setter in ["SetUIString", "SetUIStringEx", "SetUIStringAlt"] {
+        for target in [
+            "BarterMenu/_name",
+            "ContainerMenu/Missing/_name",
+            "ContainerMenu/bogus",
+            "ContainerMenu/_",
+            "ContainerMenu/Duplicate/_name",
+            "ContainerMenu/*/_name",
+            "ContainerMenu/Duplicate:3/_name",
+            "ContainerMenu/Duplicate:no/_name",
+            &format!("{image}/string"),
+            &format!("{image}/alpha"),
+        ] {
+            assert_eq!(call(&mut game, setter, &[path(target), path("text")]), 0.0, "{setter} {target}");
+        }
+    }
     let result = ui_more::call(
         &mut game, "SetUIFloatMultiple", None, &[path("ContainerMenu"), path("_name"), XVal::Num(1.0)],
     ).unwrap().unwrap();
@@ -221,4 +236,86 @@ fn compiled_numeric_setters_preserve_existing_pseudo_tile_traits_without_creatin
         assert_eq!(call(&mut game, setter, &[path("Custom/_name"), XVal::Num(5.0)]), 1.0);
         assert_eq!(game.ui_tree.get_float("Custom/_name"), Some(5.0));
     }
+}
+
+#[test]
+fn string_setters_materialize_user_traits_and_refresh_template_text_copies() {
+    let fixture = fixture();
+    let mut game = game(&fixture);
+    let source = MemSource::default().with("hud.xml", r#"
+        <menu name="HUDMainMenu">
+            <class>&HUDMainMenu;</class>
+            <rect name="NotifHost">
+                <text name="s"><string><copy src="parent()" trait="_s"/></string></text>
+                <text name="i"><string><copy src="parent()" trait="_i"/></string></text>
+            </rect>
+            <template name="NotifTemplate">
+                <rect name="NotifRect">
+                    <_i>Interface\Icons\Message Icons\default.dds</_i>
+                    <text name="txt"><string> <copy src="parent()" trait="_s"/> </string></text>
+                    <text name="shd"><string> <copy src="parent()" trait="_s"/> </string></text>
+                    <image name="ico"><filename> <copy src="parent()" trait="_i"/> </filename></image>
+                </rect>
+            </template>
+        </menu>
+    "#);
+    game.ui_tree.load_menu(&source, "hud.xml").unwrap();
+    game.ui_tree.update();
+
+    let get_str = |game: &mut Game<'_>, p: &str| -> String {
+        match ui_functions::call(game, "GetUIString", &[path(p)]).unwrap().unwrap() {
+            XVal::Str(s) => s,
+            other => panic!("expected string for {p}, got {other:?}"),
+        }
+    };
+
+    // Before SetUIString materializes `_s` and `_i`, neither exists on NotifHost.
+    assert_eq!(get_str(&mut game, r"HudMainMenu\NotifHost\_s"), "");
+    assert_eq!(get_str(&mut game, r"HudMainMenu\NotifHost\_i"), "");
+
+    // Materialize `_s` and `_i` on NotifHost via SetUIString and verify `<copy src="parent()" .../>` updates.
+    assert_eq!(call(&mut game, "SetUIString", &[path(r"HudMainMenu\NotifHost\_s"), path("10mm Round (10) added")]), 1.0);
+    assert_eq!(call(&mut game, "SetUIString", &[path(r"HudMainMenu\NotifHost\_i"), path(r"Interface\Icons\ammo.dds")]), 1.0);
+    assert_eq!(get_str(&mut game, r"HudMainMenu\NotifHost\_s"), "10mm Round (10) added");
+    assert_eq!(get_str(&mut game, r"HudMainMenu\NotifHost\s\string"), "10mm Round (10) added");
+    assert_eq!(get_str(&mut game, r"HudMainMenu\NotifHost\i\string"), r"Interface\Icons\ammo.dds");
+
+    // Instantiate template clone with trailing backslash, then materialize `_s` on the
+    // clone and verify both `txt/string` and `shd/string` render text, not "0".
+    assert_eq!(call(&mut game, "AddTileFromTemplate", &[path(r"HudMainMenu\NotifHost\|NotifTemplate|1")]), 1.0);
+    game.ui_tree.update();
+    let msg = get_str(&mut game, r"HudMainMenu\NotifHost\_s");
+    let icon = get_str(&mut game, r"HudMainMenu\NotifHost\_i");
+    assert_eq!(call(&mut game, "SetUIString", &[path(r"HudMainMenu\NotifHost\1\_s"), path(&msg)]), 1.0);
+    assert_eq!(call(&mut game, "SetUIString", &[path(r"HudMainMenu\NotifHost\1\_i"), path(&icon)]), 1.0);
+    assert_eq!(get_str(&mut game, r"HudMainMenu\NotifHost\1\_s"), "10mm Round (10) added");
+    assert_eq!(get_str(&mut game, r"HudMainMenu\NotifHost\1\txt\string"), "10mm Round (10) added");
+    assert_eq!(get_str(&mut game, r"HudMainMenu\NotifHost\1\shd\string"), "10mm Round (10) added");
+    assert_eq!(get_str(&mut game, r"HudMainMenu\NotifHost\1\ico\filename"), r"Interface\Icons\ammo.dds");
+
+    // SetUIStringEx and SetUIStringAlt also materialize missing underscore-prefixed user traits.
+    assert_eq!(call(&mut game, "SetUIStringEx", &[path(r"HudMainMenu\NotifHost\_ex"), path("ex-value")]), 1.0);
+    assert_eq!(call(&mut game, "SetUIStringAlt", &[path(r"HudMainMenu\NotifHost\_alt"), path("alt-value")]), 1.0);
+    assert_eq!(get_str(&mut game, r"HudMainMenu\NotifHost\_ex"), "ex-value");
+    assert_eq!(get_str(&mut game, r"HudMainMenu\NotifHost\_alt"), "alt-value");
+
+    // Closed-menu lifetime guard still blocks creating new user string traits during close.
+    load(&mut game, "ContainerMenu");
+    game.open_menu(menus::CONTAINER);
+    assert_eq!(call(&mut game, "SetUIStringAlt", &[path("ContainerMenu/_openStr"), path("before")]), 1.0);
+    game.run_query(r#"Begin Function {}
+SetOnMenuCloseEventHandler (begin function {int code}
+SetUIFloat "HUDMainMenu/_closedStrNew" (SetUIString "ContainerMenu/_closedStr" "nope")
+SetUIFloat "HUDMainMenu/_closedStrAltNew" (SetUIStringAlt "ContainerMenu/_closedStrAlt" "nope")
+SetUIFloat "HUDMainMenu/_closedStrExisting" (SetUIString "ContainerMenu/_openStr" "after")
+end) 1 1008
+End
+"#, Default::default()).unwrap();
+    assert_eq!(game.close_menu(), Some(menus::CONTAINER));
+    assert_eq!(game.ui_tree.get_float("HUDMainMenu/_closedStrNew"), Some(0.0));
+    assert_eq!(game.ui_tree.get_float("HUDMainMenu/_closedStrAltNew"), Some(0.0));
+    assert_eq!(game.ui_tree.get_float("HUDMainMenu/_closedStrExisting"), Some(1.0));
+    assert_eq!(get_str(&mut game, "ContainerMenu/_closedStr"), "");
+    assert_eq!(get_str(&mut game, "ContainerMenu/_closedStrAlt"), "");
+    assert_eq!(get_str(&mut game, "ContainerMenu/_openStr"), "after");
 }

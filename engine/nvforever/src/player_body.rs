@@ -42,7 +42,9 @@
 //! the hand. On furniture the seated body is drawn without its head, the view turns no
 //! further from the way the body faces than a neck does ([`seated_heading`]) and the eyes
 //! go round the neck with it. While an idle drives the first-person view (the opening's
-//! wake-up) the body is not drawn: the arms rig plays the idle alone.
+//! wake-up) the body is not drawn: the arms rig plays the idle alone. Nor in a
+//! conversation's close-up ([`TalkZoom`]), whose aim then has the view: no seat or bed
+//! turns it back meanwhile (docs/design/dialogue-play.md §8.8).
 //!
 //! **The shadow** [engineering choice; the original casts no sun shadows from the world]:
 //! the third-person body casts the player's shadow in every view, head, arms and weapon
@@ -1612,6 +1614,12 @@ pub struct PlayerBody {
     /// and arms came between it and the reels [observed 2026-11-11, test run]. The
     /// body still casts its shadow.
     pub out_of_view: bool,
+    /// What a conversation's close-up asks of the body this frame ([`TalkZoom`], set by
+    /// [`sense_dialogue_zoom`]).
+    talk: TalkZoom,
+    /// The close-up held the body drawn in first person out of view last frame (for the
+    /// log line when that changes).
+    own_hidden: bool,
     body: Option<Body>,
     /// The muzzle node of the weapon in hand in the rig in view, this frame.
     muzzle_entity: Option<Entity>,
@@ -2068,7 +2076,7 @@ impl Plugin for PlayerBodyPlugin {
             .init_resource::<PlayerBlows>()
             .add_systems(Update, collect_blows.in_set(nvf_play::player::BodySet).before(drive_body))
             .init_resource::<crate::script_sequences::PlayerSequences>()
-            .add_systems(Update, (restore_warm_pose, crate::furniture::drive_player, ensure_body, crate::weapon_lower::sense, apply_anim_overrides, sync_runtime_extra, crate::script_sequences::prepare, drive_body, sync_third_layers, drive_weapon_emitters, shade_light, draw_warm_pose).chain().in_set(nvf_play::player::BodySet))
+            .add_systems(Update, (restore_warm_pose, crate::furniture::drive_player, ensure_body, crate::weapon_lower::sense, apply_anim_overrides, sync_runtime_extra, crate::script_sequences::prepare, sense_dialogue_zoom, drive_body, sync_third_layers, drive_weapon_emitters, shade_light, draw_warm_pose).chain().in_set(nvf_play::player::BodySet))
             .add_systems(Update, toggle_iron_sights)
             .add_systems(PostUpdate, sync_dialogue_rig_visibility.before(VisibilitySystems::VisibilityPropagate))
             .add_systems(PostUpdate, sync_hidden_biped_slots.after(crate::nif_mirror::MirrorSystems).before(VisibilitySystems::VisibilityPropagate))
@@ -4285,6 +4293,125 @@ fn sync_dialogue_rig_visibility(body: Res<PlayerBody>, script: Option<Res<Script
     }
 }
 
+/// What a conversation's close-up (`nvf_play::dialogue_zoom::DialogueZoom`,
+/// docs/design/dialogue-play.md §8.8) asks of the player's body and view this frame
+/// [design, #6134]. The classic VATS
+/// style's target view uses the same zoom (`crate::vats_mode`), and so asks the same.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct TalkZoom {
+    /// The conversation's aim has the view: the zoom is wanted (the view locked on the
+    /// face, `nvf_play::dialogue_look::view_locked`), or from third person the camera is
+    /// still at the eye (`PlayerControl::talk_camera` past `TALK_CAMERA_CLOSE`). Neither
+    /// a seat nor a bed turns the heading and pitch back within the neck's reach then
+    /// ([`seated_view`], [`lying_frame`]), and no sprint roll is started.
+    aim: bool,
+    /// How far the zoom has come, eased (`DialogueZoom::blend`): 0 off, 1 framed.
+    blend: f32,
+}
+
+impl TalkZoom {
+    fn of(zoom: Option<&nvf_play::dialogue_zoom::DialogueZoom>, control: &PlayerControl) -> Self {
+        let close = control.own_third_person() && !control.third_person_view();
+        TalkZoom { aim: zoom.is_some_and(|z| z.wanted()) || close, blend: zoom.map_or(0.0, |z| z.blend()) }
+    }
+
+    /// Whether the body drawn in first person (`drawn`: `--first-person-body`, upright or
+    /// on furniture) is held out of the camera's view: from the moment the zoom is wanted
+    /// until it has eased all the way out, so it never comes back into a narrowed view
+    /// still aimed at the speaker [design: the original's close-up shows no player body,
+    /// observed for third person, dialogue-play.md §8.8]. Like `PlayerBody::out_of_view`
+    /// it is drawn for its shadow only. The first-person arms and weapon are
+    /// [`sync_dialogue_rig_visibility`]'s, for the whole conversation, zoom or not.
+    fn hides(self, drawn: bool) -> bool {
+        drawn && (self.aim || self.blend > 0.0)
+    }
+
+    /// The first-person camera's view while the close-up comes and goes: the body's own
+    /// (`view`, `Player::body_view`: lying on a bed, a sprint's roll, a script's lean)
+    /// gives way to the conversation's heading and pitch with the zoom, all of it once
+    /// framed (`None`: the camera looks along the heading and pitch), and comes back with
+    /// it as the zoom eases out, so neither end turns or rolls the picture at once
+    /// [design]. The face lands where `crate::dialogue_zoom` puts it only on an upright
+    /// picture: no roll while framed.
+    fn view(self, view: Option<Quat>, heading: f32, pitch: f32) -> Option<Quat> {
+        let v = view?;
+        if self.blend <= 0.0 {
+            Some(v)
+        } else if self.blend >= 1.0 {
+            None
+        } else {
+            Some(v.slerp(crate::sprint_view::rolled_view(heading, pitch, 0.0), self.blend))
+        }
+    }
+}
+
+/// Say when a conversation's close-up starts or stops holding the body drawn in first
+/// person out of view ([`TalkZoom::hides`]); smoke tests read it.
+fn note_own_hidden(was: &mut bool, hidden: bool) {
+    if *was != hidden {
+        *was = hidden;
+        info!("player body: {}", if hidden { "the dialogue zoom hides the body drawn in first person" } else { "the dialogue zoom no longer hides the body drawn in first person" });
+    }
+}
+
+/// Read the conversation's close-up for [`drive_body`] ([`TalkZoom`]).
+fn sense_dialogue_zoom(zoom: Option<Res<nvf_play::dialogue_zoom::DialogueZoom>>, control: Res<PlayerControl>, mut state: ResMut<PlayerBody>) {
+    let talk = TalkZoom::of(zoom.as_deref(), &control);
+    if state.talk != talk {
+        state.talk = talk;
+    }
+}
+
+/// The view on a seat with the body drawn in first person, one frame: the heading turned
+/// with the body (`facing` now, `last` the frame before), then held within the neck's
+/// reach of it ([`seated_heading`]) and the pitch no lower than [`NECK_DOWN`]. Returns the
+/// heading, the pitch and whether the view is within reach.
+///
+/// While the conversation's aim has the view (`aim`, [`TalkZoom::aim`]) both are left as
+/// the conversation set them and `settled` is cleared, so once the close-up lets go a
+/// view further round than the neck turns comes back at [`NECK_RETURN_RATE`], not at once
+/// [design, #6134: the view clamps for seats and beds; the body is not seen while
+/// the zoom is in, [`TalkZoom::hides`]].
+fn seated_view(heading: f32, pitch: f32, facing: f32, last: Option<f32>, settled: &mut bool, aim: bool, dt: f32) -> (f32, f32, bool) {
+    use std::f32::consts::{PI, TAU};
+    if aim {
+        *settled = false;
+        return (heading, pitch, true);
+    }
+    let heading = match last {
+        Some(last) => (heading + (facing - last + PI).rem_euclid(TAU) - PI).rem_euclid(TAU),
+        None => heading,
+    };
+    let (heading, within) = seated_heading(heading, facing, settled, dt);
+    (heading, pitch.max(-NECK_DOWN), within)
+}
+
+/// One frame of the view of a body on a bed ([`lying_view`]) for the player's heading and
+/// pitch, which it sets to the view's ([`LyingView::wrote`]); `last` is the view kept from
+/// the frame before.
+///
+/// While the conversation's aim has the view (`aim`) nothing is written back: the view is
+/// worked out from the conversation's heading and pitch, within the neck's reach, only
+/// for the camera to come from and go back to ([`TalkZoom::view`]) and for the eyes'
+/// place; `last` is dropped and `settled` cleared, so when the close-up lets go the
+/// lying view takes the heading and pitch as they are and turns them back within the
+/// neck's reach at [`NECK_RETURN_RATE`] [design, #6134: the view clamps for seats and
+/// beds].
+#[allow(clippy::too_many_arguments)]
+fn lying_frame(last: &mut Option<LyingView>, settled: &mut bool, frame: Quat, heading: &mut f32, pitch: &mut f32, look: [f32; 2], aim: bool, dt: f32) -> (LyingView, [Vec3; 2], bool) {
+    if aim {
+        *last = None;
+        *settled = false;
+        // As a view already held within reach: the same view each frame, nothing eased.
+        let mut held = true;
+        return lying_view(None, frame, *heading, *pitch, [0.0; 2], &mut held, dt);
+    }
+    let (v, axes, within) = lying_view(*last, frame, *heading, *pitch, look, settled, dt);
+    (*heading, *pitch) = v.wrote;
+    *last = Some(v);
+    (v, axes, within)
+}
+
 /// Switch the held weapon model's particle systems on and off as the seen rig's clips
 /// say (`Animator::emitter`): the dynamite's `##PCloud01` sparks at the fuse from the
 /// throw clip's lighting to its release (docs/spec-notes/particles.md §7.6). A system
@@ -4499,6 +4626,7 @@ fn drive_body(
     anim.holstering = false;
     state.head_eye = None;
     let own_body = state.first_person_body;
+    let talk = state.talk;
     let seat_look = std::mem::take(&mut seat.look);
     let Some(body) = state.body.as_mut() else {
         player.body_eye = None;
@@ -4618,14 +4746,15 @@ fn drive_body(
         // A body on a bed: the frame it lies in is its pelvis's.
         let lying = o.lying.then(|| pelvis.map_or(root.rotation, |b| bone_turn(&body.third, b, o.heading)));
         let own_body = if let (Some(frame), false) = (lying, third_view) {
-            // Lying down: the view is the lying body's, drawn or not ([`lying_view`]).
+            // Lying down: the view is the lying body's, drawn or not ([`lying_view`]),
+            // but in a conversation's close-up ([`lying_frame`], [`TalkZoom::view`]).
             let third = &body.third;
-            let (v, [forward, up], within) = lying_view(m.lying, frame, player.heading, player.pitch, seat_look, &mut m.seat_settled, dt);
-            (player.heading, player.pitch) = v.wrote;
-            m.lying = Some(v);
+            let (mut heading, mut pitch) = (player.heading, player.pitch);
+            let (v, [forward, up], within) = lying_frame(&mut m.lying, &mut m.seat_settled, frame, &mut heading, &mut pitch, seat_look, talk.aim, dt);
+            (player.heading, player.pitch) = (heading, pitch);
             m.seat_facing = None;
             // The camera leans with the head: its right, the way it looks and its top.
-            player.body_view = Some(Quat::from_mat3(&Mat3::from_cols(forward.cross(up), forward, up)));
+            player.body_view = talk.view(Some(Quat::from_mat3(&Mat3::from_cols(forward.cross(up), forward, up))), heading, pitch);
             // With the body drawn the eyes go round the neck with the view, about the
             // body's own length, as a head turned on a pillow: the open neck stays
             // behind the view.
@@ -4637,7 +4766,7 @@ fn drive_body(
             }
             own_body && within
         } else if own_body && !third_view {
-            use std::f32::consts::{PI, TAU};
+            use std::f32::consts::TAU;
             let third = &body.third;
             m.lying = None;
             // The way the body faces is its pelvis's: the clips of getting on and off
@@ -4645,12 +4774,10 @@ fn drive_body(
             // sitting down, the camera "didn't move in line with the rest of the body"),
             // and within a neck's reach of it is the player's.
             let facing = pelvis.map_or(o.heading, |b| bone_heading(third, b, o.heading)).rem_euclid(TAU);
-            if let Some(last) = m.seat_facing.replace(facing) {
-                player.heading = (player.heading + (facing - last + PI).rem_euclid(TAU) - PI).rem_euclid(TAU);
-            }
-            let (heading, within) = seated_heading(player.heading, facing, &mut m.seat_settled, dt);
-            player.heading = heading;
-            player.pitch = player.pitch.max(-NECK_DOWN);
+            // Not in a conversation's close-up: its aim has the view ([`seated_view`]).
+            let last = m.seat_facing.replace(facing);
+            let (heading, pitch, within) = seated_view(player.heading, player.pitch, facing, last, &mut m.seat_settled, talk.aim, dt);
+            (player.heading, player.pitch) = (heading, pitch);
             // The eyes go round the neck with the view, as a turned head's do: the open
             // neck stays behind the view whichever way it looks.
             if let (Some(e), Some(h)) = (eye.as_mut(), third.head) {
@@ -4665,6 +4792,10 @@ fn drive_body(
             m.lying = None;
             false
         };
+        // Not seen in a conversation's close-up ([`TalkZoom::hides`]).
+        let own_hidden = talk.hides(own_body);
+        note_own_hidden(&mut state.own_hidden, own_hidden);
+        let own_body = own_body && !own_hidden;
         player.body_eye = eye.map(|e| e.to_array());
         state.head_eye = eye.filter(|_| third_view).map(|e| e.to_array());
         // Third person: the pivot is above the body; the further the body has lain
@@ -5220,7 +5351,8 @@ fn drive_body(
     // Sprint's side sway (`sprint_view.rs`, Camera Motion): a small roll of the first-person
     // view about its own line, so the crosshair's point and the aim stay.
     let stride = body.first.as_ref().map_or(0.0, |f| f.animator.phase);
-    let roll_on = advanced && state.head_bob && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none();
+    // None started in a conversation's close-up, whose view is upright ([`TalkZoom::view`]).
+    let roll_on = advanced && state.head_bob && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none() && !talk.aim;
     let roll = m.sprint.roll(stride, sprint_share, roll_on, dt);
     if roll != 0.0 && player.body_view.is_none() && !third_view {
         player.body_view = Some(crate::sprint_view::rolled_view(player.heading, player.pitch, roll));
@@ -5233,6 +5365,12 @@ fn drive_body(
         player.body_view = Some(turn * view);
     }
     state.script_view = script_turn.is_some();
+    // A conversation's close-up takes the view from the sprint's roll and a script's lean
+    // as it comes in, and gives it back as it goes ([`TalkZoom::view`]); an idle that
+    // drives the view keeps it (the opening's wake-up).
+    if first.and_then(|(_, v)| v).is_none() {
+        player.body_view = talk.view(player.body_view, player.heading, player.pitch);
+    }
     m.events = events;
 
     // The eye: the first-person camera node; without that rig, the head's eye, swung
@@ -5368,7 +5506,10 @@ fn drive_body(
     // [observed: the owner's screenshots of the original's VATS, 2026-11-10, no arms or
     // weapon in the picture].
     let targeting = vats.is_some_and(|v| v.selected().is_some());
-    let seen = Seen { body: seen.body && !state.out_of_view, ..seen };
+    // Nor the body drawn in first person in a conversation's close-up ([`TalkZoom::hides`]).
+    let own_hidden = talk.hides(frame.upright);
+    note_own_hidden(&mut state.own_hidden, own_hidden);
+    let seen = Seen { body: seen.body && !state.out_of_view && !own_hidden, ..seen };
     show_rigs(body, &mut commands, &mut visibility, seen, (!third_view || s1st) && !scoped && !targeting, hidden);
 
     m.log_elapsed += dt;
@@ -5461,9 +5602,9 @@ mod tests {
         assert!(s.summary().contains("running none"), "{}", s.summary());
     }
 
-    fn check_npc_dialogue_rig_visibility(drawn: bool) {
-        use bevy::asset::{AssetApp, AssetPlugin};
-        use bevy::camera::visibility::VisibilityPlugin;
+    /// A plugin with an authored NPC and its greeting, that NPC placed, and the greeting's
+    /// INFO: a conversation to start with `Game::force_greet`.
+    fn greeting_script() -> (ScriptState, FormId, FormId) {
         use fnv_esm::raw::{group_type, write_subrecords, Subrecord};
 
         // [documented: schemas/fnv and crates/fnv-ai/tests/talk.rs] An authored NPC
@@ -5492,6 +5633,14 @@ mod tests {
         let plugin = fnv_esm::Plugin::parse(&bytes, "Greeting.esp".into()).unwrap();
         let mut scripts = ScriptState::over_plugins(&[plugin]);
         let actor = scripts.rt.as_mut().unwrap().game.world.place(npc, None, [0.0; 3], [0.0; 3], 1).unwrap();
+        (scripts, actor, info)
+    }
+
+    fn check_npc_dialogue_rig_visibility(drawn: bool) {
+        use bevy::asset::{AssetApp, AssetPlugin};
+        use bevy::camera::visibility::VisibilityPlugin;
+
+        let (scripts, actor, info) = greeting_script();
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::transform::TransformPlugin))
@@ -6190,6 +6339,171 @@ mod tests {
     /// The heading and pitch the mouse leaves the player with after `look`.
     fn look_after(v: LyingView, look: [f32; 2]) -> (f32, f32) {
         ((v.wrote.0 + look[0]).rem_euclid(std::f32::consts::TAU), (v.wrote.1 + look[1]).clamp(-MAX_PITCH, MAX_PITCH))
+    }
+
+    #[test]
+    fn the_dialogue_zoom_hides_the_body_drawn_in_first_person_until_it_has_eased_out() {
+        use bevy::time::TimeUpdateStrategy;
+        use nvf_play::dialogue_look::{DialogueLookPlugin, SpeakerFace};
+        use nvf_play::dialogue_zoom::DialogueZoom;
+
+        // A real conversation and the real close-up (`dialogue_zoom::track`), the face
+        // drawn 100 units ahead of the eye, 50 ms a frame.
+        let (scripts, actor, _) = greeting_script();
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::default());
+        let refs: &'static fnv_sim::RefTable = Box::leak(Box::default());
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(50)))
+            .add_plugins(DialogueLookPlugin)
+            .insert_resource(scripts)
+            .insert_resource(SpeakerFace(Some((actor.0, [0.0, 100.0, 112.0]))))
+            .insert_resource(SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) })
+            .init_resource::<PhysState>()
+            .init_resource::<nvf_play::pause::MenuPause>()
+            .init_resource::<nvf_play::pause::Paused>()
+            .init_resource::<PlayerControl>()
+            .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 112.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None })
+            .insert_resource(PlayerBody { first_person_body: true, ..default() })
+            .add_systems(Update, sense_dialogue_zoom.in_set(nvf_play::player::BodySet));
+        app.world_mut().spawn((nvf_play::PlayerCamera, Projection::Perspective(PerspectiveProjection::default())));
+        let talk = |app: &App| app.world().resource::<PlayerBody>().talk;
+        let blend = |app: &App| app.world().resource::<DialogueZoom>().blend();
+        let rolled = crate::sprint_view::rolled_view(0.0, 0.0, 0.3);
+
+        // No conversation: the body drawn in first person is seen, the body's view is its own.
+        app.update();
+        assert_eq!(talk(&app), TalkZoom::default());
+        assert!(!talk(&app).hides(true));
+        assert_eq!(talk(&app).view(Some(rolled), 0.0, 0.0), Some(rolled));
+
+        // From the frame the zoom is wanted the body is not seen.
+        app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.force_greet(actor, None).unwrap();
+        app.update();
+        assert!(talk(&app).aim && talk(&app).hides(true), "{:?}", talk(&app));
+        for _ in 0..30 {
+            app.update();
+        }
+        assert_eq!(blend(&app), 1.0);
+        assert!(talk(&app).hides(true));
+        assert_eq!(talk(&app).view(Some(rolled), 0.0, 0.0), None, "framed: the view is the conversation's, upright");
+
+        // The conversation over: still hidden while the zoom eases out, the body's view
+        // coming back with it; given back once it is out.
+        assert!(app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.end_dialogue());
+        app.update();
+        let easing = talk(&app);
+        assert!(!easing.aim && easing.blend > 0.0 && easing.blend < 1.0 && easing.hides(true), "{easing:?}");
+        assert!(easing.view(Some(rolled), 0.0, 0.0).is_some_and(|v| v != rolled));
+        for _ in 0..20 {
+            app.update();
+        }
+        assert_eq!(blend(&app), 0.0);
+        assert_eq!(talk(&app), TalkZoom::default());
+        assert!(!talk(&app).hides(true));
+        assert_eq!(talk(&app).view(Some(rolled), 0.0, 0.0), Some(rolled));
+    }
+
+    #[test]
+    fn the_close_up_hides_only_a_drawn_body_and_takes_the_view_with_it() {
+        use nvf_play::control::Pov;
+        // Without the zoom nothing changes; a body not drawn in first person stays so.
+        assert!(!TalkZoom::default().hides(true));
+        assert!(!TalkZoom { aim: true, blend: 1.0 }.hides(false));
+        assert!(TalkZoom { aim: false, blend: 0.01 }.hides(true), "easing out");
+        assert!(TalkZoom { aim: true, blend: 0.0 }.hides(true), "the first frame");
+        // From third person the camera at the eye is the conversation's view, even easing out.
+        let mut control = PlayerControl { pov: Pov::Third, talk_camera: 0.9, ..default() };
+        assert!(TalkZoom::of(None, &control).aim);
+        control.talk_camera = 0.5;
+        assert!(!TalkZoom::of(None, &control).aim, "the camera behind the player: the player's own view");
+        assert_eq!(TalkZoom::of(None, &PlayerControl::default()), TalkZoom::default());
+        // The body's view (a bed's, rolled) gives way to the heading and pitch with the zoom.
+        let (heading, pitch) = (1.0, -0.2);
+        let body = crate::sprint_view::rolled_view(heading + 0.4, pitch, 1.2);
+        let plain = crate::sprint_view::rolled_view(heading, pitch, 0.0);
+        let at = |blend: f32| TalkZoom { aim: true, blend }.view(Some(body), heading, pitch);
+        assert_eq!(at(0.0), Some(body));
+        assert_eq!(at(1.0), None);
+        let half = at(0.5).unwrap();
+        assert!((half.angle_between(body) - half.angle_between(plain)).abs() < 1e-3, "half way");
+        assert!(body.slerp(plain, 0.25).angle_between(at(0.25).unwrap()) < 1e-3);
+        assert_eq!(TalkZoom { aim: true, blend: 0.5 }.view(None, heading, pitch), None, "no body view: the heading and pitch's");
+    }
+
+    #[test]
+    fn a_conversations_close_up_has_the_seated_view_and_gives_it_back_gently() {
+        let deg = |d: f32| d.to_radians().rem_euclid(std::f32::consts::TAU);
+        let apart = |a: f32, b: f32| ((a - b + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI).abs();
+        let dt = 0.016;
+        // Without the close-up, as before: the view turns with the body and is held
+        // within the neck's reach, at once once settled, and no lower than NECK_DOWN.
+        let mut settled = true;
+        let (h, p, within) = seated_view(deg(20.0), -1.5, deg(15.0), Some(deg(10.0)), &mut settled, false, dt);
+        assert!(apart(h, deg(25.0)) < 1e-4 && p == -NECK_DOWN && within, "{h} {p}");
+        let (h, _, _) = seated_view(deg(170.0), 0.0, deg(10.0), Some(deg(10.0)), &mut settled, false, dt);
+        assert!(apart(h, deg(90.0)) < 1e-4, "{h}");
+        // The conversation's aim, behind the seated body and steeply down, is left as it is.
+        let aim = (deg(200.0), -1.4);
+        let (h, p, within) = seated_view(aim.0, aim.1, deg(12.0), Some(deg(10.0)), &mut settled, true, dt);
+        assert!((h, p, within) == (aim.0, aim.1, true) && !settled);
+        // Let go, the heading comes round at the return rate, not at once; the pitch is
+        // held at NECK_DOWN at once [design: as when sitting down].
+        let (mut h, p, within) = seated_view(aim.0, aim.1, deg(12.0), Some(deg(12.0)), &mut settled, false, dt);
+        assert!((apart(h, aim.0) - NECK_RETURN_RATE * dt).abs() < 1e-4 && !within && p == -NECK_DOWN, "{h}");
+        let mut frames = 0;
+        loop {
+            let (next, _, within) = seated_view(h, p, deg(12.0), Some(deg(12.0)), &mut settled, false, dt);
+            assert!(apart(next, h) <= NECK_RETURN_RATE * dt + 1e-4);
+            h = next;
+            frames += 1;
+            if within {
+                break;
+            }
+            assert!(frames < 100);
+        }
+        assert!(settled && frames > 5 && apart(h, deg(12.0)) <= NECK_TURN + 1e-4);
+    }
+
+    #[test]
+    fn a_conversations_close_up_has_the_lying_view_and_gives_it_back_gently() {
+        use std::f32::consts::FRAC_PI_2;
+        let dt = 0.016;
+        let looks = |h: f32, p: f32| Vec3::from_array(nvf_play::space::look_dir(h, p));
+        // On its back, its head to the west (`a_view_lies_down_with_its_body`): north is
+        // to the body's left. A view of the ceiling, held.
+        let on_back = Quat::from_rotation_z(-FRAC_PI_2) * Quat::from_rotation_x(FRAC_PI_2);
+        let (mut last, mut settled) = (None, true);
+        let (mut heading, mut pitch) = (FRAC_PI_2, 0.0);
+        lying_frame(&mut last, &mut settled, on_back, &mut heading, &mut pitch, [0.0; 2], false, dt);
+        assert!(last.is_some());
+        // The conversation aims north and a little down, past the neck's reach (about
+        // 97° to the left in the body's frame): its heading and pitch are left as they are.
+        // It stays above the lowest a lying view may look ([`LYING_DOWN`]): that limit is
+        // applied at once, not at the return rate, and is not what this test is about.
+        let aim = (0.0, -7.0_f32.to_radians());
+        (heading, pitch) = aim;
+        let (v, [forward, _], _) = lying_frame(&mut last, &mut settled, on_back, &mut heading, &mut pitch, [0.0; 2], true, dt);
+        assert!((heading, pitch) == aim && last.is_none() && !settled);
+        assert!((v.turn + NECK_TURN).abs() < 1e-4, "the camera comes from the view within reach: {v:?}");
+        assert!(forward.angle_between(looks(aim.0, aim.1)) > 0.2);
+        // Let go, the lying view takes the heading and pitch as they are and turns back at
+        // the return rate, not at once.
+        let mut was = looks(heading, pitch);
+        let mut frames = 0;
+        loop {
+            let (_, [forward, _], within) = lying_frame(&mut last, &mut settled, on_back, &mut heading, &mut pitch, [0.0; 2], false, dt);
+            assert!(forward.angle_between(was) <= NECK_RETURN_RATE * dt + 1e-3, "frame {frames}");
+            was = forward;
+            frames += 1;
+            if within {
+                break;
+            }
+            assert!(frames < 100);
+        }
+        assert!(settled && frames > 3, "{frames}");
+        let (v, _, _) = lying_frame(&mut last, &mut settled, on_back, &mut heading, &mut pitch, [0.0; 2], false, dt);
+        assert!((v.turn + NECK_TURN).abs() < 1e-3 && (heading, pitch) == v.wrote, "{v:?}");
     }
 
     #[test]

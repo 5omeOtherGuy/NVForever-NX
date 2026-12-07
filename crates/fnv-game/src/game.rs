@@ -1695,7 +1695,7 @@ pub struct Game<'a> {
     /// invocation share the same slot so sibling mutations are visible across calls
     /// [hypothesis, script-compiler.md §9 Lambdas]. Unreferenced slots are reclaimed
     /// to `None` and reused deterministically so the table stays bounded [design].
-    lambda_captures: Vec<Option<BTreeMap<u16, Value>>>,
+    lambda_captures: Vec<Option<LambdaCapture<'a>>>,
     /// Capture slots currently pinned by active execution frames on the Rust call stack
     /// (`Locals::Shared` runs and in-flight console lambda calls) so they are never
     /// reclaimed while still in use.
@@ -3155,6 +3155,16 @@ struct LambdaDef<'a> {
     /// same invocation share this slot so mutations by one are visible to the others
     /// and to the maker [hypothesis, script-compiler.md §9 Lambdas].
     capture_slot: Option<usize>,
+}
+
+/// One shared capture slot in `Game::lambda_captures`.
+struct LambdaCapture<'a> {
+    vars: BTreeMap<u16, Value>,
+    /// Owning compiled unit for promoted `Locals::Temp` / stateless lambda captures,
+    /// used to destroy `string_var` and release `array_var` locals when this slot is
+    /// reclaimed. `None` for console snapshots whose locals remain owned by
+    /// `Game::console_locals`.
+    unit: Option<&'a Compiled>,
 }
 
 /// What lasts for the session across a load ([`Game::take_session`]).
@@ -5054,7 +5064,7 @@ impl<'a> Game<'a> {
                 None => match d.capture_slot {
                     Some(slot) => Locals::Shared(slot),
                     None => {
-                        let slot = self.alloc_lambda_capture(BTreeMap::new());
+                        let slot = self.alloc_lambda_capture(BTreeMap::new(), Some(unit));
                         self.lambdas[index].capture_slot = Some(slot);
                         Locals::Shared(slot)
                     }
@@ -5101,7 +5111,7 @@ impl<'a> Game<'a> {
                             })
                         })
                         .map(|index| {
-                            let prev = self.lambda_captures.get(*slot).and_then(Option::as_ref).and_then(|m| m.get(&index).copied());
+                            let prev = self.lambda_captures.get(*slot).and_then(Option::as_ref).and_then(|c| c.vars.get(&index).copied());
                             (index, prev)
                         })
                         .collect();
@@ -5160,14 +5170,14 @@ impl<'a> Game<'a> {
         }
         drop(vm);
         if let Some((slot, saved)) = saved_lambda_params {
-            if let Some(m) = ex.game.lambda_captures.get_mut(slot).and_then(Option::as_mut) {
+            if let Some(c) = ex.game.lambda_captures.get_mut(slot).and_then(Option::as_mut) {
                 for (index, prev) in saved.into_iter().rev() {
                     match prev {
                         Some(v) => {
-                            m.insert(index, v);
+                            c.vars.insert(index, v);
                         }
                         None => {
-                            m.remove(&index);
+                            c.vars.remove(&index);
                         }
                     }
                 }
@@ -9550,19 +9560,32 @@ impl<'a> Game<'a> {
 
     /// Deterministically allocate a capture slot for stateless lambdas, reusing the lowest
     /// free slot index (reclaiming unreferenced slots first) so `lambda_captures` stays bounded.
-    fn alloc_lambda_capture(&mut self, vars: BTreeMap<u16, Value>) -> usize {
+    fn alloc_lambda_capture(&mut self, vars: BTreeMap<u16, Value>, unit: Option<&'a Compiled>) -> usize {
+        let capture = LambdaCapture { vars, unit };
         if let Some(slot) = self.lambda_captures.iter().position(Option::is_none) {
-            self.lambda_captures[slot] = Some(vars);
+            self.lambda_captures[slot] = Some(capture);
             return slot;
         }
         self.reclaim_unused_lambda_captures();
         if let Some(slot) = self.lambda_captures.iter().position(Option::is_none) {
-            self.lambda_captures[slot] = Some(vars);
+            self.lambda_captures[slot] = Some(capture);
             return slot;
         }
         let slot = self.lambda_captures.len();
-        self.lambda_captures.push(Some(vars));
+        self.lambda_captures.push(Some(capture));
         slot
+    }
+
+    fn release_lambda_capture(&mut self, capture: LambdaCapture<'a>) {
+        if let Some(unit) = capture.unit {
+            for (index, v) in capture.vars {
+                match unit.var_type(index) {
+                    Some(VarType::Other(t)) if t == "string_var" => self.ext.destroy(v.num() as u32),
+                    Some(VarType::Other(t)) if t == "array_var" => self.ext.release(&fnv_script::vm::XVal::Array(v.num() as u32)),
+                    _ => {}
+                }
+            }
+        }
     }
 
     fn pin_lambda_capture(&mut self, slot: usize) {
@@ -9583,11 +9606,12 @@ impl<'a> Game<'a> {
 
     fn try_reclaim_lambda_capture(&mut self, slot: usize) {
         if !self.lambda_capture_in_use(slot) {
-            if let Some(entry) = self.lambda_captures.get_mut(slot) {
-                *entry = None;
-            }
+            let removed = self.lambda_captures.get_mut(slot).and_then(Option::take);
             while self.lambda_captures.last().is_some_and(Option::is_none) {
                 self.lambda_captures.pop();
+            }
+            if let Some(capture) = removed {
+                self.release_lambda_capture(capture);
             }
         }
     }
@@ -9606,13 +9630,19 @@ impl<'a> Game<'a> {
                 }
             }
         }
+        let mut reclaimed = Vec::new();
         for (entry, is_used) in self.lambda_captures.iter_mut().zip(used) {
             if !is_used {
-                *entry = None;
+                if let Some(capture) = entry.take() {
+                    reclaimed.push(capture);
+                }
             }
         }
         while self.lambda_captures.last().is_some_and(Option::is_none) {
             self.lambda_captures.pop();
+        }
+        for capture in reclaimed {
+            self.release_lambda_capture(capture);
         }
     }
 }
@@ -9822,7 +9852,7 @@ impl Host for Exec<'_, '_> {
             }
             (None, VarSlot::Local { index, .. }) => Ok(match &self.locals {
                 Locals::Temp(m) => m.get(&index).copied().unwrap_or_default(),
-                Locals::Shared(slot) => self.game.lambda_captures.get(*slot).and_then(Option::as_ref).and_then(|m| m.get(&index)).copied().unwrap_or_default(),
+                Locals::Shared(slot) => self.game.lambda_captures.get(*slot).and_then(Option::as_ref).and_then(|c| c.vars.get(&index)).copied().unwrap_or_default(),
                 Locals::Console => self.game.console_locals.values.get(&index).copied().unwrap_or_default(),
                 Locals::Instance(k) => self.game.var(*k, index),
             }),
@@ -9868,8 +9898,8 @@ impl Host for Exec<'_, '_> {
                 Locals::Shared(slot) => {
                     let int = matches!(self.unit.var_type(index), Some(VarType::Int)) || (self.unit.var_type(index).is_none() && short(letter));
                     let stored = if int { Value::Num(to_int_storage(value.num()) as f64) } else { value };
-                    if let Some(m) = self.game.lambda_captures.get_mut(*slot).and_then(Option::as_mut) {
-                        m.insert(index, stored);
+                    if let Some(c) = self.game.lambda_captures.get_mut(*slot).and_then(Option::as_mut) {
+                        c.vars.insert(index, stored);
                     }
                 }
                 Locals::Console => {
@@ -10099,14 +10129,14 @@ impl Host for Exec<'_, '_> {
         // mutable variable store [hypothesis, script-compiler.md §9 Lambdas].
         let capture_slot = match &mut self.locals {
             Locals::Temp(m) => {
-                let slot = self.game.alloc_lambda_capture(std::mem::take(m));
+                let slot = self.game.alloc_lambda_capture(std::mem::take(m), Some(self.unit));
                 self.game.pin_lambda_capture(slot);
                 self.locals = Locals::Shared(slot);
                 Some(slot)
             }
             Locals::Shared(slot) => Some(*slot),
             Locals::Console => {
-                let slot = self.game.alloc_lambda_capture(self.game.console_locals.values.clone());
+                let slot = self.game.alloc_lambda_capture(self.game.console_locals.values.clone(), None);
                 Some(slot)
             }
             Locals::Instance(_) => None,
@@ -10169,8 +10199,8 @@ impl Host for Exec<'_, '_> {
                 match self.game.lambdas.get(i) {
                     Some(d) if d.inst.is_none() && d.unit.is_some_and(|u| std::ptr::eq(u, unit)) => {
                         if let Some(slot) = d.capture_slot {
-                            if let Some(m) = self.game.lambda_captures.get_mut(slot).and_then(Option::as_mut) {
-                                *m = snap;
+                            if let Some(c) = self.game.lambda_captures.get_mut(slot).and_then(Option::as_mut) {
+                                c.vars = snap;
                             }
                             self.game.pin_lambda_capture(slot);
                             Some(slot)
@@ -10185,7 +10215,7 @@ impl Host for Exec<'_, '_> {
         };
         let r = self.game.run_function_with_seconds(f, on, args, caller, (ctx, self.seconds));
         if let Some(slot) = console_slot {
-            if let Some(c) = self.game.lambda_captures.get(slot).and_then(Option::as_ref).cloned() {
+            if let Some(c) = self.game.lambda_captures.get(slot).and_then(Option::as_ref).map(|c| c.vars.clone()) {
                 self.game.console_locals.values = c;
             }
             self.game.unpin_lambda_capture(slot);

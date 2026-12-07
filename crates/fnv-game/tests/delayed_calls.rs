@@ -90,7 +90,7 @@ fn fixture() -> Fixture {
         udf_rec(
             0xB09,
             "MakeFrameLambdas",
-            "scn MakeFrameLambdas\nint iter\nint acc\nref fnBump\nref fnRead\nBegin Function {iter}\n  let acc := iter\n  let fnBump := (begin function {}\n    let acc += 1\n  end)\n  let fnRead := ({} => acc)\n  Call fnBump\n  set Mode0Hits to Call fnRead\n  set Mode1Hits to Call ({int v} => v + acc) 1\n  CallWhile (begin function {}\n    set WhileCalls to WhileCalls + 1\n    let acc := 0\n  end) ({} => acc > 0) 4\nEnd\n",
+            "scn MakeFrameLambdas\nint iter\nint acc\nstring_var sTag\narray_var aVals\nref fnBump\nref fnRead\nBegin Function {iter}\n  let acc := iter\n  let sTag := \"iter\"\n  let aVals := Ar_List iter\n  let fnBump := (begin function {}\n    let acc += Ar_Size aVals\n  end)\n  let fnRead := ({} => acc)\n  Call fnBump\n  set Mode0Hits to Call fnRead\n  set Mode1Hits to Call ({int v} => v + acc) 1\n  CallWhile (begin function {}\n    if sv_Length sTag > 0\n      set WhileCalls to WhileCalls + 1\n    endif\n    let acc := 0\n  end) ({} => acc > 0) 4\nEnd\n",
         ),
     ]
     .concat();
@@ -449,6 +449,12 @@ fn repeated_lambda_creation_reclaims_and_bounds_capture_slots() {
         allocated <= 4 && live <= 4,
         "lambda_captures must stay strictly bounded after 500 iterations, got allocated={allocated}, live={live}"
     );
+    assert!(
+        g.ext.strings.len() <= 4 && g.ext.arrays.len() <= 4,
+        "promoted string_var and array_var locals must be freed on capture reclaim, got strings={}, arrays={}",
+        g.ext.strings.len(),
+        g.ext.arrays.len(),
+    );
 
     // Save/load round-trip preserves determinism and keeps capture slots bounded post-load.
     let snap = g.snapshot();
@@ -478,5 +484,11 @@ fn repeated_lambda_creation_reclaims_and_bounds_capture_slots() {
     assert!(
         post_alloc <= 4 && post_live <= 4,
         "post-load lambda_captures must stay strictly bounded, got allocated={post_alloc}, live={post_live}"
+    );
+    assert!(
+        restored.ext.strings.len() <= 4 && restored.ext.arrays.len() <= 4,
+        "post-load string_var and array_var tables must stay bounded, got strings={}, arrays={}",
+        restored.ext.strings.len(),
+        restored.ext.arrays.len(),
     );
 }

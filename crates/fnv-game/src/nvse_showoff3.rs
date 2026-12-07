@@ -498,7 +498,12 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 if flags & 2 != 0 && codes.iter().flatten().any(|&c| crate::functions::actor::actor_value(g, a, c).unwrap_or(0.0) > 0.0) {
                     continue;
                 }
-                if flags & 4 != 0 && !(g.combat_target_of(a).is_some() && g.detection.get(me, a).is_some_and(|d| d.band == crate::detection::Band::Detected)) {
+                let in_combat = if a == FormId::PLAYER_REF {
+                    g.player_in_combat()
+                } else {
+                    g.combat_target_of(a).is_some()
+                };
+                if flags & 4 != 0 && !(in_combat && g.detection.get(me, a).is_some_and(|d| d.band == crate::detection::Band::Detected)) {
                     continue;
                 }
                 n += 1;

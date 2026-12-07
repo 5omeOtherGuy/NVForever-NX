@@ -114,6 +114,9 @@ impl Game<'_> {
             return;
         }
         let now = self.time;
+        if attacker == FormId::PLAYER_REF && self.is_pc_target_actor(target) && !self.is_dead(target) {
+            self.awareness.player_hit_target = Some((target, now));
+        }
         self.coop_kills.note_hit(target, attacker, dealt, now);
     }
 

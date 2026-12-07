@@ -117,6 +117,7 @@ mod package_choice;
 mod packages;
 mod perk_combat;
 mod perk_talk;
+mod player_combat_target;
 mod pp;
 mod projectile_trait_overrides;
 mod quest_marker_data;

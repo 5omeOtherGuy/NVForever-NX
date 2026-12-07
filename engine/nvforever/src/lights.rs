@@ -143,7 +143,25 @@ impl Plugin for LightsPlugin {
             .insert_resource(FunctionsShader { handle: functions, patched: false })
             .insert_resource(TonemapShader { handle: tonemapping, patched: false, hdr: false })
             .add_systems(PreUpdate, patch_clip)
-            .add_systems(Update, (patch_attenuation, patch_display_sum, sync_script_lights, dropped_lights, animate_lights.run_if(nvf_play::photo_mode::view_live), bind_model_lights, animate_model_lights.run_if(nvf_play::photo_mode::view_live)).chain().after(nvf_play::PlaySet::Scripts));
+            // Run after `PlaySet::Sync` (`nvf_play::dropped::sync_drawn`) so dynamic
+            // script-spawned `DroppedLight` entities get their `PointLight`/`SpotLight`
+            // (and any session edits via `sync_script_lights`) on the same frame before
+            // rendering, including scripts that spawn or alternate `PlaceAtMe` LIGH
+            // references every frame.
+            .add_systems(
+                Update,
+                (
+                    patch_attenuation,
+                    patch_display_sum,
+                    dropped_lights,
+                    sync_script_lights,
+                    animate_lights.run_if(nvf_play::photo_mode::view_live),
+                    bind_model_lights,
+                    animate_model_lights.run_if(nvf_play::photo_mode::view_live),
+                )
+                    .chain()
+                    .after(nvf_play::PlaySet::Sync),
+            );
     }
 }
 
@@ -1776,6 +1794,134 @@ mod tests {
             }
             assert_eq!(app.world().resource::<crate::sky::SkyState>().hour, hour);
             assert_eq!(instances(&mut app), 2);
+        }
+
+        #[test]
+        fn dynamic_ping_pong_lights_emit_point_light_same_frame_and_track_moves_and_despawn() {
+            #[derive(Resource, Default)]
+            struct ScriptFrame {
+                step: u32,
+                cell: Option<Entity>,
+                active: Option<Entity>,
+            }
+
+            const LIGHT_A: u32 = 0xFF00_002C;
+            const LIGHT_B: u32 = 0xFF00_002D;
+
+            fn mock_sync_drawn(mut commands: Commands, mut state: ResMut<ScriptFrame>, mut transforms: Query<&mut Transform>) {
+                let cell = state.cell.expect("cell spawned");
+                match state.step {
+                    0 => {
+                        let root = commands
+                            .spawn((
+                                nvf_play::dropped::DroppedRoot(LIGHT_A),
+                                nvf_play::dropped::DroppedLight { reference: LIGHT_A, base: POINT },
+                                Transform::from_xyz(100.0, 200.0, 300.0),
+                                Visibility::default(),
+                                ChildOf(cell),
+                            ))
+                            .id();
+                        state.active = Some(root);
+                    }
+                    1 => {
+                        if let Some(old) = state.active.take() {
+                            commands.entity(old).try_despawn();
+                        }
+                        let root = commands
+                            .spawn((
+                                nvf_play::dropped::DroppedRoot(LIGHT_B),
+                                nvf_play::dropped::DroppedLight { reference: LIGHT_B, base: POINT },
+                                Transform::from_xyz(150.0, 250.0, 350.0),
+                                Visibility::default(),
+                                ChildOf(cell),
+                            ))
+                            .id();
+                        state.active = Some(root);
+                    }
+                    2 => {
+                        if let Some(root) = state.active {
+                            if let Ok(mut t) = transforms.get_mut(root) {
+                                t.translation = Vec3::new(200.0, 300.0, 400.0);
+                            }
+                        }
+                    }
+                    _ => {
+                        if let Some(old) = state.active.take() {
+                            commands.entity(old).try_despawn();
+                        }
+                    }
+                }
+                state.step += 1;
+            }
+
+            let (mut app, _files) = light_app();
+            app.add_plugins(bevy::transform::TransformPlugin)
+                .init_resource::<Time>()
+                .init_resource::<ScriptFrame>()
+                .configure_sets(Update, (nvf_play::PlaySet::Scripts, nvf_play::PlaySet::Ui, nvf_play::PlaySet::Sync).chain())
+                .add_systems(Update, mock_sync_drawn.in_set(nvf_play::PlaySet::Sync))
+                .add_systems(Update, (dropped_lights, sync_script_lights, animate_lights).chain().after(nvf_play::PlaySet::Sync));
+
+            let cell_entity = cell(&mut app);
+            app.world_mut().resource_mut::<ScriptFrame>().cell = Some(cell_entity);
+
+            let live_lights = |app: &mut App| -> Vec<(u32, PointLight, Vec3)> {
+                let mut q = app.world_mut().query::<(&RefVisual, &PointLight, &GlobalTransform)>();
+                q.iter(app.world()).map(|(v, p, gt)| (v.0, *p, gt.translation())).collect()
+            };
+
+            let expected_color = display_color(RECORD_COLOUR[..3].try_into().map(|b: [u8; 3]| b.map(|v| v as f32 / 255.0)).unwrap());
+            let expected_intensity = lumens(1.0, crate::sky::light_unit());
+
+            // Frame 1: model-less LIGH A spawned in PlaySet::Sync -> PointLight live same frame.
+            app.update();
+            let f1 = live_lights(&mut app);
+            assert_eq!(f1.len(), 1, "frame 1 should have 1 live PointLight");
+            assert_eq!(f1[0].0, LIGHT_A);
+            assert_eq!(f1[0].1.color, expected_color);
+            assert_eq!(f1[0].1.range, 300.0);
+            assert_eq!(f1[0].1.intensity, expected_intensity);
+            assert_eq!(f1[0].2, Vec3::new(100.0, 200.0, 300.0));
+
+            // Frame 2: ping-pong despawns A and spawns B in PlaySet::Sync -> B lit same frame, A gone.
+            app.update();
+            let f2 = live_lights(&mut app);
+            assert_eq!(f2.len(), 1, "frame 2 ping-pong must keep 1 live PointLight");
+            assert_eq!(f2[0].0, LIGHT_B);
+            assert_eq!(f2[0].2, Vec3::new(150.0, 250.0, 350.0));
+
+            // Frame 3: MoveTo / SetPos updates root Transform -> child PointLight moves live.
+            app.update();
+            let f3 = live_lights(&mut app);
+            assert_eq!(f3.len(), 1);
+            assert_eq!(f3[0].0, LIGHT_B);
+            assert_eq!(f3[0].2, Vec3::new(200.0, 300.0, 400.0));
+
+            // Frame 4: Disable / MarkForDelete despawns root -> PointLight removed cleanly.
+            app.update();
+            assert!(live_lights(&mut app).is_empty(), "disabled/removed dynamic light must despawn its PointLight");
+        }
+
+        #[test]
+        fn dynamic_off_by_default_light_emits_no_point_light() {
+            let (mut app, _files) = light_app();
+            app.init_resource::<Time>()
+                .configure_sets(Update, (nvf_play::PlaySet::Scripts, nvf_play::PlaySet::Sync).chain())
+                .add_systems(Update, (dropped_lights, sync_script_lights).chain().after(nvf_play::PlaySet::Sync));
+
+            let cell_entity = cell(&mut app);
+            app.world_mut().spawn((
+                nvf_play::dropped::DroppedRoot(0xFF00_0050),
+                nvf_play::dropped::DroppedLight { reference: 0xFF00_0050, base: OFF },
+                Transform::default(),
+                Visibility::default(),
+                ChildOf(cell_entity),
+            ));
+
+            app.update();
+            let mut points = app.world_mut().query::<&PointLight>();
+            assert_eq!(points.iter(app.world()).count(), 0, "OFF_BY_DEFAULT dynamic LIGH must not emit a PointLight");
+            assert_eq!(instances(&mut app), 1, "dormant SessionLight is still registered for script flag toggles");
         }
     }
 

@@ -1429,6 +1429,7 @@ dependencies = [
  "fnv-util",
  "proptest",
  "rayon",
+ "same-file",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",

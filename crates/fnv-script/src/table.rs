@@ -280,6 +280,9 @@ impl FunctionTable {
                     optional: p.get("optional").and_then(Value::as_bool).unwrap_or(false),
                 })
                 .collect();
+            // The registration identifies the command. A native argument layout
+            // needs capture evidence. Compile source by name meanwhile (#5737).
+            ops.retain(|&op| op != 0x40DE);
             if ops.is_empty() {
                 let u = Unnumbered {
                     name: name.clone(),
@@ -399,7 +402,11 @@ impl FunctionTable {
     /// Encoding of parameter `position` (0-based) of `opcode`; unknown opcodes and
     /// positions beyond the list are tagged values.
     pub fn param_enc(&self, opcode: u16, position: usize) -> ParamEnc {
-        self.get(opcode).and_then(|f| f.encodings.get(position).cloned()).unwrap_or(ParamEnc::Value)
+        let Some(function) = self.get(opcode) else { return ParamEnc::Value };
+        if function.native_decode_deferred && function.params.get(position).is_some_and(|param| param.kind == "string") {
+            return ParamEnc::String;
+        }
+        function.encodings.get(position).cloned().unwrap_or(ParamEnc::Value)
     }
 
     pub fn trailer(&self, opcode: u16) -> &[TrailerEnc] {

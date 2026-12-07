@@ -1247,6 +1247,35 @@ end",
 }
 
 #[test]
+fn plugins_plus_reports_installed_and_unregistered_aliases_stay_absent() {
+    let h = run(
+        "float i_pl
+float i_pl_hi
+float v_pl
+float i_pp
+float i_vp
+float v_pp
+float v_vp
+begin GameMode
+let i_pl := IsPluginInstalled \"Plugins+\"
+let i_pl_hi := IsPluginInstalled \"PLUGINS+\"
+let v_pl := GetPluginVersion \"plugins+\"
+let i_pp := IsPluginInstalled \"ppNVSE\"
+let i_vp := IsPluginInstalled \"VanillaPluginsPlus\"
+let v_pp := GetPluginVersion \"ppNVSE\"
+let v_vp := GetPluginVersion \"VanillaPluginsPlus\"
+end",
+    );
+    assert_eq!(h.0[&1], Value::Num(1.0));
+    assert_eq!(h.0[&2], Value::Num(1.0));
+    assert_eq!(h.0[&3], Value::Num(9999.0));
+    assert_eq!(h.0[&4], Value::Num(0.0));
+    assert_eq!(h.0[&5], Value::Num(0.0));
+    assert_eq!(h.0[&6], Value::Num(-1.0));
+    assert_eq!(h.0[&7], Value::Num(-1.0));
+}
+
+#[test]
 fn fatan_follows_the_games_approximation() {
     // [observed: jip-probes rules1 and rules2 (#1025), eight and ten decimals].
     let h = run(
@@ -2744,4 +2773,20 @@ end
 ";
     let c = fnv_script::compile::compile_mod_runtime(src, &table(), &World);
     assert_eq!(c.errors().count(), 0, "unexpected compile errors: {:?}", c.diags);
+}
+
+#[test]
+fn pipboy_anim_group_names_compile_with_xedit_codes() {
+    // [documented: xEdit wbDefinitionsCommon.pas wbAttackAnimationEnum]
+    let t = table();
+    for (group, code) in [("PipBoy", 167u16), ("PipBoyChild", 178u16)] {
+        let play = compile(&format!("begin GameMode\nPlayGroup {group} 1\nend"), &t, &World, None);
+        assert_eq!(play.errors().count(), 0, "{group}: {:?}", play.diags);
+        assert!(warnings(&play, "unknown_enum_name").is_empty(), "{group}: {:?}", play.diags);
+        assert!(play.bytes.windows(8).any(|w| w[..2] == 0x1013u16.to_le_bytes() && w[6..8] == code.to_le_bytes()), "{group}: {:02X?}", play.bytes);
+        let check = compile(&format!("begin GameMode\nif IsAnimPlaying {group}\nendif\nend"), &t, &World, None);
+        assert_eq!(check.errors().count(), 0, "{group}: {:?}", check.diags);
+        assert!(warnings(&check, "unknown_enum_name").is_empty(), "{group}: {:?}", check.diags);
+        assert!(check.bytes.windows(8).any(|w| w[..2] == 0x1128u16.to_le_bytes() && w[6..8] == code.to_le_bytes()), "{group}: {:02X?}", check.bytes);
+    }
 }

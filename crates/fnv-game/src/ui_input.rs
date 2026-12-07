@@ -63,6 +63,24 @@ pub fn step(g: &mut Game, menus: &[TileId], input: &Input, measure: &Measure<'_>
     report
 }
 
+/// Move tile `mouseover` focus onto `tile` (when keyboard or script list navigation selects a
+/// row) and fire `mouseoverchange` (+ `SetOnKBCTrlUIDeltaHandler` when `by_key` is true) so
+/// scripts calling `GetActiveUIComponentID` or listening to focus events see keyboard row
+/// navigation identically to pointer hover [design].
+pub fn focus_tile(g: &mut Game, tile: TileId, by_key: bool) -> bool {
+    if !g.ui_pointer.focus_tile(&mut g.ui_tree, tile, by_key) {
+        return false;
+    }
+    if g.ui_tree.is_live(tile) {
+        let id = menu_id(&g.ui_tree, tile);
+        g.jip_event("mouseoverchange", None, vec![XVal::Num(id)]);
+        if by_key {
+            g.jg8_keyboard_selection(id);
+        }
+    }
+    true
+}
+
 /// A frame with no menu taking tile input. A highlight left from the last menu that took
 /// it goes (mouseover back to 0, its event fired), and the clicks left over (`clicked`
 /// pulses, the scripts' ClickMenuButton and ClickMenuTile) end and fire their events, so a
@@ -90,4 +108,85 @@ pub fn click_line(ui: &Ui, c: &fnv_ui::input::Click) -> String {
     };
     let id = c.id.map_or_else(|| "no id".to_string(), |n| format!("id {}", Value::Num(n).text()));
     format!("clicked {} ({id}) by {by}", ui.path_of(c.tile))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::GameData;
+    use crate::game::{GameConfig, RunCtx};
+    use fnv_esm::{LoadOrder, Schema};
+    use fnv_script::FunctionTable;
+    use fnv_sim::{FormStore, RefTable, SimConfig, World};
+
+    fn empty_game() -> (GameData, FormStore, RefTable) {
+        let plugins: &[fnv_esm::Plugin] = &[];
+        let lo = LoadOrder::new(plugins).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = Schema::load_dir(root.join("fnv")).unwrap();
+        let path = root.join("script/functions.json");
+        let catalog: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let forms = FormStore::build(&lo, &schema);
+        let refs = RefTable::build(&lo, &schema);
+        let data = GameData::build(&lo, &schema, FunctionTable::load(&path).unwrap(), &catalog, &refs);
+        (data, forms, refs)
+    }
+
+    #[test]
+    fn focus_tile_fires_mouseoverchange_and_keyboard_selection_when_by_key() {
+        let (data, forms, refs) = empty_game();
+        let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+        let src = fnv_ui::tree::MemSource::default().with(
+            "menus\\focus_sync.xml",
+            r#"<menu name="InventoryMenu">
+            <class>&InventoryMenu;</class>
+            <_overs>0</_overs>
+            <_kb>0</_kb>
+            <_kbMenu>0</_kbMenu>
+            <rect name="RowA"><id>21</id><target>1</target><string>Row A</string></rect>
+            <rect name="RowB"><id>22</id><target>1</target><string>Row B</string></rect>
+        </menu>"#,
+        );
+        g.ui_tree.load_menu(&src, "menus\\focus_sync.xml").unwrap();
+        g.ui_tree.update();
+        let row_a = g.ui_tree.find_tile("InventoryMenu/RowA").unwrap();
+        let row_b = g.ui_tree.find_tile("InventoryMenu/RowB").unwrap();
+
+        g.run_query(
+            r#"Begin Function { }
+SetOnMouseoverChangeEventHandler (Begin Function {int m}
+ModUIFloat "InventoryMenu/_overs" 1
+End) 1 1002
+SetOnKBCTrlUIDeltaHandler 1 (Begin Function {int m}
+ModUIFloat "InventoryMenu/_kb" 1
+SetUIFloat "InventoryMenu/_kbMenu" m
+End) 0 1002
+End
+"#,
+            RunCtx::default(),
+        )
+        .unwrap();
+
+        let ui_num = |g: &Game, name: &str| {
+            let root = g.ui_tree.find_tile("InventoryMenu").unwrap();
+            g.ui_tree.tile(root).get(name).map(Value::num).unwrap_or(0.0)
+        };
+
+        // Non-key focus fires mouseoverchange only.
+        assert!(focus_tile(&mut g, row_a, false));
+        assert_eq!(ui_num(&g, "_overs"), 1.0);
+        assert_eq!(ui_num(&g, "_kb"), 0.0);
+
+        // Repeating focus on the active tile is a no-op and fires neither handler.
+        assert!(!focus_tile(&mut g, row_a, true));
+        assert_eq!(ui_num(&g, "_overs"), 1.0);
+        assert_eq!(ui_num(&g, "_kb"), 0.0);
+
+        // Keyboard focus fires both mouseoverchange and SetOnKBCTrlUIDeltaHandler.
+        assert!(focus_tile(&mut g, row_b, true));
+        assert_eq!(ui_num(&g, "_overs"), 2.0);
+        assert_eq!(ui_num(&g, "_kb"), 1.0);
+        assert_eq!(ui_num(&g, "_kbMenu"), 1002.0);
+        assert_eq!(g.ui_pointer.active(&g.ui_tree), Some(row_b));
+    }
 }

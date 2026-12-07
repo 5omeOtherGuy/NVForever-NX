@@ -162,6 +162,7 @@ mod physical_aerial_hook;
 mod physical_ibl;
 mod lut;
 mod tone_presets;
+mod tool_panel;
 mod limbs;
 mod lips;
 mod memory_budget;
@@ -278,6 +279,8 @@ mod ffx_api;
 mod fg_ui_layer;
 mod frame_gen;
 mod fsr;
+#[cfg(target_os = "macos")]
+mod metalfx;
 mod upscaler;
 mod speech_look;
 mod stream_pace;
@@ -1047,6 +1050,10 @@ struct Args {
     /// settings page's Sound tab switch `reverb`, kept in the INI, wins).
     #[arg(long)]
     no_reverb: bool,
+    /// With --play: muffle placed sounds behind walls, floors and closed doors (the
+    /// settings page's Sound tab switch `sound-occlusion`, kept in the INI, wins).
+    #[arg(long)]
+    sound_occlusion: bool,
     /// With --play: dialogue voice volume, 1 = as recorded.
     #[arg(long, default_value_t = 1.0)]
     voice_volume: f32,
@@ -2657,7 +2664,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.insert_resource(nvf_play::script::NoMessages);
     }
     app.insert_resource(nvf_play::voice::VoiceSettings { play: !args.no_voice, volume: args.voice_volume, ..Default::default() });
-    app.insert_resource(nvf_play::sfx::SfxSettings { play: !args.no_sound, reverb: !args.no_reverb, ..Default::default() });
+    app.insert_resource(nvf_play::sfx::SfxSettings { play: !args.no_sound, reverb: !args.no_reverb, occlusion: args.sound_occlusion, ..Default::default() });
     app.insert_resource(nvf_play::combat::HitMarks { show: args.hit_markers });
     if args.god {
         nvf_play::combat::set_god_mode(true);
@@ -3062,6 +3069,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if play.is_some() {
         // The console's render toggles (`tll` and the like): the game's own state.
         console_toggles::register(&mut app);
+    }
+    if args.play {
+        // Panels of live in-game tools (#5831); idle until a tool opens one.
+        app.add_plugins(tool_panel::ToolPanelPlugin);
     }
     if play_settings {
         settings::register(&mut app);
@@ -4147,3 +4158,7 @@ End)"#, Default::default()).unwrap();
 
 #[cfg(test)]
 mod mesh_blend_shader_tests;
+
+/// Serialize test fixtures that save and restore process-wide mod file roots.
+#[cfg(test)]
+static MOD_FILE_ROOTS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

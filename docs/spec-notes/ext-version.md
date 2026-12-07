@@ -230,6 +230,9 @@ low.
     speed-ups, a sharper local map) is the engine's own here, as UIO's lists are. Nuclear
     Sunset's start-up Script Runner check shows "Outdated xNVSE plugins detected!" without
     them.
+  - `"Plugins+"` (listed in §2a; correspondence with `ppNVSE` is [hypothesis]), at
+    `UNOBSERVED_VERSION` (`9999`) [design, #6411: exact original registered version
+    remains to be observed in §6].
   - Still not reported: `"yUI"` (its two ySI trait functions are built, its menus are
     not; a mod that finds it goes on to read its tiles [observed: JustAssortedMods.esp
     4.6 asks `IsPluginInstalled "yUI"` and then reads `HUDMainMenu/ySI/_ySI`]), and the
@@ -302,5 +305,5 @@ testing beyond the synthetic clean-room E2E suite.
 
 The version/revision/beta split of 6.4.9; GetPluginVersion's name matching (case,
 spaces); plugins newer than the wiki's list; the versions of SUP, JIP PP LN, AnhNVSE, NX,
-UIO, CacheUI and hNVSE, the registered names and versions of ITR, One111, ppNVSE and
-vheyes-nvse, and IsDLLLoaded's file names for all of them (observer check 118).
+UIO, CacheUI, hNVSE and Plugins+, the registered names and versions of ITR, One111,
+ppNVSE and vheyes-nvse, and IsDLLLoaded's file names for all of them (observer check 118).

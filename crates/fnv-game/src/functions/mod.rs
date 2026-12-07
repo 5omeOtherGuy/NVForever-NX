@@ -296,6 +296,20 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
     static REGISTRY: &[(u16, &str, Kind)] = {
         use Kind::*;
         &[
+            // New Vegas Drivables 1.0.2 lifecycle commands.
+            (0x42E1, "DrvRepairVehicle", Impl(crate::drivables::lifecycle_command)),
+            (0x42E2, "DrvRefuel", Impl(crate::drivables::lifecycle_command)),
+            (0x42E6, "DrvSetFuel", Impl(crate::drivables::lifecycle_command)),
+            (0x42E7, "DrvSpawnVehicle", Impl(crate::drivables::lifecycle_command)),
+            (0x42E8, "DrvMount", Impl(crate::drivables::lifecycle_command)),
+            (0x42E9, "DrvDismount", Impl(crate::drivables::lifecycle_command)),
+            (0x42EA, "DrvRecoverVehicle", Impl(crate::drivables::lifecycle_command)),
+            (0x42EB, "DrvDamageVehicle", Impl(crate::drivables::lifecycle_command)),
+            (0x42EC, "DrvPopTyre", Impl(crate::drivables::lifecycle_command)),
+            (0x42ED, "DrvSetVehicleLocked", Impl(crate::drivables::lifecycle_command)),
+            (0x42F2, "DrvSetVehicleFault", Impl(crate::drivables::lifecycle_command)),
+            (0x42F4, "DrvSetVehicleRestoration", Impl(crate::drivables::lifecycle_command)),
+            (0x42F5, "DrvRestoreVehicle", Impl(crate::drivables::lifecycle_command)),
             // Quests.
             (0x1039, "SetStage", Impl(quest::set_stage)),
             (0x103A, "GetStage", Impl(quest::get_stage)),
@@ -375,7 +389,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x117F, "AddToFaction", Impl(actor::add_to_faction)),
             (0x1180, "RemoveFromFaction", Impl(actor::remove_from_faction)),
             (0x1049, "GetFactionRank", Impl(actor::get_faction_rank)),
-            (0x1089, "SetFactionRank", Impl(actor::add_to_faction)),
+            (0x1089, "SetFactionRank", Impl(actor::set_faction_rank)),
             (0x11AB, "GetIsVoiceType", Impl(actor::get_is_voice_type)),
             (0x1046, "GetIsSex", Impl(actor::get_is_sex)),
             (0x102C, "SameSex", Impl(actor::same_sex)),

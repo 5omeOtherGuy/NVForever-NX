@@ -298,16 +298,20 @@ pub const PHYSICAL_AMBIENT_LINE_HOOKED: &str = "            // NVForever ambient
             let nvf_ambient_lin = lighting::nvf_srgb_to_linear_hdr(view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure) * diffuse_occlusion * nvf_ao_multibounce_linear(nvf_ao_ambient * mix(0.28, 1.0, clamp(nvf_sky_vis, 0.0, 1.0)), diffuse_color);
 ";
 
-/// Under Physical lighting, steer diffuse sky/ground IBL along the GTAO bent normal while
-/// leaving the specular reflection vector `R` intact.
+/// Under Physical lighting, steer sky/ground IBL along the GTAO bent normal (weighted by the
+/// occlusion, ssao_lighting.wesl `nvf_physical_bent_normal`). `R` itself is kept, but Bevy's
+/// specular lookup direction mixes the normal with `R` by smoothness
+/// (environment_map.wesl `radiance_sample_direction`), so rough reflections bend too.
 pub const PHYSICAL_ENV_LIGHT_HOOKED: &str = "    @if(!NVF_AMBIENT_OCCLUSION)
     let environment_light = environment_map::environment_map_light(
         environment_map_lighting_input,
         &clusterable_object_index_ranges,
         found_diffuse_indirect,
     );
-    // NVForever ambient occlusion (nvforever ssao_lighting.rs, Physical lighting): steer
-    // diffuse IBL along the GTAO bent normal while preserving the true specular reflection R.
+    // NVForever ambient occlusion (nvforever ssao_lighting.rs, Physical lighting): the sky's
+    // image-based light looked up along the GTAO bent normal where the surface is occluded.
+    // R is kept, but the specular lookup turns the normal toward R by smoothness
+    // (radiance_sample_direction), so rough reflections bend with it; smooth ones keep R.
     @if(NVF_AMBIENT_OCCLUSION)
     var nvf_bent_ibl_input = *environment_map_lighting_input;
     @if(NVF_AMBIENT_OCCLUSION && !FIRST_PERSON_DEPTH)

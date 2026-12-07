@@ -257,8 +257,11 @@ fn nvf_physical_occlusion(frag: vec2<f32>, dist: f32) -> vec3<f32> {
 
 // Physical lighting: depth-aware 3x3 upsample of the half-resolution GTAO bent normal,
 // blended with `shading_n` so normal-map micro-detail stays sharp while diffuse IBL steers
-// toward the unoccluded hemisphere (walls, overhangs, porches, boulders). Returns `shading_n`
-// untouched outside Physical lighting, beyond the AO fade, or when confidence is low.
+// toward the unoccluded hemisphere (walls, overhangs, porches, boulders). The pull is
+// weighted by how occluded the texels are (1 - min(local occlusion .r, sky visibility .b),
+// upsampled with the bent normal's own weights), so an open surface keeps its shading normal,
+// normal map included. Returns `shading_n` untouched (bit for bit) outside Physical
+// lighting, beyond the AO fade, when confidence is low, or where the texels are fully open.
 fn nvf_physical_bent_normal(frag: vec2<f32>, dist: f32, shading_n: vec3<f32>) -> vec3<f32> {
     if !(nvf_ao.extra.w > 0.5) || !(dist > 0.0) || dist >= nvf_ao.params.z {
         return shading_n;
@@ -277,6 +280,8 @@ fn nvf_physical_bent_normal(frag: vec2<f32>, dist: f32, shading_n: vec3<f32>) ->
     var weight_near = 0.0;
     var sum_soft = vec4(0.0);
     var weight_soft = 0.0;
+    var occ_near = 0.0;
+    var occ_soft = 0.0;
     var tent_sum = 0.0;
     for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
@@ -295,10 +300,16 @@ fn nvf_physical_bent_normal(frag: vec2<f32>, dist: f32, shading_n: vec3<f32>) ->
             let gap = abs(ao_texel.g - dist);
             let wn = tent * max(1.0 - gap / tol_near, 0.0);
             let ws = tent * max(1.0 - gap / tol_soft, 0.0);
+            // How occluded the texel is: the larger of its local occlusion (.r, the GTAO the
+            // bent normal is built from) and its sky occlusion (.b, the macro horizon that
+            // tilts it under overhangs), 0 open, 1 closed.
+            let occ = clamp(1.0 - min(ao_texel.r, ao_texel.b), 0.0, 1.0);
             sum_near += bent_texel * wn;
             weight_near += wn;
+            occ_near += occ * wn;
             sum_soft += bent_texel * ws;
             weight_soft += ws;
+            occ_soft += occ * ws;
         }
     }
     if !(weight_soft >= NVF_AO_MIN_WEIGHT) {
@@ -308,6 +319,12 @@ fn nvf_physical_bent_normal(frag: vec2<f32>, dist: f32, shading_n: vec3<f32>) ->
     let avg_near = select(avg_soft, sum_near / weight_near, weight_near >= NVF_AO_MIN_WEIGHT);
     let vol_blend = max(dist_blur * 0.85, 1.0 - smoothstep(0.35, 0.90, weight_near / max(tent_sum, 1e-4)));
     let chosen = mix(avg_near, avg_soft, vol_blend);
+    // The occlusion, upsampled as the bent normal is. All texels open: the sums are 0 and it
+    // is exactly 0; all closed: each sum is its weight's sum, added in the same order, so it
+    // is exactly 1. Blended as a + (b - a) t so equal ends stay exact.
+    let occ_soft_avg = occ_soft / weight_soft;
+    let occ_near_avg = select(occ_soft_avg, occ_near / weight_near, weight_near >= NVF_AO_MIN_WEIGHT);
+    let occlusion = occ_near_avg + (occ_soft_avg - occ_near_avg) * vol_blend;
     let len2 = dot(chosen.xyz, chosen.xyz);
     if !(len2 > 1e-4) {
         return shading_n;
@@ -315,12 +332,17 @@ fn nvf_physical_bent_normal(frag: vec2<f32>, dist: f32, shading_n: vec3<f32>) ->
     let bent_dir = chosen.xyz * inverseSqrt(len2);
     let edge_conf = smoothstep(NVF_AO_MIN_WEIGHT, 0.12, weight_soft);
     let conf = clamp(chosen.w, 0.0, 1.0) * edge_conf;
-    // Reject inverted normals (e.g. silhouette depth mismatch); steer 65% toward bent normal
-    // so normal-map fine relief remains visible while macro sky/ground IBL bends away from walls.
-    // The 0.65, the alignment smoothstep (-0.15, 0.35) and the confidence ramp (to a summed
-    // weight of 0.12) are look choices of ours [design].
+    // Reject inverted normals (e.g. silhouette depth mismatch); steer at most 65% toward the
+    // bent normal, scaled by the occlusion, so normal-map fine relief remains visible (wholly
+    // on open surfaces) while macro sky/ground IBL bends away from walls. The 0.65, the
+    // alignment smoothstep (-0.15, 0.35), the confidence ramp (to a summed weight of 0.12) and
+    // the occlusion weight are look choices of ours [design, #6076].
     let align = smoothstep(-0.15, 0.35, dot(bent_dir, shading_n));
-    let blended = mix(shading_n, bent_dir, 0.65 * conf * align);
+    let pull = 0.65 * conf * align * occlusion;
+    if !(pull > 0.0) {
+        return shading_n;
+    }
+    let blended = mix(shading_n, bent_dir, pull);
     let b_len2 = dot(blended, blended);
     return select(shading_n, blended * inverseSqrt(b_len2), b_len2 > 1e-5);
 }

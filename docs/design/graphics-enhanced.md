@@ -5018,13 +5018,21 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   the same near and soft depth tolerances, the soft one taken with distance and where few
   texels share the surface); texels on the sky, beyond the distance cap or with a
   confidence under 0.01 are left out. The normal is then turned toward the bent normal by
-  0.65 × confidence × alignment, where confidence is the texel's own (the far fade) times
-  the share of the kernel that holds the surface (a smoothstep of the summed weight up to
-  0.12) and alignment is smoothstep(−0.15, 0.35) of the cosine between the two, so a bent
-  normal pointing away from the surface (a silhouette's depth mismatch) is not taken
-  [design: the 0.65 keeps the normal map's fine relief in the light; the numbers are look
-  choices of ours]. Beyond the occlusion's fade, or with the row off, the shading normal is
-  used unchanged.
+  0.65 × confidence × alignment × occlusion, where confidence is the texel's own (the far
+  fade) times the share of the kernel that holds the surface (a smoothstep of the summed
+  weight up to 0.12), alignment is smoothstep(−0.15, 0.35) of the cosine between the two, so
+  a bent normal pointing away from the surface (a silhouette's depth mismatch) is not taken,
+  and occlusion is 1 − min(local occlusion, sky visibility) of the same texels (the
+  occlusion texture's .r and .b, already read there), upsampled with the bent normal's own
+  weights. An open surface (both 1) keeps its shading normal bit for bit, and so its normal
+  map in the sky's light; a closed one takes the whole 0.65 pull. The larger of the two
+  occlusions is taken because the bent normal leans for either: the local one is the
+  horizon march it is built from (creases, a rock's hollows), the sky one the macro horizon
+  that tilts it under overhangs and beside walls (and stays 1 where that horizon is off)
+  [design, #6076: the 0.65 keeps the normal map's fine relief in the light; the occlusion
+  weight answers #6128's review, where on open ground the shading normal was pulled about
+  65 % toward the depth normal; the numbers are look choices of ours]. Beyond the
+  occlusion's fade, or with the row off, the shading normal is used unchanged.
 - *Contact-hardening sun shadows* (#6076; with sun shadows on): under this row the sun's
   and the moon's light outdoors carry a soft-shadow size (sky.rs `physical_sun_pcss_size`,
   Bevy's `DirectionalLight::soft_shadow_size`, read by our shader as the tangent of the
@@ -5091,7 +5099,7 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | the bent normal's soft pull in the first denoise stage (`denoise_bent`) | 0.65 of the occlusion's pull | [design, #6076] |
 | bent normal kept (both denoise stages, the lighting's upsample) | length over 0.01 and confidence over 0.01 | [design, #6076] |
 | the bent normal's upsample (ssao_lighting.wesl `nvf_physical_bent_normal`) | 3 × 3 tent; near tolerance (0.08 + 0.30 b) d + 10, soft 0.60 d + 110 units, b = smoothstep(110, 420, d); soft share at least 0.85 b, or as the near weights fall from 0.90 to 0.35 of the tent | [design, #6076] as `nvf_physical_occlusion`'s upsample |
-| the bent normal's blend into the shading normal | 0.65 × confidence × alignment; confidence = the texel's × smoothstep(`NVF_AO_MIN_WEIGHT`, 0.12, summed weight); alignment = smoothstep(−0.15, 0.35, cos) | [design, #6076] the 0.65 keeps normal-map relief; R unchanged, but rough specular bends with it (Bevy's `radiance_sample_direction`) |
+| the bent normal's blend into the shading normal | 0.65 × confidence × alignment × occlusion; confidence = the texel's × smoothstep(`NVF_AO_MIN_WEIGHT`, 0.12, summed weight); alignment = smoothstep(−0.15, 0.35, cos); occlusion = 1 − min(.r, .b) of the occlusion texture, upsampled with the bent normal's weights (0 open: normal untouched; 1 closed: the whole pull) | [design, #6076] the 0.65 keeps normal-map relief, the occlusion keeps it whole on open surfaces; R unchanged, but rough specular bends with it (Bevy's `radiance_sample_direction`) |
 | sun soft-shadow size (sky.rs `physical_sun_pcss_size`) | 0.032 (low) to 0.018 (high), smoothstep(0.18, 0.70) of the elevation's sine (its magnitude for the moon); outdoors and under this row only | [design, #6076] wider than the solar angular radius (~0.0047) for softer golden-hour penumbras |
 | cascades with contact-hardening shadows (shadows.wesl `sample_directional_cascade`) | 0 and 1; 2 and on the usual filter; none under the Fast shadow filter (`Hardware2x2`) | [design, #6076] cost |
 | blocker search (shadow_sampling.wesl `nvf_sample_directional_pcss`) | 1 centre tap + 8 rotated Vogel taps, point-sampled (`textureLoad`), with uphill receiver-plane depth adjustment (`max(n·l, 0.25)`); radius 2.5 + 180 × size / texel size texels, held to 2.5 up to the cascade's largest penumbra | [design, #6076] |

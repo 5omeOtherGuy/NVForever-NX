@@ -736,7 +736,15 @@ Shiftclicked, Ref, Input, Hotrect, Wheelmoved pages and "Tutorial: Understanding
   [documented: the menus' key hints, e.g. lockpicking.md §2 "E is Exit"]; LStewieAl's
   Tweaks "extends vanilla XML keybindings" to digits, F1-F12, Caps, Tab and Alt
   [documented], so the unmodded game reads letters. [hypothesis] The tile is the first of
-  that name in the menu, and it must be shown and a target.
+  that name in the menu, and it must be shown and a target — or a `<hotrect>` that omits
+  `<target>` entirely [observed: The Weapon Mod Menu 1.2 (Nexus mod 44515),
+  `menus/prefabs/WMM/WMMTrigger.xml` binds `<_PCButton_E> WMMCancel </_PCButton_E>` and
+  `<_PCButton_X> WMMTrigger </_PCButton_X>` to `<hotrect name="WMMTrigger">` and
+  `<hotrect name="WMMCancel">` which omit `<target>` entirely]. [hypothesis; design]
+  Limiting the omitted-`<target>` fallback to `<hotrect>` reflects that `<hotrect>` tiles
+  exist solely as clickable hit regions (as in `WMMTrigger.xml`), while non-`<hotrect>`
+  (`<image>`/`<text>`) tiles without `<target>` stay rejected pending an original-game
+  probe, and explicit `<target>0</target>` or hidden tiles remain ignored.
 - [documented: Input] The controller's traits `xbuttona` `xbuttonb` `xbuttonx`
   `xbuttony` `xbuttonlt` `xbuttonrt` `xbuttonlb` `xbuttonrb` `xbuttonstart`, and `xup`
   `xdown` `xleft` `xright`, which the arrow keys press too; the stick buttons are
@@ -891,6 +899,15 @@ pages]
   [ext-format.md §6](ext-format.md). The text follows the current player,
   including through a `copy` expression, and a script setter can still replace
   the expression and write literal text.
+- [design] A script's numeric read of an omitted `visible` trait defaults to `1`
+  on a single complete tile match in an eligible menu, including template clones,
+  and a single script setter can materialize that slot. The lifetime check
+  requires a closable menu to be logically open even when its tiles stay
+  resident (such as Pip-Boy tabs), while `HUDMainMenu` remains eligible
+  throughout the run. Authored `visible` traits take precedence, including for
+  existing-slot reads and writes during a close callback. Bulk setters operate
+  only on existing slots, and template declarations and the three pseudo-tiles
+  have no default.
 - [documented: deployed plain text, [Barter Categories Icons 0.1.8](https://www.nexusmods.com/newvegas/mods/87508)]
   `BarterCategories/SetVariables.txt` calls `SetUIFloatAlt "ContainerMenu/_BC_CategoryIconSize" iconSize`
   and `SetUIFloatAlt "ContainerMenu/_ActiveCategoryID" defaultCategory`.

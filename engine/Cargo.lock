@@ -3233,6 +3233,7 @@ dependencies = [
  "fnv-inflate",
  "fnv-util",
  "rayon",
+ "same-file",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -5294,6 +5295,7 @@ dependencies = [
  "serde_json",
  "swash",
  "tempfile",
+ "toml",
  "windows-sys 0.61.2",
 ]
 

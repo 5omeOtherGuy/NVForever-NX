@@ -998,6 +998,23 @@ def resolve_opcodes(scan, canon, xedit):
     return resolved, spellings, extra, conflicts
 
 
+# Drivables 1.0.2 runtime opcode probes and the author guide's CTDA signatures.
+DRIVABLES_ROWS = {}
+for name, opcode, takes_actor in (
+    ("IsDrivable", 0x4300, False),
+    ("CanUseVehicle", 0x430B, True),
+    ("DrvGetVehicleUseFailure", 0x430C, True),
+):
+    params = [dict(_p("actor", "reference", "Actor"), optional=False)] if takes_actor else ()
+    row = _x(name, "Drivables", "int", params,
+             ref="ObjectReference", cat="Condition Functions")
+    row.update(page=name, wiki=f"https://into-the-rough.github.io/new-vegas-drivables/modders.html#{name}",
+               observed_native_opcode=f"0x{opcode:04X}",
+               opcode_evidence="observed: Drivables 1.0.2 GetCommandOpcode; source calls only",
+               condition_index=opcode - 0x1000, xedit_param_types=["ptActor"] if takes_actor else [])
+    DRIVABLES_ROWS[name.lower()] = row
+
+
 def build(wiki, scan, xedit, notes):
     canon = canonical_map(wiki, xedit)
     xedit_by_name = {name.lower(): (idx, params) for idx, (name, params) in xedit.items()}
@@ -1006,8 +1023,9 @@ def build(wiki, scan, xedit, notes):
     for op, key in resolved.items():
         observed[key][op] = "observed"
 
-    entries = [dict(rec) for rec in wiki]
-    wiki_keys = {rec["name"].lower() for rec in wiki}
+    entries = [dict(rec) for rec in wiki if rec["name"].lower() not in DRIVABLES_ROWS]
+    entries.extend(dict(row) for row in DRIVABLES_ROWS.values())
+    wiki_keys = {rec["name"].lower() for rec in entries}
     entries += [dict(rec) for rec in PAGELESS if rec["name"].lower() not in wiki_keys]
     wiki_keys |= {rec["name"].lower() for rec in PAGELESS}
     xedit_names = {name.lower(): name for name, _ in xedit.values()}
@@ -1030,13 +1048,13 @@ def build(wiki, scan, xedit, notes):
             e["jip_family"] = jip_family(e)
             e["jip_probe"] = jip_probe(e)
         if e.get("page"):
-            e["wiki"] = WIKI_URL + e["page"].replace(" ", "_")
+            e.setdefault("wiki", WIKI_URL + e["page"].replace(" ", "_"))
         ops = observed.get(key, {})
         xi = xedit_by_name.get(key)
         if xi and xi[0] < 0x1000 and vanilla:
             e["condition_index"] = xi[0]
             e["xedit_param_types"] = xi[1]
-        if ops:
+        if ops and key not in DRIVABLES_ROWS:
             e["opcodes"] = [f"0x{o:04X}" for o in sorted(ops)]
             e["opcode_evidence"] = "observed"
             if len(ops) > 1:

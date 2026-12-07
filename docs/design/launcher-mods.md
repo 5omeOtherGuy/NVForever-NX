@@ -45,8 +45,6 @@ come from MO2; its code does not. Only this page changes.
 - **Tabs.**
   - Plugins: the load order and backups.
   - Conflicts: which mod wins each file.
-  - Overwrite: every file below the launcher home's `overwrite` folder, with its size and a
-    **Make a mod from it** button that moves them into a new mod at the top of the list.
   - Downloads: the archives kept in the launcher home's `downloads` folder, with their size
     and the mod each one made. A copy of an archive (or of a single file installed by itself,
     such as a plugin) is put there after its install succeeds; one of another size under the

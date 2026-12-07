@@ -161,6 +161,7 @@ fn app() -> App {
         .add_message::<ItemUsed>()
         .add_message::<crate::furniture::UseFurniture>()
         .add_message::<crate::terminal::OpenTerminal>()
+        .add_message::<crate::lockpick::OpenLockpick>()
         .add_message::<crate::save::LoadRefused>()
         .add_systems(Update, run_scripts);
     app.world_mut()

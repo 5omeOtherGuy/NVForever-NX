@@ -1569,7 +1569,7 @@ fn toggle_visual_preset(
         format!("Visual preset: {name}")
     };
     if let Some(m) = messages.as_mut() {
-        m.push(nvf_play::script_events::Note { text, icon: None, seconds: Some(2.5) });
+        m.push(nvf_play::script_events::Note { text, seconds: Some(2.5), ..Default::default() });
     }
 }
 
@@ -1602,8 +1602,8 @@ fn watch_active_preset(
             if let Some(m) = messages.as_mut() {
                 m.push(nvf_play::script_events::Note {
                     text: format!("Visual preset reloaded: {name}"),
-                    icon: None,
                     seconds: Some(2.5),
+                    ..Default::default()
                 });
             }
         }
@@ -1849,6 +1849,21 @@ mod tests {
         assert_eq!(s.active, "Dusk");
         s.active = "Gone".into();
         assert_eq!(s.active_preset(), TonePreset::default_preset());
+    }
+
+    #[test]
+    fn sectional_color_grading_blends_shadows_into_midtones() {
+        // Guards the vendored Bevy tonemapping.wesl fix: the shadow-to-midtone transition must
+        // crossfade into `levels.x` (shadows), not `levels.z` (highlights), or any preset with
+        // distinct shadow/highlight grading shows a hard contour band at level = midtone_range.x - 0.1.
+        let src = include_str!("../../vendor/bevy_core_pipeline/src/tonemapping.wesl");
+        let start = src.find("fn sectional_color_grading").expect("sectional_color_grading present");
+        let body = &src[start..start + 1200];
+        assert!(
+            body.contains("levels.x = 1.0 - levels.y;"),
+            "shadow-midtone blend must assign levels.x (shadows), not levels.z (highlights)"
+        );
+        assert!(!body.contains("levels.z = 1.0 - levels.y;"));
     }
 
     #[test]

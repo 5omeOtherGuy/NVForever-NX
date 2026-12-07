@@ -3824,8 +3824,8 @@ impl Ai {
             None => {
                 // A patrol that ends at furniture sits there (Pvt. Morales's bench at Camp
                 // McCarran, her DefaultPatrolCasual to a linked VBench01 with no idle
-                // time, #5912) [hypothesis: the data links a soldier's own bench as the
-                // patrol's one point; observer check 5912-patrol-ending-at-a-bench]. A
+                // time, #5912) [observed: in the original she sits on it, capture
+                // o36d_morales_5912; packages.md Patrol]. A
                 // point with an idle time is in use already (`arrived`).
                 if let Some(point) = route.points.get(at).map(|p| p.0).filter(|_| !on_point) {
                     self.use_patrol_furniture(game, actor, point);

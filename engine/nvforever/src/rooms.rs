@@ -517,7 +517,7 @@ fn cull(
     time: Res<Time<Real>>,
     mut rooms: ResMut<Rooms>,
     camera: Query<(&Camera, &GlobalTransform), With<nvf_play::PlayerCamera>>,
-    mut meshes: Query<(Entity, &InRooms, &mut GameBounds, Ref<GlobalTransform>, &Aabb, Has<RoomHidden>, Option<&RenderLayers>)>,
+    mut meshes: Query<(Entity, &mut InRooms, &mut GameBounds, Ref<GlobalTransform>, &Aabb, Has<RoomHidden>, Option<&RenderLayers>)>,
 ) {
     let rooms = &mut *rooms;
     if rooms.rooms.is_empty() && rooms.planes.is_empty() && rooms.hidden_now == 0 {
@@ -560,11 +560,14 @@ fn cull(
     let mut hidden = 0usize;
     let mut by_planes = 0usize;
     let mut total = 0usize;
-    for (e, in_rooms, mut bounds, gt, aabb, was_hidden, layers) in &mut meshes {
+    for (e, mut in_rooms, mut bounds, gt, aabb, was_hidden, layers) in &mut meshes {
         total += 1;
         if gt.is_changed() {
             let (min, max) = game_bounds(&gt, aabb);
             *bounds = GameBounds(min, max);
+            if !rooms.rooms.is_empty() {
+                *in_rooms = InRooms::of(&rooms.rooms, min, max);
+            }
         }
         let in_view = visible.as_ref().is_none_or(|v| in_rooms.seen_in(v));
         let behind_plane = in_view && shadows.iter().any(|s| s.hides_box(bounds.0, bounds.1));
@@ -753,5 +756,62 @@ mod tests {
         // Touching no room: the unbounded space's only.
         let far = InRooms::of(&[room], Vec3::splat(500.0), Vec3::splat(600.0));
         assert!(far.0.is_empty() && far.1);
+    }
+
+    /// Regression test: interior meshes spawn with `Aabb` already present while `GlobalTransform`
+    /// is still `IDENTITY` until `TransformSystems::Propagate` runs in `PostUpdate`. `assign`
+    /// initially classifies them at `(0,0,0)` (unbounded); once `GlobalTransform` propagates into
+    /// their actual room on the next frame, `cull` must recompute `InRooms` instead of hiding the
+    /// entire interior into a void.
+    #[test]
+    fn cull_recomputes_in_rooms_after_initial_global_transform_propagation() {
+        let mut world = World::new();
+        world.insert_resource(Time::<Real>::default());
+        // Room centered far from origin, at game-space (3500, 4200, 1200).
+        let room_center = [3500.0, 4200.0, 1200.0];
+        world.insert_resource(Rooms {
+            cell: Some(0x0602_798D),
+            rooms: vec![room(1, room_center, [500.0, 500.0, 300.0])],
+            ..default()
+        });
+        // Active camera standing inside room 0 (converted to Bevy space: (x, z, -y)).
+        let cam_bevy = Vec3::new(3500.0, 1200.0, -4200.0);
+        world.spawn((
+            nvf_play::PlayerCamera,
+            Camera::default(),
+            GlobalTransform::from_translation(cam_bevy),
+        ));
+        // Mesh spawned at (0,0,0) GlobalTransform::IDENTITY (pre-propagation), like `world.rs`.
+        let mesh = world
+            .spawn((
+                nvf_play::RefVisual(0x1234),
+                DrawClass::Object,
+                GlobalTransform::IDENTITY,
+                Aabb::from_min_max(Vec3::splat(-20.0), Vec3::splat(20.0)),
+            ))
+            .id();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems((assign, cull).chain());
+
+        // Frame 1: `assign` sees IDENTITY -> classifies mesh as unbounded ([], true).
+        schedule.run(&mut world);
+        let assigned = world.get::<InRooms>(mesh).expect("assign inserted InRooms");
+        assert!(assigned.0.is_empty() && assigned.1, "initially unbounded at IDENTITY");
+
+        // PostUpdate propagates GlobalTransform to the mesh's real room-0 Bevy position.
+        *world.get_mut::<GlobalTransform>(mesh).unwrap() =
+            GlobalTransform::from_translation(Vec3::new(3520.0, 1180.0, -4210.0));
+
+        // Frame 2: `cull` sees `gt.is_changed()`, recomputes `InRooms` -> mesh is in room 0 and visible!
+        schedule.run(&mut world);
+        let updated = world.get::<InRooms>(mesh).unwrap();
+        assert_eq!(updated.0, vec![0], "mesh must be reassigned to room 0 after propagation");
+        assert!(!updated.1, "mesh fully inside room 0 is no longer unbounded");
+        assert!(
+            world.get::<RoomHidden>(mesh).is_none(),
+            "mesh inside camera's room must not be culled"
+        );
+        assert_eq!(world.resource::<Rooms>().hidden_now, 0);
     }
 }

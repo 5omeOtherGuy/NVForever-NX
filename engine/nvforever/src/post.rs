@@ -160,6 +160,35 @@ pub fn bloom_for_mode(intensity: f32, physical: bool, interior: bool) -> bevy::p
     }
 }
 
+/// A visual preset's halation (#5558) on top of the lighting mode's own low-frequency boost
+/// (`mode_boost`, from [`bloom_for_mode`]) [design]: the sum, held between 0 and the larger of
+/// the halation range's top (`BLOOM_HALATION_RANGE.1`, 0.7) and the mode's boost, so a
+/// preset never lowers the mode's own wrap. Display values start from
+/// [`GLOW_LOW_FREQUENCY_BOOST`], as the preset alone did; Physical lighting starts from its
+/// halation (#6073). No halation (the default preset) returns `mode_boost` unchanged.
+fn halation_boost(mode_boost: f32, halation: f32) -> f32 {
+    if halation == 0.0 {
+        return mode_boost;
+    }
+    let most = crate::tone_presets::BLOOM_HALATION_RANGE.1.max(mode_boost);
+    (mode_boost + halation).clamp(0.0, most)
+}
+
+/// The light glow's Bevy bloom for the lighting mode with a visual preset's `[bloom]` on it:
+/// [`glow_with_preset`]'s strength through [`bloom_for_mode`], then the preset's halation
+/// ([`halation_boost`]). The default preset gives [`bloom_for_mode`] exactly.
+fn glow_bloom_with_preset(
+    base_intensity: f32,
+    preset: crate::tone_presets::BloomPreset,
+    physical: bool,
+    interior: bool,
+) -> bevy::post_process::bloom::Bloom {
+    let (intensity, low_freq) = glow_with_preset(base_intensity, preset);
+    let mut bloom = bloom_for_mode(intensity, physical, interior);
+    bloom.low_frequency_boost = halation_boost(bloom.low_frequency_boost, low_freq - GLOW_LOW_FREQUENCY_BOOST);
+    bloom
+}
+
 /// Light glow strength at the image space's "Bright Scale" 2 (the Mojave's
 /// NVDefaultExterior) [engineering choice, by eye against the original's frames; 0.15 until
 /// 2026-11-07, when the Lucky 38's and the Tops' letters ran together at it, #1540].
@@ -300,21 +329,12 @@ fn image_space_glow(
     );
     let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
     let bloom_preset = presets.as_deref().map_or(crate::tone_presets::BloomPreset::default(), |t| t.effective_values(in_studio).bloom);
-    let (intensity, low_freq) = glow_with_preset(base_intensity, bloom_preset);
     let pass = modified_bright_pass(hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE], ratio(fnv_world::imagespace::HDR_BRIGHT_SCALE), ratio(fnv_world::imagespace::HDR_BRIGHT_CLAMP));
     if (pass.strength - *told).abs() > 0.05 {
         info!("light glow: bright pass {:.2} (Bright Scale {:.1})", pass.strength, hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE]);
         *told = pass.strength;
     }
-    let mut want_bloom = bloom_for_mode(intensity, physical, interior);
-    // A visual preset's halation (#5558) adds to the lighting mode's own low-frequency boost
-    // [design]: display values start from GLOW_LOW_FREQUENCY_BOOST, as the preset alone did;
-    // Physical lighting starts from its halation (#6073). The default preset adds nothing.
-    let halation = low_freq - GLOW_LOW_FREQUENCY_BOOST;
-    if halation != 0.0 {
-        let most = crate::tone_presets::BLOOM_HALATION_RANGE.1.max(want_bloom.low_frequency_boost);
-        want_bloom.low_frequency_boost = (want_bloom.low_frequency_boost + halation).clamp(0.0, most);
-    }
+    let want_bloom = glow_bloom_with_preset(base_intensity, bloom_preset, physical, interior);
     for (mut b, effects) in &mut cams {
         let changed = b.intensity != want_bloom.intensity
             || b.low_frequency_boost != want_bloom.low_frequency_boost
@@ -735,5 +755,54 @@ mod tests {
         assert_eq!(glow_with_preset(0.09, crate::tone_presets::BloomPreset::default()), (0.09, GLOW_LOW_FREQUENCY_BOOST));
         let (gi, lf) = glow_with_preset(0.09, bloom);
         assert!((gi - 0.135).abs() < 1e-6 && (lf - 0.25).abs() < 1e-6);
+    }
+
+    /// The fields `image_space_glow` copies onto the camera's bloom, bit for bit.
+    fn same_glow_bloom(a: &bevy::post_process::bloom::Bloom, b: &bevy::post_process::bloom::Bloom) -> bool {
+        a.intensity.to_bits() == b.intensity.to_bits()
+            && a.low_frequency_boost.to_bits() == b.low_frequency_boost.to_bits()
+            && a.low_frequency_boost_curvature.to_bits() == b.low_frequency_boost_curvature.to_bits()
+            && a.prefilter.threshold.to_bits() == b.prefilter.threshold.to_bits()
+            && a.prefilter.threshold_softness.to_bits() == b.prefilter.threshold_softness.to_bits()
+            && a.composite_mode == b.composite_mode
+    }
+
+    #[test]
+    fn default_preset_halation_gives_bloom_for_mode_exactly() {
+        let default = crate::tone_presets::BloomPreset::default();
+        for physical in [false, true] {
+            for interior in [false, true] {
+                let want = bloom_for_mode(GLOW_INTENSITY, physical, interior);
+                let got = glow_bloom_with_preset(GLOW_INTENSITY, default, physical, interior);
+                assert!(same_glow_bloom(&got, &want), "physical {physical}, interior {interior}");
+            }
+        }
+        // A preset that changes only the strength leaves the mode's boost alone too.
+        let stronger = crate::tone_presets::BloomPreset { intensity: 1.5, ..Default::default() };
+        for physical in [false, true] {
+            let want = bloom_for_mode(GLOW_INTENSITY, physical, false).low_frequency_boost;
+            assert_eq!(glow_bloom_with_preset(GLOW_INTENSITY, stronger, physical, false).low_frequency_boost.to_bits(), want.to_bits());
+        }
+    }
+
+    #[test]
+    fn physical_halation_adds_to_the_modes_boost_clamped_to_the_larger_of_range_top_and_mode() {
+        let top = crate::tone_presets::BLOOM_HALATION_RANGE.1;
+        assert_eq!(top, 0.7);
+        let preset = |halation: f32| crate::tone_presets::BloomPreset { halation, ..Default::default() };
+        let boost = |halation: f32, interior: bool| glow_bloom_with_preset(GLOW_INTENSITY, preset(halation), true, interior).low_frequency_boost;
+
+        // Under the cap: the sum.
+        assert!((boost(0.1, false) - (PHYSICAL_BLOOM_LOW_FREQ_BOOST + 0.1)).abs() < 1e-6);
+        assert!((boost(0.25, true) - (PHYSICAL_BLOOM_INTERIOR_LOW_FREQ_BOOST + 0.25)).abs() < 1e-6);
+        // Over it: held to the larger of 0.7 and the mode's boost (0.58 outdoors, so 0.7).
+        assert_eq!(boost(0.25, false), top.max(PHYSICAL_BLOOM_LOW_FREQ_BOOST));
+        assert_eq!(boost(0.7, true), top.max(PHYSICAL_BLOOM_INTERIOR_LOW_FREQ_BOOST));
+        // A mode boost above 0.7 is the cap itself: a preset never lowers the mode's wrap.
+        assert_eq!(halation_boost(0.9, 0.25), 0.9);
+        assert_eq!(halation_boost(0.9, 0.0), 0.9);
+        // Display values start from GLOW_LOW_FREQUENCY_BOOST, as the preset alone did.
+        let display = glow_bloom_with_preset(GLOW_INTENSITY, preset(0.25), false, false).low_frequency_boost;
+        assert!((display - (GLOW_LOW_FREQUENCY_BOOST + 0.25)).abs() < 1e-6);
     }
 }

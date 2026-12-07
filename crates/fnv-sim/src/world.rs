@@ -215,11 +215,6 @@ pub struct RefState {
     /// UnequipItem's NoEquipFlag), by base form ([`World::lock_equip`]).
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub equip_locks: BTreeMap<FormId, EquipLock>,
-    /// The mod flags of the unit of each item this actor last took off
-    /// ([`World::unequip`]), so a script's EquipItem of the same base puts that unit back
-    /// on rather than any other ([`World::equip_scripted`], #6145).
-    #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
-    pub last_worn_mods: BTreeMap<FormId, u8>,
     /// A created item reference that an actor dropped as it died (its weapon): that
     /// actor. The corpse's loot menu lists it beside the body's inventory, and taking it
     /// there picks this reference up ([`World::dropped_beside`]).
@@ -1167,7 +1162,6 @@ impl<'a> World<'a> {
             last_restock: None,
             scale: None,
             equip_locks: BTreeMap::new(),
-            last_worn_mods: BTreeMap::new(),
             dropped_by: None,
             player_drop: false,
             made_at: None,
@@ -1924,7 +1918,6 @@ impl<'a> World<'a> {
                     outfitted: false,
                     scale: None,
                     equip_locks: BTreeMap::new(),
-                    last_worn_mods: BTreeMap::new(),
                     dropped_by: None,
                     player_drop: from == FormId::PLAYER_REF,
                     made_at: None,
@@ -1997,24 +1990,12 @@ impl<'a> World<'a> {
     /// Scripted `EquipItem`: allows equipping a 0%-condition broken weapon [observed
     /// 2026-11-25: w6d7p2_28_equip_pa_broken_unowned_settled, brk(s=2,eq=1)].
     ///
-    /// Of several units of `item` it takes one with the mods of the unit `actor` last
-    /// took off ([`World::unequip`]), when one is carried, so a script that holsters a
-    /// weapon by its base form and equips it again (UnequipItem then EquipItem, as a
-    /// handheld Pip-Boy mod does) gives back the modded copy, not a plain one (#6145)
-    /// [design: what the original picks is an open observer check,
-    /// docs/handoff/observer-checks/6145-equip-same-unit.md].
+    /// Of several units of `item` it takes any, plain units first, also right after a
+    /// script took a modded unit off: the original put the plain 9mm Pistol on after
+    /// `UnequipItem` of the scoped one, from fists, and in every order the copies came in
+    /// [observed: captures o36c_equip_6145, o36g_equip2_6145; #6145, jip-get-no-unequip.md].
     pub fn equip_scripted(&mut self, actor: FormId, item: FormId) -> Result<Equip, SimError> {
-        let at = self.last_worn_pick(actor, item).unwrap_or(Pick::ANY);
-        self.equip_at_inner(actor, item, at, true)
-    }
-
-    /// The units [`World::equip_scripted`] prefers: those with the mods of the unit of
-    /// `item` that `actor` last took off, when one of them can be put on.
-    fn last_worn_pick(&self, actor: FormId, item: FormId) -> Option<Pick> {
-        let state = self.refs.get(&actor)?;
-        let pick = Pick { condition: None, mods: Some(*state.last_worn_mods.get(&item)?) };
-        let inv = state.inventory.as_ref()?;
-        inv.can_equip_at(item, pick, self.equip_clashes_item(item, item)).then_some(pick)
+        self.equip_at_inner(actor, item, Pick::ANY, true)
     }
 
     fn equip_at_inner(&mut self, actor: FormId, item: FormId, at: Pick, allow_broken: bool) -> Result<Equip, SimError> {
@@ -2110,13 +2091,7 @@ impl<'a> World<'a> {
     pub fn unequip(&mut self, actor: FormId, item: FormId) -> Result<bool, SimError> {
         self.inventory(actor)?;
         self.unequip_check(actor, item)?;
-        let inv = self.inventory(actor)?;
-        let mods = inv.is_equipped(item).then(|| inv.equipped_mods(item));
-        let off = inv.clear_equipped(item);
-        if let Some(m) = mods.filter(|_| off) {
-            self.get(actor)?.last_worn_mods.insert(item, m);
-        }
-        Ok(off)
+        Ok(self.inventory(actor)?.clear_equipped(item))
     }
 
     /// Whether [`World::unequip`] takes `item` off `actor` (or finds it off), changing
@@ -2249,9 +2224,13 @@ impl<'a> World<'a> {
     /// The capacity also holds the game layer's bonus ([`World::set_carry_bonus`]).
     fn inventory_totals(&mut self, actor: FormId) -> Result<crate::inventory::Totals, SimError> {
         self.inventory(actor)?;
+        self.inspect_inventory_totals(actor)
+    }
+
+    fn inspect_inventory_totals(&self, actor: FormId) -> Result<crate::inventory::Totals, SimError> {
         let (forms, hardcore) = (self.forms, self.cfg.hardcore);
         let rules = self.weight_rules(actor);
-        let inv = self.refs.get(&actor).and_then(|s| s.inventory.as_ref()).ok_or(SimError::NoInventory(actor))?;
+        let inv = self.inspect_inventory(actor)?;
         Ok(inv.totals_with_overrides(forms, hardcore, &rules, |id| {
             let it = self.resolve_item(id)?;
             Some((it, self.item_override(id).and_then(|o| o.weight), self.effective_power_armor(id)))
@@ -2289,6 +2268,23 @@ impl<'a> World<'a> {
     /// The weight a reference carries, as [`World::encumbrance`] counts it.
     pub fn carried_weight(&mut self, actor: FormId) -> Result<f64, SimError> {
         Ok(self.inventory_totals(actor)?.weight)
+    }
+
+    /// An existing inventory, without materializing its reference or exposing a deleted one.
+    pub fn inspect_inventory(&self, holder: FormId) -> Result<&Inventory, SimError> {
+        if self.deleted_created.contains_key(&holder) {
+            return Err(SimError::Deleted(holder));
+        }
+        let state = self.peek(holder).ok_or(SimError::NoInventory(holder))?;
+        if state.deleted() {
+            return Err(SimError::Deleted(holder));
+        }
+        state.inventory.as_ref().ok_or(SimError::NoInventory(holder))
+    }
+
+    /// The weight already present in memory, without initializing an inventory.
+    pub fn inspect_carried_weight(&self, actor: FormId) -> Result<f64, SimError> {
+        Ok(self.inspect_inventory_totals(actor)?.weight)
     }
 
     /// What a carrier's perks do to the weight it carries (none: every item its own weight).
@@ -2859,7 +2855,6 @@ impl<'a> World<'a> {
                 outfitted,
                 scale: None,
                 equip_locks: BTreeMap::new(),
-                last_worn_mods: BTreeMap::new(),
                 dropped_by: None,
                 player_drop: false,
                 made_at: Some((cell, pos)),
@@ -3194,6 +3189,11 @@ impl<'a> World<'a> {
     /// is gone (`Snapshot::deleted_created`); `None` for any other FormID.
     pub fn deleted_base(&self, id: FormId) -> Option<FormId> {
         self.deleted_created.get(&id).copied()
+    }
+
+    /// Seed, stream and word position of the simulation RNG, without drawing from it.
+    pub fn simulation_rng_state(&self) -> ([u8; 32], u64, u128) {
+        (self.rng.get_seed(), self.rng.get_stream(), self.rng.get_word_pos())
     }
 
     /// The world's state for a save. A created reference that was deleted (picked up, a

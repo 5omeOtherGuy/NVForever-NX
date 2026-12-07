@@ -2738,6 +2738,21 @@ impl Ui {
                 Self::record_dep(&mut struct_deps, StructDep::Children { tile: p, seen: self.tile(p).children_changed });
                 let kids = &self.tile(p).children;
                 match n {
+                    // When a tile looks up `sibling(name)` matching its own name, search
+                    // preceding siblings in reverse order so the first matching tile
+                    // resolves to `None` instead of forming a cycle with the next row
+                    // [hypothesis: observed in Modern Help Menu 1.0.6 (Nexus mod 94135),
+                    // `Menus/Prefabs/Stentorious/ModernHelpMenu/StartMenu/Main.xml`
+                    // (`HelpMenuCategoryTemplate` / `HelpMenuEntryTemplate` instantiated as
+                    // sibling `Entry` tiles under `WindowEntry/ListBox` computing `y` and
+                    // `_total_height` from `sibling(Entry)`); 0 vanilla uses across all 121
+                    // menu XML files in `Fallout - Misc.bsa` (verified with `fnvtool bsa
+                    // list` and `fnvtool bsa extract`), so unmodded vanilla menus are
+                    // unaffected; see `docs/spec-notes/menu-xml.md` §4.2].
+                    Some(n) if self.tile(me).name.eq_ignore_ascii_case(n) => {
+                        let at = kids.iter().position(|&c| c == me)?;
+                        kids[..at].iter().rev().copied().find(|&c| self.tile(c).name.eq_ignore_ascii_case(n))
+                    }
                     Some(n) => kids.iter().copied().find(|&c| c != me && self.tile(c).name.eq_ignore_ascii_case(n)),
                     None => {
                         let at = kids.iter().position(|&c| c == me)?;

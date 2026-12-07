@@ -5,8 +5,9 @@
 //!
 //! - The run's state ([`enabled`], fixed at the start by [`set_enabled`] from the settings'
 //!   Reflections on authored materials and Authored materials rows, nvforever main.rs; under
-//!   Physical lighting only where the mount has an authored set, since there the cube takes
-//!   the sky's image-based light's place: nvforever reflection_sky.rs `run_switch`). On,
+//!   Physical lighting only where the mount has an authored set, since there the cube's
+//!   specular takes the place of the sky's specular cube on the world camera, paired with the
+//!   sky's diffuse cube: nvforever reflection_sky.rs `run_switch`, physical_ibl.rs). On,
 //!   every NIF main-pass pipeline gets the opt-in def [`REFLECT_DEF`] (nif_material.rs) and
 //!   authored materials are built with metallic 1 (authored.rs `authored_metallic`);
 //!   nif_material.wesl holds metallic at 0 in a view without a cube, so such views shade as
@@ -407,7 +408,9 @@ fn write_cubes(mut uploads: ResMut<CubeUploads>, images: Res<RenderAssets<GpuIma
 /// is in the texture and the reflection gate is installed (module notes). With the gate
 /// failed, never (one log line). Under Physical lighting (#5367), when `PhysicalIblPlugin`
 /// already placed an `EnvironmentMapLight` on the camera, pair this cube's specular map with
-/// the existing physical diffuse irradiance map instead of overwriting `diffuse_map`. The
+/// the existing physical diffuse irradiance map instead of overwriting `diffuse_map`, at the
+/// intensity [`light_unit`], which `update_physical_ibl` keeps on a paired view whatever the
+/// visual preset (nvforever physical_ibl.rs `view_ibl_intensity`). The
 /// camera's light is taken mutably only when it is written, so it is not marked changed on
 /// the frames that leave it as it is.
 pub fn attach_lights(
@@ -465,6 +468,33 @@ pub(crate) fn attach_one(
         info!("reflection cube: attached to {entity} (generation {}, intensity {:.4})", cube.generation(), light_unit());
     }
     true
+}
+
+/// For tests in other crates (nvforever physical_ibl.rs), which have no render world and
+/// must not depend on the run's process-wide switches: the render world's write of a cube's
+/// fill, and [`attach_one`] with the gate and lighting mode given.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support {
+    use super::*;
+
+    /// Mark the cube's last fill as in its texture, as [`write_cubes`] does once it wrote it.
+    pub fn mark_uploaded(cube: &ReflectionCube) {
+        cube.uploaded.store(cube.generation, Ordering::Release);
+    }
+
+    /// [`attach_one`](super::attach_one).
+    pub fn attach_one(
+        entity: Entity,
+        cube: &ReflectionCube,
+        existing: Option<Mut<EnvironmentMapLight>>,
+        gate: GateState,
+        physical: bool,
+        commands: &mut Commands,
+        told: &mut bool,
+    ) -> bool {
+        super::attach_one(entity, cube, existing, gate, physical, commands, told)
+    }
 }
 
 /// The cubes' render-world upload and the main world's attachment (module notes).

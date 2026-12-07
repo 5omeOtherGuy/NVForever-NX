@@ -12076,7 +12076,7 @@ source = "[design] #5831 slice 1: the visual preset editor opens on its own bind
 note = "The test aid rewrites smoke-dusk.toml at every start, so the save repeats on a rerun; the home's INI may hold an earlier run's pick of Smoke Dusk (the editor's pick logs it as active either way). Duplicate is left to the unit tests: the home keeps its files, so a rerun would find the name taken."
 areas = ["graphics", "ui"]
 paths = ["engine/nvforever/src/preset_editor/", "engine/nvforever/src/tool_panel.rs", "engine/nvforever/src/tone_presets.rs", "engine/nvf-play/src/live_tool.rs"]
-env = { NVFOREVER_HOME = "preset-editor-home", NVF_PLAY_TEST_TONE_PRESET = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "6:8", NVF_PLAY_TEST_SETTINGS = "6.5:page,7:bind:Visual Preset Editor=F10,7.5:bind:Toggle Visual Preset=F11", NVF_PLAY_TEST_KEYS = "10:f10,16:f11,17:esc,18.5:f11", NVF_PLAY_TEST_PRESET_EDITOR = "11:pick=Smoke Dusk,12:set=exposure=0.25,13:save,14:set=post.vignette=0.3,15:revert" }
+env = { NVFOREVER_HOME = "preset-editor-home", NVF_PLAY_TEST_TONE_PRESET = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "6:8", NVF_PLAY_TEST_SETTINGS = "6.5:page,7:bind:Visual Preset Editor=F8,7.5:bind:Toggle Visual Preset=F11", NVF_PLAY_TEST_KEYS = "10:f8,16:f11,17:esc,18.5:f11", NVF_PLAY_TEST_PRESET_EDITOR = "11:pick=Smoke Dusk,12:set=exposure=0.25,13:save,14:set=post.vignette=0.3,15:revert" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--size", "1280x720", "--no-voice", "--no-lodgen", "--no-messages"]
 run_seconds = 21
 order = [[
@@ -15157,7 +15157,7 @@ env = { NVFOREVER_HOME = "controls-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 152 of 152 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
+  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
 ]
 
 [[scenario]]
@@ -15799,7 +15799,7 @@ env = { NVFOREVER_HOME = "controller-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 152 of 152 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
+  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
 ]
 
 [[scenario]]
@@ -15873,7 +15873,7 @@ env = { NVFOREVER_HOME = "look-sensitivity-home", NVF_PLAY_TEST_SCRIPT_MENUS = "
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 152 of 152 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
+  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
 ]
 
 [[scenario]]

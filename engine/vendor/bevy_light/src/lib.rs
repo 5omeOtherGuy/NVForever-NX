@@ -620,6 +620,8 @@ pub fn check_point_light_mesh_visibility(
         ),
         (
             Without<NotShadowCaster>,
+            // NVForever directional shadow only: no point or spot light's caster.
+            Without<NvfDirectionalShadowOnly>,
             Without<DirectionalLight>,
             Without<NoCpuCulling>,
             With<Mesh3d>,
@@ -924,6 +926,14 @@ pub struct NvfShadowLightsShown {
     /// The lights shown this frame.
     pub lights: EntityHashSet,
 }
+
+/// NVForever directional shadow only (2026-12-07, engine/vendor/README.md): a mesh with this
+/// casts shadows for directional lights only. [`check_point_light_mesh_visibility`] leaves it
+/// out of every point and spot light's casters, in its search of every caster and for the
+/// candidates of [`NvfShadowCasterCandidates`] alike; directional lights cast it as any
+/// other caster. Bevy inserts none; without it nothing changes.
+#[derive(Component, Default, Debug, Clone, Copy)]
+pub struct NvfDirectionalShadowOnly;
 
 /// NVForever shadow caster candidates: a caster as the visibility query gives it.
 struct NvfCaster<'a> {

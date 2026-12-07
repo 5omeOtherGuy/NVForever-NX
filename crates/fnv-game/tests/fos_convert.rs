@@ -1148,7 +1148,9 @@ fn malformed_truncated_and_unknown_extra_data_are_handled_without_panicking() {
     };
     let converted = convert_fos(&fos, &f.data, &f.forms, &f.refs, &opts).unwrap();
     assert!(converted.shot.is_empty());
-    assert!(converted.report.skipped.contains_key("player_inventory: not read (missing player record or unmapped layout)"));
+    // The skip names why the inventory was not read (#6235): here the unknown extra type.
+    let why = converted.report.skipped.keys().find(|k| k.starts_with("player_inventory: not read, inventory and perks not carried over: "));
+    assert!(why.is_some_and(|k| k.to_lowercase().contains("0xfe")), "{:?}", converted.report.skipped);
     assert!(!converted.report.hypothesis_fields.contains_key("player_item_conditions (extra 0x25) [hypothesis]"));
     assert!(!converted.report.hypothesis_fields.contains_key("player_equipped (extra 0x16) [hypothesis]"));
     assert!(!converted.report.hypothesis_fields.contains_key("thumbnail_rgb_order (header screenshot) [hypothesis]"));

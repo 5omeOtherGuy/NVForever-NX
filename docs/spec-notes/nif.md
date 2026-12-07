@@ -1404,8 +1404,17 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   as a constant (`nif_spawn::UNMASKED_SPECULAR`) [hypothesis: the game's highlight on
   these objects is that of an ordinary surface; how its shader reads a DXT1 normal map's
   alpha is not known, and an in-game picture of the vending machine in sunlight from the
-  side would settle it]. The 5 R8G8B8 normal maps decode with alpha 255 and are not
-  covered.
+  side would settle it]. **Alpha left white** (#6232): a normal map whose alpha averages
+  250 of 255 or more gets the same constant (`texture::FULL_MASK_MEAN`). Of the 2,998 maps
+  with alpha, 16 do (the next averages 245.6): three distant (LOD) building maps, a
+  dumpster, a cafeteria tray, the roulette table, the Gauss rifle, the Ripper and the gore
+  caps `gore\meatcapgore01_n.dds` (254.8, no texel under 226) and `gore\fxbasegore_n.dds`
+  [observed: `normal_mask_survey.rs`, which lists them]. Read as a full mask, the caps'
+  dark red meat (`MeatCapGore01.dds`, mean RGB 42 / 7 / 3) got an F0 of 0.16, 50 times
+  the median mask's, and drew as crumpled silvery foil (player report; our frames of
+  Chet's severed arm, warm light: gold foil before, red meat after) [hypothesis: an
+  unpainted channel, as for DXT1; a frame of the original's caps would settle it]. The 5
+  R8G8B8 normal maps decode with alpha 255 and fall under the same rule.
   Ambient light is diffuse only in the renderers: Bevy adds a specular part for its
   ambient light whenever F0 ≥ 0.02, which the NIF material shader subtracts again
   [hypothesis: the game's ambient is a flat colour term, highlights come from lights and

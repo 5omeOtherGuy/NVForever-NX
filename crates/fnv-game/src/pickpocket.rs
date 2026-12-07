@@ -311,7 +311,8 @@ impl Game<'_> {
     /// victim's base), so karma as for any theft (`crime.md` §3.1: an unseen theft costs
     /// karma too), and one more Pockets Picked [hypothesis: one per successful take].
     pub fn pickpocket_took(&mut self, victim: FormId, item: FormId, count: i32) {
-        if let Some(owner) = base_of(self, victim) {
+        let owner = base_of(self, victim);
+        if let Some(owner) = owner {
             let o = Ownership { owner, rank: None, from_cell: false };
             let s = self.crime_settings();
             if self.karma_for_theft_from(&o) {
@@ -320,6 +321,7 @@ impl Game<'_> {
             }
         }
         self.count_stat(crate::misc_stats::POCKETS_PICKED, 1.0);
+        self.itr_steal(Some(victim), item, owner, count);
     }
 
     /// The victim noticed the player's hand in its pocket: it says Pickpocket, turns on
@@ -340,6 +342,7 @@ impl Game<'_> {
             self.caught_detects(victim);
         }
         let owner = base_of(self, victim);
+        self.itr_witnessed(Kind::Pickpocket, Some(victim), &[victim]);
         self.crimes.notes.push(Note::Crime { kind: Kind::Pickpocket, victim: owner, seen_by: vec![victim], hostile: if turned { vec![victim] } else { Vec::new() } });
         turned
     }

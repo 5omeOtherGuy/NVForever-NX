@@ -639,22 +639,24 @@ byte, not needed yet) and 8 WATR records whose DATA holds an older 186-byte layo
     override flag until ReleaseWeatherOverride [documented: GECK wiki
     SetWeather/ForceWeather "the weather will change back in the normal fashion
     according to the weather system"; hypothesis: that is the next roll].
-    ReleaseWeatherOverride ends a script's weather, held or not, and the list's last
-    pick fades in at once ("resume normal dynamic operation") [hypothesis, #6097:
-    Lonesome Road's finale forces NVDLC04WastelandClear without the flag and then
-    releases it, and with volatility 0 no roll would ever end it].
-    **The original differs** [observed: captures o36b_weather_6097 and
+    ReleaseWeatherOverride ends a held script weather, and the list's last pick fades in
+    at once; a script's weather that is not held it leaves as it is, to the next roll
+    (sky.rs `release_script_weather`, #6097) [observed: captures o36b_weather_6097 and
     o36f_weather2_6097, Goodsprings at noon, 2026-12-06; `GetIsCurrentWeather` and JIP
-    `GetCurrentWeather` read every 30-60 loops]: after `ForceWeather NVHooverDamWeather`
-    without the flag, ReleaseWeatherOverride changed nothing; the forced weather was
-    still current 2.3 game hours later (TimeScale raised to 900 to pass the time).
-    Forced **with** the flag, the release ended it within 30 loops (NVWastelandClear
-    0x000FFC88 current; `GetCurrentWeatherPercent` read 1.000 throughout, so no fade was
-    measured). A weather forced without the flag ended when the player was moved with
-    `MoveTo` to the Freeside gate (ExteriorGateToFreesideRef 0x00116420, same
-    worldspace): within 300 loops the local weather, NVUrbanClear 0x00173564, was current,
-    with no release. Forced without the flag at the gate and taken through it, it did not
-    follow into FreesideNorthWorld (NVUrbanClear there).
+    `GetCurrentWeather` read every 30-60 loops]. In the original, after `ForceWeather
+    NVHooverDamWeather` without the flag, ReleaseWeatherOverride changed nothing: the
+    forced weather was still current 2.3 game hours later (TimeScale raised to 900 to
+    pass the time). Forced **with** the flag, the release ended it within 30 loops
+    (NVWastelandClear 0x000FFC88 current; `GetCurrentWeatherPercent` read 1.000
+    throughout, so no fade was measured). A weather forced without the flag ended when
+    the player was moved with `MoveTo` to the Freeside gate (ExteriorGateToFreesideRef
+    0x00116420, same worldspace, another weather region): within 300 loops the region's
+    weather, NVUrbanClear 0x00173564, was current, with no release; NVForever's roll on
+    entering a region does the same. Forced without the flag at the gate and taken
+    through it, it did not follow into FreesideNorthWorld (NVUrbanClear there), as
+    `carry_weather_from` has it. Whether a MoveTo inside one region ends it is not
+    known. Lonesome Road's finale (#6097) forces NVDLC04WastelandClear without the flag
+    in the Divide, whose climate it does not cross into the Mojave.
   - A held script weather survives a door into another worldspace, even when that
     world's lists do not include it [hypothesis, #1997; observer check 209 in
     `docs/handoff/observer-checks.md`]. The lifetime follows the wording of both

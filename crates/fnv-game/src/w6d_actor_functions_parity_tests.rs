@@ -213,3 +213,38 @@ fn setfactionrank_stores_negative_rank_raw_and_excludes_from_getinfaction() {
     assert_eq!(q(&mut g, "SetFunctionValue (CompA.GetFactionRank FacOne)"), XVal::Num(-5.0));
     assert_eq!(q(&mut g, "SetFunctionValue (CompA.GetInFaction FacOne)"), XVal::Num(0.0));
 }
+
+#[test]
+fn acting_guest_special_drives_derived_carry_weight_and_max_health() {
+    use crate::actor_values::{CARRY_WEIGHT, ENDURANCE, STRENGTH};
+    use crate::coop_companions::CharacterId;
+    use crate::functions::actor::{actor_value, inspect_actor_value, inspect_permanent_actor_value};
+
+    let f = fixture();
+    let mut g = game(&f);
+
+    let host_cw = inspect_actor_value(&g, FormId::PLAYER_REF, CARRY_WEIGHT).unwrap();
+    let host_hp = g.max_health(FormId::PLAYER_REF);
+    assert_eq!(host_cw, 200.0);
+    assert_eq!(host_hp, 200.0);
+
+    let guest: CharacterId = 42;
+    g.coop_set_traits(guest, &[(STRENGTH, 9.0), (ENDURANCE, 9.0)], &[]);
+    let (guest_cw_inspect, guest_cw_av, guest_hp, guest_perm_end) = g.coop_with_leader(guest, |g| {
+        (
+            inspect_actor_value(g, FormId::PLAYER_REF, CARRY_WEIGHT).unwrap(),
+            actor_value(g, FormId::PLAYER_REF, CARRY_WEIGHT).unwrap(),
+            g.max_health(FormId::PLAYER_REF),
+            inspect_permanent_actor_value(g, FormId::PLAYER_REF, ENDURANCE),
+        )
+    });
+
+    assert_eq!(guest_cw_inspect, 240.0);
+    assert_eq!(guest_cw_av, 240.0);
+    assert_eq!(guest_perm_end, 9.0);
+    assert_eq!(guest_hp, 280.0);
+
+    // Host values are restored once the acting guest scope ends.
+    assert_eq!(inspect_actor_value(&g, FormId::PLAYER_REF, CARRY_WEIGHT).unwrap(), host_cw);
+    assert_eq!(g.max_health(FormId::PLAYER_REF), host_hp);
+}

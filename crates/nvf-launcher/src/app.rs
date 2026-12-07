@@ -2272,8 +2272,8 @@ fn source_file(source: &str) -> Option<&str> {
     source.strip_prefix("from ")?.split(" · ").next()
 }
 
-/// A file or a folder's total, as the Overwrite tab shows it.
-fn overwrite_size(bytes: u64) -> String {
+/// A size in bytes, as the Overwrite and Downloads tabs show it.
+fn byte_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if bytes < 1024 * 1024 {
@@ -4009,7 +4009,7 @@ impl App {
             let count = if files.len() == 1 { "1 file".to_string() } else { format!("{} files", files.len()) };
             ui.label(RichText::new(count).small().color(WEAK));
             if total > 0 {
-                ui.label(RichText::new(overwrite_size(total)).small().color(WEAK));
+                ui.label(RichText::new(byte_size(total)).small().color(WEAK));
             }
             if ui.small_button("Reload").clicked() {
                 self.overwrite_list = None;
@@ -4040,8 +4040,8 @@ impl App {
             }
             egui::Grid::new("overwrite-grid").striped(true).num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
                 for (rel, size) in files.iter().take(OVERWRITE_LINES) {
-                    ui.add(egui::Label::new(RichText::new(rel).small().monospace()).truncate()).on_hover_text(format!("{rel}: {}", overwrite_size(*size)));
-                    ui.label(RichText::new(overwrite_size(*size)).small().color(WEAK));
+                    ui.add(egui::Label::new(RichText::new(rel).small().monospace()).truncate()).on_hover_text(format!("{rel}: {}", byte_size(*size)));
+                    ui.label(RichText::new(byte_size(*size)).small().color(WEAK));
                     ui.end_row();
                 }
             });
@@ -4079,7 +4079,7 @@ impl App {
         let copying: Vec<String> = self.keep_jobs.iter().map(KeepJob::name).collect();
         for job in &self.keep_jobs {
             let done = job.done.load(Ordering::Relaxed).min(job.total);
-            ui.label(RichText::new(format!("Copying {}… {} of {}", job.name(), overwrite_size(done), overwrite_size(job.total))).small().color(WEAK));
+            ui.label(RichText::new(format!("Copying {}… {} of {}", job.name(), byte_size(done), byte_size(job.total))).small().color(WEAK));
             ui.add(egui::ProgressBar::new(job.fraction()).desired_height(4.0));
         }
         if files.is_empty() {
@@ -4094,7 +4094,7 @@ impl App {
             for (name, size) in &files {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(name).strong());
-                    ui.label(RichText::new(overwrite_size(*size)).small().color(WEAK));
+                    ui.label(RichText::new(byte_size(*size)).small().color(WEAK));
                     let from = installed.iter().find(|(_, source)| source_file(source).is_some_and(|file| file.eq_ignore_ascii_case(name)));
                     match from {
                         Some((mod_name, _)) => {
@@ -8618,6 +8618,15 @@ mod tests {
         assert_eq!(IniForm { news: false, ..was.clone() }.apply(&was, bare), "[Game]\nPath=F:\\FNV\n\n[Launcher]\nNews=0\n");
     }
 
+    /// A size reads in bytes below 1 KB, then KB, MB and GB with one decimal.
+    #[test]
+    fn a_size_reads_in_bytes_kb_mb_and_gb() {
+        assert_eq!(byte_size(3), "3 B");
+        assert_eq!(byte_size(1536), "1.5 KB");
+        assert_eq!(byte_size(2 * 1024 * 1024), "2.0 MB");
+        assert_eq!(byte_size(3 * 1024 * 1024 * 1024 + 512 * 1024 * 1024), "3.5 GB");
+    }
+
     /// The Overwrite tab lists every file below the folder with its size, in path order, and says
     /// where the bytes are that it counted.
     #[test]
@@ -8631,10 +8640,6 @@ mod tests {
             overwrite_files(&dir),
             vec![("Mine.esp".to_string(), 3), ("Textures/Set/Rock.dds".to_string(), 2048)]
         );
-        assert_eq!(overwrite_size(3), "3 B");
-        assert_eq!(overwrite_size(1536), "1.5 KB");
-        assert_eq!(overwrite_size(2 * 1024 * 1024), "2.0 MB");
-        assert_eq!(overwrite_size(3 * 1024 * 1024 * 1024 + 512 * 1024 * 1024), "3.5 GB");
         // A folder that is not there yet lists nothing rather than failing.
         assert!(overwrite_files(&dir.join("missing")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);

@@ -34,6 +34,12 @@ const MAX_TEMPLATE_DEPTH: usize = 16;
 const ACBS_TEMPLATE_FLAGS_OFFSET: usize = 22;
 const ACBS_TEMPLATE_SCRIPT_BIT: u16 = 1 << 9;
 
+/// Upper bound (exclusive) of the engine-reserved FormID range (`0x0000_0000..0x0000_07FF`,
+/// below `fnv_esm::edit::FIRST_OBJECT_ID`). Forms in this range belong to the base game
+/// (`plugin 0`) and remain visible when compiling masterless plugins that omit `FalloutNV.esm`
+/// from `TES4` `MAST` (for example, engine-reserved globals such as `GameHour` `0x0000_0038`).
+const ENGINE_FORM_LIMIT: u32 = 0x0000_0800;
+
 pub struct LoadOrderIndex<'a> {
     lo: &'a LoadOrder<'a>,
     visible: Vec<Vec<bool>>,
@@ -125,7 +131,7 @@ impl<'a> LoadOrderIndex<'a> {
     }
 
     fn def(&self, form: u32, viewer: usize) -> Option<&Def> {
-        self.defs.get(&form)?.iter().rev().find(|d| self.visible[viewer][d.plugin])
+        self.defs.get(&form)?.iter().rev().find(|d| self.visible[viewer][d.plugin] || (form < ENGINE_FORM_LIMIT && d.plugin == 0))
     }
 
     /// Every record the winning plugin holds under `form`, last first. A plugin can hold
@@ -216,7 +222,10 @@ impl Env for PluginEnv<'_> {
 
     fn local_form(&self, local: u32) -> Option<u32> {
         let g = self.ix.lo.to_global(self.plugin, local)?;
-        self.ix.def(g, self.plugin).map(|_| g)
+        if self.ix.def(g, self.plugin).is_some() {
+            return Some(g);
+        }
+        (local < ENGINE_FORM_LIMIT && self.ix.def(local, self.plugin).is_some()).then_some(local)
     }
 
     fn script_vars(&self, form: u32) -> Option<Vec<VarDecl>> {

@@ -367,3 +367,82 @@ fn dialogue_materials_isolate_screen_opacity_and_additive_glows_from_world_passe
     // Ordinary opaque housing material needs no copy.
     assert!(dialogue_accessory_material(&NifMaterial::default()).is_none());
 }
+
+#[test]
+fn dialogue_pipboy_honors_and_hot_swaps_set_biped_model_path_alt() {
+    let (mut app, _files) = fixture();
+    let mut script = nvf_play::script::ScriptState::over_plugins(&[]);
+    {
+        let world = app.world().resource::<ActorWorld>();
+        // Vanilla fallback resolves the authored Pip-Boy mesh.
+        assert_eq!(
+            model_path(world, &[A]).as_deref(),
+            Some(r"meshes\dialogue_pip_a.nif"),
+        );
+    }
+    // Apply SetBipedModelPathAlt on worn Pip-Boy A -> resolves to dialogue_pip_b.nif.
+    {
+        let game = &mut script.rt.as_mut().unwrap().game;
+        fnv_game::nvse::call(
+            game,
+            &Default::default(),
+            "setbipedmodelpathalt",
+            None,
+            &[
+                fnv_script::vm::XVal::Ref(A.0),
+                fnv_script::vm::XVal::Num(0.0),
+                fnv_script::vm::XVal::Str("dialogue_pip_b.nif".into()),
+            ],
+        )
+        .unwrap()
+        .unwrap();
+    }
+    app.insert_resource(script);
+    {
+        let world = app.world().resource::<ActorWorld>();
+        let script = app.world().resource::<nvf_play::script::ScriptState>();
+        let game = &script.rt.as_ref().unwrap().game;
+        let overrides = crate::player_body::equipped_biped_models(
+            &world.actors,
+            &[A],
+            |id| game.biped_model_path_overrides(id),
+        );
+        assert_eq!(
+            resolved_model_path_with_biped_models(world, &[A], None, &overrides).as_deref(),
+            Some(r"meshes\dialogue_pip_b.nif"),
+        );
+    }
+    // Clear override -> falls back cleanly to vanilla authored mesh.
+    {
+        let mut script = app.world_mut().resource_mut::<nvf_play::script::ScriptState>();
+        let game = &mut script.rt.as_mut().unwrap().game;
+        fnv_game::nvse::call(
+            game,
+            &Default::default(),
+            "setbipedmodelpathalt",
+            None,
+            &[
+                fnv_script::vm::XVal::Ref(A.0),
+                fnv_script::vm::XVal::Num(0.0),
+                fnv_script::vm::XVal::Str(String::new()),
+            ],
+        )
+        .unwrap()
+        .unwrap();
+    }
+    {
+        let world = app.world().resource::<ActorWorld>();
+        let script = app.world().resource::<nvf_play::script::ScriptState>();
+        let game = &script.rt.as_ref().unwrap().game;
+        let overrides = crate::player_body::equipped_biped_models(
+            &world.actors,
+            &[A],
+            |id| game.biped_model_path_overrides(id),
+        );
+        assert!(overrides.is_empty());
+        assert_eq!(
+            resolved_model_path_with_biped_models(world, &[A], None, &overrides).as_deref(),
+            Some(r"meshes\dialogue_pip_a.nif"),
+        );
+    }
+}

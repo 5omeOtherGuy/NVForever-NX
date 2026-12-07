@@ -1425,7 +1425,7 @@ fn apply_engine(world: &mut World) {
         let text = missing_content_text(&o.missing);
         world.resource_mut::<SaveLog>().0.push(text.clone());
         if let Some(mut c) = world.get_resource_mut::<crate::corner_messages::CornerMessages>() {
-            c.push(crate::script_events::Note { text, icon: None, seconds: Some(6.0) });
+            c.push(crate::script_events::Note { text, seconds: Some(6.0), ..Default::default() });
         }
     }
 }

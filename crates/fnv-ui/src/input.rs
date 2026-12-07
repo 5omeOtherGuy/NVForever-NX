@@ -129,6 +129,16 @@ pub const CLIP_WINDOW_ON: &str = "_NVFClipWindow";
 /// below it, which the other menus' lists rely on, so a menu marks the exception.
 pub const OUTSIDE_CLIP: &str = "_NVFOutsideClip";
 
+/// The crop a tile takes from an active ancestor `<clipwindow>` (`window`, that
+/// window's box within the crops above it), joined to the crop it inherits (`clip`):
+/// only a tile with a true `clips` takes it.
+pub fn window_clip<A: Copy>(tile: &Tile, clip: Option<A>, window: Option<A>, intersect: impl Fn(A, A) -> A) -> Option<A> {
+    match window {
+        Some(w) if tile.get("clips").is_some_and(Value::truthy) => Some(clip.map_or(w, |c| intersect(c, w))),
+        _ => clip,
+    }
+}
+
 /// Whether a tile crops its children to its own box, in the drawing (`nvf_play::tiles::layout`)
 /// and under the pointer ([`hit`]) alike: a true `clips` [hypothesis: menu-xml.md §3.1.1], or
 /// a true `clipwindow` in a menu whose model turned it on ([`mark_clip_windows`]).
@@ -219,6 +229,8 @@ struct Place {
     clip: Option<Area>,
     /// The crop without the parent's own window, for a tile marked [`OUTSIDE_CLIP`].
     clip_above: Option<Area>,
+    /// The box of the nearest active ancestor `<clipwindow>` for `<clips>` descendants.
+    window: Option<Area>,
     /// A target hotrect above makes this a target [documented: Hotrect, "Hotrect with
     /// Target set to 1 will enforce it to its childs even if child Target is set 0";
     /// hypothesis: to all below it, not only its children].
@@ -256,8 +268,14 @@ fn place(ui: &Ui, t: TileId, parent: Place, measure: &Measure<'_>) -> Place {
     Place {
         area,
         depth: parent.depth + num(ui, t, "depth", 0.0),
-        clip: if flag(ui, t, OUTSIDE_CLIP) { parent.clip_above } else { parent.clip },
+        clip: window_clip(
+            tile,
+            if flag(ui, t, OUTSIDE_CLIP) { parent.clip_above } else { parent.clip },
+            parent.window,
+            Area::intersect,
+        ),
         clip_above: parent.clip_above,
+        window: parent.window,
         forced: parent.forced,
     }
 }
@@ -323,7 +341,7 @@ fn hit_candidates_in(ui: &Ui, menu: TileId, measure: &Measure<'_>, by_locus: boo
     if !ui.is_live(menu) || !shown(ui, menu) {
         return out;
     }
-    let root = Place { area: Area::default(), depth: 0.0, clip: None, clip_above: None, forced: false };
+    let root = Place { area: Area::default(), depth: 0.0, clip: None, clip_above: None, window: None, forced: false };
     let mut order = 0;
     let mut stack = vec![(menu, root)];
     let mut child_depths: Vec<(TileId, f64)> = Vec::new();
@@ -342,7 +360,16 @@ fn hit_candidates_in(ui: &Ui, menu: TileId, measure: &Measure<'_>, by_locus: boo
         let mut below = here;
         below.forced |= own && tile.kind == "hotrect";
         below.clip_above = here.clip;
-        if clips_children(tile) {
+        // Under `by_locus` (StartMenu / Mods pages), mirror `nvf_play::tiles::layout`:
+        // any `<clipwindow> 1` activates `below.window` so descendant `<clips> 1` tiles
+        // opt into the ancestor clipwindow instead of self-clipping their own children
+        // to a collapsed self-rect. Standard non-locus menus keep `clips_children`.
+        if by_locus && tile.get("clipwindow").is_some_and(Value::truthy) {
+            below.window = Some(here.clip.map_or(here.area, |c| c.intersect(here.area)));
+        }
+        let clip_window_on = tile.get("clipwindow").is_some_and(Value::truthy) && tile.get(CLIP_WINDOW_ON).is_some_and(Value::truthy);
+        let clips_self = if by_locus && parent.window.is_some() { clip_window_on } else { clips_children(tile) };
+        if clips_self {
             below.clip = Some(below.clip.map_or(here.area, |c| c.intersect(here.area)));
         }
         if flag(ui, id, NO_ORIGIN) || (by_locus && !flag(ui, id, "locus")) {
@@ -1238,5 +1265,64 @@ mod tests {
         ui.unload_tile(b);
         let r = p.step(&mut ui, &[menu], &Input { at: Some((2.0, 2.0)), press: true, resolved: Some(taken), ..Input::default() }, &no_measure);
         assert!(r.clicks.is_empty());
+    }
+
+    #[test]
+    fn by_locus_clips_descendants_inside_clipwindow_are_hittable_without_self_clipping() {
+        let src = MemSource::default().with(
+            "clip_list.xml",
+            r#"<menu name="StartMenu">
+              <hotrect name="ListWindow">
+                <x>10</x><y>20</y><width>300</width><height>400</height><locus>1</locus><clipwindow>1</clipwindow>
+                <rect name="ListContainer">
+                  <alpha>0</alpha><locus>1</locus>
+                  <hotrect name="ListRow">
+                    <x>10</x><y>0</y><width>260</width><height>36</height><target>1</target><locus>1</locus><clips>1</clips>
+                    <rect name="DropdownList">
+                      <x>0</x><y>36</y><alpha>0</alpha><locus>1</locus>
+                      <hotrect name="DropdownRow">
+                        <x>0</x><y>0</y><width>260</width><height>32</height><target>1</target><locus>1</locus><clips>1</clips>
+                      </hotrect>
+                    </rect>
+                  </hotrect>
+                </rect>
+              </hotrect>
+              <hotrect name="DetailWindow">
+                <x>340</x><y>20</y><width>400</width><height>400</height><locus>1</locus><clipwindow>1</clipwindow>
+                <rect name="DetailContainer">
+                  <alpha>0</alpha><locus>1</locus>
+                  <hotrect name="DetailRow">
+                    <x>10</x><y>10</y><width>0</width><height>30</height><locus>1</locus><clips>1</clips>
+                    <text name="DetailText"><x>0</x><y>0</y><target>1</target><string>Sample Entry</string></text>
+                  </hotrect>
+                </rect>
+              </hotrect>
+            </menu>"#,
+        );
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "clip_list.xml").unwrap();
+        ui.update();
+        let measure = |_: f64, s: &str, _: Option<f64>| (10.0 * s.len() as f64, 20.0);
+        let candidates = hit_candidates_by_locus(&ui, menu, &measure);
+        let list_row = ui.find_tile("StartMenu/ListWindow/ListContainer/ListRow").unwrap();
+        let dropdown_row = ui.find_tile("StartMenu/ListWindow/ListContainer/ListRow/DropdownList/DropdownRow").unwrap();
+        let detail_text = ui.find_tile("StartMenu/DetailWindow/DetailContainer/DetailRow/DetailText").unwrap();
+
+        // Clicking ListRow inside ListWindow hits ListRow.
+        assert_eq!(top_hit(&ui, &candidates, (50.0, 35.0)).map(|h| h.tile), Some(list_row));
+        // Clicking DropdownRow at y=20+36+10=66 (below ListRow's height=36) must hit DropdownRow,
+        // NOT be clipped out by ListRow's <clips>1</clips>.
+        assert_eq!(top_hit(&ui, &candidates, (50.0, 66.0)).map(|h| h.tile), Some(dropdown_row));
+        // Clicking DetailText inside 0-width DetailRow must hit DetailText, clipped to DetailWindow.
+        assert_eq!(top_hit(&ui, &candidates, (365.0, 38.0)).map(|h| h.under), Some(detail_text));
+        // Outside ListWindow / DetailWindow remains clipped out.
+        assert_eq!(top_hit(&ui, &candidates, (50.0, 450.0)), None);
+        assert_eq!(top_hit(&ui, &candidates, (760.0, 38.0)), None);
+
+        // Standard non-locus hit_candidates keeps existing behavior: unmarked <clipwindow> 1
+        // does not activate ancestor window clipping, so ListRow/DetailRow still self-clip.
+        let standard = hit_candidates(&ui, menu, &measure);
+        assert_eq!(top_hit(&ui, &standard, (50.0, 66.0)), None);
+        assert_eq!(top_hit(&ui, &standard, (365.0, 38.0)), None);
     }
 }

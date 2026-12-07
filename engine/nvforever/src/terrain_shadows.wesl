@@ -24,29 +24,44 @@ struct Params {
     side: u32,
     // The most samples per texel (N).
     steps: u32,
-    // The first steps' length in texels.
+    // The first steps' length in texels (retained for Params layout parity).
     step_min: f32,
-    _pad0: f32,
+    // Highest exact max-height mip index (0..=9 for 512x512).
+    max_mip: u32,
     _pad1: f32,
     _pad2: f32,
 }
 
 const NO_SHADOW: f32 = -1.0e30;
-// Texels short of the reach where the samples stop (terrain_shadows.rs `EDGE_INSET`).
-const EDGE_INSET: f32 = 1.0e-3;
+// Small advance past a super-cell exit boundary to enter the next cell cleanly.
+const CELL_EPS: f32 = 1.0e-4;
+// Upper bound on hierarchical DDA iterations (Tevs 2008 visits ~25-80 cells on typical Mojave rays).
+const MAX_ITERS: u32 = 384u;
 
 @group(0) @binding(0) var heights: texture_2d<f32>;
 @group(0) @binding(1) var shadow_out: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(2) var<uniform> params: Params;
 
-// Where the ray from p along d enters the span [c, c + 1] on one axis (texel units); an axis
-// the ray does not move along never limits the entry.
-fn axis_entry(c: f32, p: f32, d: f32) -> f32 {
-    if abs(d) < 1.0e-6 {
-        return -1.0e30;
+// Where the ray from p along d enters and exits the square [cell_min, cell_min + cell_size]
+// (texel units): x = entry (>= 0), y = exit.
+fn cell_entry_exit(cell_min: vec2<f32>, cell_size: f32, p: vec2<f32>, d: vec2<f32>) -> vec2<f32> {
+    var ex = -1.0e30;
+    var tx = 1.0e30;
+    if abs(d.x) >= 1.0e-6 {
+        let a = (cell_min.x - p.x) / d.x;
+        let b = (cell_min.x + cell_size - p.x) / d.x;
+        ex = min(a, b);
+        tx = max(a, b);
     }
-    let edge = select(c + 1.0, c, d > 0.0);
-    return (edge - p) / d;
+    var ey = -1.0e30;
+    var ty = 1.0e30;
+    if abs(d.y) >= 1.0e-6 {
+        let a = (cell_min.y - p.y) / d.y;
+        let b = (cell_min.y + cell_size - p.y) / d.y;
+        ey = min(a, b);
+        ty = max(a, b);
+    }
+    return vec2<f32>(max(max(ex, ey), 0.0), min(tx, ty));
 }
 
 // Horizontal distance (texels) from p along d to the map's edge.
@@ -65,48 +80,55 @@ fn edge_distance(p: vec2<f32>, d: vec2<f32>, side: f32) -> f32 {
     return t;
 }
 
-// The march from texel `own`'s centre (terrain_shadows.rs module notes, "The march").
+// Hierarchical Tevs 2008 maximum-mipmap DDA march from texel `own`'s centre: skips empty or
+// provably below-`best` 2^level super-cells in O(1) load while descending to mip 0 around
+// real occluders so narrow distant ridges are never missed.
 fn march(own: vec2<i32>) -> vec2<f32> {
     let side = i32(params.side);
     let p = vec2<f32>(own) + vec2<f32>(0.5, 0.5);
     let d = params.dir;
-    // Past this distance nothing can rise above the lowest valid height, and past the
-    // map's edge nothing is known.
     let reach = min(edge_distance(p, d, f32(params.side)), max(params.top - params.bottom, 0.0) / params.tan_texel);
-    let n = min(params.steps, u32(ceil(max(reach, 0.0) / params.step_min)));
-    let b = max(reach - f32(params.steps) * params.step_min, 0.0) / (f32(params.steps) * f32(params.steps));
-    // The last sample lies just inside the reach, never on the map's edge itself (where it
-    // would read outside the map and skip the last texel the ray crosses).
-    let end = max(reach - EDGE_INSET, 0.0);
+    let own_ee = cell_entry_exit(vec2<f32>(own), 1.0, p, d);
+    var t = own_ee.y + CELL_EPS;
+    var level = 0u;
     var best = NO_SHADOW;
     var best_t = 0.0;
-    var last = own;
-    for (var i = 1u; i <= n; i = i + 1u) {
-        let fi = f32(i);
-        let t = min(params.step_min * fi + b * fi * fi, end);
-        let c = vec2<i32>(floor(p + t * d));
-        if c.x < 0 || c.y < 0 || c.x >= side || c.y >= side {
+    for (var iter = 0u; iter < MAX_ITERS; iter = iter + 1u) {
+        if t >= reach {
             break;
         }
-        // The receiver's own texel (its maximum is the receiver's own ground) and a texel
-        // already visited are left out.
-        if all(c == last) {
-            continue;
+        if params.top - t * params.tan_texel <= best {
+            break;
         }
-        last = c;
-        let entry = max(max(axis_entry(f32(c.x), p.x, d.x), axis_entry(f32(c.y), p.y, d.y)), 0.0);
+        let base_c = vec2<i32>(floor(p + t * d));
+        if base_c.x < 0 || base_c.y < 0 || base_c.x >= side || base_c.y >= side {
+            break;
+        }
+        let cell_c = vec2<i32>(base_c.x >> level, base_c.y >> level);
+        let cell_size = f32(1u << level);
+        let ee = cell_entry_exit(vec2<f32>(cell_c) * cell_size, cell_size, p, d);
+        let entry = ee.x;
         let fall = entry * params.tan_texel;
-        // Every texel after this one is entered later: none can beat `best` any more.
         if params.top - fall <= best {
             break;
         }
-        let h = textureLoad(heights, c, 0);
-        if h.g > 0.5 {
-            let s = h.r - fall;
-            if s > best {
-                best = s;
-                best_t = entry;
+        let h = textureLoad(heights, cell_c, i32(level));
+        if h.g <= 0.5 || (h.r - fall) <= best {
+            t = max(ee.y, t) + CELL_EPS;
+            if level < params.max_mip {
+                level = level + 1u;
             }
+        } else if level > 0u {
+            level = level - 1u;
+        } else {
+            if !all(cell_c == own) {
+                let s = h.r - fall;
+                if s > best {
+                    best = s;
+                    best_t = entry;
+                }
+            }
+            t = max(ee.y, t) + CELL_EPS;
         }
     }
     if best <= NO_SHADOW {

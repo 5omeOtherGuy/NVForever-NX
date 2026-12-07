@@ -397,6 +397,8 @@ fn a_package_asks_for_its_begin_and_change_idles() {
     assert_eq!(asked(&mut g), [(player.0, IDLE_WAKE, IdleSource::PackageChange)]);
     assert_eq!(g.extra[&player].current_package, None);
     assert!(g.extra[&player].script_package.is_none());
+    // The engine is told the package is gone, so its idle stops (#6148).
+    assert_eq!(g.package_idle_stops, [(player, FormId(P_SECOND))]);
 }
 
 /// A package's begin topic is said after its result script and before its begin idle

@@ -270,11 +270,12 @@ impl Gen<'_> {
             XKind::Num => Some(XExpr::Num { value: t.text.parse().unwrap_or(0.0), text: t.text.clone() }),
             XKind::Str => Some(XExpr::Str { s: t.text.clone() }),
             XKind::Open => {
-                // `(float f)` or `(int i = …)`: the type word of a variable declared there
-                // ([`crate::compile::parse::inline_decls`]) is dropped.
+                // `(float f)`, `(int i = …)`, `(Short bDone == 0)`: the type word of a
+                // variable declared there ([`crate::compile::parse::inline_decls`]) is
+                // dropped.
                 if p.peek().is_some_and(|w| w.kind == XKind::Word && DeclType::from_word(&w.text).is_some())
-                    && p.peek2().is_some_and(|n| n.kind == XKind::Word && self.var(&n.text).is_some())
-                    && p.t.get(p.i + 2).is_some_and(|a| a.kind == XKind::Close || a.is(XKind::Op, "=") || a.is(XKind::Op, ":="))
+                    && p.peek2().is_some_and(|n| n.kind == XKind::Word && !n.text.contains('.') && self.var(&n.text).is_some())
+                    && p.t.get(p.i + 2).is_some_and(|a| matches!(a.kind, XKind::Close | XKind::Op | XKind::LBracket))
                 {
                     p.next();
                 }

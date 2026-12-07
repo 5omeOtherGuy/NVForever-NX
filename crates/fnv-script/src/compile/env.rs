@@ -181,9 +181,15 @@ impl<'a> LoadOrderIndex<'a> {
 /// - `MapMarker` is `0x00000010` [observed: CASM with MCM 1.8's compiled script lists form
 ///   `0x00000010` where its source says `rRef.gbo == MapMarker`; the base game's map marker
 ///   references have that base, refs.md]; a static [hypothesis: nothing here reads the type].
-/// - `BobbyPin` is `0x0000000A` (`MISC`, whose `FalloutNV.esm` EDID is `Lockpick`)
-///   [documented: FalloutNV.esm 0x0000000A Lockpick; hypothesis/design: GECK built-in
-///   BobbyPin alias].
+/// - `BobbyPin` is `0x0000000A` (`MISC`; `FalloutNV.esm` defines FormID `0x0000000A` with
+///   EDID `Lockpick` [observed: FalloutNV.esm]) [observed: The Weapon Mod Menu 1.2 (Nexus
+///   mod 44515), The Weapon Mod Menu.esp QUST 0x00000ADE stage 99 result script writes
+///   `"Player.AddItem BobbyPin 1 1"` / `"Player.RemoveItem BobbyPin 1 1"` and its compiled
+///   SCRO table holds `0x0000000A` alongside `0x00000014` (`Player`) and `0x00000ADE`
+///   (`WMM`); MCM Extender 1.6.3 (Nexus mod 93642),
+///   `NVSE/user_defined_functions/MCMExtender/OnRestart.gek:66` also writes
+///   `"Goo1.AuxVarSetRef \"*MCMExt_Clones\" BobbyPin -1"` with no plugin defining
+///   `BobbyPin`].
 const BUILT_IN: [(&str, u32, [u8; 4]); 2] = [
     ("MapMarker", 0x0000_0010, *b"STAT"),
     ("BobbyPin", 0x0000_000A, *b"MISC"),

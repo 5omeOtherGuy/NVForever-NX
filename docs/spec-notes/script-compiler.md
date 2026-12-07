@@ -271,9 +271,15 @@ the editor-parity and runtime compiles keep their errors) [decision]:
   lists that form where its source says `rRef.gbo == MapMarker`]. Until then the name
   compiled as an unknown function and the line was skipped every frame (256,575 skips in
   the owner's eight-minute run of 2026-11-12). `BobbyPin` likewise resolves to
-  `0x0000000A` (`MISC`, whose `FalloutNV.esm` EDID is `Lockpick`) as a fallback when no
-  visible plugin defines a `BobbyPin` EDID [documented: FalloutNV.esm 0x0000000A Lockpick;
-  hypothesis/design: GECK built-in BobbyPin alias]. Only forms read this way are listed.
+  `0x0000000A` (`MISC`; `FalloutNV.esm` defines FormID `0x0000000A` with EDID `Lockpick` [observed: FalloutNV.esm]) as a fallback when no
+  visible plugin defines a `BobbyPin` EDID [observed: The Weapon Mod Menu 1.2 (Nexus mod
+  44515), The Weapon Mod Menu.esp QUST 0x00000ADE stage 99 result script writes
+  `"Player.AddItem BobbyPin 1 1"` / `"Player.RemoveItem BobbyPin 1 1"` and its compiled
+  SCRO table holds `0x0000000A` alongside `0x00000014` (`Player`) and `0x00000ADE`
+  (`WMM`); MCM Extender 1.6.3 (Nexus mod 93642),
+  `NVSE/user_defined_functions/MCMExtender/OnRestart.gek:66` also writes
+  `"Goo1.AuxVarSetRef \"*MCMExt_Clones\" BobbyPin -1"` with no plugin defining `BobbyPin`].
+  Only forms read this way are listed.
 - **An enumeration name the table lacks** (an animation group, an actor value, a
   statistic) compiles, with a warning, to code 65535, which no entry has. The table holds
   only the names seen in compiled scripts (scripts.md §2).

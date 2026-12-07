@@ -26,6 +26,8 @@ pub const TRIGGER_PRESS_THRESHOLD: f32 = 30.0 / 255.0;
 /// [documented: GECK wiki Auto Aim Settings, 1800].
 pub const DEFAULT_AUTO_AIM_MAX_DISTANCE: f64 = 1800.0;
 
+type CrosshairSensesSnap = (Option<FormId>, Option<FormId>, Option<u32>, u64);
+
 /// The JIP registrations of a session.
 #[derive(Debug, Clone, Default)]
 pub struct JipEvents {
@@ -50,7 +52,7 @@ pub struct JipEvents {
     /// Last `(crosshair_ref, crosshair_far, reticle_hit_bits, auto_aim_max_bits)`
     /// snapshot synced from `Senses`, so explicit `set_pc_target` calls are not
     /// overwritten on ticks when `Senses` has not changed.
-    last_crosshair_senses: (Option<FormId>, Option<FormId>, Option<u32>, u64),
+    last_crosshair_senses: CrosshairSensesSnap,
     /// ScriptWait: the waiting block of each script instance (one at a time
     /// [documented: ScriptWait]); not saved [hypothesis, as the registrations].
     pub waits: std::collections::HashMap<crate::game::InstKey, Waiting>,
@@ -715,7 +717,7 @@ impl Game<'_> {
         }
     }
 
-    fn is_pc_target_actor(&self, r: FormId) -> bool {
+    pub(crate) fn is_pc_target_actor(&self, r: FormId) -> bool {
         r != FormId::PLAYER_REF
             && matches!(
                 crate::functions::base_of(self, r).and_then(|b| self.data.sig(b)).as_ref(),
@@ -743,10 +745,7 @@ impl Game<'_> {
         Some(candidate)
     }
 
-    /// Synchronize `SetOnPCTargetChangeEventHandler` (`pctargetchange`) against `Senses`
-    /// (`crosshair_far`, `crosshair_ref`, `reticle`, and `fAutoAimMaxDistance`) whenever
-    /// any of those inputs changed.
-    pub(crate) fn sync_pc_target(&mut self) {
+    fn crosshair_senses_snap(&self) -> (f64, CrosshairSensesSnap) {
         let max_dist = crate::combat::setting(self, "fAutoAimMaxDistance", DEFAULT_AUTO_AIM_MAX_DISTANCE);
         let snap = (
             self.senses.crosshair_ref,
@@ -754,6 +753,27 @@ impl Game<'_> {
             self.senses.reticle.and_then(|r| r.hit).map(f32::to_bits),
             max_dist.to_bits(),
         );
+        (max_dist, snap)
+    }
+
+    /// Read the player's current reticle/auto-aim actor without mutating state or firing
+    /// `pctargetchange`: uses `self.jip.pc_target` while `Senses` is unchanged (preserving
+    /// explicit `set_pc_target` calls), and falls back to `pc_target_from_senses` if
+    /// `Senses` or `fAutoAimMaxDistance` changed before the next `sync_pc_target` tick.
+    pub(crate) fn current_pc_target(&self) -> Option<FormId> {
+        let (max_dist, snap) = self.crosshair_senses_snap();
+        if snap == self.jip.last_crosshair_senses {
+            self.jip.pc_target
+        } else {
+            self.pc_target_from_senses(max_dist)
+        }
+    }
+
+    /// Synchronize `SetOnPCTargetChangeEventHandler` (`pctargetchange`) against `Senses`
+    /// (`crosshair_far`, `crosshair_ref`, `reticle`, and `fAutoAimMaxDistance`) whenever
+    /// any of those inputs changed.
+    pub(crate) fn sync_pc_target(&mut self) {
+        let (max_dist, snap) = self.crosshair_senses_snap();
         if snap == self.jip.last_crosshair_senses {
             return;
         }
@@ -768,7 +788,13 @@ impl Game<'_> {
     /// normalize to `None` [documented: SetOnPCTargetChangeEventHandler,
     /// docs/spec-notes/jip-events.md §2]. Returns how many handlers ran.
     pub fn set_pc_target(&mut self, target: Option<FormId>) -> usize {
+        self.jip.last_crosshair_senses = self.crosshair_senses_snap().1;
         let next = target.filter(|&r| self.is_pc_target_actor(r));
+        if let Some(n) = next.filter(|&n| self.is_valid_player_combat_target(n)) {
+            if self.awareness.player_hit_target.is_some_and(|(t, _)| t != n) {
+                self.awareness.player_hit_target = None;
+            }
+        }
         if next == self.jip.pc_target {
             return 0;
         }

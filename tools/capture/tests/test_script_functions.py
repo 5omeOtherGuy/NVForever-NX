@@ -230,6 +230,14 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(doc["anomalies"], [])
         self.assertIn("| ref.[FrobWidget]", sf.render_md(doc))
 
+        skip = by_name["SkipAnim"]
+        self.assertEqual(skip["family"], "vanilla")
+        self.assertEqual(skip["origin"], "GECK1")
+        self.assertEqual(skip["calling_reference"], "ref")
+        self.assertEqual(skip["returns"], {"type": "void", "name": None})
+        self.assertEqual(skip["wiki"], "https://geckwiki.com/index.php?title=SkipAnim")
+        self.assertNotIn("opcodes", skip)
+
 
 if __name__ == "__main__":
     unittest.main()

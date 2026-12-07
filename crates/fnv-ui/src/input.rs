@@ -668,6 +668,23 @@ impl Pointer {
         ui.is_live(t) && shown(ui, t) && targets(ui, t)
     }
 
+    /// Whether a `_PCButton_<key>` shortcut may pulse `t`: shown and live, and either a
+    /// target (`target != 0`) or a `<hotrect>` that omits an explicit `target` trait
+    /// [observed: The Weapon Mod Menu 1.2 (Nexus mod 44515),
+    /// `menus/prefabs/WMM/WMMTrigger.xml` binds `<_PCButton_E> WMMCancel </_PCButton_E>`
+    /// and `<_PCButton_X> WMMTrigger </_PCButton_X>` to `<hotrect name="WMMTrigger">` and
+    /// `<hotrect name="WMMCancel">` which omit `<target>` entirely; hypothesis; design:
+    /// `<hotrect>` tiles exist solely as clickable hit regions, while non-`<hotrect>`
+    /// (`<image>`/`<text>`) tiles without `<target>` stay rejected pending an original-game
+    /// probe, and disabled tiles with `<target>0</target>` or hidden tiles remain ignored].
+    fn takes_pc_key(ui: &Ui, t: TileId) -> bool {
+        if !ui.is_live(t) || !shown(ui, t) {
+            return false;
+        }
+        let tile = ui.tile(t);
+        targets(ui, t) || (tile.kind == "hotrect" && tile.get("target").is_none())
+    }
+
     /// `_PCButton_<key>` on the menu names the tile the key clicks [observed: the vanilla
     /// menu files, e.g. `_PCButton_E` naming the exit button; documented: the menus' own
     /// key hints, docs/spec-notes/lockpicking.md §2 "E is Exit"]. The name is looked for as
@@ -676,7 +693,7 @@ impl Pointer {
         let Some(name) = ui.tile(menu).get(&pc_button_trait(key)).map(Value::text) else { return };
         let name = name.trim().to_string();
         match ui.resolve(menu, &crate::expr::Src::Named(name.clone())) {
-            Some(t) if t != menu && Self::takes_keys(ui, t) => {
+            Some(t) if t != menu && Self::takes_pc_key(ui, t) => {
                 let c = self.click(ui, t, shift, By::Key(key.to_string()));
                 report.clicks.push(c);
             }
@@ -1055,6 +1072,47 @@ mod tests {
         let ok = id(&ui, "TestMenu/Main/OkButton");
         let r = p.step(&mut ui, &[menu], &Input { keys: vec!["S".into()], ..Input::default() }, &no_measure);
         assert_eq!(r.clicks, [Click { tile: ok, id: Some(1.0), by: By::Key("S".into()), stamp: 0 }]);
+    }
+
+    #[test]
+    fn pc_key_pulses_hotrect_without_explicit_target_trait() {
+        let src = crate::MemSource::default().with(
+            "inv.xml",
+            r#"<menu name="InventoryMenu">
+  <_PCButton_X> HotkeyTrigger </_PCButton_X>
+  <_PCButton_D> DisabledTrigger </_PCButton_D>
+  <_PCButton_H> HiddenTrigger </_PCButton_H>
+  <hotrect name="HotkeyTrigger">
+    <_Click> <add src="me()" trait="clicked"/> <max> 0 </max> <min> 1 </min> </_Click>
+  </hotrect>
+  <hotrect name="DisabledTrigger">
+    <target> &false; </target>
+  </hotrect>
+  <hotrect name="HiddenTrigger">
+    <visible> &false; </visible>
+  </hotrect>
+</menu>"#,
+        );
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "inv.xml").unwrap();
+        let trigger = id(&ui, "InventoryMenu/HotkeyTrigger");
+        let mut p = Pointer::default();
+
+        // A live, visible `<hotrect>` omitting `<target>` receives the `_PCButton_X` click pulse.
+        let r = p.step(&mut ui, &[menu], &Input { keys: vec!["X".into()], ..Input::default() }, &no_measure);
+        assert_eq!(r.clicks, [Click { tile: trigger, id: None, by: By::Key("X".into()), stamp: 0 }]);
+        assert_eq!(ui.get_float("InventoryMenu/HotkeyTrigger/clicked"), Some(1.0));
+        ui.update();
+        assert_eq!(ui.get_float("InventoryMenu/HotkeyTrigger/_Click"), Some(1.0));
+
+        // An explicit `<target>&false;</target>` hotrect remains disabled for `_PCButton_*`.
+        let r = p.step(&mut ui, &[menu], &Input { keys: vec!["D".into()], ..Input::default() }, &no_measure);
+        assert!(r.clicks.is_empty(), "explicit target=0 hotrect must not click: {r:?}");
+        assert_eq!(ui.get_float("InventoryMenu/HotkeyTrigger/clicked"), Some(0.0));
+
+        // A hidden `<hotrect>` omitting `<target>` remains ignored for `_PCButton_*`.
+        let r = p.step(&mut ui, &[menu], &Input { keys: vec!["H".into()], ..Input::default() }, &no_measure);
+        assert!(r.clicks.is_empty(), "hidden hotrect must not click: {r:?}");
     }
 
     /// A marked tile's children stand from where it stands, not from its place.

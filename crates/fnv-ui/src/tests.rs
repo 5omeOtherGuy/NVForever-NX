@@ -2463,3 +2463,47 @@ fn missing_user_trait_target_requires_a_menu_root() {
         }
     }
 }
+
+#[test]
+fn missing_builtin_numeric_trait_target_matches_standard_omitted_traits_only() {
+    let mut ui = Ui::new();
+    let source = MemSource::default().with(
+        "inv.xml",
+        r#"<menu name="InventoryMenu">
+            <rect name="IM_MainRect">
+                <image name="IM_ItemIcon"><width>380</width><height>380</height></image>
+                <rect name="Dup"/><rect name="Dup"/>
+            </rect>
+        </menu>"#,
+    );
+    let _menu = ui.load_menu(&source, "inv.xml").unwrap();
+    let icon = ui.find_tile("InventoryMenu/IM_MainRect/IM_ItemIcon").unwrap();
+    for count in [crate::Count::FromFirst, crate::Count::FromLast] {
+        assert_eq!(
+            ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/depth", count),
+            Some((icon, "depth")),
+        );
+        assert_eq!(
+            ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/ALPHA", count),
+            Some((icon, "ALPHA")),
+        );
+        assert_eq!(
+            ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/user7", count),
+            Some((icon, "user7")),
+        );
+        assert_eq!(
+            ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/user23", count),
+            Some((icon, "user23")),
+        );
+        // Existing, unsourced/out-of-range, unknown, non-ASCII UTF-8, visible, ambiguous, or pseudo-root paths are rejected.
+        assert_eq!(ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/width", count), None);
+        assert_eq!(ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/bogus", count), None);
+        assert_eq!(ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/wraplines", count), None);
+        assert_eq!(ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/dragstartx", count), None);
+        assert_eq!(ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/user24", count), None);
+        assert_eq!(ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/fooé", count), None);
+        assert_eq!(ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/visible", count), None);
+        assert_eq!(ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/Dup/alpha", count), None);
+        assert_eq!(ui.missing_builtin_numeric_trait_target("globals()/alpha", count), None);
+    }
+}

@@ -111,6 +111,11 @@ pub fn write_has_controller(ui: &mut fnv_ui::Ui, connected: bool) {
 }
 
 impl MenuFiles<'_, '_> {
+    /// Whether the main menu is currently open.
+    pub(crate) fn main_menu_open(&self) -> bool {
+        self.main_menu.as_ref().is_some_and(|m| m.open)
+    }
+
     /// Install before startup/load scripts, and retry if GameData arrived later.
     /// Game::restore creates fresh UiExtra, so every new game gets its own cache [design].
     pub(crate) fn install_measure(&self, game: &mut fnv_game::Game<'_>) {

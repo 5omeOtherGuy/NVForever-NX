@@ -533,6 +533,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             // The player (player.rs).
             (0x1111, "EnableFastTravel", Impl(player::enable_fast_travel)),
             (0x125E, "UnlockChallenge", Impl(player::unlock_challenge)),
+            (0x125F, "ChallengeLocked", Impl(player::challenge_locked)),
             (0x1266, "GetChallengeCompleted", Impl(player::get_challenge_completed)),
             (0x126C, "RemoveRecurringFromChallenge", Impl(player::remove_recurring_from_challenge)),
             (0x10E7, "SetInCharGen", Impl(player::set_in_chargen)),

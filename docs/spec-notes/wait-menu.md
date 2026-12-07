@@ -373,23 +373,20 @@ screen instead of the menu, in this order [engineering choice: the order]:
    sets `fHostileActorExteriorDistance` or `fHostileActorInteriorDistance` is followed.
    NVForever's actors do not fight on their own yet, so this is "would attack", not "is
    attacking".
-6. **In combat** [owner request 2026-10-17]: a drawn actor in a combat state (Alert,
-   Combat, Lost) has the player on its target or alert list, which is what IsInCombat
-   on the player reads (`fnv_game::awareness`), limited to the drawn actors
-   [hypothesis: an actor in a cell no longer loaded keeps its combat state after the
-   player left (observed in the corpse-respawn smoke run: cazadors 28000 units away),
-   and the player who went away is not being fought]. It comes after rule 5
-   [hypothesis: in a fight the enemy is near, and the "enemies are nearby" line is the
-   original's own], so it catches a hunter farther away or one the player provoked.
-   The line is `sNoWaitInCombat` or `sNoSleepCombat` [documented names; no record in
-   FalloutNV.esm, so NVForever's wording unless a plugin sets them].
-7. **Trespassing** [owner request 2026-10-17]: the player is in an owned cell, not
+6. **Trespassing** [owner request 2026-10-17]: the player is in an owned cell, not
    public, that is not theirs (`fnv_game::crime`'s trespass cell, the one owners warn
    the player in): an NVForever line, no setting being known for it.
-8. **Someone else's bed** (sleeping only): the bed reference has an owner that is an
+7. **Someone else's bed** (sleeping only): the bed reference has an owner that is an
    actor other than the player, or a faction the player is not in: the
    `sNoSleepInOwnedBed` line [hypothesis: the reference's own owner, as `IsOwner` reads
    it; the cell's owner is not looked at]. The player still lies down on it.
+
+**Removed rule — In combat** [owner decision 2026-12-07, #5014]: Wait and Sleep are
+refused by nearby-hostile radius (`Refusal::HostilesNear`, rule 5) rather than by
+combat status at any distance (`Refusal::InCombat`, `sNoWaitInCombat` / `sNoSleepCombat`).
+An earlier rule followed drawn actors in Alert/Combat/Lost with the player on a target
+or alert list, which blocked outdoor Wait in Goodsprings (`wait-after-coyote-fight`)
+while a distant coyote remained in combat/search beyond the hostile radius.
 
 Where a text's setting has no record (all but the two about enemies), the line is
 NVForever's own wording; a plugin that sets the setting is followed.

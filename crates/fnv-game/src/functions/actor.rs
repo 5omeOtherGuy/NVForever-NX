@@ -1248,6 +1248,12 @@ pub(crate) fn forget_relations(g: &Game) {
     }
 }
 
+/// Whether `id` (or its uncloned original) is an actor base form (`NPC_` / `CREA` / player).
+pub(crate) fn is_actor_base(g: &Game, id: FormId) -> bool {
+    let orig = g.unclone(id);
+    orig == FormId::PLAYER_BASE || g.data.actors.contains_key(&orig)
+}
+
 /// How the factions `mine` together stand towards actor `o`, combined as
 /// [`faction_relation`] does (0 neutral, 1 enemy, 2 ally, 3 friend). A media location
 /// controller's conditional faction asks this of the player (docs/spec-notes/audio.md §13).

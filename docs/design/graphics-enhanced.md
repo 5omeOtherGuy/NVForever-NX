@@ -4821,7 +4821,10 @@ sky's image-based light as in any other physical run and puts the sky's diffuse 
 world camera, and on the world camera (the one that carries the reflection cube) the
 reflection cube's specular cube takes the specular slot (physical_ibl.rs
 `select_specular_map`, nvf_assets reflection_cube.rs `attach_one`). The sky's own specular
-cube is then not bound on that view. The reflection pairing goes in after the physical light
+cube is then not bound on that view, and the view's light keeps the cube's unit intensity
+(`light_unit()`) under every visual preset: Bevy's `EnvironmentMapLight` has one intensity
+for both cubes, so a preset's `sky` and `ambient` reach neither cube on that view
+(physical_ibl.rs `view_ibl_intensity`; docs/design/tonemapping-presets.md). The reflection pairing goes in after the physical light
 loop and its hooks (lights/reflection_gate.rs `PHYSICAL_PAIR_EDITS`), and only then is the
 cube paired; if its anchor is missing no cube is paired and the sky's light reaches every
 surface as without a pack. With the pairing:

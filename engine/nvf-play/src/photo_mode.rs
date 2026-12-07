@@ -845,7 +845,7 @@ pub struct PhotoInput<'w, 's> {
     bindings: Res<'w, Bindings>,
     sticks: Option<Res<'w, crate::pad::StickButtons>>,
     /// A live tool holding the controls (`crate::live_tool`) and a text field with the keys:
-    /// the Photo Mode binding does not open photo mode over either.
+    /// the Photo Mode binding is not read while either holds.
     holds: (Option<Res<'w, crate::live_tool::LiveTool>>, Option<Res<'w, crate::bindings::KeyboardCapture>>),
 }
 
@@ -853,7 +853,7 @@ impl PhotoInput<'_, '_> {
     /// `k` is down (`now`: gone down this frame).
     fn read(&self, k: PhotoKey, now: bool) -> bool {
         if k == PhotoKey::Open {
-            // Not over a live tool, and not a key typed into a text field [design, #5831].
+            // Not read while a live tool holds the controls or a text field has the keys [design, #5831].
             let held = self.holds.0.as_ref().is_some_and(|t| t.holds()) || self.holds.1.as_ref().is_some_and(|c| c.0);
             return !held && self.bound(Control::PhotoMode, now);
         }
@@ -2461,6 +2461,10 @@ mod tests {
     #[test]
     fn photo_mode_keys_are_fixed() {
         assert!(PhotoKey::Open.keys().is_empty() && PhotoKey::Open.pad().is_none(), "the opener is the Photo Mode binding");
+        assert_eq!(PhotoKey::Take.mouse(), Some(MouseButton::Left));
+        assert_eq!(PhotoKey::Take.pad(), Some(GamepadButton::South));
+        assert_eq!(help_lines(false, true)[0], "Enter) Take Photo   H) Hide");
+        assert_eq!(help_lines(true, true)[1], "X) Reset   B) Exit");
     }
 
     /// The Photo Mode binding opens nothing while a live tool holds the controls or a text
@@ -2475,15 +2479,14 @@ mod tests {
         assert!(sys.get(app.world()).unwrap().just_pressed(PhotoKey::Open));
         app.world_mut().resource_mut::<crate::live_tool::LiveTool>().open("test");
         assert!(!sys.get(app.world()).unwrap().just_pressed(PhotoKey::Open), "not over a live tool");
-        // Closed, and the next frame has let the hold go.
-        app.insert_resource(crate::live_tool::LiveTool::default());
+        // Closed: the closing frame still holds (its Esc opens nothing), the next lets go.
+        app.world_mut().resource_mut::<crate::live_tool::LiveTool>().close();
+        assert!(!sys.get(app.world()).unwrap().just_pressed(PhotoKey::Open), "not on the closing frame");
+        bevy::ecs::system::RunSystemOnce::run_system_once(app.world_mut(), crate::live_tool::settle).unwrap();
+        assert!(sys.get(app.world()).unwrap().just_pressed(PhotoKey::Open), "after the closing frame");
         app.insert_resource(crate::bindings::KeyboardCapture(true));
         assert!(!sys.get(app.world()).unwrap().just_pressed(PhotoKey::Open), "not a typed key");
         app.insert_resource(crate::bindings::KeyboardCapture(false));
         assert!(sys.get(app.world()).unwrap().just_pressed(PhotoKey::Open));
-        assert_eq!(PhotoKey::Take.mouse(), Some(MouseButton::Left));
-        assert_eq!(PhotoKey::Take.pad(), Some(GamepadButton::South));
-        assert_eq!(help_lines(false, true)[0], "Enter) Take Photo   H) Hide");
-        assert_eq!(help_lines(true, true)[1], "X) Reset   B) Exit");
     }
 }

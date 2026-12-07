@@ -798,8 +798,11 @@ pub fn clear_screen_blood(g: &mut Game, _ctx: &ConsoleCtx, _a: &[String]) -> Res
     Ok(vec!["Screen blood cleared".into()])
 }
 
-/// `CloseAllMenus` (`cam`): every open menu closes, the console too.
+/// `CloseAllMenus` (`cam`): every open menu closes, the console too. A menu a script
+/// asked for that the engine has not drawn yet never opens ([`Game::drop_undrawn_menus`],
+/// #6144).
 pub fn close_all_menus(g: &mut Game, _ctx: &ConsoleCtx, _a: &[String]) -> Result<Vec<String>, String> {
+    g.drop_undrawn_menus();
     g.console_requests.push(ConsoleRequest::CloseMenus);
     Ok(Vec::new())
 }

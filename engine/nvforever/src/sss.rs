@@ -432,6 +432,14 @@ mod tests {
                             };
                             assert!(lighting.contains(&expected), "foliage physical={physical} ao={ao_on}: {expected}");
                         }
+                        let fol_shadow_line = lighting
+                            .lines()
+                            .find(|l| l.contains("let nvf_fol_has_shadow ="))
+                            .expect("nvf_fol_has_shadow binding");
+                        assert!(
+                            !fol_shadow_line.contains("NVF_MESH_FLAGS_NO_DIRECTIONAL_SHADOWS_BIT"),
+                            "nvf_fol_has_shadow must not reference removed NVF_MESH_FLAGS_NO_DIRECTIONAL_SHADOWS_BIT: {fol_shadow_line}"
+                        );
                         assert!(!code(&foliage).contains("nvf_sss_point_skin("));
                         if physical {
                             let front_at = lighting.find("lighting_input.diffuse_color = diffuse_color * 0.78;").expect("physical foliage scales direct diffuse");

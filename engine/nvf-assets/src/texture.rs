@@ -333,6 +333,40 @@ fn dds_texture(bytes: &[u8], usage: TextureUsage, bc_supported: bool, top_only: 
     crate::guard::guarded(|| dds_image_unguarded(bytes, usage, bc_supported, top_only))
 }
 
+/// The mean alpha (of 255) from which a normal map's alpha is not read as a specular mask:
+/// the shape gets the specular of a normal map without alpha (`nif_spawn::UNMASKED_SPECULAR`)
+/// [hypothesis: an alpha left white, not a painted mask. Of the 2,998 normal maps with an
+/// alpha channel, 16 have a mean of 250 or more and the next has 245.6; among the 16 are
+/// three distant (LOD) building maps, a dumpster, a cafeteria tray and the gore caps
+/// `gore\meatcapgore01_n.dds` (254.8, no texel below 226) and `gore\fxbasegore_n.dds`
+/// (254.4), while authored masks have quartiles 21 / 35 / 58 [observed:
+/// `crates/fnv-nif/examples/normal_mask_survey.rs`]. Read as a full mask, the reflectance
+/// gave the caps' dark red meat an F0 of 0.16, 50 times the median mask's, and they drew
+/// as silvery foil (#6232)].
+pub const FULL_MASK_MEAN: f64 = 250.0;
+
+/// Whether a normal map's alpha is all but full ([`FULL_MASK_MEAN`]), measured on its
+/// smallest level of at least 4 × 4 texels (a mip level keeps the top level's mean).
+/// Formats this cannot decode on the CPU (BC7) count as painted.
+fn alpha_unpainted(dds: &Dds) -> bool {
+    let Some(levels) = dds.levels.first() else { return false };
+    let Some(m) = (0..levels.len()).rev().find(|&m| {
+        let (w, h) = dds.header.level_dims(m as u32);
+        w >= 4 && h >= 4
+    }) else {
+        return false;
+    };
+    let (w, h) = dds.header.level_dims(m as u32);
+    let rgba = match dds.format {
+        Format::Dxt3 | Format::Dxt5 => fnv_dds::decode_blocks(dds.format, w, h, levels[m]),
+        Format::Dxt1 | Format::Bc4U | Format::Bc4S | Format::Bc5U | Format::Bc5S | Format::Bc7 => None,
+        other => to_rgba8(other, levels[m]),
+    };
+    let Some(rgba) = rgba.filter(|p| p.len() >= 4) else { return false };
+    let px = rgba.as_chunks::<4>().0;
+    px.iter().map(|p| f64::from(p[3])).sum::<f64>() / px.len() as f64 >= FULL_MASK_MEAN
+}
+
 fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, top_only: bool) -> Result<DecodedTexture, String> {
     let srgb = usage == TextureUsage::Color;
     let dds = Dds::parse(bytes).map_err(|e| e.to_string())?;
@@ -456,8 +490,10 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
     // successful path, the CPU-decoded DXT one included, ends here. A DX10 BC1 keeps its
     // source's classification when decoded to RGBA8 off the block grid, as it has when
     // uploaded as blocks; a legacy odd-sized DXT1 keeps main's classification (alpha
-    // read as a mask) unchanged.
-    let lacks_alpha = dds.alpha_opaque()
+    // read as a mask) unchanged. A normal map whose alpha is all but full holds no mask
+    // either ([`FULL_MASK_MEAN`]).
+    let lacks_alpha = (usage == TextureUsage::Normal && alpha_unpainted(&dds))
+        || dds.alpha_opaque()
         || matches!(dds.format, Format::Bc5U | Format::Bc5S | Format::Bc4U | Format::Bc4S)
         || (dds.format == Format::Dxt1 && dds.header.dx10.is_some())
         || crate::nif_spawn::format_lacks_alpha(format);
@@ -1592,6 +1628,25 @@ mod tests {
         blk
     }
 
+    /// #6232: a normal map whose alpha is all but full (the gore caps' `meatcapgore01_n.dds`,
+    /// mean 254.8) holds no specular mask; one at the median authored mask (35) does, and so
+    /// does one just under the line. A colour map's alpha is not judged.
+    #[test]
+    fn a_normal_map_with_an_all_but_full_alpha_holds_no_mask() {
+        let map = |alphas: [u8; 4]| {
+            let payload: Vec<u8> = alphas.iter().flat_map(|&a| dxt5_block(a)).collect();
+            dds(b"DXT5", 8, 8, &payload)
+        };
+        // Mean (255 + 255 + 255 + 240) / 4 = 251.25: unpainted, as blocks or decoded.
+        for bc in [true, false] {
+            assert!(super::dds_texture(&map([255, 255, 255, 240]), super::TextureUsage::Normal, bc, false).unwrap().lacks_alpha);
+        }
+        // Mean (255 + 255 + 255 + 230) / 4 = 248.75: a mask.
+        assert!(!super::dds_texture(&map([255, 255, 255, 230]), super::TextureUsage::Normal, true, false).unwrap().lacks_alpha);
+        assert!(!super::dds_texture(&map([35; 4]), super::TextureUsage::Normal, true, false).unwrap().lacks_alpha);
+        assert!(!super::dds_texture(&map([255; 4]), super::TextureUsage::Color, true, false).unwrap().lacks_alpha);
+    }
+
     /// A cube map (DDS caps2 0xFE00, six faces: `textures\effects\shinybright_e.dds`)
     /// loads only as a cube: six layers viewed as a cube, the faces' blocks as they are or
     /// decoded for a GPU without BC formats; a flat texture is no cube, and a cube map is
@@ -1983,6 +2038,10 @@ pub(crate) mod bc5_tests {
         bytes
     }
 
+    /// The DXT5 block of `painted.dds`: alpha 35 on every texel (both endpoints, index 0),
+    /// colour bytes 255.
+    pub(crate) const PAINTED: [u8; 16] = [35, 35, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255];
+
     pub(crate) struct OwnedData {
         root: std::path::PathBuf,
         pub(crate) data: GameData,
@@ -2000,6 +2059,9 @@ pub(crate) mod bc5_tests {
             std::fs::write(root.join("textures/signed.dds"), dds(b"BC5S", 4, 4, 1, &signed)).unwrap();
             std::fs::write(root.join("textures/unsigned.dds"), dds(b"ATI2", 4, 4, 1, &signed)).unwrap();
             std::fs::write(root.join("textures/old.dds"), dds(b"DXT5", 4, 4, 1, &[255; 16])).unwrap();
+            // A DXT5 whose alpha is a painted mask (35, the median), where old.dds's all-255
+            // alpha holds none as a normal map (`FULL_MASK_MEAN`).
+            std::fs::write(root.join("textures/painted.dds"), dds(b"DXT5", 4, 4, 1, &PAINTED)).unwrap();
             let data = GameData::new(Arc::new(fnv_vfs::Vfs::open(&root, &[]).unwrap()), Arc::new(fnv_nif::Schema::default()));
             Self { root, data }
         }
@@ -2008,7 +2070,7 @@ pub(crate) mod bc5_tests {
     impl Drop for OwnedData {
         fn drop(&mut self) {
             // Only these authored files and the two directories we created, no recursion.
-            for name in ["signed.dds", "unsigned.dds", "old.dds"] {
+            for name in ["signed.dds", "unsigned.dds", "old.dds", "painted.dds"] {
                 let _ = std::fs::remove_file(self.root.join("textures").join(name));
             }
             let _ = std::fs::remove_dir(self.root.join("textures"));
@@ -2112,7 +2174,8 @@ pub(crate) mod bc5_tests {
         assert_ne!(old_color, old_linear);
         assert_ne!(old_linear, old_normal.0);
         assert_ne!(old_color, old_normal.0);
-        assert!(!old_normal.1);
+        // Its alpha is all 255: no specular mask as a normal map (`FULL_MASK_MEAN`, #6232).
+        assert!(old_normal.1);
         assert_eq!(images.get(&old_color).unwrap().texture_descriptor.format, TextureFormat::Bc3RgbaUnormSrgb);
         assert_eq!(images.get(&old_normal.0).unwrap().texture_descriptor.format, TextureFormat::Bc3RgbaUnorm);
         assert_eq!(images.get(&old_linear).unwrap().data, images.get(&old_normal.0).unwrap().data);
@@ -2372,7 +2435,9 @@ mod dx10_tests {
     /// off the block grid included.
     #[test]
     fn opaque_alpha_mode_holds_on_every_path() {
-        let odd_payload: Vec<u8> = (0..4).flat_map(|_| { let mut b = [0u8; 16]; b[0] = 255; b[1] = 255; b }).collect();
+        // Alpha 35, a painted mask: an all-but-full alpha holds none whatever the alpha mode
+        // (`FULL_MASK_MEAN`).
+        let odd_payload: Vec<u8> = (0..4).flat_map(|_| { let mut b = [0u8; 16]; b[0] = 35; b[1] = 35; b }).collect();
         for (flags2, opaque) in [(0, false), (1, false), (OPAQUE, true)] {
             // 6×5 BC3 through DX10: decoded to RGBA8 here.
             let odd = dx10(77, 0, flags2, 6, 5, 1, &odd_payload);

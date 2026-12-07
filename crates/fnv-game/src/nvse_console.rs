@@ -60,7 +60,17 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         // nothing beside the game].
         "con_save" => con::save_game(g, &ctx, &words[..words.len().min(1)]),
         "con_loadgame" => con::load_game(g, &ctx, &words[..words.len().min(1)]),
-        "con_setgamesetting" => con::set_game_setting(g, &ctx, &words),
+        "con_setgamesetting" => {
+            let mut setting_words = words;
+            if let Some(XVal::Ref(r)) = args.first() {
+                if let Some(edid) = g.data.edid_of.get(&FormId(*r)) {
+                    if let Some(first) = setting_words.first_mut() {
+                        *first = edid.clone();
+                    }
+                }
+            }
+            con::set_game_setting(g, &ctx, &setting_words)
+        }
         "con_inv" => con::show_inventory(g, &ctx, &[]),
         "con_showvars" => con::show_vars(g, &ctx, &words),
         "con_sqv" => con::show_quest_vars(g, &ctx, &words),

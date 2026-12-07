@@ -152,6 +152,9 @@ wgpu = { version = "30", default-features = false, features = ["noop"] }
 # [design, #2403] Exercise the real reports system with synthetic UI navigation states.
 # [design, #2652] Authored-plugin runtimes for the Use Weapon shooter tests.
 nvf-play = { workspace = true, features = ["test-support", "report-test-support", "test-fixtures", "dev-aids"] }
+# [design, review of #6124] A ready reflection cube and its attach step for the physical IBL
+# tests (physical_ibl.rs).
+nvf-assets = { workspace = true, features = ["test-support"] }
 
 [[example]]
 name = "dialogue_model_capture"

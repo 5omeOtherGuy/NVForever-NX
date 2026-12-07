@@ -4,9 +4,15 @@
 //!
 //! A morphing shape's mesh is kept in the main world too (its usage includes
 //! `MAIN_WORLD`), registered here by asset id when the model is prepared
-//! (`ModelCtx::prepare`), and rewritten every frame from the shared clock: every placed
+//! (`ModelCtx::prepare`), and rewritten from the shared clock: every placed
 //! copy of a model shares its free-morph meshes, so they all wave in step [hypothesis: the original's
 //! controllers run on the game's clock the same way; no capture has compared two flags].
+//! [design, #5231] A registered mesh is rewritten only in frames where an entity drawing it
+//! ([`MorphUser`], marked by [`mark_morph_user`] when its `Mesh3d` is inserted) is visible
+//! in the hierarchy (`InheritedVisibility`, this frame's): the model cache keeps a model's
+//! meshes after its cells are unloaded, and nothing on screen needs those. The system runs
+//! in `PostUpdate` between visibility propagation and the asset events, so a shape that
+//! comes back is written for the current clock in the frame it is drawn again.
 //! Normals are left as stored: every morph controller of the base archives has
 //! `morpher_flags` UPDATE_NORMALS_DISABLED [observed: `examples/morph_survey.rs`;
 //! documented: nif.xml GeomMorpherFlags].
@@ -138,14 +144,17 @@ impl ShapeMorph {
 #[derive(Default)]
 pub struct MorphMeshes {
     entries: Vec<(AssetId<Mesh>, Arc<ShapeMorph>, Vec<f32>)>,
+    /// The ids of `entries`, for [`MorphMeshes::contains`] (asked for every `Mesh3d` inserted).
+    registered: HashSet<AssetId<Mesh>>,
     logged: HashSet<String>,
-    /// Meshes rewritten, summed over frames (the `--run-seconds` summary).
+    /// Meshes rewritten, summed over frames.
     pub writes: u64,
 }
 
 impl MorphMeshes {
     pub fn add(&mut self, mesh: AssetId<Mesh>, morph: Arc<ShapeMorph>) {
         self.entries.push((mesh, morph, Vec::new()));
+        self.registered.insert(mesh);
     }
 
     /// Morphing meshes registered and still present.
@@ -161,13 +170,61 @@ impl MorphMeshes {
     pub fn ids(&self) -> impl Iterator<Item = AssetId<Mesh>> + '_ {
         self.entries.iter().map(|(id, ..)| *id)
     }
+
+    /// Whether `mesh` is a registered morphing mesh.
+    pub fn contains(&self, mesh: AssetId<Mesh>) -> bool {
+        self.registered.contains(&mesh)
+    }
 }
 
-/// Rewrite every registered mesh whose weights changed since its last write.
-pub fn play_vertex_morphs(time: Res<Time>, mut cache: ResMut<crate::ModelCache>, mut meshes: ResMut<Assets<Mesh>>) {
+/// [design, #5231] An entity whose `Mesh3d` was a registered morphing mesh when it was
+/// inserted ([`mark_morph_user`]). The mark is not taken off: [`play_vertex_morphs`]
+/// reads the entity's current mesh, so a stale mark costs one query row and no write.
+/// The mark needs an insert: a `Mesh3d` whose handle were set in place to a registered
+/// mesh would stay unmarked and its shape would not move. No code does that; the rigs'
+/// and the trees' in-place changes set private copies, which are not registered.
+#[derive(Component)]
+pub struct MorphUser;
+
+/// [design, #5231] Mark an entity given a registered morphing mesh, so
+/// [`play_vertex_morphs`] queries only those. Registration comes first: a model's
+/// morphs are registered when it is put in the cache, before any spawn can use it.
+pub fn mark_morph_user(ev: On<Insert<Mesh3d>>, meshes: Query<&Mesh3d>, cache: Option<Res<crate::ModelCache>>, mut commands: Commands) {
+    let e = ev.event().entity;
+    let Some(cache) = cache else { return };
+    if cache.morphs.is_empty() {
+        return;
+    }
+    if meshes.get(e).is_ok_and(|m| cache.morphs.contains(m.id())) {
+        commands.entity(e).try_insert(MorphUser);
+    }
+}
+
+/// Rewrite every registered mesh in use whose weights changed since its last write.
+/// [design, #5231] In use: some [`MorphUser`] entity draws it and is visible in the
+/// hierarchy this frame. A mesh out of use is not written and forgets its last weights,
+/// so it is written for the current clock in the first frame it is in use again.
+/// Scheduled in `PostUpdate` after `VisibilitySystems::VisibilityPropagate` (this frame's
+/// `InheritedVisibility`) and before `AssetEventSystems` (the write reaches this frame's
+/// render). `ViewVisibility` (in a view) is computed after the asset events, so a shape
+/// turned into view would show one stale frame; it is not used.
+pub fn play_vertex_morphs(
+    time: Res<Time>,
+    mut cache: ResMut<crate::ModelCache>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    users: Query<(&Mesh3d, &InheritedVisibility), With<MorphUser>>,
+    mut in_use: Local<HashSet<AssetId<Mesh>>>,
+) {
     let clock = time.elapsed_secs();
-    let MorphMeshes { entries, logged, writes } = &mut cache.morphs;
+    in_use.clear();
+    in_use.extend(users.iter().filter(|(_, v)| v.get()).map(|(m, _)| m.id()));
+    let MorphMeshes { entries, registered, logged, writes } = &mut cache.morphs;
+    let before = entries.len();
     entries.retain_mut(|(id, morph, last)| {
+        if !in_use.contains(id) {
+            last.clear();
+            return meshes.contains(*id);
+        }
         // Read the weights first: a mesh unchanged is not touched (no re-upload).
         let w = morph.weights(clock);
         if *last == w {
@@ -186,6 +243,10 @@ pub fn play_vertex_morphs(time: Res<Time>, mut cache: ResMut<crate::ModelCache>,
         *writes += 1;
         true
     });
+    if entries.len() != before {
+        registered.clear();
+        registered.extend(entries.iter().map(|(id, ..)| *id));
+    }
 }
 
 #[cfg(test)]
@@ -269,6 +330,76 @@ mod tests {
         assert_eq!(position(&app, a), [1.0, 4.0, 0.0]);
         let meshes = app.world().resource::<Assets<Mesh>>();
         assert!(matches!(meshes.get(&source).unwrap().attribute(Mesh::ATTRIBUTE_POSITION), Some(VertexAttributeValues::Float32x3(v)) if v[0] == [1.0, 0.0, 0.0]));
+    }
+
+    /// [design, #5231] A registered mesh is written only while a visible entity draws it,
+    /// and at once for the current clock when one does again; a mesh gone is dropped.
+    #[test]
+    fn free_morph_written_only_while_in_use() {
+        use std::time::Duration;
+        let ramp = Keys { kind: KeyKind::Linear, keys: vec![Key { time: 0.0, value: [0.0], forward: [0.0], backward: [0.0], tbc: [0.0; 3] }, Key { time: 2.0, value: [1.0], forward: [0.0], backward: [0.0], tbc: [0.0; 3] }] };
+        let morph = Arc::new(ShapeMorph {
+            label: "flag.nif Flag:0".into(),
+            base: vec![[0.0, 0.0, 0.0]],
+            offsets: vec![(vec![[0.0, 4.0, 0.0]], Some(ValueTrack::Float(Channel::Keys(ramp))))],
+            cycle: OwnCycle { start: 0.0, stop: 2.0, frequency: 1.0, phase: 0.0, cycle_type: 0 },
+        });
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>().init_resource::<Time>().init_resource::<crate::ModelCache>()
+            .add_observer(mark_morph_user).add_systems(Update, play_vertex_morphs);
+        let new_mesh = || {
+            let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::all());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0]]);
+            mesh
+        };
+        let flag = app.world_mut().resource_mut::<Assets<Mesh>>().add(new_mesh());
+        let other = app.world_mut().resource_mut::<Assets<Mesh>>().add(new_mesh());
+        app.world_mut().resource_mut::<crate::ModelCache>().morphs.add(flag.id(), morph);
+        let y = |app: &App| match app.world().resource::<Assets<Mesh>>().get(&flag).unwrap().attribute(Mesh::ATTRIBUTE_POSITION).unwrap() {
+            VertexAttributeValues::Float32x3(v) => v[0][1],
+            _ => panic!("positions must be Float32x3"),
+        };
+        let writes = |app: &App| app.world().resource::<crate::ModelCache>().morphs.writes;
+        let step = |app: &mut App, secs: f32| {
+            app.world_mut().resource_mut::<Time>().advance_to(Duration::from_secs_f32(secs));
+            app.update();
+        };
+        // Registered, nothing draws it: not written.
+        step(&mut app, 0.5);
+        assert_eq!((y(&app), writes(&app)), (0.0, 0));
+        // Only a registered mesh marks its entity.
+        let bystander = app.world_mut().spawn((Mesh3d(other), InheritedVisibility::VISIBLE)).id();
+        let user = app.world_mut().spawn((Mesh3d(flag.clone()), InheritedVisibility::VISIBLE)).id();
+        app.world_mut().flush();
+        assert!(app.world().get::<MorphUser>(bystander).is_none() && app.world().get::<MorphUser>(user).is_some());
+        // Drawn: written as the clock moves.
+        step(&mut app, 0.5);
+        assert_eq!((y(&app), writes(&app)), (1.0, 1));
+        step(&mut app, 1.0);
+        assert_eq!((y(&app), writes(&app)), (2.0, 2));
+        // Hidden: not written.
+        app.world_mut().entity_mut(user).insert(InheritedVisibility::HIDDEN);
+        step(&mut app, 1.5);
+        assert_eq!((y(&app), writes(&app)), (2.0, 2));
+        // Shown again with the clock unchanged: written at once for the current clock.
+        app.world_mut().entity_mut(user).insert(InheritedVisibility::VISIBLE);
+        step(&mut app, 1.5);
+        assert_eq!((y(&app), writes(&app)), (3.0, 3));
+        // Its user despawned (cell unloaded, model still cached): not written.
+        app.world_mut().despawn(user);
+        step(&mut app, 2.25);
+        assert_eq!((y(&app), writes(&app)), (3.0, 3));
+        assert_eq!(app.world().resource::<crate::ModelCache>().morphs.len(), 1);
+        // A new user (the cell drawn again): written in the frame it appears, for the
+        // current clock (one loop later, 0.25 s into the cycle).
+        app.world_mut().spawn((Mesh3d(flag.clone()), InheritedVisibility::VISIBLE));
+        app.world_mut().flush();
+        step(&mut app, 2.25);
+        assert_eq!((y(&app), writes(&app)), (0.5, 4));
+        // The mesh asset gone: its entry is dropped.
+        app.world_mut().resource_mut::<Assets<Mesh>>().remove(&flag);
+        step(&mut app, 2.5);
+        assert!(app.world().resource::<crate::ModelCache>().morphs.is_empty());
     }
 
     #[test]

@@ -333,7 +333,7 @@ pub fn current(active: &ActiveMenu, sim: &mut SimState, script: Option<&ScriptSt
 #[allow(clippy::too_many_arguments)]
 pub fn keys(
     pip: Res<PipBoy>,
-    keys: crate::pad::ActionButtons<KeyCode>,
+    keys: crate::pad::PageKeys,
     mut aid: MessageReader<RepairInput>,
     mut repair: ResMut<PipRepair>,
     mut active: ResMut<ActiveMenu>,

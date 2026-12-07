@@ -2,7 +2,7 @@
 
 **Status: approved by the owner 2026-11-02 (#1398), with every §17 recommendation taken;
 revised the same day after the review on #1399 (fuel limits, bone overrides, authoring
-tools, script host).** Nothing here is built yet. §17 records the rulings and the one
+tools, script host).** §17 records the rulings and the one
 open decision (item 8, not needed before M5). Implementation follows in phases
 (§16), each on its own issue and branch.
 
@@ -132,9 +132,10 @@ memory-mb = 32
   `<id>=0|1` per mod. A newly found mod is **off** until the player turns it on. That
   matches how new plugins are handled (install-layout.md §Plugins). The first time it is
   turned on, the settings page shows its permissions.
-- The load order is a topological sort over `requires` and `after`, with ties broken by
-  `id`. It is stored as `codemods.txt` in the home, in the same style as `plugins.txt`, so
-  it is stable and editable. A cycle or a missing `requires` turns the mods involved off,
+- The load order is a topological sort over `requires` and `after`. Among dependency-ready
+  mods, saved positions in `codemods.txt` take precedence. Unranked mods follow in
+  ID order. Edits to `codemods.txt` therefore reorder eligible mods while respecting
+  their dependencies. A cycle or a missing `requires` turns the mods involved off
   with a message.
 - The load order decides the order of `init`, of event delivery and of hook chains
   (§9.3).
@@ -147,26 +148,56 @@ memory-mb = 32
 
 - wasmtime (owner ruling 2026-11-02, §17 item 5) with the Component Model and the
   Cranelift compiler, pinned to an exact version for determinism, the same rule as rapier.
-- Compiled code is cached under `<cache>\codemods\`, keyed by the component's hash, the
-  wasmtime version and the engine configuration. Later starts skip compilation
-  [documented: wasmtime `Engine::precompile_component` / `Component::deserialize`].
-- One wasmtime `Engine` for the process, one `Store` and instance per code mod. Code mods
-  share no memory.
+- Compiled code may be cached under `<cache>\codemods\`, keyed by the component's hash,
+  the Wasmtime version and engine configuration. The safe cache API uses an opaque
+  process-generated key. Persistent keys are accepted through an unsafe API whose
+  caller must keep a dedicated key in independently trusted storage. The host checks
+  the opened entry handle and authenticates the exact bytes before deserialization.
+  Linked cache paths and entries with more than one hard link are rejected. The host
+  rebuilds from WebAssembly when a verified entry is unavailable.
+- One wasmtime `Engine` serves the process. Code mods share no memory. A mod's
+  gameplay and visual instances have separate memory and random streams. Both
+  stores are charged against the same linear-memory allowance.
 - Wasm features: SIMD on. Threads, shared memory and relaxed SIMD off: relaxed SIMD's
   results can differ between CPUs [documented: the relaxed-simd proposal].
+
+**M1 accepted differences from the original design (maintainer decision 2026-12-06, #5945):**
+
+1. **Second instance per visual mod (`init` runs twice):** A visual-enabled mod runs separate
+   gameplay and visual `Store`/instances, invoking `init` on both. Tracked for consolidation
+   to a single `Store`/instance in a later milestone ([#6194](https://github.com/LootJunkieAzza/NVForever/issues/6194)).
+2. **Compile cache not reused between starts:** The safe cache API uses a per-process
+   ephemeral key so cached compilations are not reused across restarts. Tracked for safe
+   persistent cross-start reuse in a later milestone ([#6194](https://github.com/LootJunkieAzza/NVForever/issues/6194)).
+3. **Load-order tie-break:** Saved positions in `codemods.txt` override the ID tie-break
+   among dependency-ready mods (unranked mods still fall back to ID order).
 
 ### 6.2 Limits
 
 | Limit | Default | Notes |
 |---|---|---|
-| Linear memory | 32 MB | The manifest may ask for up to 256 MB. Enforced by a `ResourceLimiter` [documented: wasmtime] |
+| Linear memory | 32 MiB | Manifest requests are clamped to 1–256 MiB total across both stores. Gameplay can reclaim the visual store to retain its full allowance. A `ResourceLimiter` charges both stores against one atomic budget. |
 | Work per gameplay call (event, function, hook) | 10 M fuel | **Fuel**, not time: wasmtime counts executed work, about one unit per wasm instruction [documented: wasmtime `Config::consume_fuel`], so the cutoff falls at the same point on every machine (§6.4) |
 | Work per gameplay frame, per mod | 20 M fuel | All of a mod's gameplay calls in one frame together. Running out stops the mod (§6.3), the same on every machine |
-| `init` | 200 M fuel | Once, at game start |
-| Time per visual tick | 1 ms per mod | **Epoch interruption** (real time): one engine thread advances the epoch every 0.5 ms [documented: wasmtime `Config::epoch_interruption`]. Visual only, where real time cannot change a trace |
-| Time for all visual ticks per frame | 2 ms total, `[CodeMods] VisualBudgetMs` in `NVForever.ini` | When it is used up, the remaining mods skip **this frame's visual tick only** (load order rotates the first mod each frame so none is always last). Nothing gameplay is ever skipped for time |
+| `init` | 200 M fuel per store | Gameplay initializes first. A visual-enabled mod then initializes its separate instance. |
+| Time per visual tick | 1 ms target per mod | Cooperative **epoch interruption**. One shared thread advances the engine epoch every 0.5 ms during active ticks. The thread shuts down and joins when its last host lease ends. |
+| Visual scheduling budget per frame | 2 ms, `[CodeMods] VisualBudgetMs` in `NVForever.ini` | Start a tick when its full slot fits. Rotate the starting mod each frame. |
 | Script-function call depth across mods | 8 | §9.2 |
 | Save data | 1 MB per mod | §10.3 |
+| Native resources | 64 instances, memories and tables per store, 100,000 elements per table | WASI has 1,024 resource handles per store and an 8,192-byte random request cap. |
+| File reads | 65,536 bytes per manifest, 33,554,432 bytes per component, 134,217,728 bytes per cache entry including its MAC | Reject oversized loose components before reading their contents. Walk VFS members without following links from the opened physical package, then verify the regular-file handle before reading. |
+| Visual host-call transfer | 16,384 host-call fuel per canonical lift | Wasmtime charges each encoded string byte before validation or copying. The limit applies during visual init and ticks. |
+| Visual output | 16 writes and 8,192 payload bytes per visual init or tick | API log messages and WASI stdout and stderr share the quota. Writes beyond it are dropped. |
+
+The visual deadline is cooperative. Wasmtime checks epochs at guest execution
+checkpoints. OS scheduling, canonical ABI transfers and synchronous host work
+can extend a call past its slot. The host bounds guest log delivery and checks
+elapsed time before starting another tick. Wasmtime 51 charges a string's encoded
+byte length during canonical lifting before validation, decoding, or allocation of
+the host string. The visual store sets this separate host-call budget to 16,384
+units per lift. A larger encoded string traps at the transfer boundary. The independent
+16-write and 8,192-byte delivery quota still applies after lifting. Gameplay
+execution uses fuel and retains its full memory allowance regardless of visual state.
 
 All the numbers are [hypothesis] starting values. M1 measures fuel's overhead and how
 many fuel units a millisecond is on the owner's machine, then sets them. Gameplay time is
@@ -174,13 +205,30 @@ measured but **never enforced**: each mod's real time per frame (gameplay and vi
 into the existing frame telemetry (frame-telemetry.md), and a mod averaging over 1 ms of
 gameplay time gets a log warning. Real time decides nothing in the gameplay tier.
 
+**M1 calibration (Windows x86-64, Rust 1.100.1, Wasmtime 51.0.1, opt level 0).**
+`measure_fuel_and_host_call_cost` ran a median of nine samples over five million iterations
+of a synthetic component loop (65,000,002 fuel metered), plus five visual epoch-interrupt
+trials (two 0.5 ms epochs; gameplay instance remained active after every timeout) and three
+gameplay fuel-exhaustion runs (stopping at exactly 10,000,000 fuel each time):
+
+| Run | Unmetered (ms) | Metered (ms) | Fuel overhead | Fuel rate (M/ms) | Scalar host call (µs) | Visual timeout range (ms) |
+|---|---|---|---|---|---|---|
+| M1 | 9.627 | 9.830 | +2.11% | 6.61 | 1.36 | 1.127–1.188 |
+| R2 | 10.118 | 10.087 | −0.31% | 6.44 | 1.31 | 1.166–1.356 |
+| R3 | 9.546 | 9.786 | +2.51% | 6.64 | 1.44 | 1.087–1.155 |
+
+At ~6.6 M fuel/ms, the 10 M per-call, 20 M per-frame, and 200 M `init` defaults correspond
+to ~1.5 ms, ~3.0 ms, and ~30 ms in this loop and remain the starting budgets [hypothesis]
+pending measurements with gameplay workloads. The visual scheduler begins a tick only when
+the remaining frame budget can fit its full slot and rotates the starting index each frame.
+
 Why not time for gameplay too: a mod close to a time limit would be stopped on a slow
 machine and not on a fast one, and the traces would then differ (review on #1399).
 
 ### 6.3 Failure
 
-A trap stops the mod. A trap is a panic inside the mod, running out of time or memory, or
-a host call that returns a fatal error. Then:
+A gameplay trap stops the mod. Traps include a guest panic, fuel or memory
+exhaustion, or a fatal host error. Then:
 
 1. The call is abandoned. Script functions return `0` (the same as an unhandled function
    today). A hook keeps the value it had before this mod.
@@ -192,9 +240,9 @@ a host call that returns a fatal error. Then:
    "Code mod Cape Physics stopped. See the log.").
 4. The game carries on. Its saved data stays as it was (§10.3).
 
-**Exception:** a mod stopped for real time in its visual tick (§6.2) loses only its
-visual tier for the session. Its gameplay side keeps running, because stopping it there
-would make gameplay depend on the machine's speed.
+A visual initialization failure, ticker startup failure, guest trap, memory
+exhaustion or epoch timeout stops only the visual tier for the session. The
+gameplay instance, random stream and frame fuel remain available.
 
 ### 6.4 Determinism rules (gameplay tier)
 
@@ -593,7 +641,7 @@ is unchecked [hypothesis: probably not]. It is a prerequisite of the visual tier
 ### 8.12 The guest world
 
 ```wit
-world codemod {
+world code-mod {
   import types; import log; import game-time; import random; import codemod;
   import forms; import refs; import actors; import inventory; import quests; import globals;
   import script; import events; import hooks; import storage; import config; import ui;
@@ -623,6 +671,12 @@ Exports a mod does not need are filled in with no-ops by the SDK.
 | Gameplay | `PlaySet::Scripts`, after the script VM's frame (engine/nvf-play/src/lib.rs `PlaySet`) | The queued events of this frame, in the order they happened. Each event goes to its subscribers in load order. Then `tick` |
 | Inline | Wherever the engine calls them | Script functions (when a script calls them) and hooks (when the system computes the value) |
 | Visual | `PostUpdate`, after animation is applied, before `TransformSystems::Propagate` and skinning [hypothesis: exact placement to check against the engine's animation systems] | `on-visual-tick` for mods with `visual.bones`, then the host applies overrides over the recorded base poses (§8.11) |
+
+For a visual-enabled mod, the host calls the same `init` export a second time
+on its visual instance after gameplay initialization succeeds. That call has
+its own 200 M fuel allowance, fresh instance state and a separate RNG stream.
+Its linear memory counts toward the shared per-mod cap in §6.2. An init failure
+in the visual instance leaves gameplay initialized.
 
 During gameplay calls the host holds `&mut Game`, so writes take effect at once, as a
 script function's do.

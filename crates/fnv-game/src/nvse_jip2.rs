@@ -362,9 +362,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         "sethardcorestagethreshold" => {
             let Some(f) = form(args, 0) else { return Some(Ok(zero)) };
-            if g.data.need_stages.values().flatten().any(|s| s.stage == f) {
-                // The player's next need-stage evaluation reads this override.
+            if let Some((&code, _)) = g.data.need_stages.iter().find(|(_, stages)| stages.iter().any(|s| s.stage == f)) {
                 g.jip2.stage_thresholds.insert(f, num(args, 1, 0.0).max(0.0) as u32);
+                g.update_need_stage(code);
             }
             zero
         }
@@ -498,12 +498,10 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         "getreferenceflag" | "setreferenceflag" => {
             let r = subject.unwrap_or(FormId(0));
             let bit = num(args, 0, 0.0) as i64 as u32;
-            let v = crate::nvse_other::record_flags_of(g, r);
             if name == "getreferenceflag" {
-                return Some(Ok(yes(v & bit != 0)));
+                return Some(Ok(yes(crate::nvse_other::record_flags_of(g, r) & bit != 0)));
             }
-            let new = if num(args, 1, 0.0) != 0.0 { v | bit } else { v & !bit };
-            g.other.flags.insert(r, new);
+            g.set_record_flag_bits(r, bit, num(args, 1, 0.0) != 0.0);
             zero
         }
         // The effect is cast on the reference at once [observed: health back the next

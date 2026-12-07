@@ -200,7 +200,7 @@ fn authored_rig(world: &mut World, view: View, root_x: f32) -> OwnedRig {
         spawned_forms: vec![],
         shown: None,
         seen: None,
-        furniture: None,
+        furniture: None, furniture_over: None,
         since_attack: f32::INFINITY,
         attack_loop: None,
         wound_up: None,
@@ -260,6 +260,7 @@ fn neutral_frame(dt: f32) -> Frame {
         spin_now: false,
         wind_now: false,
         throw_held: false,
+        attack_held: false,
     }
 }
 

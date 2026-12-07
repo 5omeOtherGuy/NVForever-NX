@@ -9694,6 +9694,26 @@ impl Exec<'_, '_> {
     }
 }
 
+/// Whether a script unit belongs to a runtime caller with no load-order plugin of its own
+/// (`query`, `console`, `CompileScript`, `ScriptRunner\...`, or `SR`-owned units), or an
+/// empty plugin name [design]. Shared by [`Exec::calling_plugin`] (private auxiliary
+/// variables) and `nvse_other::alt_lock_owner` (`DisablePlayerControlsAlt` lock slots).
+pub(crate) fn is_runtime_caller(plugin: &str, owner: Option<&fnv_script::UnitOwner>) -> bool {
+    let starts_ci = |prefix: &str| {
+        plugin
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    };
+    plugin.is_empty()
+        || plugin.eq_ignore_ascii_case("query")
+        || plugin.eq_ignore_ascii_case("console")
+        || plugin.eq_ignore_ascii_case("compilescript")
+        || starts_ci("compilescript ")
+        || starts_ci("scriptrunner\\")
+        || starts_ci("scriptrunner/")
+        || matches!(owner, Some(fnv_script::UnitOwner::Other { sig, .. }) if sig == "SR")
+}
+
 impl Host for Exec<'_, '_> {
     fn shared_steps(&mut self) -> Option<&mut u64> {
         Some(&mut self.game.run_steps)
@@ -10273,11 +10293,7 @@ impl Host for Exec<'_, '_> {
     /// list 2026-11-13].
     fn calling_plugin(&mut self) -> Option<String> {
         let p = &self.unit.unit.plugin;
-        // Diagnostic runtime unit names are not load-order plugin identities.
-        let runtime = matches!(p.as_str(), "query" | "console" | "CompileScript")
-            || p.starts_with("ScriptRunner\\")
-            || matches!(&self.unit.unit.owner, fnv_script::UnitOwner::Other { sig, .. } if sig == "SR");
-        (!runtime).then(|| p.to_ascii_lowercase())
+        (!is_runtime_caller(p, Some(&self.unit.unit.owner))).then(|| p.to_ascii_lowercase())
     }
 
     fn current_script(&mut self) -> Option<u32> {
@@ -10366,6 +10382,7 @@ impl Host for Exec<'_, '_> {
         // Who calls: DisablePlayerControlsAlt keeps its locks by plugin, GetNthExplicitRef
         // reads the calling script.
         self.game.other.plugin = self.unit_plugin().unwrap_or_default();
+        self.game.other.runtime_caller = is_runtime_caller(&self.unit.unit.plugin, Some(&self.unit.unit.owner));
         self.game.other.script = self.current_script().map(FormId);
         let timed = self.game.sr.is_running().then(std::time::Instant::now);
         let out = crate::nvse::call(self.game, &ctx, name, on, args);

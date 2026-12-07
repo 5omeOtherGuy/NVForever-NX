@@ -17,6 +17,9 @@
 //!   went this frame; built anew from every mesh when the lamp shadows are switched on.
 //! - Only the game's lamps (a slot in `HoldLightShadowMaps`) get candidates; the
 //!   flashlight and the menu scenes' lights keep Bevy's search.
+//! - Grass (`grass::GrassChunk`, a caster under Physical lighting) is not filed: it casts
+//!   for the sun and the moon only. Its `NvfDirectionalShadowOnly` keeps it out of Bevy's
+//!   search too (the flashlight, the grid off) [design, #6075].
 //! - Test aid `NVF_LIGHT_SHADOW_CASTER_GRID=0`: no grid; Bevy searches every caster, as
 //!   before 2026-11-18.
 
@@ -395,5 +398,69 @@ mod tests {
         let list = app.world().resource::<NvfShadowCasterCandidates>().lights.get(&lamp).unwrap();
         assert!(list.contains(&prop));
         assert!(!list.contains(&grass) && !list.contains(&grass2), "incremental GrassChunk updates stay excluded");
+    }
+
+    /// A prop and a grass chunk beside a light, both casters bevy_light's
+    /// `check_point_light_mesh_visibility` takes without its frustum tests
+    /// (`NoFrustumCulling`), so only which casters it may consider decides.
+    fn prop_and_grass(world: &mut World) -> (Entity, Entity) {
+        let caster = |x: f32| {
+            (
+                Mesh3d::default(),
+                InheritedVisibility::VISIBLE,
+                ViewVisibility::default(),
+                GlobalTransform::from(Transform::from_xyz(x, 0.0, 0.0)),
+                Aabb::from_min_max(Vec3::splat(-20.0), Vec3::splat(20.0)),
+                NoFrustumCulling,
+            )
+        };
+        let prop = world.spawn(caster(50.0)).id();
+        let grass = world.spawn((caster(0.0), crate::grass::GrassChunk::test_stub())).id();
+        (prop, grass)
+    }
+
+    #[test]
+    fn grass_stays_out_of_the_flashlights_shadow_map() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::light::{check_point_light_mesh_visibility, NvfShadowLightsShown};
+        // The flashlight: a shadowed spot light with no lamp slot, so no candidates; bevy_light
+        // searches every caster for it (`NvfShadowLightsShown` stands in for a camera seeing it).
+        let mut world = World::new();
+        let (prop, grass) = prop_and_grass(&mut world);
+        let flashlight = world
+            .spawn((GlobalTransform::from(Transform::from_xyz(0.0, 100.0, 0.0)), SpotLight { shadow_maps_enabled: true, range: 1400.0, ..default() }))
+            .id();
+        world.init_resource::<NvfShadowCasterCandidates>();
+        world.insert_resource(NvfShadowLightsShown { lights: [flashlight].into_iter().collect() });
+        world.run_system_once(check_point_light_mesh_visibility).unwrap();
+        let seen = &world.get::<bevy::camera::visibility::VisibleMeshEntities>(flashlight).unwrap().entities;
+        assert!(seen.contains(&prop), "a prop by the flashlight casts into its map: {seen:?}");
+        assert!(!seen.contains(&grass), "grass casts for the sun and the moon only (#6075): {seen:?}");
+    }
+
+    #[test]
+    fn grass_stays_out_of_lamp_maps_with_the_grid_off_or_listed() {
+        use bevy::camera::visibility::CubemapVisibleEntities;
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::light::{check_point_light_mesh_visibility, NvfShadowLightsShown};
+        for listed in [false, true] {
+            let mut world = World::new();
+            let (prop, grass) = prop_and_grass(&mut world);
+            let lamp = world
+                .spawn((GlobalTransform::from(Transform::from_xyz(0.0, 100.0, 0.0)), PointLight { shadow_maps_enabled: true, range: 600.0, ..default() }))
+                .id();
+            // `NVF_LIGHT_SHADOW_CASTER_GRID=0` leaves the candidates empty (bevy_light's search
+            // of every caster); a list naming the grass anyway must not bring it in either.
+            let mut candidates = NvfShadowCasterCandidates::default();
+            if listed {
+                candidates.lights.insert(lamp, vec![prop, grass]);
+            }
+            world.insert_resource(candidates);
+            world.insert_resource(NvfShadowLightsShown { lights: [lamp].into_iter().collect() });
+            world.run_system_once(check_point_light_mesh_visibility).unwrap();
+            let faces = world.get::<CubemapVisibleEntities>(lamp).unwrap();
+            assert!(faces.iter().all(|f| f.entities.contains(&prop)), "listed={listed}: the prop casts on every face");
+            assert!(faces.iter().all(|f| !f.entities.contains(&grass)), "listed={listed}: grass casts into no lamp map (#6075)");
+        }
     }
 }

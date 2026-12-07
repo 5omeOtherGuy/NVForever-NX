@@ -14,7 +14,7 @@ use crate::fade::CellFade;
 use crate::world::{bevy_to_game, WorldData};
 use bevy::asset::{embedded_asset, RenderAssetUsages};
 use bevy::ecs::system::SystemParam;
-use bevy::light::NotShadowCaster;
+use bevy::light::{NotShadowCaster, NvfDirectionalShadowOnly};
 use bevy::math::Affine3A;
 use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline};
@@ -209,8 +209,13 @@ impl GrassCache {
     }
 }
 
-/// A grass mesh: the plants of one type in one quadrant of a cell.
+/// A grass mesh: the plants of one type in one quadrant of a cell. Where it casts shadows
+/// (Physical lighting, [`GrassCtx::take_in`]) it casts them for the sun and the moon only:
+/// never for a lamp or the flashlight, with the lamp grid on or off (bevy_light
+/// `NvfDirectionalShadowOnly`, engine/vendor/README.md "directional shadow only"), nor for
+/// the first-person arms' shade light (player_body.rs `near_shade_casters`) [design, #6075].
 #[derive(Component)]
+#[require(NvfDirectionalShadowOnly)]
 pub struct GrassChunk {
     /// Centre (game space, world) and radius of its bounds.
     centre: Vec3,
@@ -452,8 +457,11 @@ impl GrassCtx<'_> {
                 ));
                 if !cast_shadows {
                     // Display-value mode: plants take the sun's shadows but cast none [chosen].
-                    // Under Physical lighting grass casts near-field Cascade-0 shadows only
-                    // (sky.rs `sun_casters_over_slice` strips GrassChunk from cascades 1+).
+                    // Under Physical lighting grass casts for the sun and the moon only, and only
+                    // into the first cascade (sky.rs `sun_casters_over_slice` strips GrassChunk
+                    // from cascades 1+); not for the first-person arms' shade light
+                    // (player_body.rs `near_shade_casters`), the lamps or the flashlight
+                    // [design, #6075].
                     child.insert(NotShadowCaster);
                 }
             });

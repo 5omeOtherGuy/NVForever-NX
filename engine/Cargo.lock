@@ -3233,6 +3233,7 @@ dependencies = [
  "fnv-inflate",
  "fnv-util",
  "rayon",
+ "same-file",
  "thiserror 2.0.21",
  "tracing",
 ]

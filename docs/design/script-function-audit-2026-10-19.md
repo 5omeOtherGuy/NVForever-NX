@@ -52,6 +52,7 @@ observer session 2026-10-19), §4 what is left and why.
 | SetWeaponHealthPerc | no cap | at most 99.83 % | wiki SetWeaponHealthPerc |
 | IsWeaponOut | 1 for a weaponless creature in combat | 0 | wiki IsWeaponOut notes |
 | SetFactionRank / AddToFaction | rank −2 read back −2 | below −1 reads −1 [hypothesis] | wiki example: −1 removes |
+| AddSpell (base form) | wrote only to the calling reference, leaving sibling and newly spawned references unchanged | `crates/fnv-game/src/functions/magic.rs::add_spell` also persists non-player actor spells to `FormChanges::base_spells` (following `template_spells`, inherited by newly spawned references [documented: `schemas/script/notes.json` `AddSpell`] and synced into already-existing sibling references via `Game::sync_base_spells` from `sync_actor_effects` [hypothesis], and surfaced by base spell-list queries), including unique non-player actors alongside non-unique actors while keeping `PlayerRef` per-reference, direct actor-base calls free of `extra` pollution, and per-reference `RemoveSpell` exclusions (`RefExtra::removed_spells`) intact [design] | `schemas/script/notes.json` `AddSpell` |
 | SetInCharGen | stored, never read | no level-up while set; the earned levels come after | wiki SetInCharGen |
 | SetQuestDelay | 0 fell back to the quest's DATA delay | 5 s | wiki: "Setting delay to 0 tells the quest to process at the INI setting default (5 seconds)" |
 | EnableFastTravel | a cell change gave waiting back too; `0 0 1` then `0 0 0` overwrote the keep | only travel comes back; a kept ban ignores a later ban without keep (the general rule [hypothesis]) | wiki EnableFastTravel examples |
@@ -87,7 +88,7 @@ stays as it is until the answer comes back.
 
 ## 4. Left, with the reason
 
-- **Low, not done here**: player SetAngle read back into the view, AddSpell and
+- **Low, not done here**: player SetAngle read back into the view,
   SetFactionRank on the base of non-unique actors,
   SetItemValue and SetMinimalUse (stored, never read),
   GetLineOfSight from the player to objects, PlayBink `muteAudio 0`, StartConversation's

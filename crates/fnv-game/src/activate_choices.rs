@@ -158,6 +158,11 @@ impl Game<'_> {
             }
         }
         found.sort_by_key(|(p, perk, c)| (*p, *perk, c.entry));
+        if !found.is_empty() && self.itr_entry_point_listening() {
+            for &(_, perk, _) in &found {
+                self.itr_entry_point(player, ACTIVATE, perk, Some(target));
+            }
+        }
         found.into_iter().map(|(_, _, c)| c).collect()
     }
 

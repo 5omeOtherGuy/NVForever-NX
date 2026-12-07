@@ -350,6 +350,10 @@ PAGELESS = [
     # [documented: the TTW NVSE mod page's function list; the GECK wiki has no page].
     {"name": "TTW_EnableRadioFix", "page": None, "origin": "TTW", "returns": {"type": "void", "name": None},
      "params": [_i("enable")], "categories": ["Functions (TTW)", "Radio Functions"]},
+    # Base-game GECK1 function absent from the wiki export (docs/spec-notes/skip-anim.md).
+    {"name": "SkipAnim", "page": "SkipAnim", "origin": "GECK1", "calling_reference": "ref",
+     "returns": {"type": "void", "name": None},
+     "categories": ["Actor Functions", "Animation Functions", "Functions", "Functions (FO3)", "Functions (GECK)"]},
 ]
 
 

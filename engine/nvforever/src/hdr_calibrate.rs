@@ -177,7 +177,7 @@ fn open(
         let text = "HDR calibration needs HDR output on, on a screen that shows HDR (Windows HDR on)".to_string();
         info!("hdr: {text}");
         if let Some(mut m) = messages {
-            m.push(nvf_play::script_events::Note { text, icon: None, seconds: Some(4.0) });
+            m.push(nvf_play::script_events::Note { text, seconds: Some(4.0), ..Default::default() });
         }
         return;
     }

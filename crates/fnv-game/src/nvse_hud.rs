@@ -111,10 +111,19 @@ impl Game<'_> {
     /// ShowOff's corner-message handlers get the text, the icon path and the seconds
     /// (`nvse_showoff4`, run on the next frame).
     pub(crate) fn queue_corner_message(&mut self, text: &str, icon: &str, seconds: f64) {
+        self.notify_corner_message(text, icon, seconds);
+        self.count_corner_message();
+    }
+
+    /// Enqueue a ShowOff `SetShowOffOnCornerMessageEventHandler` callback for an
+    /// engine-originated corner notification (such as `AddItem`/`RemoveItem` inventory
+    /// banners from `nvf-play`) without incrementing `hud.corner_queue` (which the
+    /// engine syncs from `CornerMessages::total()`). No-op when no handlers are
+    /// registered [design].
+    pub fn notify_corner_message(&mut self, text: &str, icon: &str, seconds: f64) {
         if !self.showoff.corner_handlers.is_empty() {
             self.showoff.corner_pending.push((text.to_string(), icon.to_string(), seconds));
         }
-        self.count_corner_message();
     }
 
     /// Increment the corner-message queue count (and arm the headless fallback timer when
@@ -422,5 +431,23 @@ mod tests {
         let cleared = eval(&mut g, "ClearMessageQueue\nSetFunctionValue (GetNumQueuedCornerMessages)");
         assert_eq!(cleared, 0.0);
         assert!(g.hud.take_corner_clear());
+    }
+
+    #[test]
+    fn notify_corner_message_queues_showoff_without_double_counting_hud_queue() {
+        let f = fixture();
+        let mut g = game(&f);
+
+        // No handlers registered: no-op (vanilla untouched).
+        g.notify_corner_message("Caps (10) added", "", 2.0);
+        assert!(g.showoff.corner_pending.is_empty());
+        assert_eq!(g.hud.corner_queue, 0);
+
+        // With a registered handler: queues callback payload without incrementing corner_queue.
+        g.showoff.corner_handlers.push(XVal::Ref(1));
+        g.notify_corner_message("9mm Round (30) added", "", 2.0);
+        assert_eq!(g.showoff.corner_pending.len(), 1);
+        assert_eq!(g.showoff.corner_pending[0], ("9mm Round (30) added".to_string(), String::new(), 2.0));
+        assert_eq!(g.hud.corner_queue, 0);
     }
 }

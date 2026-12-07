@@ -1968,7 +1968,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let thief = subject.unwrap_or(FormId::PLAYER_REF);
             if let (Some(r), true, false) = (form(args, 0), thief == FormId::PLAYER_REF, num(args, 1, 0.0) != 0.0) {
                 let item = base(g, r);
-                g.player_stole(Some(r), None, item, 1);
+                g.send_stealing_alarm(r, item);
             }
             zero
         }
@@ -2019,8 +2019,15 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // no such limit, so it answers 1 [design, owner 2026-11-08: TTW's start-up check
         // `GetIsLAA == 0` showed "4GB patch missing" (TTW4GBMissingMessage)].
         "getislaa" => XVal::Num(1.0),
-        // The open menu's code, 0 in game mode [observed: gaps3, 0].
-        "getactivemenumode" => XVal::Num(g.menu.or_else(|| g.menu_open(crate::game::menus::START).then_some(crate::game::menus::START)).map_or(0.0, f64::from)),
+        // The open menu's code, 0 in game mode [observed: gaps3, 0]. Includes open
+        // Dialogue (1009) and the closing menu during OnMenuClose dispatch [design].
+        "getactivemenumode" => XVal::Num(
+            g.menu
+                .or_else(|| g.dialogue.as_ref().map(|_| crate::game::menus::DIALOGUE))
+                .or(g.closing_menu)
+                .or_else(|| g.menu_open(crate::game::menus::START).then_some(crate::game::menus::START))
+                .map_or(0.0, f64::from),
+        ),
         // [observed: gaps3, 1]
         "getglobaltimemultiplier" => XVal::Num(g.ui.time_multiplier.unwrap_or(1.0)),
         // Activation-range object water, through the same effective ACTI/WNAM

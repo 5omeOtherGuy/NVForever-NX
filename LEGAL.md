@@ -55,8 +55,8 @@ This repository and its releases contain no content from the game:
   its FormID or EditorID and describe what it does in our own words (#6538).
 
 The engine also adds no game content of its own. What NVForever adds that the game does
-not have (a perk, an item, a minigame) is shipped as data in NVForever's own plugin or as
-a code mod, not hard-coded in the engine (#6538).
+not have (a perk, an item, a minigame) is shipped as a code mod that registers it, not
+hard-coded in the engine (#6538).
 
 `.gitignore` blocks these file types so they cannot be committed by accident.
 

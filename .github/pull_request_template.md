@@ -21,7 +21,7 @@ See [CONTRIBUTING.md](https://github.com/LootJunkieAzza/NVForever/blob/main/CONT
       `[observed]` from the running game or is my own wording; none was read out of the
       game's executable. `[observed: FalloutNV.esm …]` facts say how they were read.
       Nothing here adds game content (perks, items, minigames, quests) to the engine;
-      that goes in the NVForever plugin or a code mod.
+      that goes in a code mod.
 - [ ] No parity-lab goldens, scenarios, tolerances or comparators were changed to make
       a test pass.
 - [ ] This is my own work (or I have the right to submit it), I license it under

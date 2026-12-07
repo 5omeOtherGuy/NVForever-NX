@@ -76,9 +76,10 @@ These come from [LEGAL.md](LEGAL.md), which has the full reasoning.
 9. **The engine adds no game content** (#6538). Ask: *would the original engine do this
    with this data?* If yes, it belongs in the engine, and so do options that change how
    the engine runs (the Stewie's Tweaks-style settings). If it adds something the game
-   doesn't have, such as a new perk, item, minigame or quest, it is content: records go
-   in NVForever's first-party plugin and logic in a first-party code mod
-   ([docs/design/code-mods.md](docs/design/code-mods.md)), never hard-coded in the engine.
+   doesn't have, such as a new perk, item, minigame or quest, it is content: it goes in a
+   code mod, which registers its own records and carries its logic
+   ([docs/design/code-mods.md](docs/design/code-mods.md); NVForever's own content is a
+   first-party code mod, #6540), never hard-coded in the engine.
 10. **Say how an `[observed: FalloutNV.esm …]` fact was read**: the tool (`fnvtool`, the
    G.E.C.K., xEdit) and the record, so a reviewer can check it on their own copy.
 

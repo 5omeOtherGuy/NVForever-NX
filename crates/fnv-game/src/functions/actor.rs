@@ -1483,7 +1483,9 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
 pub fn remove_script_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     if let Some(e) = g.extra.get_mut(&r) {
-        e.script_package = None;
+        if let Some(p) = e.script_package.take() {
+            g.package_idle_stops.push((r, p));
+        }
         if !g.runs_packages() {
             g.extra.entry(r).or_default().current_package = None;
         } else {

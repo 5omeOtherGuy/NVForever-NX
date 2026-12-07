@@ -659,6 +659,16 @@ pub struct FormChanges {
     /// 3 friend), over the FACT XNAM list.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub faction_reactions: BTreeMap<FormId, BTreeMap<FormId, i64>>,
+    /// SetFactionRank: actor base (or its "Factions" template source) → faction → rank
+    /// (`rank.max(-1)` [design]), overriding the record's SNAM list for newly spawned
+    /// references [documented: `schemas/script/notes.json` `SetFactionRank`] and
+    /// already-placed existing sibling references [documented: `schemas/script/notes.json`
+    /// `SetFactionRank` bugs], including unique non-player actors while `PlayerRef`
+    /// remains per-reference via `extra` precedence [design]
+    /// (`functions::actor::set_faction_rank`). Saved, unlike JIP's session-only
+    /// `SetBaseFactionRank` (`other.jip11.base_ranks`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
+    pub base_faction_ranks: BTreeMap<FormId, BTreeMap<FormId, i8>>,
     /// AddSpell on non-player actor bases: actor base (or its "Actor Effect List"
     /// template source) → spells added in insertion order (`functions::magic::add_spell`).
     /// Saved so sibling and newly spawned references inherit the spell across saves.

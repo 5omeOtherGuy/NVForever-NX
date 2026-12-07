@@ -182,3 +182,27 @@ behavior and complete B42/profile acceptance remain unqualified.
 ### Wave 6D-5 observation: clone-of-clone `PlaceAtMe`, post-placement `SetModelPath`, and script inheritance
 
 - [observed: 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), fresh New Game, Fallout: New Vegas 1.4.0.525 (`040020D0`) + xNVSE 6.4.9 with the 10 official base masters, isolated clean-room staging copy, strictly read-only `PrintToConsole` probe in `tools/capture/nvse/catalogs/wave6d5_promote_observed.json`; zero DLL, PDB, or third-party source consulted (JIP LN NVSE 57.30), `w6d5_29_tempcloneform_chain_and_post_place_edit`] In original FNV, `PlaceAtMe` succeeds on a clone-of-clone (`ic2=1, p2=1`), post-placement `SetModelPath` isolates clone vs original (`c1=[w6d5_post_c1.nif], orig=[w6d5_post_orig.nif], c1After=[w6d5_post_c1.nif]`), and `TempCloneForm` of a scripted `NPC_` (`DocMitchell`) inherits the original's script (`origValid=1, eq=1`); NVForever's current preview-admission limits remain `[design]` for follow-on work: `PROBE|w6d5_29_tempcloneform_chain_and_post_place_edit|chain(ic2=1,p2=1)|post(c1=[w6d5_post_c1.nif],orig=[w6d5_post_orig.nif],c1After=[w6d5_post_c1.nif])|scr(origValid=1,eq=1)`.
+
+### MISC placement and pickup
+
+[design, #5507] Admit direct, scriptless temporary MISC bases. Use the existing
+scene descriptor for the authored model or its frozen override, including the
+same model selection for rendering and collision. An unrendered marker model on
+a MISC alias has no created collision. Placement uses the ordinary item stack
+rule, and targeting and pickup use the original MISC metadata while giving the
+item under the alias ID. The observed placement probe above did not test
+pickup or count. `SetDestroyed` keeps the existing policy for miscellaneous items,
+including the per-reference flag after moving to a published node.
+
+[hypothesis, #5507] This admission lets the magazine placement continue during
+B42 Dropmag's reload. The authored tests cover the scripted hand-off, pickup
+and the engine's model selection. Visible magazine behavior during a full
+reload with the mod still needs a live check.
+
+[design, #5507] Ordinary saves, quicksaves and autosaves omit live placed
+temporary MISC references and all inventory stacks of their temporary MISC
+aliases from the snapshot. A placed clone leaves only a tombstone and its
+retired provenance, as a picked-up clone does. The alias and item definition
+are absent on reload. Saving leaves the current session's placed magazines
+and inventory intact. Authored items and normal placed references save as
+usual. Other live scene-clone kinds continue to use the existing save guard.

@@ -27,7 +27,7 @@
     {"op": "advance_seconds", "seconds": 1},
     {"op": "get_quest", "quest": "VMS15", "fields": ["stage", "done.120"], "label": "milestone: VMS15 120"},
     {"op": "move_player", "to": "VAmbassadorCrockerREF"},
-    {"op": "say_info", "info": "0x0011CB62", "speaker": "VAmbassadorCrockerREF"},
+    {"op": "say_info", "info": "0x0011CB59", "speaker": "VAmbassadorCrockerREF"},
     {"op": "advance_seconds", "seconds": 1},
     {"op": "get_quest", "quest": "VMS23", "fields": ["stage", "done.5"], "label": "milestone: VMS23 5"},
     {"op": "say_info", "info": "0x00117E6A", "speaker": "VAmbassadorCrockerREF"},

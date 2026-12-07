@@ -51,11 +51,14 @@ impl GameSnapshot {
                 || descriptor.original.0 == 0 || descriptor.original == alias
                 || self.retired_scene_bases.contains_key(&descriptor.original)
                 || self.sim.refs.contains_key(&alias) || self.sim.deleted_created.contains_key(&alias)
-                || !matches!(&descriptor.kind, b"STAT" | b"MSTT" | b"PROJ")
+                || !fnv_sim::world::TemporarySceneBase::supports_kind(descriptor.kind)
                 || self.sim.refs.values().any(|state| state.base == alias)
                 || self.sim.deleted_created.iter().any(|(id, base)| *base == alias && (!id.is_dynamic() || self.sim.refs.contains_key(id) || id.0 >= self.sim.next_dynamic))
             {
                 return Err("inconsistent retired scene provenance or live reference".into());
+            }
+            if self.sim.refs.values().any(|state| state.inventory.as_ref().is_some_and(|inv| inv.count(alias) > 0)) {
+                return Err(format!("saving an inventory item of temporary cloned base {alias} is not supported yet"));
             }
         }
         Ok(())
@@ -63,6 +66,36 @@ impl GameSnapshot {
 }
 
 impl Game<'_> {
+    /// Omit temporary MISC items from the save copy while retaining their
+    /// retired reference IDs. The live inventories and placements are untouched.
+    pub(crate) fn omit_temporary_misc(&self, sim: &mut fnv_sim::world::Snapshot) -> BTreeSet<FormId> {
+        let aliases: BTreeSet<_> = self.clones.iter()
+            .filter_map(|(&alias, &original)| (self.data.sig(original) == Some(*b"MISC")).then_some(alias))
+            .collect();
+        let mut omitted = BTreeSet::new();
+        if aliases.is_empty() {
+            return omitted;
+        }
+        let deleted = &mut sim.deleted_created;
+        sim.refs.retain(|&id, state| {
+            if id.is_dynamic() && aliases.contains(&state.base) && self.world.temporary_scene_base(state.base).is_some() {
+                omitted.insert(id);
+                deleted.insert(id, state.base);
+                return false;
+            }
+            if let Some(inv) = state.inventory.as_mut() {
+                let stacks: Vec<_> = inv.iter()
+                    .filter_map(|(item, _)| aliases.contains(&item).then_some(item))
+                    .collect();
+                for alias in stacks {
+                    inv.remove(alias, i32::MAX);
+                }
+            }
+            true
+        });
+        omitted
+    }
+
     pub(crate) fn retired_scene_snapshot(&self, sim: &fnv_sim::world::Snapshot) -> BTreeMap<FormId, RetiredSceneBase> {
         let bases: BTreeSet<_> = sim.deleted_created.values().copied().collect();
         let mut saved: BTreeMap<_, _> = self.retired_scene_bases.iter()

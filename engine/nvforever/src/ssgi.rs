@@ -5,10 +5,13 @@
 //! tonemapping:
 //! 1. If the prepass depth is multisampled, resolves sample 0 once to a single-sampled
 //!    depth target.
-//! 2. `trace`: half-resolution horizon-based diffuse indirect radiance march over nearby lit
-//!    surfaces (`SSGI_RADIUS`, skipping sky, `FIRST_PERSON_DEPTH`, and `SCREEN_MARK`).
-//! 3. `denoise`: half-resolution 4×4 reverse-Z plane-aware bilateral filter matching `ssao.wesl`.
-//! 4. `composite`: full-resolution depth-aware 2×2 upsample modulated by estimated surface
+//! 2. `prefilter` (#5222): per half-resolution texel, the emitter light of its drawn texels
+//!    (skipping sky, `FIRST_PERSON_DEPTH`, and `SCREEN_MARK`) and an emitter normal; then
+//!    `downsample` makes the light's levels ([`LIGHT_MIPS`]).
+//! 3. `trace`: half-resolution horizon-based diffuse indirect radiance march over nearby lit
+//!    surfaces (`SSGI_RADIUS`), reading the prefilter's light and normals at each step.
+//! 4. `denoise`: half-resolution 4×4 reverse-Z plane-aware bilateral filter matching `ssao.wesl`.
+//! 5. `composite`: full-resolution depth-aware 2×2 upsample modulated by estimated surface
 //!    diffuse reflectance and added to the linear HDR picture.
 //!
 //! Controlled by the `ssgi` graphics setting (off in both presets; live-toggled via
@@ -30,11 +33,11 @@ use bevy::render::render_resource::binding_types::{
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferId,
     CachedPipelineState, CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction,
-    DepthStencilState, Extent3d, FilterMode, FragmentState, LoadOp, Operations, PipelineCache,
+    DepthStencilState, Extent3d, FilterMode, FragmentState, PipelineCache,
     RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
     RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    ShaderType, StoreOp, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
-    TextureUsages, TextureViewId, UniformBuffer,
+    ShaderType, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+    TextureUsages, TextureView, TextureViewDescriptor, TextureViewId, UniformBuffer,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::texture::CachedTexture;
@@ -48,8 +51,41 @@ const SSGI_FADE_START: f32 = 3500.0;
 const SSGI_FADE_END: f32 = 6500.0;
 const SSGI_STRENGTH_OUTDOORS: f32 = 2.40;
 const SSGI_STRENGTH_INDOORS: f32 = 0.75;
+/// Physical lighting outdoor/indoor gains: calibrated to preserve deep AO crevices and
+/// contact shadows alongside physical sky/ground IBL [design, #6077; owner decision
+/// 2026-12-06, #6129]. Display values keep the strengths above (2.40 outdoors decided on #4264).
+const SSGI_PHYSICAL_OUTDOORS: f32 = 0.90;
+const SSGI_PHYSICAL_INDOORS: f32 = 0.60;
+/// When an RTGI probe volume is active, narrow SSGI into close-range contact bounce so the
+/// two indirect bounces complement each other instead of double-lighting rooms.
+/// RTGI has no settings row yet (only the developer aid `NVF_PLAY_DEBUG_RTGI_MADE`), so this
+/// scaling acts only in developer runs; no player's game reaches it (graphics-enhanced.md §3.27).
+const SSGI_RTGI_RADIUS_SCALE: f32 = 0.30;
+const SSGI_RTGI_STRENGTH_SCALE: f32 = 0.55;
 const SSGI_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const RESOLVED_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
+/// The prefilter's light levels at most (#5222): the trace's widest emitter footprint, 16 picture
+/// pixels across 1.4 times, is level 3.5 of a native half texel (ssgi.wesl `prefiltered_light`).
+const LIGHT_MIPS: u32 = 5;
+
+/// The light levels a half-resolution target of `size` gets: [`LIGHT_MIPS`], fewer when it is
+/// too small for them (each level halves it, down to 1 texel).
+fn light_mips(size: UVec2) -> u32 {
+    (u32::BITS - size.max_element().max(1).leading_zeros()).min(LIGHT_MIPS)
+}
+
+/// The half-resolution targets' size: half the drawn texels each way. Under an upscaler the
+/// world is drawn at its render size and the depth expanded to the picture's, so the trace and
+/// denoise stages work on the render size's half (#5222: the picture's half cost 2.25 times the
+/// pixels at FSR Quality, 4 times at Performance, for no more drawn detail). `upscaled` is the
+/// upscaler's (render, output) size.
+fn half_size(picture: UVec2, upscaled: Option<(UVec2, UVec2)>) -> UVec2 {
+    let drawn = match upscaled {
+        Some((render, output)) if render != output => render,
+        _ => picture,
+    };
+    ((drawn.max(UVec2::ONE) + UVec2::ONE) / 2).max(UVec2::ONE)
+}
 
 /// Whether 1-bounce SSGI is active: `NVF_SSGI` env var overrides (`1`/`debug` on,
 /// `0`/`off` off), otherwise follows the `ssgi` graphics setting (off by default).
@@ -78,16 +114,32 @@ fn strength_for_interior(interior: bool) -> f32 {
     }
 }
 
+/// Effective SSGI `(strength, radius)` accounting for Physical lighting shadow-preservation
+/// calibration and automatic close-range scaling when an RTGI probe volume is active.
+fn effective_params(interior: bool, physical: bool, rtgi_active: bool) -> (f32, f32) {
+    let base_strength = match (physical, interior) {
+        (true, true) => SSGI_PHYSICAL_INDOORS,
+        (true, false) => SSGI_PHYSICAL_OUTDOORS,
+        (false, _) => strength_for_interior(interior),
+    };
+    if rtgi_active {
+        (base_strength * SSGI_RTGI_STRENGTH_SCALE, SSGI_RADIUS * SSGI_RTGI_RADIUS_SCALE)
+    } else {
+        (base_strength, SSGI_RADIUS)
+    }
+}
+
 /// Camera component enabling 1-bounce HDR Screen-Space Global Illumination.
 #[derive(Component, ExtractComponent, Clone, Copy, Debug)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct ScreenSpaceGi {
     pub strength: f32,
+    pub radius: f32,
 }
 
 impl Default for ScreenSpaceGi {
     fn default() -> Self {
-        Self { strength: SSGI_STRENGTH_OUTDOORS }
+        Self { strength: SSGI_STRENGTH_OUTDOORS, radius: SSGI_RADIUS }
     }
 }
 
@@ -118,11 +170,19 @@ impl Plugin for SsgiPlugin {
     }
 }
 
-fn follow_ssgi(sky: Option<Res<crate::sky::SkyState>>, mut cams: Query<&mut ScreenSpaceGi, With<FlyCam>>) {
-    let want = strength_for_interior(sky.as_ref().is_some_and(|s| s.interior.is_some()));
+fn follow_ssgi(
+    sky: Option<Res<crate::sky::SkyState>>,
+    rtgi: Option<Res<crate::rtgi_volume::RtgiRequest>>,
+    mut cams: Query<&mut ScreenSpaceGi, With<FlyCam>>,
+) {
+    let interior = sky.as_ref().is_some_and(|s| s.interior.is_some());
+    let physical = nvf_assets::authored::physical_pbr();
+    let rtgi_active = crate::rtgi_volume::is_active(rtgi.as_deref());
+    let (want_strength, want_radius) = effective_params(interior, physical, rtgi_active);
     for mut gi in &mut cams {
-        if gi.strength != want {
-            gi.strength = want;
+        if gi.strength != want_strength || gi.radius != want_radius {
+            gi.strength = want_strength;
+            gi.radius = want_radius;
         }
     }
 }
@@ -132,6 +192,7 @@ struct SsgiUniform {
     params: Vec4,
     proj: Vec4,
     render_scale: Vec4,
+    flags: Vec4,
 }
 
 #[derive(Resource, Default)]
@@ -140,15 +201,18 @@ struct SsgiUniformBuffers(HashMap<Entity, (UniformBuffer<SsgiUniform>, SsgiUnifo
 #[derive(Resource)]
 struct SsgiPipelines {
     resolve_layout: BindGroupLayoutDescriptor,
+    prefilter_layout: BindGroupLayoutDescriptor,
+    downsample_layout: BindGroupLayoutDescriptor,
     trace_layout: BindGroupLayoutDescriptor,
     denoise_layout: BindGroupLayoutDescriptor,
     composite_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
-    /// The resolve, trace and two denoise pipelines, queued by [`prepare`] the first time a
-    /// view carries [`ScreenSpaceGi`]: with the row off (every preset) none is compiled.
+    /// The resolve, prefilter, downsample, trace, denoise, and separable wide-denoise pipelines,
+    /// queued by [`prepare`] the first time a view carries [`ScreenSpaceGi`]: with the row off
+    /// (every preset) none is compiled.
     queued: Option<SsgiPipelineIds>,
     /// Their descriptors until then, in that order.
-    pending: [RenderPipelineDescriptor; 4],
+    pending: [RenderPipelineDescriptor; 7],
     composite_base: RenderPipelineDescriptor,
     composite: HashMap<TextureFormat, CachedRenderPipelineId>,
 }
@@ -156,17 +220,29 @@ struct SsgiPipelines {
 #[derive(Clone, Copy)]
 struct SsgiPipelineIds {
     resolve: CachedRenderPipelineId,
+    prefilter: CachedRenderPipelineId,
+    downsample: CachedRenderPipelineId,
     trace: CachedRenderPipelineId,
     denoise: CachedRenderPipelineId,
-    denoise_wide: CachedRenderPipelineId,
+    denoise_wide_h: CachedRenderPipelineId,
+    denoise_wide_v: CachedRenderPipelineId,
 }
 
 impl SsgiPipelines {
     /// The pipeline ids, queueing the pipelines on the first call.
     fn ids(&mut self, cache: &PipelineCache) -> SsgiPipelineIds {
         *self.queued.get_or_insert_with(|| {
-            let [resolve, trace, denoise, denoise_wide] = self.pending.clone().map(|d| cache.queue_render_pipeline(d));
-            SsgiPipelineIds { resolve, trace, denoise, denoise_wide }
+            let [resolve, prefilter, downsample, trace, denoise, denoise_wide_h, denoise_wide_v] =
+                self.pending.clone().map(|d| cache.queue_render_pipeline(d));
+            SsgiPipelineIds {
+                resolve,
+                prefilter,
+                downsample,
+                trace,
+                denoise,
+                denoise_wide_h,
+                denoise_wide_v,
+            }
         })
     }
 }
@@ -176,6 +252,11 @@ struct SsgiView {
     format: TextureFormat,
     multi: bool,
     resolve: Option<CachedTexture>,
+    /// The prefilter's light (with [`light_mips`] levels, `light_levels` one view each) and
+    /// emitter normals.
+    light: CachedTexture,
+    light_levels: Vec<TextureView>,
+    normals: CachedTexture,
     // Trace and wide denoise both write to raw.
     raw: CachedTexture,
     denoised: CachedTexture,
@@ -191,6 +272,8 @@ struct SsgiViewResources {
     multi: bool,
     colors: [TextureViewId; 2],
     depths: [Option<TextureViewId>; 2],
+    light: TextureViewId,
+    normals: TextureViewId,
     raw: TextureViewId,
     denoised: TextureViewId,
     resolved_depth: Option<TextureViewId>,
@@ -206,7 +289,12 @@ struct SsgiBindGroupCache {
     resolve: BindGroupCache<TextureViewId, 2>,
     // A double-buffered prepass can alternate depth independently of the
     // two ViewTarget color sources.
-    trace: BindGroupCache<(DepthUniformKey, TextureViewId), 4>,
+    prefilter: BindGroupCache<(DepthUniformKey, TextureViewId), 4>,
+    // One per light level below the first, reading the level above; they bind only the view's
+    // own light texture, so they live as long as the cache.
+    downsample: Vec<BindGroup>,
+    // The trace reads the prefilter's targets, not the picture.
+    trace: BindGroupCache<DepthUniformKey, 2>,
     denoise: BindGroupCache<(DepthUniformKey, TextureViewId), 2>,
     denoise_wide: BindGroupCache<(DepthUniformKey, TextureViewId), 2>,
     composite: BindGroupCache<(DepthUniformKey, TextureViewId, TextureViewId), 4>,
@@ -245,15 +333,37 @@ fn init_pipelines(
         "ssgi_resolve_layout",
         &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_depth_2d_multisampled(),)),
     );
-    let trace_layout = BindGroupLayoutDescriptor::new(
-        "ssgi_trace_layout",
-        &BindGroupLayoutEntries::sequential(
+    let prefilter_layout = BindGroupLayoutDescriptor::new(
+        "ssgi_prefilter_layout",
+        &BindGroupLayoutEntries::with_indices(
             ShaderStages::FRAGMENT,
             (
-                texture_depth_2d(),
-                uniform_buffer::<SsgiUniform>(false),
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
+                (0, texture_depth_2d()),
+                (1, uniform_buffer::<SsgiUniform>(false)),
+                (2, texture_2d(TextureSampleType::Float { filterable: true })),
+            ),
+        ),
+    );
+    let downsample_layout = BindGroupLayoutDescriptor::new(
+        "ssgi_downsample_layout",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::FRAGMENT,
+            (
+                (3, sampler(SamplerBindingType::Filtering)),
+                (7, texture_2d(TextureSampleType::Float { filterable: true })),
+            ),
+        ),
+    );
+    let trace_layout = BindGroupLayoutDescriptor::new(
+        "ssgi_trace_layout",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::FRAGMENT,
+            (
+                (0, texture_depth_2d()),
+                (1, uniform_buffer::<SsgiUniform>(false)),
+                (3, sampler(SamplerBindingType::Filtering)),
+                (5, texture_2d(TextureSampleType::Float { filterable: true })),
+                (6, texture_2d(TextureSampleType::Float { filterable: false })),
             ),
         ),
     );
@@ -307,6 +417,16 @@ fn init_pipelines(
     }
 
     let half_target = || vec![Some(ColorTargetState { format: SSGI_FORMAT, blend: None, write_mask: ColorWrites::ALL })];
+    let mut prefilter_desc = base("ssgi_prefilter_pipeline", "prefilter");
+    prefilter_desc.layout = vec![prefilter_layout.clone()];
+    if let Some(f) = prefilter_desc.fragment.as_mut() {
+        f.targets = [half_target(), half_target()].concat();
+    }
+    let mut downsample_desc = base("ssgi_downsample_pipeline", "downsample");
+    downsample_desc.layout = vec![downsample_layout.clone()];
+    if let Some(f) = downsample_desc.fragment.as_mut() {
+        f.targets = half_target();
+    }
     let mut trace_desc = base("ssgi_trace_pipeline", "trace");
     trace_desc.layout = vec![trace_layout.clone()];
     if let Some(f) = trace_desc.fragment.as_mut() {
@@ -319,29 +439,47 @@ fn init_pipelines(
         f.targets = half_target();
     }
 
-    let mut denoise_wide_desc = base("ssgi_denoise_wide_pipeline", "denoise_wide");
-    denoise_wide_desc.layout = vec![denoise_layout.clone()];
-    if let Some(f) = denoise_wide_desc.fragment.as_mut() {
+    let mut denoise_wide_h_desc = base("ssgi_denoise_wide_h_pipeline", "denoise_wide_h");
+    denoise_wide_h_desc.layout = vec![denoise_layout.clone()];
+    if let Some(f) = denoise_wide_h_desc.fragment.as_mut() {
+        f.targets = half_target();
+    }
+
+    let mut denoise_wide_v_desc = base("ssgi_denoise_wide_v_pipeline", "denoise_wide_v");
+    denoise_wide_v_desc.layout = vec![denoise_layout.clone()];
+    if let Some(f) = denoise_wide_v_desc.fragment.as_mut() {
         f.targets = half_target();
     }
 
     let mut composite_base = base("ssgi_composite_pipeline", "composite");
     composite_base.layout = vec![composite_layout.clone()];
 
+    // Linear between the light levels too: the trace reads a fractional level (`prefiltered_light`).
     let sampler = device.create_sampler(&SamplerDescriptor {
         mag_filter: FilterMode::Linear,
         min_filter: FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
         ..default()
     });
 
     commands.insert_resource(SsgiPipelines {
         resolve_layout,
+        prefilter_layout,
+        downsample_layout,
         trace_layout,
         denoise_layout,
         composite_layout,
         sampler,
         queued: None,
-        pending: [resolve_desc, trace_desc, denoise_desc, denoise_wide_desc],
+        pending: [
+            resolve_desc,
+            prefilter_desc,
+            downsample_desc,
+            trace_desc,
+            denoise_desc,
+            denoise_wide_h_desc,
+            denoise_wide_v_desc,
+        ],
         composite_base,
         composite: HashMap::default(),
     });
@@ -447,7 +585,8 @@ fn prepare(
         };
 
         let picture = view.viewport.zw().max(UVec2::ONE);
-        let half_size = ((picture + UVec2::ONE) / 2).max(UVec2::ONE);
+        let upscaled = upscale.map(|u| (u.render_size, u.output_size));
+        let half_size = half_size(picture, upscaled);
         let half_desc = |label: &'static str| TextureDescriptor {
             label: Some(label),
             size: Extent3d { width: half_size.x, height: half_size.y, depth_or_array_layers: 1 },
@@ -464,21 +603,48 @@ fn prepare(
             half_desc("ssgi_denoised"),
             existing.as_ref().map(|view| &view.denoised),
         );
+        let normals = prepare_attachment(
+            &device,
+            half_desc("ssgi_emitter_normals"),
+            existing.as_ref().map(|view| &view.normals),
+        );
+        // The light's level count follows its size, so a kept texture keeps its levels too.
+        let light = prepare_attachment(
+            &device,
+            TextureDescriptor { mip_level_count: light_mips(half_size), ..half_desc("ssgi_emitter_light") },
+            existing.as_ref().map(|view| &view.light),
+        );
+        let light_levels = match existing.as_ref().filter(|view| view.light.texture.id() == light.texture.id()) {
+            Some(view) => view.light_levels.clone(),
+            None => (0..light.texture.mip_level_count())
+                .map(|level| {
+                    light.texture.create_view(&TextureViewDescriptor {
+                        label: Some("ssgi_emitter_light_level"),
+                        base_mip_level: level,
+                        mip_level_count: Some(1),
+                        ..default()
+                    })
+                })
+                .collect(),
+        };
 
-        let render_scale = match upscale {
-            Some(u) if u.render_size != u.output_size => Vec4::new(
-                u.render_size.x.max(1) as f32,
-                u.render_size.y.max(1) as f32,
-                u.output_size.x.max(1) as f32,
-                u.output_size.y.max(1) as f32,
+        let render_scale = match upscaled {
+            Some((render, output)) if render != output => Vec4::new(
+                render.x.max(1) as f32,
+                render.y.max(1) as f32,
+                output.x.max(1) as f32,
+                output.y.max(1) as f32,
             ),
             _ => Vec4::ONE,
         };
         let strength = if debug_mode() { -4.0 } else { gi.strength };
+        let radius = if gi.radius > 0.0 { gi.radius } else { SSGI_RADIUS };
+        let phys_flag = if nvf_assets::authored::physical_pbr() { 1.0 } else { 0.0 };
         let uniform_val = SsgiUniform {
-            params: Vec4::new(SSGI_RADIUS, strength, near, SSGI_FADE_END),
+            params: Vec4::new(radius, strength, near, SSGI_FADE_END),
             proj: Vec4::new(proj_x, proj_y, SSGI_MAX_SCREEN_RADIUS, SSGI_FADE_START),
             render_scale,
+            flags: Vec4::new(phys_flag, 0.0, 0.0, 0.0),
         };
         let entry = uniform_buffers.0.entry(entity).or_insert_with(|| {
             let mut buf = UniformBuffer::from(uniform_val);
@@ -510,6 +676,8 @@ fn prepare(
             multi,
             colors,
             depths,
+            light: light.default_view.id(),
+            normals: normals.default_view.id(),
             raw: raw.default_view.id(),
             denoised: denoised.default_view.id(),
             resolved_depth: resolve.as_ref().map(|texture| texture.default_view.id()),
@@ -519,6 +687,9 @@ fn prepare(
             format,
             multi,
             resolve,
+            light,
+            light_levels,
+            normals,
             raw,
             denoised,
             composite,
@@ -559,17 +730,31 @@ fn ssgi_pass(
     if depth_tex.texture.texture.size() != target.main_texture().size() {
         return;
     }
-    let (Some(trace_pipe), Some(denoise_pipe), Some(denoise_wide_pipe), Some(composite_pipe)) = (
+    let (
+        Some(prefilter_pipe),
+        Some(downsample_pipe),
+        Some(trace_pipe),
+        Some(denoise_pipe),
+        Some(denoise_wide_h_pipe),
+        Some(denoise_wide_v_pipe),
+        Some(composite_pipe),
+    ) = (
+        cache.get_render_pipeline(ids.prefilter),
+        cache.get_render_pipeline(ids.downsample),
         cache.get_render_pipeline(ids.trace),
         cache.get_render_pipeline(ids.denoise),
-        cache.get_render_pipeline(ids.denoise_wide),
+        cache.get_render_pipeline(ids.denoise_wide_h),
+        cache.get_render_pipeline(ids.denoise_wide_v),
         cache.get_render_pipeline(ssgi.composite),
     ) else {
         if !*error_logged {
             for (name, id) in [
+                ("prefilter", ids.prefilter),
+                ("downsample", ids.downsample),
                 ("trace", ids.trace),
                 ("denoise", ids.denoise),
-                ("denoise_wide", ids.denoise_wide),
+                ("denoise_wide_h", ids.denoise_wide_h),
+                ("denoise_wide_v", ids.denoise_wide_v),
                 ("composite", ssgi.composite),
             ] {
                 if let CachedPipelineState::Err(err) = cache.get_render_pipeline_state(id) {
@@ -634,7 +819,10 @@ fn ssgi_pass(
                 &BindGroupEntries::sequential((prepass_depth_view,)),
             )
         });
-        let ops = Operations { load: LoadOp::Clear(0.0), store: StoreOp::Store };
+        // Every pass here draws a fullscreen triangle with no blend or discard, so it writes
+        // its whole target (the resolve writes every depth texel): nothing to load or clear
+        // (#5222, as ssao.rs).
+        let ops = crate::ssao::overwrite_ops();
         let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
             label: Some("ssgi_resolve_depth_pass"),
             color_attachments: &[],
@@ -659,26 +847,101 @@ fn ssgi_pass(
     let post = target.post_process_write();
     let depth_uniform = (depth_view.id(), ssgi.uniform.id());
 
-    let trace_group = ssgi.bind_groups.trace.get_or_create((depth_uniform, post.source.id()), || {
+    // Sub-spans (`nvf_ssgi/trace` and so on, logged with `--log-frame-times`): each stage's cost.
+    // The prefilter: the emitter light and normals once per half texel, then the light's levels.
+    let stage = diagnostics.time_span(ctx.command_encoder(), "prefilter");
+    let prefilter_group = ssgi.bind_groups.prefilter.get_or_create((depth_uniform, post.source.id()), || {
+        let layout = cache.get_bind_group_layout(&pipelines.prefilter_layout);
+        device.create_bind_group(
+            "ssgi_prefilter_group",
+            &layout,
+            &BindGroupEntries::with_indices((
+                (0, depth_view),
+                (1, ssgi.uniform.as_entire_binding()),
+                (2, post.source),
+            )),
+        )
+    });
+    let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+        label: Some("ssgi_prefilter_pass"),
+        color_attachments: &[
+            Some(RenderPassColorAttachment {
+                view: &ssgi.light_levels[0],
+                depth_slice: None,
+                resolve_target: None,
+                ops: crate::ssao::overwrite_ops(),
+            }),
+            Some(RenderPassColorAttachment {
+                view: &ssgi.normals.default_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: crate::ssao::overwrite_ops(),
+            }),
+        ],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(prefilter_pipe);
+    pass.set_bind_group(0, prefilter_group, &[]);
+    pass.draw(0..3, 0..1);
+    drop(pass);
+    if ssgi.bind_groups.downsample.is_empty() {
+        let layout = cache.get_bind_group_layout(&pipelines.downsample_layout);
+        ssgi.bind_groups.downsample = ssgi.light_levels.windows(2)
+            .map(|pair| {
+                device.create_bind_group(
+                    "ssgi_downsample_group",
+                    &layout,
+                    &BindGroupEntries::with_indices(((3, &pipelines.sampler), (7, &pair[0]))),
+                )
+            })
+            .collect();
+    }
+    for (below, group) in ssgi.light_levels[1..].iter().zip(&ssgi.bind_groups.downsample) {
+        let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+            label: Some("ssgi_downsample_pass"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: below,
+                depth_slice: None,
+                resolve_target: None,
+                ops: crate::ssao::overwrite_ops(),
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(downsample_pipe);
+        pass.set_bind_group(0, group, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+    }
+    stage.end(ctx.command_encoder());
+
+    let trace_group = ssgi.bind_groups.trace.get_or_create(depth_uniform, || {
         let layout = cache.get_bind_group_layout(&pipelines.trace_layout);
         device.create_bind_group(
             "ssgi_trace_group",
             &layout,
-            &BindGroupEntries::sequential((
-                depth_view,
-                ssgi.uniform.as_entire_binding(),
-                post.source,
-                &pipelines.sampler,
+            &BindGroupEntries::with_indices((
+                (0, depth_view),
+                (1, ssgi.uniform.as_entire_binding()),
+                (3, &pipelines.sampler),
+                (5, &ssgi.light.default_view),
+                (6, &ssgi.normals.default_view),
             )),
         )
     });
+    let stage = diagnostics.time_span(ctx.command_encoder(), "trace");
     let mut trace_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssgi_trace_pass"),
         color_attachments: &[Some(RenderPassColorAttachment {
             view: &ssgi.raw.default_view,
             depth_slice: None,
             resolve_target: None,
-            ops: Operations::default(),
+            ops: crate::ssao::overwrite_ops(),
         })],
         depth_stencil_attachment: None,
         timestamp_writes: None,
@@ -689,6 +952,7 @@ fn ssgi_pass(
     trace_pass.set_bind_group(0, trace_group, &[]);
     trace_pass.draw(0..3, 0..1);
     drop(trace_pass);
+    stage.end(ctx.command_encoder());
 
     let denoise_group = ssgi.bind_groups.denoise.get_or_create(
         (depth_uniform, ssgi.raw.default_view.id()),
@@ -705,13 +969,14 @@ fn ssgi_pass(
             )
         },
     );
+    let stage = diagnostics.time_span(ctx.command_encoder(), "denoise");
     let mut denoise_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssgi_denoise_pass"),
         color_attachments: &[Some(RenderPassColorAttachment {
             view: &ssgi.denoised.default_view,
             depth_slice: None,
             resolve_target: None,
-            ops: Operations::default(),
+            ops: crate::ssao::overwrite_ops(),
         })],
         depth_stencil_attachment: None,
         timestamp_writes: None,
@@ -722,13 +987,14 @@ fn ssgi_pass(
     denoise_pass.set_bind_group(0, denoise_group, &[]);
     denoise_pass.draw(0..3, 0..1);
     drop(denoise_pass);
+    stage.end(ctx.command_encoder());
 
-    let denoise_wide_group = ssgi.bind_groups.denoise_wide.get_or_create(
+    let denoise_wide_h_group = ssgi.bind_groups.denoise_wide.get_or_create(
         (depth_uniform, ssgi.denoised.default_view.id()),
         || {
             let layout = cache.get_bind_group_layout(&pipelines.denoise_layout);
             device.create_bind_group(
-                "ssgi_denoise_wide_group",
+                "ssgi_denoise_wide_h_group",
                 &layout,
                 &BindGroupEntries::with_indices((
                     (0, depth_view),
@@ -738,26 +1004,63 @@ fn ssgi_pass(
             )
         },
     );
-    let mut denoise_wide_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
-        label: Some("ssgi_denoise_wide_pass"),
+    let stage = diagnostics.time_span(ctx.command_encoder(), "denoise_wide");
+    let mut denoise_wide_h_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+        label: Some("ssgi_denoise_wide_h_pass"),
         color_attachments: &[Some(RenderPassColorAttachment {
             view: &ssgi.raw.default_view,
             depth_slice: None,
             resolve_target: None,
-            ops: Operations::default(),
+            ops: crate::ssao::overwrite_ops(),
         })],
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
         multiview_mask: None,
     });
-    denoise_wide_pass.set_pipeline(denoise_wide_pipe);
-    denoise_wide_pass.set_bind_group(0, denoise_wide_group, &[]);
-    denoise_wide_pass.draw(0..3, 0..1);
-    drop(denoise_wide_pass);
+    denoise_wide_h_pass.set_pipeline(denoise_wide_h_pipe);
+    denoise_wide_h_pass.set_bind_group(0, denoise_wide_h_group, &[]);
+    denoise_wide_h_pass.draw(0..3, 0..1);
+    drop(denoise_wide_h_pass);
+
+    // Vertical 7-tap pass reuses the `denoise` bind group (which already binds `ssgi.raw`)
+    // and writes the final denoised result back into `ssgi.denoised`.
+    let denoise_wide_v_group = ssgi.bind_groups.denoise.get_or_create(
+        (depth_uniform, ssgi.raw.default_view.id()),
+        || {
+            let layout = cache.get_bind_group_layout(&pipelines.denoise_layout);
+            device.create_bind_group(
+                "ssgi_denoise_group",
+                &layout,
+                &BindGroupEntries::with_indices((
+                    (0, depth_view),
+                    (1, ssgi.uniform.as_entire_binding()),
+                    (4, &ssgi.raw.default_view),
+                )),
+            )
+        },
+    );
+    let mut denoise_wide_v_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+        label: Some("ssgi_denoise_wide_v_pass"),
+        color_attachments: &[Some(RenderPassColorAttachment {
+            view: &ssgi.denoised.default_view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: crate::ssao::overwrite_ops(),
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    denoise_wide_v_pass.set_pipeline(denoise_wide_v_pipe);
+    denoise_wide_v_pass.set_bind_group(0, denoise_wide_v_group, &[]);
+    denoise_wide_v_pass.draw(0..3, 0..1);
+    drop(denoise_wide_v_pass);
+    stage.end(ctx.command_encoder());
 
     let composite_group = ssgi.bind_groups.composite.get_or_create(
-        (depth_uniform, post.source.id(), ssgi.raw.default_view.id()),
+        (depth_uniform, post.source.id(), ssgi.denoised.default_view.id()),
         || {
             let layout = cache.get_bind_group_layout(&pipelines.composite_layout);
             device.create_bind_group(
@@ -767,18 +1070,19 @@ fn ssgi_pass(
                     (0, depth_view),
                     (1, ssgi.uniform.as_entire_binding()),
                     (2, post.source),
-                    (4, &ssgi.raw.default_view),
+                    (4, &ssgi.denoised.default_view),
                 )),
             )
         },
     );
+    let stage = diagnostics.time_span(ctx.command_encoder(), "composite");
     let mut composite_pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("ssgi_composite_pass"),
         color_attachments: &[Some(RenderPassColorAttachment {
             view: post.destination,
             depth_slice: None,
             resolve_target: None,
-            ops: Operations::default(),
+            ops: crate::ssao::overwrite_ops(),
         })],
         depth_stencil_attachment: None,
         timestamp_writes: None,
@@ -789,6 +1093,7 @@ fn ssgi_pass(
     composite_pass.set_bind_group(0, composite_group, &[]);
     composite_pass.draw(0..3, 0..1);
     drop(composite_pass);
+    stage.end(ctx.command_encoder());
 
     span.end(ctx.command_encoder());
 }
@@ -864,7 +1169,7 @@ mod tests {
     }
 
     #[test]
-    fn trace_cache_covers_independent_depth_and_color_pairs() {
+    fn prefilter_cache_covers_independent_depth_and_color_pairs() {
         let (device, _) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
         let device = RenderDevice::from(device);
         let layout = device.create_bind_group_layout("ssgi test layout", &[]);
@@ -878,10 +1183,10 @@ mod tests {
             ((depth_b, uniform), color_a),
         ];
         let ids = keys.map(|key| {
-            cache.trace.get_or_create(key, || device.create_bind_group("ssgi test group", &layout, &[])).id()
+            cache.prefilter.get_or_create(key, || device.create_bind_group("ssgi test group", &layout, &[])).id()
         });
         for (key, id) in keys.into_iter().zip(ids).cycle().take(16) {
-            assert_eq!(cache.trace.get_or_create(key, || panic!("evicted a live depth/color pair")).id(), id);
+            assert_eq!(cache.prefilter.get_or_create(key, || panic!("evicted a live depth/color pair")).id(), id);
         }
     }
 
@@ -994,8 +1299,9 @@ mod tests {
             let key = (resolved.unwrap_or(depth), uniform);
             groups.push(cache.denoise.get_or_create((key, raw), &mut create).id());
             groups.push(cache.denoise_wide.get_or_create((key, denoised), &mut create).id());
+            groups.push(cache.trace.get_or_create(key, &mut create).id());
             for color in colors {
-                groups.push(cache.trace.get_or_create((key, color), &mut create).id());
+                groups.push(cache.prefilter.get_or_create((key, color), &mut create).id());
                 groups.push(cache.composite.get_or_create((key, color, raw), &mut create).id());
             }
         }
@@ -1005,6 +1311,8 @@ mod tests {
     fn assert_caches_empty(view: &SsgiView) {
         let cache = &view.bind_groups;
         assert!(cache.resolve.0.iter().all(Option::is_none), "old resolve views retained");
+        assert!(cache.prefilter.0.iter().all(Option::is_none), "old prefilter views retained");
+        assert!(cache.downsample.is_empty(), "old light levels retained");
         assert!(cache.trace.0.iter().all(Option::is_none), "old trace views retained");
         assert!(cache.denoise.0.iter().all(Option::is_none), "old denoise views retained");
         assert!(cache.denoise_wide.0.iter().all(Option::is_none), "old wide denoise views retained");
@@ -1042,7 +1350,7 @@ mod tests {
         let mut create = test_group_factory(&app);
         let old = cached_groups(app.world_mut(), entity, &mut create);
         let view = app.world().get::<SsgiView>(entity).unwrap();
-        let old_attachments = (view.resources.raw, view.resources.denoised, view.resources.resolved_depth);
+        let old_attachments = (view.resources.raw, view.resources.denoised, view.resources.resolved_depth, view.resources.light);
 
         app.world_mut().get_mut::<ExtractedView>(entity).unwrap().viewport = UVec4::new(0, 0, 64, 64);
         app.world_mut().get_mut::<ExtractedCamera>(entity).unwrap().physical_target_size = Some(UVec2::splat(64));
@@ -1055,6 +1363,7 @@ mod tests {
         assert_ne!(view.resources.raw, old_attachments.0);
         assert_ne!(view.resources.denoised, old_attachments.1);
         assert_ne!(view.resources.resolved_depth, old_attachments.2);
+        assert_ne!(view.resources.light, old_attachments.3);
         assert_caches_empty(view);
         let new = cached_groups(app.world_mut(), entity, &mut create);
         assert!(new.iter().all(|id| !old.contains(id)));
@@ -1190,7 +1499,7 @@ mod tests {
             let expected: &[&str] = if multisampled {
                 &["resolve_depth"]
             } else {
-                &["trace", "denoise", "denoise_wide", "composite"]
+                &["prefilter", "downsample", "trace", "denoise", "denoise_wide_h", "denoise_wide_v", "composite"]
             };
             for entry in expected {
                 assert!(module.entry_points.iter().any(|e| e.name == *entry), "missing entry point {entry}");
@@ -1201,10 +1510,65 @@ mod tests {
     #[test]
     fn uniform_matches_shader_layout() {
         let source = include_str!("ssgi.wesl");
-        let fields = ["params: vec4<f32>,", "proj: vec4<f32>,", "render_scale: vec4<f32>,"];
+        let fields = ["params: vec4<f32>,", "proj: vec4<f32>,", "render_scale: vec4<f32>,", "flags: vec4<f32>,"];
         let at: Vec<usize> = fields.iter().map(|f| source.find(f).unwrap_or_else(|| panic!("{f}"))).collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]), "uniform fields in Rust order");
-        assert_eq!(<SsgiUniform as ShaderType>::min_size().get(), 3 * 16);
+        assert_eq!(<SsgiUniform as ShaderType>::min_size().get(), 4 * 16);
+    }
+
+    #[test]
+    fn the_half_targets_follow_the_drawn_size() {
+        let picture = UVec2::new(3840, 2160);
+        assert_eq!(half_size(picture, None), UVec2::new(1920, 1080), "native: the picture's half");
+        let quality = Some((UVec2::new(2560, 1440), picture));
+        assert_eq!(half_size(picture, quality), UVec2::new(1280, 720), "FSR Quality: the render size's half");
+        let performance = Some((UVec2::new(1920, 1080), picture));
+        assert_eq!(half_size(picture, performance), UVec2::new(960, 540), "Performance");
+        assert_eq!(half_size(picture, Some((picture, picture))), UVec2::new(1920, 1080), "native AA: the picture's half");
+        assert_eq!(half_size(UVec2::new(1281, 721), None), UVec2::new(641, 361), "odd sizes round up");
+        assert_eq!(half_size(UVec2::ZERO, None), UVec2::ONE, "never empty");
+    }
+
+    #[test]
+    fn the_light_gets_its_levels_down_to_one_texel() {
+        assert_eq!(light_mips(UVec2::new(960, 540)), LIGHT_MIPS);
+        assert_eq!(light_mips(UVec2::new(8, 3)), 4, "8, 4, 2, 1");
+        assert_eq!(light_mips(UVec2::new(16, 1)), LIGHT_MIPS);
+        assert_eq!(light_mips(UVec2::ONE), 1);
+        assert_eq!(light_mips(UVec2::ZERO), 1);
+    }
+
+    #[test]
+    fn the_trace_reads_the_prefilter_not_the_picture() {
+        let source = include_str!("ssgi.wesl").replace("\r\n", "\n");
+        let march = &source[source.find("fn march_slice_side(").unwrap()..source.find("fn resolve_depth(").unwrap()];
+        // #5222: one light read and one normal read a step, from the prefilter's targets.
+        assert!(march.contains("prefiltered_light(st, step_px)") && march.contains("emitter_normal(st, q_pos)"), "{march}");
+        assert!(!march.contains("textureSample") && !march.contains("emitter_normal_at"), "no picture taps or depth normals in the march");
+        assert_eq!(march.matches("raw_depth_at(").count(), 1, "one depth read a step");
+        // The levels the trace may read stay within what prepare makes.
+        assert!(source.contains("let top = f32(textureNumLevels(light_tex) - 1);"));
+    }
+
+    #[test]
+    fn the_shader_maps_half_texels_through_the_drawn_size() {
+        let source = include_str!("ssgi.wesl").replace("\r\n", "\n");
+        // Every stage finds its picture pixel through `half_origin`, and the composite its
+        // half texel through `pitch()`: none may assume the targets are the picture's half.
+        assert_eq!(source.matches("let px = half_origin(half);").count(), 3, "trace, denoise, denoise_wide");
+        assert!(!source.contains("half * 2;"), "no stage takes half * 2 as its picture pixel");
+        assert!(!source.contains("q * 2 - px"), "tap offsets go through the drawn size");
+        assert!(source.contains("let t = vec2<f32>(px) * 0.5 / pitch();"), "the composite's half texel");
+        assert_eq!(source.matches("if z >= fade_end() * BEYOND_FADE {").count(), 2, "both denoise stages skip far pixels");
+    }
+
+    #[test]
+    fn every_pass_overwrites_its_target_without_a_load() {
+        let source = include_str!("ssgi.rs").replace("\r\n", "\n");
+        let pass = &source[source.find("fn ssgi_pass(").unwrap()..source.find("#[cfg(test)]").unwrap()];
+        // resolve, prefilter (two targets), downsample, trace, denoise, denoise_wide_h, denoise_wide_v, composite.
+        assert_eq!(pass.matches("crate::ssao::overwrite_ops()").count(), 9);
+        assert!(!pass.contains("Operations::default()") && !pass.contains("LoadOp::Clear"));
     }
 
     #[test]
@@ -1212,6 +1576,12 @@ mod tests {
         assert_eq!(strength_for_interior(false), SSGI_STRENGTH_OUTDOORS);
         assert_eq!(strength_for_interior(true), SSGI_STRENGTH_INDOORS);
         assert!(strength_for_interior(false) > strength_for_interior(true));
+        let (phys_out, phys_r) = effective_params(false, true, false);
+        let (phys_in, _) = effective_params(true, true, false);
+        assert_eq!((phys_out, phys_r), (SSGI_PHYSICAL_OUTDOORS, SSGI_RADIUS));
+        assert_eq!(phys_in, SSGI_PHYSICAL_INDOORS);
+        let (rtgi_s, rtgi_r) = effective_params(true, true, true);
+        assert!(rtgi_s < phys_in && rtgi_r < SSGI_RADIUS);
     }
 
     #[test]

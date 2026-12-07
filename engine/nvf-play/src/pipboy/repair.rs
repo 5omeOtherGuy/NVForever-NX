@@ -329,6 +329,46 @@ pub fn current(active: &ActiveMenu, sim: &mut SimState, script: Option<&ScriptSt
     .filter(|o| !o.parts.is_empty())
 }
 
+const REPAIR_LIST_PATH: &str = "RepairMenu/GLOW_BRANCH/RM_MainRect/RM_RepairList";
+
+/// Sync `GetMenuTargetRef 1035` / `GetSelectedItemRef 1035` and dispatch the vanilla
+/// `OnMenuClick` hook on `RepairMenu/GLOW_BRANCH/RM_MainRect/RM_RepairList` when a
+/// repair commits via keyboard/touch/non-tiled UI (where tile pointer input did not
+/// already dispatch the click).
+fn dispatch_repair_commit_click(
+    game: &mut fnv_game::Game<'_>,
+    target_item: FormId,
+    donor_item: FormId,
+) -> usize {
+    game.set_menu_picks(
+        fnv_game::game::menus::REPAIR,
+        fnv_game::game::MenuPicks {
+            target: Some(fnv_game::game::MenuPick::Item { owner: FormId::PLAYER_REF, item: target_item }),
+            selected: Some(fnv_game::game::MenuPick::Item { owner: FormId::PLAYER_REF, item: donor_item }),
+        },
+    );
+    let tile_id = game
+        .ui_tree
+        .find_tile(REPAIR_LIST_PATH)
+        .map_or(-1.0, |t| fnv_game::ui_input::tile_id(&game.ui_tree, t));
+    let prev_menu = if game.menu_open(fnv_game::game::menus::REPAIR) {
+        None
+    } else {
+        Some(game.menu.replace(fnv_game::game::menus::REPAIR))
+    };
+    let ran = game.jip_menu_click(
+        "RepairMenu",
+        REPAIR_LIST_PATH,
+        f64::from(fnv_game::game::menus::REPAIR),
+        tile_id,
+        "RM_RepairList",
+    );
+    if let Some(prev) = prev_menu {
+        game.menu = prev;
+    }
+    ran
+}
+
 /// The keys of the repair list and R on the ITEMS page.
 #[allow(clippy::too_many_arguments)]
 pub fn keys(
@@ -344,6 +384,7 @@ pub fn keys(
     modding: Res<super::item_mod::PipItemMod>,
     mut touch: crate::maintenance_touch::Requests,
     combat: Option<Res<crate::combat::Combat>>,
+    tiles: Option<Res<crate::tiles::repair_menu::RepairTiles>>,
     mut taken: ResMut<super::KeysTaken>,
 ) {
     let keys = keys.snapshot();
@@ -405,6 +446,8 @@ pub fn keys(
         if let RepairInput::Click(i) = step {
             info!("pipboy repair: clicked row {i}");
         }
+        let raw_click = matches!(step, RepairInput::Click(_));
+        let tiled_shown = tiles.as_deref().is_some_and(|t| t.shown.is_some());
         let step = resolve(repair.0.as_ref().map(|s| s.selected), step);
         match (repair.0.as_mut(), step) {
             (None, RepairInput::Open) => {
@@ -492,6 +535,11 @@ pub fn keys(
                         let xp = rt.game.tweaks.repair_xp;
                         if xp > 0.0 {
                             fnv_game::experience::award(&mut rt.game, fnv_game::experience::Source::Repair, xp);
+                        }
+                        if !raw_click || !tiled_shown {
+                            crate::script::with_world(rt, &mut sim, |rt| {
+                                dispatch_repair_commit_click(&mut rt.game, o.item, part.item);
+                            });
                         }
                     }
                     info!("pipboy repair: {} {}% with {} {}% -> {}% (Repair {:.0})", o.name, fnv_combat::condition::percent(o.condition), part.name, fnv_combat::condition::percent(part.condition), fnv_combat::condition::percent(to), s.skill);
@@ -959,6 +1007,52 @@ mod tests {
             app.world_mut().resource_mut::<SimState>().world.item_count(FormId::PLAYER_REF, kit).unwrap(),
             2,
             "preview must not consume Weapon Repair Kits"
+        );
+    }
+
+    #[test]
+    fn keyboard_enter_fires_rm_repair_list_click_hook_with_menu_target_ref_1035() {
+        let mut app = key_app(false, 0.5, 1);
+        let mut script = ScriptState::over_no_plugins();
+        {
+            let game = &mut script.rt.as_mut().unwrap().game;
+            let src = fnv_ui::MemSource::default().with(
+                r"menus\repair_menu.xml",
+                r#"<menu name="RepairMenu"><class>&RepairMenu;</class><_HookFired>0</_HookFired><_HookMenu>0</_HookMenu><_TargetBase>0</_TargetBase><rect name="GLOW_BRANCH"><rect name="RM_MainRect"><hotrect name="RM_RepairList"><id>7</id></hotrect></rect></rect></menu>"#,
+            );
+            game.ui_tree.load_menu(&src, r"menus\repair_menu.xml").unwrap();
+            game.ui_tree.update();
+            game.run_query(
+                r#"Begin Function { }
+SetOnMenuClickEventHandler (begin function {int iMenuID, int iElementID, string_var sEN}
+    ref rWp = GetMenuTargetRef 1035
+    SetUIFloat "RepairMenu/_HookFired" ((GetUIFloat "RepairMenu/_HookFired") + 1)
+    SetUIFloat "RepairMenu/_HookMenu" iMenuID
+    if rWp
+        Player.AuxVarSetRef "*TestRepairTarget" (rWp.GetBaseObject)
+    endif
+end) 1 "RepairMenu/GLOW_BRANCH/RM_MainRect/RM_RepairList"
+End
+"#,
+                Default::default(),
+            )
+            .unwrap();
+        }
+        app.insert_resource(script);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Enter);
+        app.update();
+
+        let mut script = app.world_mut().resource_mut::<ScriptState>();
+        let game = &mut script.rt.as_mut().unwrap().game;
+        assert_eq!(game.ui_tree.get_float("RepairMenu/_HookFired"), Some(1.0), "keyboard Enter must fire RM_RepairList OnMenuClick");
+        assert_eq!(game.ui_tree.get_float("RepairMenu/_HookMenu"), Some(1035.0));
+        let stored = game
+            .run_query("Begin Function {}\nSetFunctionValue (Player.AuxVarGetRef \"*TestRepairTarget\")\nEnd\n", Default::default())
+            .unwrap();
+        assert_eq!(
+            stored,
+            fnv_script::vm::XVal::Ref(1),
+            "GetMenuTargetRef 1035 must resolve to repaired item base form (FormId(1))"
         );
     }
 }

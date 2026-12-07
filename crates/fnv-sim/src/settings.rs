@@ -47,11 +47,27 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
     // "fSeenDataUpdateRadius, 1024.000000"].
     ("fSeenDataUpdateRadius", Setting::Float(1024.0)),
+    // [documented: GECK Complete List of GameSettings / Unused Game Settings]
+    // Sandbox defaults, including those that may be absent from a plugin.
+    ("fSandboxDurationBase", Setting::Float(10.0)),
+    ("fSandboxDurationRangeMult", Setting::Float(0.25)),
+    ("fSandboxDurationMultEating", Setting::Float(0.75)),
+    ("fSandboxDurationMultFurniture", Setting::Float(3.0)),
+    ("fSandboxDurationMultIdleMarker", Setting::Float(1.5)),
+    ("fSandboxDurationMultWandering", Setting::Float(0.5)),
+    ("iMinSandboxRescanSeconds", Setting::Int(3)),
+    ("iMaxSandboxRescanSeconds", Setting::Int(6)),
 ];
 
 /// Look up a built-in engine-default GMST by Editor ID (ASCII case-insensitive).
 pub fn builtin_default(edid: &str) -> Option<&'static Setting> {
+    // English Pip-Boy level label. The English masters omit its GMST
+    // [observed: docs/spec-notes/pipboy.md].
+    static LEVEL_ABBREV: std::sync::LazyLock<Setting> =
+        std::sync::LazyLock::new(|| Setting::Str("Level".into()));
+
     BUILTIN_DEFAULTS.iter().find(|(name, _)| name.eq_ignore_ascii_case(edid)).map(|(_, value)| value)
+        .or_else(|| edid.eq_ignore_ascii_case("sLevelAbbrev").then(|| &*LEVEL_ABBREV))
 }
 
 impl Setting {
@@ -124,7 +140,34 @@ mod tests {
         assert_eq!(builtin_default("fCharacterDefaultTurningSpeed"), Some(&Setting::Float(90.0)));
         assert_eq!(builtin_default("iAntiCheatDuration"), Some(&Setting::Int(60)));
         assert_eq!(builtin_default("fSeenDataUpdateRadius"), Some(&Setting::Float(1024.0)));
+        assert_eq!(builtin_default("sLevelAbbrev"), Some(&Setting::Str("Level".into())));
         assert_eq!(builtin_default("uSyntheticUnknownSetting"), None);
         assert_eq!(builtin_default("fOwnedUnknownSetting"), None);
+    }
+
+    #[test]
+    fn apply_setting_override_accepts_builtin_defaults_and_enforces_kind() {
+        let mut forms = crate::FormStore::default();
+        assert!(!forms.apply_setting_override("sLevelAbbrev", Setting::Int(1)));
+        assert!(!forms.apply_setting_override("sLevelAbbrev", Setting::Float(1.0)));
+        assert!(forms.apply_setting_override("sLevelAbbrev", Setting::Str("Lvl".into())));
+        assert_eq!(forms.settings.get("slevelabbrev"), Some(&Setting::Str("Lvl".into())));
+
+        assert!(!forms.apply_setting_override("iAntiCheatDuration", Setting::Float(30.0)));
+        assert!(forms.apply_setting_override("iAntiCheatDuration", Setting::Int(30)));
+        assert_eq!(forms.settings.get("ianticheatduration"), Some(&Setting::Int(30)));
+
+        assert!(!forms.apply_setting_override("fOwnedUnknownSetting", Setting::Float(1.0)));
+        assert!(!forms.settings.contains_key("fownedunknownsetting"));
+    }
+
+    #[test]
+    fn plugin_gmst_record_overrides_builtin_default() {
+        let mut forms = crate::FormStore::default();
+        forms.settings.insert("slevelabbrev".into(), Setting::Str("LVL".into()));
+        let refs = crate::RefTable::default();
+        let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(world.setting_value("sLevelAbbrev"), Some(&Setting::Str("LVL".into())));
+        assert_eq!(world.setting_value("iAntiCheatDuration"), Some(&Setting::Int(60)));
     }
 }

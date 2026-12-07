@@ -73,6 +73,11 @@ drawing in `engine/nvforever/src/decals.rs`; the actor struck travels in
   renders"]; at least 4 units [design].
 - **Turned about the normal at random** [design].
 - **Colour**: the base image × the DODT colour (as sRGB), alpha from the base image.
+  Blood splattered on the world from a greyscale texture is the exception: the texture is
+  read as shading about its median grey, which shows the DODT colour itself
+  (`FXBloodSplatterDecals01.dds`, grey 38 to 74, median 49 [observed]; with the plain
+  multiply `BloodSpoutRedData`'s (170, 0, 4) came out near black and the insects'
+  near-white colours grey) [design, #5447; observer check 5447-blood-decal-colour].
   Normal map `TX01` read as the NIF shapes' (green down). Specular exponent = shininess,
   as a NIF material's glossiness (nif.md §6); with "No Specular Map" no specular,
   otherwise masked by the normal map's alpha as a NIF shape's [hypothesis].

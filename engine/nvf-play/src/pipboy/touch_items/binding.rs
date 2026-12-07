@@ -67,7 +67,7 @@ impl TouchItems {
             self.message = "That item is unavailable. Choose another item.".into();
             return false;
         }
-        let candidate=Slot {item:row.item.0,mods:row.mods};
+        let candidate=Slot { item: row.item.0, mods: row.mods, condition: row.condition };
         if !available(world, candidate) {
             self.choose_binding_again();
             self.message="That item is no longer carried. Choose another item.".into();

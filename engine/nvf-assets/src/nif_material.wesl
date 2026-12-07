@@ -108,7 +108,7 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 @if(NVF_PBR_VIEW_OCCLUSION && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT;
 @if(NVF_PBR_VIEW_HEIGHT && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::height_texel;
 @if(NVF_PBR_VIEW_HEIGHT && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_DEPTH_MAP_BIT;
-@if((NVF_SKIN_SSS || NVF_OUTFIT) && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT;
+@if((NVF_SKIN_SSS || NVF_OUTFIT || NVF_PHYSICAL_PBR) && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT;
 @if(NVF_PBR_PARALLAX_MASK && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types as parallax_mask_types;
 @if(MESH_TERRAIN_BLEND) import nvf_assets::nif_surface_bindings::{mesh_terrain_lookup, mesh_terrain_view, mesh_terrain_shading, mesh_terrain_unlit_view, mesh_terrain_diagnostic, mesh_terrain_blend_normal, mesh_terrain_target_colour, mesh_terrain_target_normal, mesh_terrain_face_up, MeshTerrainInputs, LOOKUP_SUCCESS, LAND_ROUGHNESS, LAND_REFLECTANCE};
 @if(!NIF_SURFACE_BLEND) import nvf_assets::nif_surface_bindings::{env_cube_texel, env_mask_texel, env_mask_alpha};
@@ -419,6 +419,12 @@ fn blend_colour_scale(a: f32) -> f32 {
 // nor without a prepass. Called in uniform control flow (screen derivatives). Compiled only
 // into the main pass of shapes with a soft distance (NVF_SOFT_FADE); 1 for every other shape,
 // as the select below gives for a distance of 0, without the prepass read (#2868).
+// The near-camera fade of soft shapes (game units from the eye): gone within the first,
+// whole from the second [design, #5500: short enough that a first-person muzzle flash,
+// some 40 to 60 units out, keeps all of itself].
+const NEAR_FADE_GONE: f32 = 8.0;
+const NEAR_FADE_FULL: f32 = 32.0;
+
 @if(!PREPASS_PIPELINE) fn soft_fade(frag_coord: vec4<f32>, world_pos: vec3<f32>, distance: f32) -> f32 {
     // A first-person shape's depth as it was before it was squeezed, so the fade is
     // measured against where it is (nif_material.rs "First-person depth").
@@ -429,9 +435,12 @@ fn blend_colour_scale(a: f32) -> f32 {
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let lengths = length(scene_n) * length(own_n);
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let along = select(0.0, abs(dot(scene_n, own_n)) / lengths, lengths > 1e-12);
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let gap = depth_ndc_to_view_z(frag_coord.z) - depth_ndc_to_view_z(max(depth, 1e-7));
+    // Near the eye too (#5500): a beam the camera runs through fades out before the near
+    // plane cuts it, gone within NEAR_FADE_GONE and whole from NEAR_FADE_FULL.
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE) let near = smoothstep(NEAR_FADE_GONE, NEAR_FADE_FULL, length(world_pos - view.world_position));
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let fade = mix(saturate(gap / max(distance, 1e-3)), 1.0, smoothstep(0.85, 0.95, along));
-    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) return select(fade, 1.0, distance <= 0.0 || depth <= 0.0);
-    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && !DEPTH_PREPASS) return 1.0;
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) return select(select(fade * near, near, depth <= 0.0), 1.0, distance <= 0.0);
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && !DEPTH_PREPASS) return select(near, 1.0, distance <= 0.0);
     // A shape without a soft distance (NifSurfaceKey::soft, #2868): the fade above is 1.
     @if(!PREPASS_PIPELINE && !NVF_SOFT_FADE) return 1.0;
 }
@@ -1083,6 +1092,45 @@ fn nif_fragment(
             pbr_input.material.thickness = cloth_sheen;
         }
     }
+    // Dry desert roughness calibration + Kaplanyan & Hill (2016) Specular AA for un-authored
+    // vanilla opaque/mask dielectrics under Physical lighting: folds low normal-alpha specular
+    // masks into higher roughness, caps dielectric reflectance at 0.38 (F0 <= 0.023), and
+    // filters sub-pixel normal variance so rocky ridges and cracked roads do not sparkle wet
+    // at low grazing sun angles. Authored PBR sets, env-mapped metals, glass, outfits, skin,
+    // eyes, hair, and display-value lighting are untouched.
+    @if(NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !NVF_OUTFIT && !BLEND_MULTIPLY) {
+        let desert_dndx = dpdx(pbr_input.N);
+        let desert_dndy = dpdy(pbr_input.N);
+        let desert_n_var = dot(desert_dndx, desert_dndx) + dot(desert_dndy, desert_dndy);
+        @if(VERTEX_UVS_A) let desert_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
+        @if(VERTEX_UVS_A) let desert_raw_mask = normal_map_texel(in.instance_index, desert_uv).a;
+        var desert_has_env = false;
+        @if(!NIF_SURFACE_BLEND) {
+            desert_has_env = surface.env.x > 0.0;
+        }
+        let desert_am = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+        let desert_opaque_or_mask = desert_am != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND
+            && desert_am != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED
+            && desert_am != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD;
+        if surface.emissive_rule.w < 0.5
+            && !desert_has_env
+            && desert_opaque_or_mask
+            && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u
+            && pbr_input.material.metallic < 0.05
+        {
+            var r_cal = pbr_input.material.perceptual_roughness;
+            @if(VERTEX_UVS_A) {
+                if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT) != 0u {
+                    let mask_r = mix(0.94, r_cal, smoothstep(0.10, 0.85, desert_raw_mask));
+                    r_cal = max(r_cal, mask_r);
+                }
+            }
+            let a_aa = r_cal * r_cal;
+            let a_filtered = sqrt(clamp(a_aa * a_aa + clamp(0.25 * desert_n_var, 0.0, 0.18), 0.002, 1.0));
+            pbr_input.material.perceptual_roughness = clamp(sqrt(a_filtered), r_cal, 0.98);
+            pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(0.38));
+        }
+    }
     // NVF_PBR_PARALLAX_MASK (nvf-assets authored.rs `parallax_mask`, a development switch, off
     // unless NVF_PBR_PARALLAX_MASK=1 at the start): an alpha-tested shape may carry a height
     // map. Its alpha (material x vertex x texel) is read again at the unshifted coordinates,
@@ -1221,8 +1269,11 @@ fn nif_fragment(
     // review: the face's steepness from the world-position derivatives captured there.
     @if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE) let terrain_inputs = MeshTerrainInputs(distance(view.world_position, in.world_position.xyz), terrain_dx, terrain_dy, view.mip_bias, mesh_terrain_shading(in.instance_index), mesh_terrain_face_up(terrain_wdx, terrain_wdy, pbr_input.world_normal));
     // [design] Reflections (NVF_PBR_REFLECT, below): the mesh's share of the reflection, 1
-    // unless full mesh terrain shading moves the material towards the landscape's.
+    // unless full mesh terrain shading moves the material towards the landscape's, and the
+    // mesh's own ORM occlusion captured before full terrain shading blends diffuse_occlusion
+    // toward the landscape's 1.0.
     @if(!PREPASS_PIPELINE && NVF_PBR_REFLECT) var reflect_share = 1.0;
+    @if(!PREPASS_PIPELINE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) let reflect_occ = pbr_input.diffuse_occlusion.x;
     @if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE) {
         let terrain = mesh_terrain_lookup(in.instance_index, in.world_position.xyz, pbr_input.world_normal, terrain_inputs);
         let terrain_view = mesh_terrain_view(in.instance_index);
@@ -1243,6 +1294,9 @@ fn nif_fragment(
                 pbr_input.material.clearcoat *= 1.0 - w;
                 pbr_input.material.anisotropy_strength *= 1.0 - w;
                 pbr_input.anisotropy_strength *= 1.0 - w;
+                // Authored PBR meshes carry baked ORM occlusion in diffuse_occlusion while the
+                // landscape has none (1.0), so fade mesh occlusion out across the blend.
+                pbr_input.diffuse_occlusion = mix(pbr_input.diffuse_occlusion, vec3(1.0), w);
                 // The reflection fades with the mesh's share, so the dielectric sheen is gone
                 // at w = 1 as well as the metal.
                 @if(NVF_PBR_REFLECT) reflect_share = 1.0 - w;
@@ -1272,9 +1326,12 @@ fn nif_fragment(
     // specular_occlusion, set here for the lighting call below: the authored mark (every other
     // material gets 0, and the gate then skips the cube lookup), the ORM's occlusion (red;
     // pbr_input.diffuse_occlusion holds it alone, Bevy's screen-space occlusion being unused)
-    // and the mesh's share under the mesh terrain blend.
+    // and the mesh's share under the mesh terrain blend. Under Physical lighting the same 0
+    // keeps a material that is not authored off the cube's specular: the physical light loop's
+    // pairing (nvforever lights/reflection_gate.rs `PHYSICAL_PAIR_EDITS`, #5367) gives such a
+    // fragment the sky's linear diffuse cube along its reflection instead.
     @if(!PREPASS_PIPELINE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) {
-        let reflect_weight = select(0.0, reflect_share * pbr_input.diffuse_occlusion.x, surface.emissive_rule.w > 0.5 && nvf_view_has_cube());
+        let reflect_weight = select(0.0, reflect_share * reflect_occ, surface.emissive_rule.w > 0.5 && nvf_view_has_cube());
         pbr_input.specular_occlusion = pbr_input.specular_occlusion * reflect_weight;
     }
     // An eye: the socket hides most of the sky from its cornea (eye_sky_share); the lids and

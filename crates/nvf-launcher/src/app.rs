@@ -6,7 +6,6 @@ use crate::catalog::rule_holds;
 use crate::launch::{self, Start};
 use crate::news::{self, Post, Source};
 use crate::theme::{self, BAD, CARD, GOLD, GOOD, LINE, WEAK};
-use crate::tools::{self, Tool};
 use crate::update::{self, Msg, Phase};
 use nvf_settings_layout::menu;
 use eframe::egui::{self, load::Bytes, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2};
@@ -32,6 +31,7 @@ enum Page {
     Home,
     Settings,
     Mods,
+    CodeMods,
     Game,
     /// Co-op: what it is and Play Co-Op (the game's main menu, where co-op is turned on).
     Coop,
@@ -141,6 +141,9 @@ impl Upd {
     }
 }
 
+/// Where Remove mod puts a mod folder, as the player knows it.
+const BIN: &str = if cfg!(windows) { "the Recycle Bin" } else { "the Trash" };
+
 /// The launcher's version: its build's, or `NVF_LAUNCHER_VERSION` (a test aid: a launcher
 /// that takes itself for an older version offers the newest release as an update, so the
 /// updater can be tried against a real release; docs/design/launcher.md).
@@ -149,6 +152,14 @@ fn version() -> &'static str {
     V.get_or_init(|| {
         std::env::var("NVF_LAUNCHER_VERSION").ok().filter(|v| update::test_aids() && update::safe_component(v)).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
     })
+}
+
+/// The test aid `NVF_LAUNCHER_UPDATE=now` (debug builds and tests only, like the other updater
+/// aids): the update dialog's Update now is pressed for the tester, so a whole update (download,
+/// swap, the new launcher started, this one closed) runs without a hand on the window (#5453).
+/// The launcher the update starts (`--updated`) inherits the variable but does not update again.
+fn auto_update(aid: Option<&str>, test_aids: bool, mut args: impl Iterator<Item = String>) -> bool {
+    test_aids && aid == Some("now") && !args.any(|a| a == "--updated" || a == "--rolled-back")
 }
 
 /// The message line while the game starts, cleared when it ends without an error.
@@ -167,6 +178,7 @@ struct NewestSave {
 
 pub struct App {
     page: Page,
+    code_mods: crate::codemods::view::Browser,
     home: Option<EngineHome>,
     ini_text: String,
     message: Option<(String, bool)>,
@@ -273,9 +285,6 @@ pub struct App {
     find_focus: bool,
     /// The Log tab's text, read from `mods.log` when the tab opens or Reload is pressed.
     mod_log: Option<String>,
-    /// The Overwrite tab's files, as paths below the folder and their sizes, read when the tab
-    /// opens or Reload is pressed.
-    overwrite_list: Option<Vec<(String, u64)>>,
     /// The Downloads tab's archives, from the home's `downloads` folder.
     downloads_list: Option<Vec<(String, u64)>>,
     /// The download the Downloads tab is asking to remove.
@@ -296,16 +305,6 @@ pub struct App {
     /// Quit anyway was chosen while an install ran: when, so the window closes once the install
     /// has stopped (an unpack waits at most `QUIT_UNPACK_WAIT`, a copy until its undo is done).
     install_quitting: Option<std::time::Instant>,
-    /// The Tools tab's outside programs, from the home's `tools.txt`.
-    tools: Vec<Tool>,
-    /// The name typed for a new tool.
-    tool_name: String,
-    /// The tool whose name, path, arguments and folder are being edited.
-    tool_edit: Option<usize>,
-    tool_edit_name: String,
-    tool_edit_path: String,
-    tool_edit_args: String,
-    tool_edit_work: String,
     /// Apply is asking before it writes the lists.
     apply_ask: bool,
     /// The name typed for a profile. It is saved under the launcher's profiles folder, next to mods.
@@ -319,7 +318,7 @@ pub struct App {
     /// A mod waiting for a new folder name.
     mod_rename: Option<usize>,
     mod_rename_text: String,
-    /// A mod waiting to be moved into the launcher's recycle folder.
+    /// A mod waiting to be moved to the system's bin ([`BIN`]).
     mod_recycle: Option<usize>,
     /// The load order shows this mod's plugins only.
     plugin_only_folder: Option<String>,
@@ -424,11 +423,15 @@ pub struct App {
     upd_rx: Option<Receiver<Msg>>,
     upd_cancel: Arc<AtomicBool>,
     upd_open: bool,
+    /// The test aid `NVF_LAUNCHER_UPDATE=now`: press Update now as soon as the dialog offers
+    /// it ([`auto_update`]).
+    upd_auto: bool,
     // Starting the game.
     newest: Option<NewestSave>,
-    /// Saves in the home, newest first. Continue loads `newest`.
-    saves: Vec<NewestSave>,
     exe: Option<PathBuf>,
+    /// The INI's `[Launcher] Exe` is inside the game folder and so not used
+    /// ([`launch::find_game`]).
+    exe_in_game_folder: bool,
     child: Option<Child>,
     // The Benchmark page (#5085, src/bench.rs).
     /// A press of Run while its runs go; `None` when no benchmark runs.
@@ -436,6 +439,12 @@ pub struct App {
     /// The look picked on the page: "My settings", else the fixed preset.
     bench_mine: bool,
     bench_preset: crate::bench::Preset,
+    /// The fixed look's quality preset picked on the page (`None`: not picked, the page's
+    /// default, `bench::chosen_tier`).
+    bench_quality: Option<crate::bench::Tier>,
+    /// The quality presets whose file the game folder has, read when the page is drawn first,
+    /// when it opens and when the INI is read again (its game folder may have changed).
+    bench_tiers: Option<Vec<crate::bench::Tier>>,
     /// The newest press's results, read when the page opens and after a press (`None`: not
     /// read yet).
     bench_results: Option<Vec<(crate::bench::Found, String)>>,
@@ -505,10 +514,7 @@ type ModRow = fnv_install::mod_order::ModLine;
 /// The Mods page's tabs on the right.
 const TAB_PLUGINS: u8 = 0;
 const TAB_CONFLICTS: u8 = 1;
-const TAB_OVERWRITE: u8 = 2;
 const TAB_LIBRARY: u8 = 3;
-const TAB_SAVES: u8 = 4;
-const TAB_TOOLS: u8 = 5;
 const TAB_PROFILE: u8 = 6;
 const TAB_FAQ: u8 = 7;
 const TAB_RESOURCES: u8 = 8;
@@ -517,10 +523,7 @@ const TAB_LOG: u8 = 9;
 const MOD_TABS: &[(u8, &str, &str)] = &[
     (TAB_PLUGINS, "Plugins", "Load order. An ESM should sit above the plugins that need it."),
     (TAB_CONFLICTS, "Conflicts", "Which mod wins each file two enabled mods both have."),
-    (TAB_OVERWRITE, "Overwrite", "Files written outside any mod."),
     (TAB_LIBRARY, "Downloads", "Archives kept from installs."),
-    (TAB_SAVES, "Saves", "Pick the save Continue uses."),
-    (TAB_TOOLS, "Tools", "Outside programs."),
     (TAB_PROFILE, "Profile", "Switch, add, duplicate and back up profiles."),
     (TAB_FAQ, "FAQ", "Short answers."),
     (TAB_RESOURCES, "Resources", "Guides and tools."),
@@ -532,8 +535,6 @@ const MODS_SPLIT_MIN: f32 = 0.25;
 const MODS_SPLIT_MAX: f32 = 0.8;
 /// The Log tab shows at most this many of the newest lines.
 const LOG_LINES: usize = 500;
-/// The Overwrite tab lists at most this many files; the header counts them all.
-const OVERWRITE_LINES: usize = 500;
 /// What the mod list's filter shows, in `mod_filter`'s order.
 const MOD_FILTERS: &[&str] = &["All", "On", "Off", "Conflicts", "Has plugin"];
 /// The mod table's columns, in points. The name column takes the room that is left.
@@ -552,8 +553,6 @@ const MOD_COL_MARGIN: f32 = 6.0;
 const PROFILE_LOCKS: &str = "locks.txt";
 /// Each mod's tags, in the launcher home: the same file for every profile.
 const MOD_TAGS: &str = "mod-tags.txt";
-/// The Tools tab's outside programs, in the launcher home.
-const TOOLS: &str = "tools.txt";
 /// The Downloads tab's archives, in the launcher home: a copy of each installed archive.
 const DOWNLOADS: &str = "downloads";
 /// The side file of the home list's locked mods, beside `mod-order.txt`.
@@ -588,16 +587,6 @@ enum ModAct {
     SetSelected(bool),
     /// A dated copy of the mod list and the load order. Not a copy of the mod files.
     Backup,
-}
-
-/// What a click on a Tools tab row asked for. Applied after the rows are drawn.
-enum ToolAct {
-    Run(usize),
-    Locate(usize),
-    Edit(usize),
-    Remove(usize),
-    Save,
-    Cancel,
 }
 
 /// An install held back until the player has seen which loose files would lose.
@@ -815,6 +804,7 @@ impl App {
         let backup_max = read_backup_max(home.as_ref());
         let mut app = App {
             page: Page::Home,
+            code_mods: crate::codemods::view::Browser::default(),
             home,
             ini_text: String::new(),
             message: None,
@@ -870,7 +860,6 @@ impl App {
             mods_split: MODS_SPLIT_DEFAULT,
             find_focus: false,
             mod_log: None,
-            overwrite_list: None,
             downloads_list: None,
             library_remove: None,
             keep_jobs: Vec::new(),
@@ -880,13 +869,6 @@ impl App {
             keep_note: None,
             install_job: None,
             install_quitting: None,
-            tools: Vec::new(),
-            tool_name: String::new(),
-            tool_edit: None,
-            tool_edit_name: String::new(),
-            tool_edit_path: String::new(),
-            tool_edit_args: String::new(),
-            tool_edit_work: String::new(),
             apply_ask: false,
             profile_name: String::new(),
             profile_choices: Vec::new(),
@@ -959,13 +941,16 @@ impl App {
             upd_rx: None,
             upd_cancel: Arc::new(AtomicBool::new(false)),
             upd_open: false,
+            upd_auto: auto_update(std::env::var("NVF_LAUNCHER_UPDATE").ok().as_deref(), update::test_aids(), std::env::args().skip(1)),
             newest: None,
-            saves: Vec::new(),
             exe: None,
+            exe_in_game_folder: false,
             child: None,
             bench: None,
             bench_mine: false,
             bench_preset: crate::bench::Preset::Vanilla,
+            bench_quality: None,
+            bench_tiers: None,
             bench_results: None,
             bench_said: None,
             bench_upload: false,
@@ -975,6 +960,7 @@ impl App {
         app.page = match std::env::var("NVF_LAUNCHER_PAGE").as_deref() {
             Ok("settings") => Page::Settings,
             Ok("mods") => Page::Mods,
+            Ok("codemods") if code_mods_tab_enabled() => Page::CodeMods,
             Ok("game") => Page::Game,
             Ok("coop") => Page::Coop,
             Ok("benchmark") => Page::Benchmark,
@@ -1042,8 +1028,8 @@ impl App {
             }
         }
         // Started by the updater (update::restart): say what changed.
-        for a in std::env::args().skip(1) {
-            match a.as_str() {
+        for a in std::env::args_os().skip(1) {
+            match a.to_str().unwrap_or_default() {
                 "--updated" | "--rolled-back" => {
                     // The version the swap wrote (an archive without a launcher leaves this one).
                     let installed = install_dir(app.game().as_ref()).ok().and_then(|d| update::read_manifest(&d)).map_or_else(|| version().to_string(), |m| m.version);
@@ -1065,10 +1051,18 @@ impl App {
                 }
             });
         }
+        // The temporary folders of installs a launcher stopped before they ended (#5395).
+        std::thread::spawn(|| crate::fomod::sweep_stale_temps(&std::env::temp_dir(), crate::fomod::process_alive));
         // Test aid: NVF_LAUNCHER_PAGE=mods opens the mod page for a layout shot.
         if std::env::var("NVF_LAUNCHER_PAGE").ok().as_deref() == Some("mods") {
             app.page = Page::Mods;
             app.enter_mods();
+        }
+        if code_mods_tab_enabled() {
+            if let Some(source) = crate::codemods::cli_source(std::env::args_os().skip(1)) {
+                app.code_mods = crate::codemods::view::Browser::from_cli(source);
+                app.page = Page::CodeMods;
+            }
         }
         app
     }
@@ -1102,7 +1096,11 @@ impl App {
             }
         }
         let configured = ini_get(&self.ini_text, LAUNCHER, "Exe").filter(|s| !s.is_empty()).map(PathBuf::from);
-        self.exe = launch::find_game(configured.as_deref());
+        let game = self.game();
+        self.exe_in_game_folder = configured.as_deref().is_some_and(|p| launch::in_game_folder(p, game.as_ref()));
+        self.exe = launch::find_game(configured.as_deref(), game.as_ref());
+        // The game folder may have changed: the Benchmark page looks for its quality presets again.
+        self.bench_tiers = None;
         // The DLSS folder is beside the game this INI starts (crate::dlss::folder_for).
         self.dlss = crate::dlss::Status::read(self.exe.as_deref());
     }
@@ -1120,20 +1118,9 @@ impl App {
         launch::folder_known(self.game().is_some(), fnv_install::mo2::usvfs_loaded(), std::env::var_os("NVFOREVER_DATA").as_deref())
     }
 
-    /// Read the latest file first, keeping every other line.
     fn write_ini(&self, edit: impl FnOnce(String) -> String) -> Result<(), String> {
-        let path = self.ini_path().ok_or("no home folder (Documents) found")?;
-        let now = std::fs::read_to_string(&path).unwrap_or_default();
-        let text = edit(now.clone());
-        if text == now {
-            return Ok(());
-        }
-        if path.is_file() {
-            let bak = path.with_file_name("NVForever.ini.bak");
-            guard_write(&bak, self.game().as_ref()).map_err(|e| e.to_string())?;
-            std::fs::copy(&path, &bak).map_err(|e| format!("{}: {e}", bak.display()))?;
-        }
-        launch::write_ini(&path, |_| text)
+        let home = self.home.as_ref().ok_or("no home folder (Documents) found")?;
+        launch::write_ini(home, true, edit)
     }
 
     fn set_launcher_key(&mut self, key: &str, value: &str) {
@@ -1161,8 +1148,7 @@ impl App {
 
     fn find_newest_save(&mut self) {
         let Some(h) = &self.home else { return };
-        let keep = self.newest.as_ref().map(|s| s.path.clone());
-        self.saves = fnv_save::list(&h.saves()).into_iter().map(|(path, hd)| {
+        self.newest = fnv_save::list(&h.saves()).into_iter().next().map(|(path, hd)| {
             let shot = fnv_save::read_header(&path).ok().map(|s| s.shot).filter(|s| !s.is_empty()).map(Arc::from);
             let name = if hd.player_name.is_empty() { path.file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { hd.player_name.clone() };
             let hours = hd.play_seconds / 3600.0;
@@ -1171,8 +1157,7 @@ impl App {
             parts.push(format!("{hours:.0} h played"));
             let detail = parts.join(" · ");
             NewestSave { path, name, detail, shot }
-        }).collect();
-        self.newest = keep.and_then(|p| self.saves.iter().find(|s| s.path == p).cloned()).or_else(|| self.saves.first().cloned());
+        });
     }
 
     fn fetch_news(&mut self, ctx: &egui::Context) {
@@ -1377,12 +1362,28 @@ impl App {
 
     // ---- The Benchmark page (#5085, src/bench.rs) ----
 
-    fn bench_look(&self) -> crate::bench::Look {
+    fn bench_look(&mut self) -> crate::bench::Look {
         if self.bench_mine {
             crate::bench::Look::Mine
         } else {
-            crate::bench::Look::Fixed(self.bench_preset)
+            crate::bench::Look::Fixed(self.bench_preset, self.bench_tier())
         }
+    }
+
+    /// The preset files' tiers, read again when the list was cleared (`reload_ini`, which a
+    /// save of the Settings page's edits just before a run also calls).
+    fn bench_tiers(&mut self) -> Vec<crate::bench::Tier> {
+        if self.bench_tiers.is_none() {
+            self.bench_tiers = Some(self.game().map(|g| crate::bench::tiers_in(&crate::bench::quality_folder(&g.root))).unwrap_or_default());
+        }
+        self.bench_tiers.clone().unwrap_or_default()
+    }
+
+    /// The fixed look's quality preset: the one picked, else the page's default; none when the
+    /// game folder has no preset file.
+    fn bench_tier(&mut self) -> Option<crate::bench::Tier> {
+        let found = self.bench_tiers();
+        crate::bench::chosen_tier(self.bench_quality, &found)
     }
 
     /// Run: the New Vegas scenes, then the TTW scenes when TTW is on in the load order, with
@@ -1527,7 +1528,24 @@ impl App {
                         }
                     });
                 });
+                let tiers = self.bench_tiers();
+                if !tiers.is_empty() {
+                    let at = self.bench_tier();
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(!self.bench_mine, |ui| {
+                            ui.label("Quality");
+                            for t in tiers {
+                                if ui.selectable_label(at == Some(t), t.label()).clicked() {
+                                    self.bench_quality = Some(t);
+                                }
+                            }
+                        });
+                    });
+                }
                 ui.label(RichText::new(BENCH_FIXED).small().color(WEAK));
+                if !self.bench_mine {
+                    ui.label(RichText::new(if self.bench_tier().is_some() { BENCH_QUALITY } else { BENCH_NO_QUALITY }).small().color(WEAK));
+                }
                 ui.radio_value(&mut self.bench_mine, true, "My settings");
                 ui.label(RichText::new(BENCH_MINE).small().color(WEAK));
             });
@@ -1693,6 +1711,7 @@ impl eframe::App for App {
             Page::Home => self.home_page(ui),
             Page::Settings => self.settings_page(ui),
             Page::Mods => self.mods_page(ui),
+            Page::CodeMods => self.code_mods.page(ui, self.home.as_ref(), &self.ini_text),
             Page::Game => {
                 let w = ui.available_width();
                 egui::ScrollArea::vertical().id_salt("game-page").auto_shrink([false, false]).show(ui, |ui| {
@@ -1865,16 +1884,20 @@ impl App {
         egui::Panel::left("nav").exact_size(210.0).resizable(false).frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::same(12))).show(root, |ui| {
             egui::ScrollArea::vertical().id_salt("nav").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
-            for (page, name) in [(Page::Home, "HOME"), (Page::Settings, "SETTINGS"), (Page::Mods, "MODS"), (Page::Game, "GAME FOLDER"), (Page::Coop, "CO-OP"), (Page::Benchmark, "BENCHMARK")] {
+            for (page, name) in nav_pages(code_mods_tab_enabled()) {
                 if nav_button(ui, name, self.page == page).clicked() {
                     self.page = page;
                     self.message = None;
                     if page == Page::Mods {
                         self.enter_mods();
                     }
+                    if page == Page::CodeMods {
+                        self.code_mods.open();
+                    }
                     if page == Page::Benchmark {
                         // Read the results again: a run from the command line adds one too.
                         self.bench_results = None;
+                        self.bench_tiers = None;
                     }
                 }
             }
@@ -2000,6 +2023,11 @@ const COOP_ABOUT: &str = "Play the Mojave with friends: one player hosts a lobby
 const BENCH_ABOUT: &str = "Measures how smoothly NVForever runs on this PC: a camera flies the same route through each scene while every frame's time is recorded. Close other programs first.";
 /// The fixed look: the benchmark's own window (engine `--size`'s default, checked by a test).
 const BENCH_FIXED: &str = "The same on every PC, in the benchmark's 1280×800 window: compare results between PCs and builds.";
+/// The fixed look's Quality choice (engine `--benchmark-quality`): the game folder's quality
+/// presets, the rows of the game's Quality preset row (quality.rs, Settings › Graphics ›
+/// Quality); and the line instead of the choice when the folder has none of the files.
+const BENCH_QUALITY: &str = "Quality applies one of the game folder's quality presets (low.ini to VeryHigh.ini) over the look: the rows the Quality preset row sets in Settings › Graphics. Results compare only at the same quality.";
+const BENCH_NO_QUALITY: &str = "The game folder has no quality presets (low.ini to VeryHigh.ini), so the fixed look runs at its own settings.";
 const BENCH_MINE: &str = "Your Graphics and Display settings from NVForever.ini, in a window of your window size, or, with Full screen on, filling the main display at its own resolution. Compares only with runs of the same settings.";
 /// The stock scenes clear the mod folders and load the base game (engine `Job::builtin`).
 const BENCH_BASE_ONLY: &str = "The New Vegas scenes load the base game only: your mods are not used.";
@@ -2083,32 +2111,6 @@ fn mod_file_keys(folder: &Path) -> Vec<String> {
     }
     out.sort();
     out.dedup();
-    out
-}
-
-/// Every file below the overwrite folder: its path with forward slashes and the case it has on
-/// disk, and its size in bytes. Symlinks are left out, as in [`mod_file_keys`].
-fn overwrite_files(dir: &Path) -> Vec<(String, u64)> {
-    let mut out = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(folder) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&folder) else { continue };
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if path.is_symlink() {
-                continue;
-            }
-            if path.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            let Ok(rel) = path.strip_prefix(dir) else { continue };
-            let name = rel.to_string_lossy().replace('\\', "/");
-            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            out.push((name, size));
-        }
-    }
-    out.sort_by_key(|(name, _)| name.to_ascii_lowercase());
     out
 }
 
@@ -2287,8 +2289,8 @@ fn source_file(source: &str) -> Option<&str> {
     source.strip_prefix("from ")?.split(" · ").next()
 }
 
-/// A file or a folder's total, as the Overwrite tab shows it.
-fn overwrite_size(bytes: u64) -> String {
+/// A size in bytes, as the Overwrite and Downloads tabs show it.
+fn byte_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if bytes < 1024 * 1024 {
@@ -2847,6 +2849,9 @@ impl App {
                 }
             }
         });
+        if self.exe_in_game_folder {
+            ui.label(RichText::new("This program is inside the game folder: it is the original game's, which Steam refuses to start this way. The program beside the launcher starts instead; empty the box and Save.").small().color(BAD));
+        }
     }
 
     /// The Game folder page's NVForever.ini card: the new game's start (#4313), the `[Launcher]`
@@ -3480,7 +3485,6 @@ impl App {
         self.drop_gone_plugins();
         self.mod_rows = load_mod_rows(&home);
         self.mod_tags = std::fs::read_to_string(home.root.join(MOD_TAGS)).ok().map(|text| fnv_install::mod_tags::read_tags(&text)).unwrap_or_default();
-        self.tools = std::fs::read_to_string(home.root.join(TOOLS)).ok().map(|text| tools::read_tools(&text)).unwrap_or_default();
         self.refresh_plugin_notes();
         self.keep_data_plugins();
         self.drop_inactive_mod_plugins();
@@ -3782,9 +3786,9 @@ impl App {
         });
         let bar = if total > 0 {
             let fraction = (done.min(total) as f64 / total as f64) as f32;
-            egui::ProgressBar::new(fraction).text(format!("{} of {}", overwrite_size(done.min(total)), overwrite_size(total)))
+            egui::ProgressBar::new(fraction).text(format!("{} of {}", byte_size(done.min(total)), byte_size(total)))
         } else if done > 0 {
-            egui::ProgressBar::new(0.0).animate(true).text(format!("{} so far", overwrite_size(done)))
+            egui::ProgressBar::new(0.0).animate(true).text(format!("{} so far", byte_size(done)))
         } else {
             egui::ProgressBar::new(0.0).animate(true)
         };
@@ -3945,9 +3949,6 @@ impl App {
                     if id == TAB_LOG {
                         self.mod_log = None;
                     }
-                    if id == TAB_OVERWRITE {
-                        self.overwrite_list = None;
-                    }
                     if id == TAB_LIBRARY {
                         self.downloads_list = None;
                         self.library_remove = None;
@@ -3958,11 +3959,8 @@ impl App {
         ui.separator();
         match self.right_tab {
             TAB_CONFLICTS => self.conflicts_tab(ui),
-            TAB_SAVES => self.saves_tab(ui),
             TAB_LOG => self.log_tab(ui),
-            TAB_OVERWRITE => self.overwrite_tab(ui),
             TAB_LIBRARY => self.library_tab(ui),
-            TAB_TOOLS => self.tools_tab(ui),
             TAB_PROFILE => {
                 egui::ScrollArea::vertical().id_salt("profile-tab").auto_shrink([false, false]).show(ui, |ui| self.profile_row(ui));
             }
@@ -4059,64 +4057,6 @@ impl App {
         });
     }
 
-    /// The overwrite folder: loose files the game or a tool wrote, outside any mod.
-    fn overwrite_tab(&mut self, ui: &mut egui::Ui) {
-        let Some(dir) = self.overwrite_dir() else {
-            ui.label(RichText::new("Overwrite is off: its folder would be inside the game folder or the original game's Documents folder.").small().color(WEAK));
-            return;
-        };
-        if self.overwrite_list.is_none() {
-            self.overwrite_list = Some(overwrite_files(&dir));
-        }
-        let files = self.overwrite_list.clone().unwrap_or_default();
-        let total: u64 = files.iter().map(|(_, size)| *size).sum();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Overwrite").small().color(GOLD)).on_hover_text("Files the game or a tool wrote outside every mod. They beat the files of every mod in the list.");
-            let count = if files.len() == 1 { "1 file".to_string() } else { format!("{} files", files.len()) };
-            ui.label(RichText::new(count).small().color(WEAK));
-            if total > 0 {
-                ui.label(RichText::new(overwrite_size(total)).small().color(WEAK));
-            }
-            if ui.small_button("Reload").clicked() {
-                self.overwrite_list = None;
-            }
-            if ui.small_button("Open the folder").clicked() {
-                // Made on first use: the system opener refuses a folder that is not there.
-                let _ = std::fs::create_dir_all(&dir);
-                launch::open_folder(&dir);
-            }
-            let running = self.running();
-            let can_make = !running && !files.is_empty();
-            let make = ui.add_enabled(can_make, egui::Button::new("Make a mod from it"));
-            let make = if can_make {
-                make.on_hover_text("Moves everything here into a new mod at the top of the list, where these files keep winning.")
-            } else if running {
-                make.on_disabled_hover_text("The game is running.")
-            } else {
-                make.on_disabled_hover_text("Nothing to move yet: Overwrite is empty.")
-            };
-            if make.clicked() {
-                self.make_mod_from_overwrite(0);
-            }
-        });
-        egui::ScrollArea::both().id_salt("overwrite-files").auto_shrink([false, false]).show(ui, |ui| {
-            if files.is_empty() {
-                ui.label(RichText::new("Nothing here. Files a tool writes while the game runs show up here.").small().color(WEAK));
-                return;
-            }
-            egui::Grid::new("overwrite-grid").striped(true).num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
-                for (rel, size) in files.iter().take(OVERWRITE_LINES) {
-                    ui.add(egui::Label::new(RichText::new(rel).small().monospace()).truncate()).on_hover_text(format!("{rel}: {}", overwrite_size(*size)));
-                    ui.label(RichText::new(overwrite_size(*size)).small().color(WEAK));
-                    ui.end_row();
-                }
-            });
-            if files.len() > OVERWRITE_LINES {
-                ui.label(RichText::new(format!("…and {} more files.", files.len() - OVERWRITE_LINES)).small().color(WEAK));
-            }
-        });
-    }
-
     /// The Downloads tab: the archives kept in the launcher's `downloads` folder (plan item 23).
     /// A copy of each archive is kept after it installs; nothing is downloaded here.
     fn library_tab(&mut self, ui: &mut egui::Ui) {
@@ -4145,7 +4085,7 @@ impl App {
         let copying: Vec<String> = self.keep_jobs.iter().map(KeepJob::name).collect();
         for job in &self.keep_jobs {
             let done = job.done.load(Ordering::Relaxed).min(job.total);
-            ui.label(RichText::new(format!("Copying {}… {} of {}", job.name(), overwrite_size(done), overwrite_size(job.total))).small().color(WEAK));
+            ui.label(RichText::new(format!("Copying {}… {} of {}", job.name(), byte_size(done), byte_size(job.total))).small().color(WEAK));
             ui.add(egui::ProgressBar::new(job.fraction()).desired_height(4.0));
         }
         if files.is_empty() {
@@ -4160,7 +4100,7 @@ impl App {
             for (name, size) in &files {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(name).strong());
-                    ui.label(RichText::new(overwrite_size(*size)).small().color(WEAK));
+                    ui.label(RichText::new(byte_size(*size)).small().color(WEAK));
                     let from = installed.iter().find(|(_, source)| source_file(source).is_some_and(|file| file.eq_ignore_ascii_case(name)));
                     match from {
                         Some((mod_name, _)) => {
@@ -4497,234 +4437,6 @@ impl App {
         }
         if let Some(manual) = self.manual.take() {
             crate::fomod::discard(&manual.temp);
-        }
-    }
-
-    /// The Tools tab: outside programs the player sets (plan item 33), each with its own
-    /// arguments and folder. A tool sees the game folder's Data as it is; the mod list's
-    /// layers are not visible to it.
-    fn tools_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Programs started here see the game folder's Data as it is: files a mod adds are not visible to them yet.").small().color(WEAK)).on_hover_text("Nothing is downloaded or bundled: every path is one the player picked.");
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - 190.0).max(80.0);
-            ui.add(egui::TextEdit::singleline(&mut self.tool_name).hint_text("Name the tool").desired_width(width));
-            if ui.button("Add a tool…").on_hover_text("Pick a program, a .sh file or an AppImage. Nothing is copied.").clicked() {
-                if let Some(path) = pick_file("Add a tool") {
-                    self.add_tool(&path);
-                }
-            }
-        });
-        ui.add_space(6.0);
-        if self.tools.is_empty() {
-            ui.label(RichText::new("No tools yet. FNVEdit, BSArch, bsatool and an archive tool can be added here; each keeps its own arguments and folder.").small().color(WEAK));
-            return;
-        }
-        let mut act: Option<ToolAct> = None;
-        let game_root = self.game().map(|g| g.root);
-        egui::ScrollArea::vertical().id_salt("tools-list").auto_shrink([false, false]).show(ui, |ui| {
-            for (index, tool) in self.tools.iter().enumerate() {
-                let path = tools::resolved_path(&tool.path, game_root.as_deref());
-                let found = path.is_file();
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&tool.name).strong());
-                    let shown = if tool.path.trim().is_empty() { path.display().to_string() } else { tool.path.clone() };
-                    ui.add(egui::Label::new(RichText::new(shown).small().color(WEAK)).truncate()).on_hover_text(path.display().to_string());
-                    if !found {
-                        ui.label(RichText::new("not found").small().color(BAD));
-                    }
-                    if ui.add_enabled(found, egui::Button::new("Run")).on_hover_text("Starts the program with the arguments on its row.").clicked() {
-                        act = Some(ToolAct::Run(index));
-                    }
-                    if !found && ui.button("Locate…").clicked() {
-                        act = Some(ToolAct::Locate(index));
-                    }
-                    if ui.button("Edit…").clicked() {
-                        act = Some(ToolAct::Edit(index));
-                    }
-                    if ui.button("Remove").clicked() {
-                        act = Some(ToolAct::Remove(index));
-                    }
-                });
-                if !tool.args.trim().is_empty() || !tool.workdir.trim().is_empty() {
-                    let mut line = tool.args.trim().to_string();
-                    if !tool.workdir.trim().is_empty() {
-                        line = format!("{line} · in {}", tool.workdir.trim());
-                    }
-                    ui.label(RichText::new(line).small().color(WEAK));
-                }
-                ui.separator();
-            }
-        });
-        if let Some(index) = self.tool_edit {
-            self.tool_edit_card(ui, index, &mut act);
-        }
-        match act {
-            Some(ToolAct::Run(index)) => self.run_tool(index),
-            Some(ToolAct::Locate(index)) => {
-                if let Some(path) = pick_file("Locate the tool") {
-                    self.set_tool_path(index, &path);
-                }
-            }
-            Some(ToolAct::Edit(index)) => self.begin_tool_edit(index),
-            Some(ToolAct::Remove(index)) => self.remove_tool(index),
-            Some(ToolAct::Save) => self.save_tool_edit(),
-            Some(ToolAct::Cancel) => self.tool_edit = None,
-            None => {}
-        }
-    }
-
-    /// The row of boxes the Tools tab edits a tool with.
-    fn tool_edit_card(&mut self, ui: &mut egui::Ui, index: usize, act: &mut Option<ToolAct>) {
-        if index >= self.tools.len() {
-            self.tool_edit = None;
-            return;
-        }
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(format!("Edit {}", self.tool_edit_name)).small().color(GOLD));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Name").small().color(WEAK));
-                ui.add(egui::TextEdit::singleline(&mut self.tool_edit_name).desired_width((ui.available_width() - 60.0).max(80.0)));
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Program").small().color(WEAK));
-                ui.add(egui::TextEdit::singleline(&mut self.tool_edit_path).desired_width((ui.available_width() - 130.0).max(80.0)));
-                if ui.button("Locate…").clicked() {
-                    if let Some(path) = pick_file("Locate the tool") {
-                        let game_root = self.game().map(|g| g.root);
-                        self.tool_edit_path = tools::stored_path(&path, game_root.as_deref());
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Arguments").small().color(WEAK));
-                ui.add(egui::TextEdit::singleline(&mut self.tool_edit_args).hint_text("for example -FNV -edit").desired_width((ui.available_width() - 90.0).max(80.0)));
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Folder").small().color(WEAK));
-                ui.add(egui::TextEdit::singleline(&mut self.tool_edit_work).hint_text("the program's own folder when empty").desired_width((ui.available_width() - 90.0).max(80.0)));
-            });
-            ui.horizontal(|ui| {
-                if ui.add(gold_button("Save", true)).clicked() {
-                    *act = Some(ToolAct::Save);
-                }
-                if ui.button("Cancel").clicked() {
-                    *act = Some(ToolAct::Cancel);
-                }
-            });
-        });
-    }
-
-    /// Adds a tool the player picked, under the typed name or the program's own.
-    fn add_tool(&mut self, path: &Path) {
-        let name = if self.tool_name.trim().is_empty() {
-            path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Tool".to_string())
-        } else {
-            self.tool_name.trim().to_string()
-        };
-        let game_root = self.game().map(|g| g.root);
-        self.tools.push(Tool { name: name.clone(), path: tools::stored_path(path, game_root.as_deref()), args: String::new(), workdir: String::new() });
-        self.tool_name.clear();
-        self.after_tools(format!("Added {name}. Set its arguments on its row."));
-    }
-
-    fn begin_tool_edit(&mut self, index: usize) {
-        let Some(tool) = self.tools.get(index).cloned() else { return };
-        self.tool_edit_name = tool.name;
-        self.tool_edit_path = tool.path;
-        self.tool_edit_args = tool.args;
-        self.tool_edit_work = tool.workdir;
-        self.tool_edit = Some(index);
-    }
-
-    fn save_tool_edit(&mut self) {
-        let Some(index) = self.tool_edit else { return };
-        let name = self.tool_edit_name.trim().to_string();
-        let path = self.tool_edit_path.trim().to_string();
-        if name.is_empty() || path.is_empty() {
-            self.message = Some(("A tool needs a name and a program.".into(), true));
-            return;
-        }
-        let Some(tool) = self.tools.get_mut(index) else {
-            self.tool_edit = None;
-            return;
-        };
-        tool.name = name.clone();
-        tool.path = path;
-        tool.args = self.tool_edit_args.trim().to_string();
-        tool.workdir = self.tool_edit_work.trim().to_string();
-        self.tool_edit = None;
-        self.after_tools(format!("Saved {name}."));
-    }
-
-    fn remove_tool(&mut self, index: usize) {
-        if index >= self.tools.len() {
-            return;
-        }
-        let tool = self.tools.remove(index);
-        if self.tool_edit.is_some_and(|i| i == index) {
-            self.tool_edit = None;
-        }
-        self.after_tools(format!("Removed {}. The program was not deleted.", tool.name));
-    }
-
-    fn set_tool_path(&mut self, index: usize, path: &Path) {
-        let game_root = self.game().map(|g| g.root);
-        let Some(tool) = self.tools.get_mut(index) else { return };
-        tool.path = tools::stored_path(path, game_root.as_deref());
-        let (name, path) = (tool.name.clone(), tool.path.clone());
-        self.after_tools(format!("Found {name} at {path}."));
-    }
-
-    /// Starts a tool with its arguments, in its folder or its own. Nothing waits on it: it keeps
-    /// running beside the launcher, and a thread reaps it when it ends.
-    fn run_tool(&mut self, index: usize) {
-        let Some(tool) = self.tools.get(index).cloned() else { return };
-        let game_root = self.game().map(|g| g.root);
-        let path = tools::resolved_path(&tool.path, game_root.as_deref());
-        if !path.is_file() {
-            self.message = Some((format!("{} is not at {}. Use Locate… to set it.", tool.name, path.display()), true));
-            return;
-        }
-        let mut command = std::process::Command::new(&path);
-        command.args(tools::split_args(&tool.args));
-        let workdir = tools::resolved_path(&tool.workdir, game_root.as_deref());
-        if !tool.workdir.trim().is_empty() && workdir.is_dir() {
-            command.current_dir(&workdir);
-        } else if let Some(parent) = path.parent() {
-            command.current_dir(parent);
-        }
-        match command.spawn() {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                self.message = Some((format!("Started {}.", tool.name), false));
-            }
-            Err(e) => self.message = Some((format!("{}: {e}", path.display()), true)),
-        }
-    }
-
-    /// Writes the whole tools file: a temporary file beside it is renamed over it, so a failed
-    /// write leaves the old list in place.
-    fn write_tools(&self) -> Result<(), String> {
-        let Some(home) = self.home.clone() else { return Ok(()) };
-        let path = home.root.join(TOOLS);
-        guard_write(&path, self.game().as_ref()).map_err(|e| e.to_string())?;
-        let temp = home.root.join(format!("{TOOLS}.tmp"));
-        std::fs::write(&temp, tools::tools_text(&self.tools)).map_err(|e| format!("{}: {e}", temp.display()))?;
-        std::fs::rename(&temp, &path).map_err(|e| {
-            let _ = std::fs::remove_file(&temp);
-            format!("{}: {e}", path.display())
-        })
-    }
-
-    /// Saves the tools file and says so, or reports why it was not saved.
-    fn after_tools(&mut self, done: String) {
-        match self.write_tools() {
-            Ok(()) => self.message = Some((done, false)),
-            Err(e) => self.message = Some((e, true)),
         }
     }
 
@@ -6459,12 +6171,12 @@ impl App {
         ui.horizontal(|ui| {
             let many = self.mod_selected.len() > 1 && self.mod_selected.contains(&name);
             if many {
-                ui.label(RichText::new(format!("Move {} selected mods into recycle?", self.mod_selected.len())).small().color(BAD));
+                ui.label(RichText::new(format!("Move {} selected mods to {BIN}?", self.mod_selected.len())).small().color(BAD));
                 if ui.button("Move").clicked() {
                     self.remove_selected_mods();
                 }
             } else {
-                ui.label(RichText::new(format!("Move {name} into recycle?")).small().color(BAD));
+                ui.label(RichText::new(format!("Move {name} to {BIN}?")).small().color(BAD));
                 if ui.button("Move").clicked() {
                     self.recycle_mod_at(index);
                 }
@@ -6532,8 +6244,14 @@ impl App {
             self.message = Some(("Recycle was not used. The home is in the game folder, the original game's documents, or the mods folder.".into(), true));
             return;
         }
-        match Self::move_mod_aside(&home.mods(), &recycle, &name) {
-            Ok(dest) => {
+        // The system's bin first, where the player can restore it; the launcher's own recycle
+        // folder when the bin refuses (no Trash on that drive, a policy), never a deletion.
+        let moved = match Self::trash_mod(&home.mods(), &name) {
+            Ok(()) => Ok(format!("Moved {name} to {BIN}.")),
+            Err(bin) => Self::move_mod_aside(&home.mods(), &recycle, &name).map(|dest| format!("Could not move {name} to {BIN} ({bin}). Moved it to {} instead.", dest.display())),
+        };
+        match moved {
+            Ok(said) => {
                 self.set_mod_on(index, false);
                 if self.mod_rows.get(index).is_some_and(|r| r.name == name) {
                     self.mod_rows.remove(index);
@@ -6546,7 +6264,7 @@ impl App {
                 self.refresh_plugin_notes();
                 self.mod_selected.remove(&name);
                 self.log_mod(&format!("removed {name}"));
-                self.message = Some((format!("Moved {name} to {}.", dest.display()), false));
+                self.message = Some((said, false));
             }
             Err(e) => self.message = Some((e, true)),
         }
@@ -7628,27 +7346,6 @@ impl App {
 
 
 
-    fn saves_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Saves").small().color(GOLD)).on_hover_text("The save Continue uses.");
-        if self.saves.is_empty() {
-            ui.label(RichText::new("No saves found.").small().color(WEAK));
-            return;
-        }
-        let current = self.newest.as_ref().map(|n| n.path.clone());
-        let mut pick = None;
-        egui::ScrollArea::both().id_salt("save-rows").auto_shrink([false, false]).show(ui, |ui| {
-            for (i, save) in self.saves.iter().enumerate() {
-                let on = current.as_ref().is_some_and(|p| p == &save.path);
-                if ui.selectable_label(on, format!("{} · {}", save.name, save.detail)).clicked() {
-                    pick = Some(i);
-                }
-            }
-        });
-        if let Some(i) = pick {
-            self.newest = self.saves.get(i).cloned();
-        }
-    }
-
     fn pick_root(&mut self, index: usize) {
         let Some(ask) = self.root_ask.take() else { return };
         let Some(root) = ask.roots.get(index).cloned() else {
@@ -7727,12 +7424,6 @@ impl App {
         if index >= self.mod_rows.len() {
             return;
         }
-        self.make_mod_from_overwrite(index.saturating_add(1));
-    }
-
-    /// Moves the overwrite folder into a new mod at `at` in the list (0 is the top, where these
-    /// files go on beating every mod they share a file with).
-    fn make_mod_from_overwrite(&mut self, at: usize) {
         let Some(dir) = self.overwrite_dir() else {
             self.message = Some(("Overwrite is not available.".into(), true));
             return;
@@ -7756,13 +7447,11 @@ impl App {
         match std::fs::rename(&dir, &dest) {
             Ok(()) => {
                 let _ = std::fs::create_dir_all(&dir);
-                let at = at.min(self.mod_rows.len());
+                let at = index.saturating_add(1).min(self.mod_rows.len());
                 self.mod_rows.insert(at, ModRow::module(name.clone(), true));
-                self.overwrite_list = None;
                 self.adopt_new_plugins();
                 self.log_mod(&format!("installed {name} from overwrite"));
-                let where_ = if at == 0 { "at the top of the list" } else { "under this row" };
-                self.message = Some((format!("Made {name} {where_}. The game folder was not used. Rename it from the menu if you want another name."), false));
+                self.message = Some((format!("Made {name} under this row. The game folder was not used. Rename it from the menu if you want another name."), false));
             }
             Err(e) => self.message = Some((format!("{}: {e}", dir.display()), true)),
         }
@@ -7962,6 +7651,15 @@ impl App {
         }
         Self::mod_dir_is_inside(&src, mods)?;
         std::fs::rename(&src, &dest).map_err(|e| format!("{}: {e}", src.display()))
+    }
+
+    /// Moves a mod folder to the system's bin ([`BIN`]): the Recycle Bin on Windows, the
+    /// freedesktop Trash on Linux, where the player can restore it.
+    fn trash_mod(mods: &Path, name: &str) -> Result<(), String> {
+        let name = Self::one_name(name)?;
+        let src = mods.join(&name);
+        Self::mod_dir_is_inside(&src, mods)?;
+        trash::delete(&src).map_err(|e| e.to_string())
     }
 
     /// Moves a mod folder into `recycle`. A real file in the game folder is not touched.
@@ -8655,7 +8353,7 @@ impl App {
                         };
                         ui.label(RichText::new(note).small().color(WEAK));
                         ui.horizontal(|ui| {
-                            if install.is_ok() && ui.button(RichText::new("Update now").strong()).clicked() {
+                            if install.is_ok() && (ui.button(RichText::new("Update now").strong()).clicked() || std::mem::take(&mut self.upd_auto)) {
                                 self.start_update(ui.ctx());
                             }
                             if ui.button("Later").clicked() {
@@ -8883,16 +8581,23 @@ mod tests {
     /// window is the engine's benchmark window (`--size`'s default).
     #[test]
     fn benchmark_page_words() {
-        assert_eq!(bench_scenes_line(false), "The 5 New Vegas scenes.");
+        assert_eq!(bench_scenes_line(false), "The 8 New Vegas scenes.");
         assert!(!bench_scenes_line(false).contains("Tale of Two") && !bench_scenes_line(false).contains("TTW"));
-        assert_eq!(bench_scenes_line(true), "The 5 New Vegas scenes, then the 3 Tale of Two Wastelands scenes: two runs, one after the other.");
+        assert_eq!(bench_scenes_line(true), "The 8 New Vegas scenes, then the 3 Tale of Two Wastelands scenes: two runs, one after the other.");
         let main = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/nvforever/src/main.rs")).unwrap();
         let size = main.split_once("\n    size: String,").and_then(|(before, _)| before.lines().last()).and_then(|l| l.split('"').nth(1)).unwrap();
         assert!(size.contains('x') && BENCH_FIXED.contains(&size.replace('x', "×")), "{size}");
         assert!(BENCH_TIME.contains("{n}"));
+        // The Quality choice names the game's own row, where it is, and the files the engine reads.
+        let quality = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/nvforever/src/quality.rs")).unwrap();
+        assert!(quality.contains("label: \"Quality preset\",") && BENCH_QUALITY.contains("Quality preset row") && BENCH_QUALITY.contains("Settings › Graphics"));
+        for t in [crate::bench::Tier::Low, crate::bench::Tier::VeryHigh] {
+            assert!(BENCH_QUALITY.contains(t.file()) && BENCH_NO_QUALITY.contains(t.file()), "{}", t.file());
+        }
         // Where reports are turned on: the Settings page's Gameplay tab, its Bug Reports rows.
         let layout = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../nvf-settings-layout/src/lib.rs")).unwrap();
         assert!(layout.contains("section(\"Gameplay\", Some(\"Bug Reports\"), &[\"send-reports\""));
+        assert!(layout.contains("section(\"Graphics\", Some(\"Quality\"), &[\"quality\"])"));
         assert!(BENCH_UPLOAD_OFF.contains("Settings › Gameplay › Bug Reports"));
         // The box shows with `[Reports] Send=1` only.
         assert!(reports_on("[Reports]\nSend=1\n") && !reports_on("[Reports]\nSend=0\n") && !reports_on("") && !reports_on("[Settings]\nSend=1\n"));
@@ -8900,6 +8605,17 @@ mod tests {
 
     /// #3117: the close guard holds the window only during the swap; once the new launcher
     /// was started the old one's own close goes through.
+    #[test]
+    fn the_update_aid_presses_update_now_once_and_not_in_the_new_launcher() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>().into_iter();
+        assert!(auto_update(Some("now"), true, args(&[])));
+        assert!(!auto_update(Some("now"), false, args(&[])), "never in a release's launcher");
+        assert!(!auto_update(None, true, args(&[])));
+        assert!(!auto_update(Some("later"), true, args(&[])));
+        assert!(!auto_update(Some("now"), true, args(&["--updated"])), "the started launcher does not update again");
+        assert!(!auto_update(Some("now"), true, args(&["--rolled-back"])));
+    }
+
     #[test]
     fn the_window_closes_once_the_new_launcher_started() {
         assert!(Upd::Installing.refuses_close());
@@ -8949,26 +8665,13 @@ mod tests {
         assert_eq!(IniForm { news: false, ..was.clone() }.apply(&was, bare), "[Game]\nPath=F:\\FNV\n\n[Launcher]\nNews=0\n");
     }
 
-    /// The Overwrite tab lists every file below the folder with its size, in path order, and says
-    /// where the bytes are that it counted.
+    /// A size reads in bytes below 1 KB, then KB, MB and GB with one decimal.
     #[test]
-    fn the_overwrite_tab_lists_paths_and_sizes() {
-        let dir = std::env::temp_dir().join(format!("nvforever-overwrite-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("Textures/Set")).unwrap();
-        std::fs::write(dir.join("Mine.esp"), b"esp").unwrap();
-        std::fs::write(dir.join("Textures/Set/Rock.dds"), vec![0u8; 2048]).unwrap();
-        assert_eq!(
-            overwrite_files(&dir),
-            vec![("Mine.esp".to_string(), 3), ("Textures/Set/Rock.dds".to_string(), 2048)]
-        );
-        assert_eq!(overwrite_size(3), "3 B");
-        assert_eq!(overwrite_size(1536), "1.5 KB");
-        assert_eq!(overwrite_size(2 * 1024 * 1024), "2.0 MB");
-        assert_eq!(overwrite_size(3 * 1024 * 1024 * 1024 + 512 * 1024 * 1024), "3.5 GB");
-        // A folder that is not there yet lists nothing rather than failing.
-        assert!(overwrite_files(&dir.join("missing")).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
+    fn a_size_reads_in_bytes_kb_mb_and_gb() {
+        assert_eq!(byte_size(3), "3 B");
+        assert_eq!(byte_size(1536), "1.5 KB");
+        assert_eq!(byte_size(2 * 1024 * 1024), "2.0 MB");
+        assert_eq!(byte_size(3 * 1024 * 1024 * 1024 + 512 * 1024 * 1024), "3.5 GB");
     }
 
     /// A start before the Mods page was opened checks masters from disk: a master in the
@@ -9379,6 +9082,8 @@ mod tests {
         assert!(!super::App::profile_is_under(&profiles, &profiles));
         assert!(super::App::one_name("a/b").is_err());
         let mods = root.join("mods");
+        assert!(super::App::trash_mod(&mods, "a/b").is_err());
+        assert!(super::App::trash_mod(&mods, "..").is_err());
         let recycle = root.join("recycle");
         std::fs::create_dir_all(mods.join("Bag")).unwrap();
         std::fs::write(mods.join("Bag").join("a.txt"), "x").unwrap();
@@ -9394,6 +9099,9 @@ mod tests {
             std::fs::create_dir_all(&outside).unwrap();
             std::os::unix::fs::symlink(&outside, mods.join("Linked")).unwrap();
             assert!(super::App::move_mod_aside(&mods, &recycle, "Linked").is_err());
+            assert!(mods.join("Linked").exists());
+            // Refused before the bin is asked (the tests never write to the system's bin).
+            assert!(super::App::trash_mod(&mods, "Linked").is_err());
             assert!(mods.join("Linked").exists());
             std::os::unix::fs::symlink(&saved, profiles.join("LinkedProfile")).unwrap();
             assert!(super::App::remove_profile_dir(&profiles.join("LinkedProfile")).is_err());
@@ -9819,4 +9527,56 @@ fn backup_stamp() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     if m <= 2 { y += 1; }
     format!("{y:04}-{m:02}-{d:02}-{h:02}{min:02}{sec:02}")
+}
+
+/// Opt-in gate for the Code Mods launcher tab until M2 enables code-mod execution (#5957).
+const CODEMODS_UI_ENV: &str = "NVF_LAUNCHER_CODEMODS_UI";
+
+fn code_mods_tab_enabled_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(str::trim),
+        Some(v) if v == "1" || v.eq_ignore_ascii_case("true")
+    )
+}
+
+fn code_mods_tab_enabled() -> bool {
+    code_mods_tab_enabled_from(std::env::var(CODEMODS_UI_ENV).ok().as_deref())
+}
+
+fn nav_pages(show_code_mods: bool) -> Vec<(Page, &'static str)> {
+    let mut pages = vec![
+        (Page::Home, "HOME"),
+        (Page::Settings, "SETTINGS"),
+        (Page::Mods, "MODS"),
+    ];
+    if show_code_mods {
+        pages.push((Page::CodeMods, "CODE MODS"));
+    }
+    pages.extend([
+        (Page::Game, "GAME FOLDER"),
+        (Page::Coop, "CO-OP"),
+        (Page::Benchmark, "BENCHMARK"),
+    ]);
+    pages
+}
+
+#[cfg(test)]
+mod codemods_gate_tests {
+    use super::*;
+
+    #[test]
+    fn code_mods_tab_is_hidden_by_default_and_opt_in_gated() {
+        for off in [None, Some(""), Some("0"), Some("false"), Some("no")] {
+            assert!(!code_mods_tab_enabled_from(off), "expected off for {off:?}");
+        }
+        for on in [Some("1"), Some(" 1 "), Some("true"), Some("TRUE")] {
+            assert!(code_mods_tab_enabled_from(on), "expected on for {on:?}");
+        }
+        let default_nav = nav_pages(false);
+        assert!(!default_nav.iter().any(|(page, _)| *page == Page::CodeMods));
+        assert!(!default_nav.iter().any(|(_, label)| *label == "CODE MODS"));
+
+        let gated_nav = nav_pages(true);
+        assert!(gated_nav.contains(&(Page::CodeMods, "CODE MODS")));
+    }
 }

@@ -498,8 +498,20 @@ const PATCH_PENDING: u8 = 0;
 const PATCH_IN_PLACE: u8 = 1;
 const PATCH_FAILED: u8 = 2;
 
+pub(crate) fn edits_in_place() -> bool {
+    PATCH.load(Ordering::Relaxed) == PATCH_IN_PLACE
+}
+
+pub(crate) fn edits_failed() -> bool {
+    PATCH.load(Ordering::Relaxed) == PATCH_FAILED
+}
+
+pub(crate) fn patch_aerial_system(state: ResMut<AerialShader>, shaders: ResMut<Assets<Shader>>) {
+    patch_aerial(state, shaders);
+}
+
 #[derive(Resource)]
-struct AerialShader {
+pub(crate) struct AerialShader {
     handle: Handle<Shader>,
     patched: bool,
 }
@@ -557,7 +569,7 @@ impl Plugin for AerialPlugin {
 /// reflection camera in PostUpdate (reflection.rs), so neither shows a frame with the sun's
 /// side not yet turned at a horizon crossing, or without the haze.
 fn add_systems(app: &mut App) {
-    app.add_systems(PreUpdate, patch_aerial.after(crate::haze::patch_haze)).add_systems(Update, update_aerial.after(crate::sky::update_sky).in_set(crate::fog::FogWriters));
+    app.add_systems(PreUpdate, patch_aerial_system.after(crate::haze::patch_haze)).add_systems(Update, update_aerial.after(crate::sky::update_sky).in_set(crate::fog::FogWriters));
 }
 
 /// What the log last said.
@@ -585,8 +597,9 @@ struct AerialState {
 }
 
 /// What the derivation reads: the strength; the weather's fog, horizon, sky-lower, sky-upper
-/// and sun colours, the sky level, the sun's elevation and side; the dome mesh read.
-type DeriveKey = (f32, [[f32; 3]; 5], [f32; 2], bool, Option<AssetId<Mesh>>);
+/// and sun colours, the sky level and sun elevation, the visual preset's sky brightness and
+/// saturation multipliers, the sun's side; the dome mesh read.
+type DeriveKey = (f32, [[f32; 3]; 5], [f32; 2], [f32; 2], bool, Option<AssetId<Mesh>>);
 
 /// The figures for the log.
 fn describe(weather: Option<&str>, weight: f32, multiplier: f32, a: Option<&Aerial>) -> String {
@@ -603,9 +616,12 @@ fn describe(weather: Option<&str>, weight: f32, multiplier: f32, a: Option<&Aeri
 
 /// Every frame after the sky: with the switch on, outdoors, write the aerial terms into the
 /// camera's fog from the sky as it is now; otherwise the vectors stay zero.
+#[allow(clippy::too_many_arguments)]
 fn update_aerial(
     graphics: Option<Res<crate::graphics::Graphics>>,
     sky: Option<Res<SkyState>>,
+    presets: Option<Res<crate::tone_presets::TonePresets>>,
+    creator: Option<Res<nvf_play::creator::CreatorMenu>>,
     mut cams: Query<&mut DistanceFog, With<FlyCam>>,
     domes: Query<(&Mesh3d, &crate::sky::SkyDome)>,
     meshes: Res<Assets<Mesh>>,
@@ -658,17 +674,22 @@ fn update_aerial(
         }
     }
     let raw = [ColorType::Fog, ColorType::Horizon, ColorType::SkyLower, ColorType::SkyUpper, ColorType::Sun].map(|t| sky.color(t));
-    let key: DeriveKey = (weight * multiplier, raw, [sky.sky_scale(), sky.sun_elevation()], sky.sun_elevation_at(sky.sun_light_hour()) >= 0.0, state.dome.as_ref().map(|(id, _)| *id));
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let preset_vals = presets.as_deref().map_or_else(crate::tone_presets::SceneVisualValues::default, |t| t.effective_values(in_studio));
+    let preset_sky = [preset_vals.lighting.resolve(false, sky.sun_elevation()).sky, preset_vals.atmosphere.sky_saturation];
+    let key: DeriveKey = (weight * multiplier, raw, [sky.sky_scale(), sky.sun_elevation()], preset_sky, sky.sun_elevation_at(sky.sun_light_hour()) >= 0.0, state.dome.as_ref().map(|(id, _)| *id));
     let now = match &state.derived {
         Some((k, a)) if *k == key => *a,
         _ => {
             let [fog, horizon, lower, upper, sun] = raw;
-            let dome = |w: [f32; 3]| crate::sky::dome_color(w, lower, horizon, upper);
+            let [sky_scale, sky_sat] = preset_sky;
+            let fog = crate::sky::apply_sky_color_preset(fog, sky_scale, sky_sat);
+            let dome = |w: [f32; 3]| crate::sky::apply_sky_color_preset(crate::sky::dome_color(w, lower, horizon, upper), sky_scale, sky_sat);
             let (low, high) = match &state.dome {
                 Some((_, [l, h])) => (l.colour(dome), h.colour(dome)),
                 None => (dome(NO_DOME_WEIGHTS[0]), dome(NO_DOME_WEIGHTS[1])),
             };
-            let colours = SkyColours { fog, horizon: low, lower: high, sun, sky_scale: key.2[0], sun_elevation: key.2[1], light_is_sun: key.3 };
+            let colours = SkyColours { fog, horizon: low, lower: high, sun, sky_scale: key.2[0], sun_elevation: key.2[1], light_is_sun: key.4 };
             let a = aerial(key.0, &colours);
             state.derived = Some((key, a));
             a

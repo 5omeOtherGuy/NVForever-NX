@@ -251,8 +251,13 @@ separate).
   `ShotChain`, and `ProjectileFx` copies (feeding `Projectile::spawn`, `fire_projectile`,
   `MineRules::trigger_radius`, `MineRules::fuse`, `mine::is_mine`, and
   `ProjectileStats::explodes`) without mutating loaded `CombatForms`/`CombatFx` caches or
-  touching `DATA/flags`. Engine call-site wiring into `nvf-play` remains a separate
-  engine step.
+  touching `DATA/flags`. [design, #5656] The `nvf-play` launch resolver now carries the
+  validated trait 3 (`DATA/range`) override onto the per-shot projectile copy before
+  aim reach selection and physical spawn. A missing override uses the authored range.
+  Temporary clones use their own edits or snapshots and the authored range for untouched
+  fields. The existing projectile rules enforce positive ranges and preserve their
+  handling of non-positive ranges. Wiring the remaining fields from this adapter into
+  `nvf-play` remains a separate engine step.
 
 ### `GetProjectileRefImpactMaterial` on non-projectile vs live projectile refs [observed]
 

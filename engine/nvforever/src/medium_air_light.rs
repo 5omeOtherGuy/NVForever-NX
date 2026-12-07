@@ -223,7 +223,12 @@ fn follow_light(
     (wanted, strength_row, gates): (Option<Res<AirWanted>>, Option<Res<AirStrengthSetting>>, Gates),
     time: Res<Time<Real>>,
     streamer: Option<Res<crate::world::Streamer>>,
-    (sky, submerged): (Option<Res<crate::sky::SkyState>>, Option<Res<crate::underwater::CameraSubmerged>>),
+    (sky, submerged, presets, creator): (
+        Option<Res<crate::sky::SkyState>>,
+        Option<Res<crate::underwater::CameraSubmerged>>,
+        Option<Res<crate::tone_presets::TonePresets>>,
+        Option<Res<nvf_play::creator::CreatorMenu>>,
+    ),
     suns: Query<&DirectionalLight, With<crate::sky::Sun>>,
     mut cams: Query<(&mut AirCamera, &Projection), With<FlyCam>>,
     mut state: Local<LightState>,
@@ -241,7 +246,10 @@ fn follow_light(
     };
     let state = &mut *state;
     state.active = true;
-    let row = strength_row.map_or(crate::medium_air_demand::STRENGTH_DEFAULT, |s| s.0);
+    let base_row = strength_row.map_or(crate::medium_air_demand::STRENGTH_DEFAULT, |s| s.0);
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let preset_shafts = presets.as_deref().map_or(1.0, |t| t.effective_values(in_studio).atmosphere.shafts);
+    let row = if preset_shafts == 1.0 { base_row } else { (base_row * preset_shafts).clamp(0.0, 2.0) };
     let now = time.elapsed_secs_f64();
     #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
     let tune = followed_tune(state, row, now);

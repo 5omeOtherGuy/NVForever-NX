@@ -1035,9 +1035,51 @@ fn present_generated(
 /// A full-screen copy of a texture into a window's image, per window format.
 #[derive(Resource, Default)]
 pub(crate) struct Blit {
-    pipelines: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
+    pipelines: Vec<(wgpu::TextureFormat, Option<WindowHdr>, wgpu::RenderPipeline)>,
     layout: Option<wgpu::BindGroupLayout>,
     sampler: Option<wgpu::Sampler>,
+}
+
+/// What Bevy's blit to an HDR (scRGB) window does to the frame (the vendored
+/// bevy_core_pipeline `blit.wesl`, `NVF_HDR_GAMMA22` and `NVF_HDR_PAPER_WHITE`): the SDR range
+/// decoded with gamma 2.2, then scaled so the HUD's white shows at the HUD brightness. A frame
+/// still in the main texture's terms (the generated frame on its way to the presenter; the real
+/// frame set aside with `NVF_FG_PRESENTER=0`) gets the same on its way to the window, or every
+/// other frame shows at another brightness (#5685: the screen flickered with HDR on).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WindowHdr {
+    /// The HUD's white in nits over scRGB's 80.
+    pub scale: f32,
+    pub gamma22: bool,
+}
+
+impl WindowHdr {
+    /// What Bevy's blit does to a window image in `format` now: `None` for an SDR window (the
+    /// same rule as the vendored `upscaling` module's pipeline key).
+    pub(crate) fn of(format: wgpu::TextureFormat) -> Option<Self> {
+        let nits = bevy::core_pipeline::upscaling::nvf_hdr_paper_white();
+        (nits > 0 && format == wgpu::TextureFormat::Rgba16Float).then(|| WindowHdr {
+            scale: nits as f32 / 80.0,
+            gamma22: bevy::core_pipeline::upscaling::NVF_HDR_GAMMA22.load(Ordering::Relaxed),
+        })
+    }
+
+    /// The blit's fragment shader: a plain copy, or Bevy's HDR window blit.
+    fn shader(hdr: Option<Self>) -> String {
+        let Some(hdr) = hdr else { return BLIT.to_string() };
+        let gamma = if hdr.gamma22 {
+            "    let c = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+    let enc = select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+    color = select(color, pow(enc, vec3<f32>(2.2)), color <= vec3<f32>(1.0));
+"
+        } else {
+            ""
+        };
+        BLIT.replace(
+            "    return vec4<f32>(textureSample(source, nearest, in.uv).rgb, 1.0);",
+            &format!("    var color = textureSample(source, nearest, in.uv).rgb;\n{gamma}    return vec4<f32>(color * {:?}, 1.0);", hdr.scale),
+        )
+    }
 }
 
 const BLIT: &str = "
@@ -1054,8 +1096,19 @@ struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> 
 ";
 
 impl Blit {
-    /// Draw `source` over the whole of `target` (a view in `format`).
-    pub(crate) fn draw(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, source: &wgpu::TextureView, target: &wgpu::TextureView, format: wgpu::TextureFormat, label: &str) {
+    /// Draw `source` over the whole of `target` (a view in `format`), with `hdr` as Bevy's
+    /// blit to an HDR window does ([`WindowHdr`]) or as a plain copy.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+        hdr: Option<WindowHdr>,
+        label: &str,
+    ) {
         let layout = self
             .layout
             .get_or_insert_with(|| {
@@ -1069,8 +1122,10 @@ impl Blit {
                 })
             })
             .clone();
-        if !self.pipelines.iter().any(|(f, _)| *f == format) {
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("frame_gen_blit"), source: wgpu::ShaderSource::Wgsl(BLIT.into()) });
+        if !self.pipelines.iter().any(|(f, h, _)| *f == format && *h == hdr) {
+            // The HUD brightness row moved: the pipeline for the old scale goes.
+            self.pipelines.retain(|(f, h, _)| !(*f == format && h.is_some() && hdr.is_some()));
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("frame_gen_blit"), source: wgpu::ShaderSource::Wgsl(WindowHdr::shader(hdr).into()) });
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("frame_gen_blit"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
             let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("frame_gen_blit"),
@@ -1088,7 +1143,7 @@ impl Blit {
                 multiview_mask: None,
                 cache: None,
             });
-            self.pipelines.push((format, pipeline));
+            self.pipelines.push((format, hdr, pipeline));
         }
         let sampler = self.sampler.get_or_insert_with(|| device.create_sampler(&wgpu::SamplerDescriptor { label: Some("frame_gen_blit"), ..default() })).clone();
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1099,7 +1154,7 @@ impl Blit {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
             ],
         });
-        let pipeline = &self.pipelines.iter().find(|(f, _)| *f == format).unwrap().1;
+        let pipeline = &self.pipelines.iter().find(|(f, h, _)| *f == format && *h == hdr).unwrap().2;
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1143,7 +1198,8 @@ fn show_real(
             continue;
         };
         let source = real.create_view(&default());
-        blit.draw(device, &mut encoder, &source, view, format, "frame_gen_show_real");
+        // Set aside from the main texture before Bevy's blit: converted here as that blit does.
+        blit.draw(device, &mut encoder, &source, view, format, WindowHdr::of(format), "frame_gen_show_real");
     }
     queue.submit([encoder.finish()]);
     // Bevy's render_system presents it next.
@@ -1340,6 +1396,26 @@ fn write_capture(capture: Res<Capture>, device: Res<RenderDevice>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_blits_are_valid_wgsl_and_only_the_hdr_one_converts() {
+        // #5685: with HDR on, the generated frame is converted as Bevy's window blit converts
+        // the real one; with it off, both are plain copies.
+        use wgpu::naga;
+        let plain = WindowHdr::shader(None);
+        assert_eq!(plain, BLIT);
+        for gamma22 in [true, false] {
+            let hdr = WindowHdr::shader(Some(WindowHdr { scale: 2.5, gamma22 }));
+            assert!(hdr.contains("color * 2.5"), "{hdr}");
+            assert_eq!(hdr.contains("pow(enc, vec3<f32>(2.2))"), gamma22, "{hdr}");
+        }
+        for source in [plain, WindowHdr::shader(Some(WindowHdr { scale: 2.5, gamma22: true })), WindowHdr::shader(Some(WindowHdr { scale: 1.0, gamma22: false }))] {
+            let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap_or_else(|e| panic!("{e:?}"));
+        }
+        // Only an fp16 window while the HDR surface is on is converted.
+        assert_eq!(WindowHdr::of(wgpu::TextureFormat::Bgra8UnormSrgb), None);
+    }
 
     #[test]
     fn real_frames_are_capped_at_half_the_refresh_rate() {

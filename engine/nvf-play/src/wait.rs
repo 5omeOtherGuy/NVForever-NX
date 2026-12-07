@@ -402,21 +402,6 @@ fn refusal(
                 return Some((Refusal::HostilesNear, format!("{} is hostile and within {distance:.0} units ({place})", g.data.name(a))));
             }
         }
-        // In combat: a drawn actor in a combat state has the player on its target or
-        // alert list, as IsInCombat on the player reads it (`fnv_game::awareness`) [owner
-        // request 2026-10-17; the texts' names are documented, wait-menu.md §9]. After the
-        // hostiles near, whose line is the original's own [hypothesis: in a fight the
-        // enemy is near]; this catches a hunter farther away, or one the player provoked
-        // that would not attack on its own. Only the drawn ones count: an actor left
-        // behind in an unloaded cell keeps its combat state, and the player who went away
-        // is no longer fought [hypothesis].
-        let player = FormId::PLAYER_REF;
-        let hunter = actors.iter().map(|(id, _)| FormId(*id)).find(|&a| {
-            g.awareness.get(a).is_some_and(|w| w.state.in_combat() && (w.targets.contains_key(&player) || w.alarms.iter().any(|x| x.owner == player)))
-        });
-        if let Some(a) = hunter {
-            return Some((Refusal::InCombat, format!("{} is in a combat state and hunts the player", g.data.name(a))));
-        }
         // A cell flagged "Can't wait" (CELL header bit 19, docs/spec-notes/cells-refs.md §1)
         // [hypothesis: the line is the one a script's ban gives, "You cannot wait here"].
         if let Some(cell) = g.cant_wait_here() {
@@ -1208,6 +1193,83 @@ fn set_glyphs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distant_hostile_in_combat_does_not_block_wait_or_sleep() {
+        use fnv_game::awareness::{Alarm, Cause, State as AwarenessState};
+
+        let (mut script, sim) = crate::menu::classic_dialogue_tests::classic_merchant_world();
+        let player = FormId::PLAYER_REF;
+        let fighter = FormId(0x301);
+        let searcher = FormId(0x302);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        game.start_combat(fighter, player);
+        let alert = game.awareness.actors.entry(searcher).or_default();
+        alert.state = AwarenessState::Alert;
+        alert.alarms.push(Alarm {
+            owner: player,
+            at: [4000.0, 0.0, 0.0],
+            size: 0.0,
+            cause: Cause::Ally,
+            raised: 0.0,
+            refreshed: 0.0,
+            expires: 30.0,
+            quick_drop: false,
+            hidden_since: None,
+        });
+
+        let mut phys = crate::phys::PhysState::default();
+        let mut character = phys.world.add_character(player.0, Default::default(), [0.0; 3]);
+        character.grounded = true;
+        phys.player = Some(character);
+
+        let mut app = App::new();
+        app.insert_resource(bevy::prelude::State::new(PlayState::Playing))
+            .init_resource::<NextState<PlayState>>()
+            .init_resource::<WaitMenu>()
+            .init_resource::<WaitStats>()
+            .init_resource::<ActiveMenu>()
+            .init_resource::<Paused>()
+            .init_resource::<PlayerSeat>()
+            .insert_resource(sim)
+            .insert_resource(phys)
+            .insert_resource(script)
+            .insert_resource(Words::default())
+            .insert_resource(RefusalWords::default())
+            .insert_resource(crate::Location { world: 1, interior: None })
+            .insert_resource(crate::hitvol::HitVolumes {
+                living: vec![(fighter.0, [500.0, 0.0, 0.0]), (searcher.0, [4000.0, 0.0, 0.0])],
+                ..Default::default()
+            })
+            .add_message::<OpenWait>()
+            .add_systems(Update, open);
+
+        // Rule 5: a hostile actor inside the exterior radius blocks Wait.
+        app.world_mut().write_message(OpenWait::default());
+        app.update();
+        assert_eq!(app.world().resource::<WaitStats>().turned_down[Refusal::HostilesNear as usize], 1);
+        assert!(!app.world().resource::<WaitMenu>().is_open());
+
+        // Move the hostile fighter outside the nearby-hostile radius while still in Combat:
+        // neither Wait nor Sleep is blocked by combat status at a distance.
+        app.world_mut().resource_mut::<crate::hitvol::HitVolumes>().living[0].1 = [4000.0, 0.0, 0.0];
+        assert_eq!(
+            app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.awareness.state(fighter),
+            AwarenessState::Combat,
+        );
+        app.world_mut().write_message(OpenWait::default());
+        app.update();
+        assert!(app.world().resource::<WaitMenu>().is_open(), "Wait must open when Combat hostile is beyond hostile radius");
+
+        // Close Wait and verify Sleep also opens with the distant Combat hostile.
+        app.world_mut().resource_mut::<WaitMenu>().0 = None;
+        app.world_mut().resource_mut::<ActiveMenu>().0 = None;
+        app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.menu = None;
+        app.world_mut().write_message(OpenWait { sleep: Some(true), ..Default::default() });
+        app.update();
+        assert!(app.world().resource::<WaitMenu>().is_open(), "Sleep must open when Combat hostile is beyond hostile radius");
+        assert_eq!(app.world().resource::<WaitStats>().turned_down[Refusal::HostilesNear as usize], 1);
+    }
 
     #[test]
     fn the_aid_parses() {

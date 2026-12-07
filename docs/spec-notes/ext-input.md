@@ -52,7 +52,8 @@ onto scancodes for D6; the mapping is D6's design, not a parity question.
 
 **IsKeyPressed** `IsKeyPressed scanCode[, ignoreStatus]`: 1 while that key is held. With
 `ignoreStatus` 2 it also counts a key disabled by DisableKey or DisableControl
-(xNVSE 6.4.5) [documented: IsKeyPressed; GetKeyPress notes].
+(xNVSE 6.4.5) [documented: IsKeyPressed; GetKeyPress notes]. NVForever tests bit 2, so
+any value with that bit set (6, for instance) also counts disabled keys [hypothesis].
 
 **IsControlPressed** `IsControlPressed controlCode[, ignoreStatus]`: 1 while the key or
 mouse button bound to that control is held; with 2, even when disabled (the argument
@@ -178,6 +179,12 @@ a sample list]:
 156 Num Enter; 157 Right Control; 181 Num /; 184 Right Alt; 199 Home; 200 Up Arrow;
 201 Page Up; 203 Left Arrow; 205 Right Arrow; 207 End; 208 Down Arrow; 209 Page Down;
 210 Insert; 211 Delete.
+
+[documented: Microsoft DirectInput dinput.h] Page Up is DIK_PRIOR (0xC9) and
+Page Down is DIK_NEXT (0xD1), matching decimal 201 and 209 in
+[GECK DirectX Scancodes](https://geckwiki.com/index.php?title=DirectX_Scancodes).
+[design, #5508] Add both to the shared keyboard mapping so the script input snapshot
+publishes them for key queries and key-event handlers.
 
 Mouse (above the keyboard range): 256 left button; 257 right button; 258 middle/wheel
 button; 259-263 buttons 3-7; 264 wheel up; 265 wheel down.

@@ -2041,7 +2041,7 @@ mod binding_release_tests {
             app.world_mut().write_message(bevy::input::keyboard::KeyboardInput{window:w,key_code:KeyCode::F12,
                 logical_key:bevy::input::keyboard::Key::F12,state:ButtonState::Pressed,text:None,repeat:false});
             app.update();
-            let assigned=nvf_play::hotkeys::Slot{item:0xF203,mods:0};
+            let assigned=nvf_play::hotkeys::Slot::new(0xF203,0);
             app.world_mut().resource_mut::<Hotkeys>().assign(0,assigned,Some(fnv_sim::forms::ItemKind::Aid)).unwrap();
             app.world_mut().resource_mut::<Bar>().placement.pins[0]=true;
             let saved_hotkeys=app.world().resource::<Hotkeys>().0;

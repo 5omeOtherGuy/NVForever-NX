@@ -86,6 +86,34 @@ fn a_chair_keeps_priority_over_a_lever_inside_its_box() {
     assert_eq!(target(&app), Some((CHAIR_REF, Source::Bounds)));
 }
 
+#[test]
+fn a_temporary_magazine_has_item_precedence_and_a_pickup_prompt() {
+    let mut app = scene(&[]);
+    let alias = FormId(0xFF00_F001);
+    let magazine = {
+        let mut sim = app.world_mut().resource_mut::<SimState>();
+        sim.world.place_temporary_scene_base(
+            alias,
+            fnv_sim::world::TemporarySceneBase { original: FormId(MAGAZINE), model_override: None },
+            Some(FormId(CELL_EXT)),
+            [100.0, 0.0, 100.0],
+            [0.0; 3],
+            3,
+        ).unwrap()
+    };
+
+    // Establish an activator target first. Its enclosing box yields only to an item.
+    visual_sized(&mut app, LEVER_REF, [100.0, 0.0, 100.0], 40.0);
+    app.update();
+    assert_eq!(target(&app), Some((LEVER_REF, Source::Bounds)));
+
+    visual_sized(&mut app, magazine.0, [100.0, 0.0, 100.0], 2.0);
+    app.update();
+    let target = app.world().resource::<Target>().0.as_ref().unwrap();
+    assert_eq!((target.form_id, target.name.as_str(), &target.action), (magazine.0, "Magazine", &Action::Take { count: 3 }));
+    assert_eq!(app.world().resource::<SimState>().base_of(magazine.0), Some(alias));
+}
+
 /// A wall hit at 80 with a door 14 behind it (promoted by `pick::door_behind`), a bed's
 /// box from 65 to 120 and a chest's from 85 to 90, behind the wall: the cutoff for
 /// setting the bed's box aside is the wall, so the bed keeps priority at 65 (with the

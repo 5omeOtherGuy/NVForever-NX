@@ -803,7 +803,19 @@ All of it is in `GameSnapshot`.
   without a topic flagged Goodbye "the dialog will end with one of those GOODBYEs";
   Conversation Tab: NPCs use the topic when the player exits the dialogue menu;
   hypothesis: that this holds for its lines without the flag, observer check 283]. Such
-  an entry counts as a Goodbye (`Choice::goodbye`): Tab picks it. The data [observed:
+  an entry counts as a Goodbye (`Choice::goodbye`): Tab picks it. **Tab picks only a
+  Goodbye that does nothing but leave** (`Game::choice_only_leaves`, #6090): its line
+  offers no choices, follow-ups or Add Topics and has no result script with a statement,
+  or it is a line of the GOODBYE topic itself, whose scripts Tab still runs [documented:
+  Conversation Tab, NPCs use the topic when the player exits the menu].
+  A companion's orders carry the Goodbye flag too and give the order in a script
+  [observed: FalloutNV.esm, quest VNPCFollowers: FollowersWait (Boone's 0x000B16BD, ED-E's
+  0x001579BC) sets the companion's Waiting and calls EvaluatePackage in its begin script,
+  FollowersFiredYes runs SetPlayerTeammate 0 and more], so the first Goodbye offered can
+  be an order. When every Goodbye offered does something, Tab leaves without choosing
+  one: a topic list is left as #1595's, a line's own choices are broken off (no line is
+  said, no script runs) [design: Tab is the way out, never an order; how the original's
+  Tab chooses among several Goodbyes is not checked]. The data [observed:
   `fnvtool dialogue lines --topic GOODBYE`, 2026-11-23, FalloutNV.esm with its add-ons
   and Fallout 3's six masters]: 2 of FalloutNV.esm's 274 lines have no flag (Keith's
   0x0014E019, Jerry the Punk's 0x0014C483), 31 of Fallout3.esm's 861 (17 of quest
@@ -1052,9 +1064,10 @@ a five-line exchange at Nellis. 1,065 have Link From blank, so can start one
   actors rest a time drawn the same way when a conversation ends before either starts
   another [hypothesis: without it, in the engine in Vault 3 the same two Fiends started a
   second conversation the moment the first ended].
-- **Nobody talks** while asleep (a Sleep package), on its way, already talking, carrying
-  out a Dialogue package, dead or disabled, or while a menu or a conversation with the
-  player holds the game [hypothesis].
+- **Nobody talks** while asleep, on its way, already talking, carrying out a Dialogue
+  package, dead or disabled, or while a menu or a conversation with the player holds
+  the game [hypothesis]. Sleep includes a Sleep package and an actual sleeping actor
+  under another package [design]. See [sleeping sandboxers](sleeping-sandboxer-social.md).
 - **Turning**: the one saying a hello turns to the player, and both of a conversation
   between actors to each other, unless on furniture or on their way [hypothesis].
 - **Log**: `ai [hh:mm] <actor>: says hello to the player from N units, line …`,
@@ -1318,3 +1331,15 @@ conversations and the end at VCG01 200.
 
 - **Live `SayTo` state, `GetTalkedToPC` / `GetTalkedToPCParam`, and ShowOff `SayTo_Get*`** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `ShowOffNVSE Plugin 184`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`; no DLL, PDB, or third-party source consulted, probe `w6d9_13_say_sayto_talking_emotion_and_talkedtopc`: `PROBE|w6d9_13_say_sayto_talking_emotion_and_talkedtopc|tpc(0,0,d=0,0)|t1(tk=0->1,tpc=0,e=0)|st1(1,1,0,0)|dg(0,0,0)|t2(tk=0,e=0,tpc=0,top=1,inf=1)`]: confirms `SayTo` sets `IsTalking == 1`, populates `SayTo_GetTopic` and `SayTo_GetTopicInfo` (`st1(1,1,0,0)`), leaves `GetTalkedToPC == 0` (`tpc=0`), and leaves `GetDialogueSpeaker`/`Target`/`Subject` null outside DialogueMenu (`dg(0,0,0)`).
 - **`GetActorVoiceType`, `GetLastHitCritical`, and `GetDisposition` baseline** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`; no DLL, PDB, or third-party source consulted, probe `w6d9_23_disposition_mod_clamps_voice_and_lasthitcrit`: `PROBE|w6d9_23_disposition_mod_clamps_voice_and_lasthitcrit|disp(35,50=35,+80=35,-200=35)|vt(c1=1,c0=0,d1=1)|lhc(p=0,n=0)`; observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`; no DLL, PDB, or third-party source consulted, probe `w6d9p3_23_moddisposition_clamps_doc`: `PROBE|w6d9p3_23_moddisposition_clamps_doc|doc(35,50=35,+80=35,-200=35,rest=35)`]: confirms `GetActorVoiceType` returns `VTYP` for `GSChet` and `DocMitchell`, `GetLastHitCritical` starts at `0`, and `GetDisposition` reads `35` on both NPCs during initial chargen frame.
+
+### Crocker's embassy force-greet in the NCR walkthroughs
+
+[observed: #5359] Reads with `fnvtool esm decode` and `fnvtool dialogue lines`
+of `FalloutNV.esm` from Fallout: New Vegas 1.4.0.525 Steam Ultimate Edition
+show PACK `0x00117E78` (`VMS23CrockerDialog`) opening DIAL `0x00117E63`
+(Topic013). Topic013 offers DIAL `0x00117E62` (Topic014), whose INFOs
+`0x0011CB5C` and `0x00117E66` link to DIAL `0x0011CB58` (Topic030).
+Topic030 INFO `0x0011CB59` and Topic020 INFO `0x0011CB62`
+(DIAL `0x00117E57`) both set QUST `0x00116B41` (`VMS23`) to stage 5.
+[design] The NCR walkthroughs execute `0x0011CB59` with `say_info` and
+ordinary condition checks, using the line on the force-greet route.

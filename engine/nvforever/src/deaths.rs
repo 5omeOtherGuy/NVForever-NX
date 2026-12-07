@@ -200,7 +200,7 @@ fn authored(ragdolls: &mut Ragdolls, script: Option<&ScriptState>, world: &World
         Ok(pose) => {
             ragdolls.rest.insert(r, pose);
             ragdolls.authored += 1;
-            if names.first().copied().flatten() != Some(crate::authored_pose::CHECKED_ROOT) {
+            if !crate::authored_pose::held_as_stored(&p.sig, names.first().copied().flatten()) {
                 ragdolls.settle_from_stored.insert(r);
             }
         }

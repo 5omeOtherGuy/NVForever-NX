@@ -100,6 +100,7 @@ pub fn remove_perk(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     if crate::revision::keeps_perk(g, ctx, FormId::PLAYER_REF, perk) {
         return none();
     }
+    crate::revision::take_back_trait_mods(g, ctx, perk);
     if a.num_or(1, 0.0) != 0.0 {
         g.player.teammate_perks.remove(&perk);
     } else if let Some(before) = g.player.perks.remove(&perk) {
@@ -459,6 +460,21 @@ pub fn unlock_challenge(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, Str
     g.player.challenges.entry(c).or_default().unlocked = true;
     none()
 }
+
+/// The challenge's active lock state [hypothesis]. The GECK references describe the
+/// start-disabled flag and the command that enables progression.
+/// https://geckwiki.com/index.php?title=ChallengeLocked
+/// https://geckwiki.com/index.php?title=UnlockChallenge
+pub(super) fn challenge_locked(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    let locked = a.opt_form(0).is_some_and(|id| {
+        g.data.challenges.get(&id).is_some_and(|flags| flags & crate::challenges::START_DISABLED != 0)
+            && !g.player.challenges.get(&id).is_some_and(|state| state.unlocked)
+    });
+    yes(locked)
+}
+
+#[cfg(test)]
+mod challenge_locked_tests;
 
 /// 1 once the challenge was completed (a recurring one at least once) [documented:
 /// catalogue summary]. Completion is reported by the challenge system (Layer 6) or a

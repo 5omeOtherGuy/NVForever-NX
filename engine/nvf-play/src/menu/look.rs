@@ -651,8 +651,13 @@ fn item_data(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MenuModel, r: &Row, 
         let (x, y, w) = (x0 + t.rect.min.x, DATA_Y + t.rect.min.y, t.rect.width());
         card(p, c, x, y, w, &t.title, &t.value);
         if let Some(fill) = t.meter {
-            // [documented: meter.xml placed 62 in, 15 down, 20 high, 72 short of the tile]
-            let (mx, my, mw) = (x + 62.0, y + 15.0, w - 72.0);
+            // [documented: meter.xml placed 62 in, 15 down, 20 high, 72 short of the tile],
+            // past a title wider than that (#6099).
+            let (inset, mw) = crate::pipboy::frame::meter_span(&c.kit.body.font, &t.title, w);
+            let (mx, my) = (x + inset, y + 15.0);
+            let title_end = crate::pipboy::frame::CARD_TEXT_X + c.kit.body.font.width(&t.title);
+            let clear = if inset >= title_end { "clear of" } else { "over" };
+            info!("menu: meter of {} {} at {inset:.0} in, {mw:.0} wide: {clear} its title, which ends {title_end:.0} in (#6099)", r.name, t.title);
             p.spawn((at(mx, my, mw, 20.0), BackgroundColor(amber(255.0).with_alpha(0.15))));
             p.spawn((at(mx, my, mw * fill, 20.0), BackgroundColor(bright)));
         }

@@ -6,6 +6,9 @@
 
 use crate::common;
 
+#[path = "armo_overrides/upper_body_rating.rs"]
+mod upper_body_rating;
+
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::combat::worn_armor_class;
@@ -32,6 +35,10 @@ const REPAIR_LIST_A: u32 = 0x810;
 const REPAIR_LIST_B: u32 = 0x811;
 const NPC_BASE: u32 = 0x820;
 const NPC_REF: FormId = FormId(0x301);
+const CONTAINER_BASE: u32 = 0x821;
+const CONTAINER_REF: FormId = FormId(0x302);
+const NPC_LIST: u32 = 0x822;
+const LEVELED_NPC_REF: FormId = FormId(0x303);
 
 const SLOT_UPPER_BODY: u32 = 1 << 2; // 4
 const SLOT_HAT: u32 = 1 << 10; // 1024
@@ -103,13 +110,13 @@ fn npc_with_items(fid: u32, edid: &str, items: &[u32]) -> Vec<u8> {
     record(b"NPC_", 0, fid, &subs)
 }
 
-fn placed_npc(fid: FormId, base: u32) -> Vec<u8> {
+fn placed_npc(fid: FormId, base: u32, edid: &str) -> Vec<u8> {
     let data = [100.0f32, 0.0, 0.0, 0.0, 0.0, 1.0].iter().flat_map(|v| v.to_le_bytes()).collect();
     record(
         b"ACHR",
         0,
         fid.0,
-        &[sub(b"EDID", z("TestOutfitNpcRef")), sub(b"NAME", base.to_le_bytes().to_vec()), sub(b"DATA", data)],
+        &[sub(b"EDID", z(edid)), sub(b"NAME", base.to_le_bytes().to_vec()), sub(b"DATA", data)],
     )
 }
 
@@ -130,7 +137,19 @@ fn plugin_bytes() -> Vec<u8> {
         npc_with_items(NPC_BASE, "TestOutfitNpc", &[ARMOR_A, ARMOR_B]),
     ]
     .concat();
-    let refs = placed_npc(NPC_REF, NPC_BASE);
+    let container = record(b"CONT", 0, CONTAINER_BASE, &[sub(b"EDID", z("TestContainer"))]);
+    let container_ref = record(
+        b"REFR", 0, CONTAINER_REF.0,
+        &[sub(b"EDID", z("TestContainerRef")), sub(b"NAME", CONTAINER_BASE.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])],
+    );
+    let lvlo = [1u32.to_le_bytes(), NPC_BASE.to_le_bytes(), 1u32.to_le_bytes()].concat();
+    let npc_list = record(b"LVLN", 0, NPC_LIST, &[sub(b"LVLO", lvlo)]);
+    let refs = [
+        placed_npc(NPC_REF, NPC_BASE, "TestOutfitNpcRef"),
+        placed_npc(LEVELED_NPC_REF, NPC_LIST, "TestLeveledNpcRef"),
+        container_ref,
+    ]
+    .concat();
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("TestArmoCell"))]);
     let cell2 = record(b"CELL", 0, CELL_UNVISITED, &[sub(b"EDID", z("TestUnvisitedCell"))]);
     let cells = [cell, cell2, group(CELL_UNVISITED.to_le_bytes(), 6, &group(CELL_UNVISITED.to_le_bytes(), 9, &refs))].concat();
@@ -139,6 +158,8 @@ fn plugin_bytes() -> Vec<u8> {
         top(b"ARMO", &armors),
         top(b"FLST", &lists),
         top(b"NPC_", &npcs),
+        top(b"LVLN", &npc_list),
+        top(b"CONT", &container),
         top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cells))),
     ]
     .concat()

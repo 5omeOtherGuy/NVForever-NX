@@ -4,6 +4,8 @@
 mod app;
 pub mod bench;
 pub mod catalog;
+#[cfg(feature = "desktop")]
+mod codemods;
 pub mod display;
 #[cfg(feature = "desktop")]
 mod dlss;
@@ -21,8 +23,6 @@ pub mod news;
 mod reports;
 pub mod start;
 mod theme;
-#[cfg(feature = "desktop")]
-mod tools;
 #[cfg(feature = "desktop")]
 mod update;
 

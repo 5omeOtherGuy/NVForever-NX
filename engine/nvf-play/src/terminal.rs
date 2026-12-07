@@ -1013,6 +1013,9 @@ fn apply(
                 let at = match cursor_step(h, cmd, real_now) {
                     CursorStep::Pick(at) => at,
                     CursorStep::Moved(focus) => {
+                        if let TerminalInput::Step(dx, dy) = cmd {
+                            info!("terminal: step ({dx}, {dy}): the cursor on character {}", h.cursor);
+                        }
                         stats.count_hover(cmd, focus);
                         if focus == Focus::Sound {
                             sound(UiEvent::Focus);

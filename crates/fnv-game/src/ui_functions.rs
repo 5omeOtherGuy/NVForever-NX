@@ -238,6 +238,9 @@ pub fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, Stri
     // end [hypothesis: mod minigames inject a component whose
     // traits copy the screen's size and read them on the next line].
     if matches!(lname, "getuifloat" | "getuifloatalt" | "getuifloatinherited" | "getuistring") {
+        if lname == "getuistring" {
+            g.refresh_ui_player_text();
+        }
         g.ui_tree.update_values();
     }
     Some(Ok(match lname {

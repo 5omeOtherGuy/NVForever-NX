@@ -268,11 +268,12 @@ an unprefixed entity is not a known numeric or menu-class constant (`sym_number`
 NVForever checks `Source::game_string` (load-order GMSTs first, then `BUILT_IN`, without
 case) for both lone entities and compound text; when found, it expands to that text and
 records the read in `game_strings_read` (and `built_in_label` for lone built-in labels).
-When not found, it stays a named constant `Value::Sym` (or literal `&name;` in compound
-text) without recording a missing game-string read [hypothesis: whether the original reads
-an unknown unprefixed `&sName;` as empty or literal text has not been observed; keeping
-unmatched unprefixed entities as symbols preserves unknown UI constants such as `&center;`
-and `&scale;`].
+When no setting matches, stock constants and numeric symbols keep their `Value::Sym`
+type. In an XML `<string>`, an unknown entity remains literal text with its original case,
+including when it is the entire value or a `copy` operand [design]. Non-string traits
+continue to interpret lone entities as symbols. Unknown unprefixed entities do not record
+a missing game-string read [hypothesis: whether the original reads
+an unknown unprefixed `&sName;` as empty or literal text has not been observed].
 
 The names with no record in the vanilla masters, by spelling:
 
@@ -886,6 +887,10 @@ pages]
 - With `*`, the first child that leads to a full match is taken [hypothesis].
 - GetUIFloat returns -999 when the trait is not found [documented: GetUIFloat];
   SetUIFloatAlt, ModUIFloat return 1 on a change and 0 otherwise [documented].
+- [design] An XML `<string>` can use player character codes from
+  [ext-format.md §6](ext-format.md). The text follows the current player,
+  including through a `copy` expression, and a script setter can still replace
+  the expression and write literal text.
 - [documented: deployed plain text, [Barter Categories Icons 0.1.8](https://www.nexusmods.com/newvegas/mods/87508)]
   `BarterCategories/SetVariables.txt` calls `SetUIFloatAlt "ContainerMenu/_BC_CategoryIconSize" iconSize`
   and `SetUIFloatAlt "ContainerMenu/_ActiveCategoryID" defaultCategory`.

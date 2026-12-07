@@ -1,7 +1,7 @@
 //! Drivables lifecycle commands through the script compiler and the session host.
 use crate::common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
-use fnv_game::{cond, drivables_lifecycle::VehicleSpec, Game, GameConfig, GameData};
+use fnv_game::{cond, drivables::VehicleSpec, Game, GameConfig, GameData};
 use fnv_script::{vm::XVal, FunctionTable};
 use fnv_sim::{FormId, FormStore, RefTable, World};
 
@@ -90,7 +90,7 @@ fn with_game(test: impl for<'a> FnOnce(&mut Game<'a>, &'a FormStore, &'a RefTabl
     let mut game = Game::new(&data, World::new(&forms, &refs, Default::default()), GameConfig { strict: true, ..Default::default() });
     game.world.get(FormId::PLAYER_REF).unwrap().cell = Some(FormId(cell_id));
     game.set_loaded([FormId(cell_id)].into_iter().collect());
-    assert!(game.drivables_lifecycle.register_base(BASE, VehicleSpec {
+    assert!(game.other.drivables.register_base(BASE, VehicleSpec {
         max_health: 100.0, fuel_capacity: Some(20.0), tyre_count: 4,
     }));
     test(&mut game, &forms, &refs);
@@ -130,7 +130,7 @@ fn observed_opcodes_and_typed_spawn_are_available_in_source() {
         assert_eq!(reference.base, BASE);
         assert_eq!(reference.pos, [12.0, 13.0, 0.0]);
         assert_eq!(reference.rot[2], 1.5);
-        assert_eq!(game.drivables_lifecycle.vehicle(vehicle).unwrap().fuel, Some(20.0));
+        assert_eq!(game.other.drivables.vehicle(vehicle).unwrap().fuel_litres, Some(20.0));
 
         let caller = query(game, "ConditionProp.DrvSpawnVehicle TestStatic");
         let XVal::Ref(caller) = caller else { panic!("missing caller-anchored spawn") };
@@ -146,42 +146,42 @@ fn fuel_damage_repair_recovery_and_regulated_service() {
     with_game(|game, _, _| {
         result(game, "DrvRefuel", 0.0);
         result(game, "TestCar.DrvSetFuel -4", 1.0);
-        assert_eq!(game.drivables_lifecycle.vehicle(CAR).unwrap().fuel, Some(0.0));
+        assert_eq!(game.other.drivables.vehicle(CAR).unwrap().fuel_litres, Some(0.0));
         result(game, "DrvSetFuel 99 TestCar", 1.0);
-        assert_eq!(game.drivables_lifecycle.vehicle(CAR).unwrap().fuel, Some(20.0));
+        assert_eq!(game.other.drivables.vehicle(CAR).unwrap().fuel_litres, Some(20.0));
         result(game, "DrvSetFuel 2.5 TestCar", 1.0);
-        assert_eq!(game.drivables_lifecycle.vehicle(CAR).unwrap().fuel, Some(2.5));
+        assert_eq!(game.other.drivables.vehicle(CAR).unwrap().fuel_litres, Some(2.5));
 
         let condition = cond::parse(&serde_json::json!({
             "type": 0, "function": 0x32E2, "comparison_value_raw": 1.0f32.to_bits(),
             "parameter1_raw": 0, "parameter2_raw": 0, "run_on": 0,
         }), &game.data.param_types, &|_| None).unwrap();
         assert_eq!(game.eval_conditions(&[condition], Some(CAR), None, "lifecycle is script-only")[0].value, 0.0);
-        assert_eq!(game.drivables_lifecycle.vehicle(CAR).unwrap().fuel, Some(2.5));
+        assert_eq!(game.other.drivables.vehicle(CAR).unwrap().fuel_litres, Some(2.5));
 
         result(game, "TestCar.DrvDamageVehicle -20", 0.0);
         result(game, "DrvDamageVehicle 17.5 TestCar", 1.0);
-        assert_eq!(game.drivables_lifecycle.vehicle(CAR).unwrap().health, 82.5);
+        assert_eq!(game.other.drivables.vehicle(CAR).unwrap().health, Some(82.5));
         result(game, "TestCar.DrvPopTyre 2", 1.0);
-        assert_eq!(game.drivables_lifecycle.vehicle(CAR).unwrap().punctured, [2].into_iter().collect());
+        assert_eq!(game.other.drivables.vehicle(CAR).unwrap().punctured, [2].into_iter().collect());
         result(game, "DrvPopTyre 6 TestCar", 0.0);
         result(game, "DrvPopTyre -1 TestCar", 1.0);
-        assert_eq!(game.drivables_lifecycle.vehicle(CAR).unwrap().punctured, [0, 1, 2, 3].into_iter().collect());
+        assert_eq!(game.other.drivables.vehicle(CAR).unwrap().punctured, [0, 1, 2, 3].into_iter().collect());
 
-        assert!(game.drivables_lifecycle.set_restrictions(CAR, true, true));
+        assert!(game.other.drivables.set_restrictions(CAR, true, true));
         result(game, "DrvRefuel TestCar", 0.0);
         result(game, "TestCar.DrvRepairVehicle", 0.0);
         game.world.get(CAR).unwrap().pos = [50.0, 0.0, 0.0];
         result(game, "DrvRecoverVehicle TestCar", 0.0);
         assert_eq!(game.world.peek(CAR).unwrap().pos, [50.0, 0.0, 0.0]);
 
-        assert!(game.drivables_lifecycle.set_restrictions(CAR, false, false));
+        assert!(game.other.drivables.set_restrictions(CAR, false, false));
         result(game, "DrvRefuel TestCar", 1.0);
         result(game, "TestCar.DrvRepairVehicle", 1.0);
         result(game, "TestCar.DrvRecoverVehicle", 1.0);
-        let status = game.drivables_lifecycle.vehicle(CAR).unwrap();
-        assert_eq!(status.fuel, Some(20.0));
-        assert_eq!(status.health, 100.0);
+        let status = game.other.drivables.vehicle(CAR).unwrap();
+        assert_eq!(status.fuel_litres, Some(20.0));
+        assert_eq!(status.health, Some(100.0));
         assert!(status.punctured.is_empty());
         assert_eq!(game.world.peek(CAR).unwrap().pos, [0.0; 3]);
     });
@@ -194,7 +194,7 @@ fn restoration_requires_access_skill_and_one_component() {
         result(game, "DrvSetVehicleRestoration TestStatic 50 TestCar", 0.0);
         result(game, "DrvSetVehicleRestoration TestComponent 101 TestCar", 0.0);
         result(game, "DrvSetVehicleRestoration TestComponent 50 TestCar", 1.0);
-        assert_eq!(game.drivables_lifecycle.vehicle(CAR).unwrap().fault, "Needs a component");
+        assert_eq!(game.other.drivables.vehicle(CAR).unwrap().fault.as_deref(), Some("Needs a component"));
         result(game, "DrvMount TestCar", 0.0);
         result(game, "DrvRestoreVehicle TestCar", 0.0);
 
@@ -213,11 +213,11 @@ fn restoration_requires_access_skill_and_one_component() {
 
         result(game, "DrvRestoreVehicle TestCar", 1.0);
         assert_eq!(game.world.peek(PLAYER).unwrap().inventory.as_ref().unwrap().count(COMPONENT), 1);
-        assert!(game.drivables_lifecycle.vehicle(CAR).unwrap().fault.is_empty());
+        assert!(game.other.drivables.vehicle(CAR).unwrap().fault.is_none());
         result(game, "DrvRestoreVehicle TestCar", 0.0);
         result(game, r#"TestCar.DrvSetVehicleFault "Fault""#, 1.0);
         result(game, r#"TestCar.DrvSetVehicleFault """#, 1.0);
-        assert!(game.drivables_lifecycle.vehicle(CAR).unwrap().fault.is_empty());
+        assert!(game.other.drivables.vehicle(CAR).unwrap().fault.is_none());
     });
 }
 
@@ -241,13 +241,13 @@ End))"#), XVal::Num(1.0));
         assert!(!game.mount_drivable_actor(HORSE, NPC));
         assert!(!game.mount_drivable_actor(HORSE, PROP));
         assert!(game.mount_drivable_actor(HORSE, CREATURE));
-        assert_eq!(game.drivables_lifecycle.vehicle(HORSE).unwrap().driver, Some(CREATURE));
+        assert_eq!(game.other.drivables.vehicle(HORSE).unwrap().driver, Some(CREATURE));
         assert!(game.dismount_drivable_actor(CREATURE));
 
         result(game, "DrvDamageVehicle 999 TestCar", 1.0);
-        let status = game.drivables_lifecycle.vehicle(CAR).unwrap();
-        assert!(status.wrecked());
-        assert_eq!(status.health, 0.0);
+        let status = game.other.drivables.vehicle(CAR).unwrap();
+        assert!(status.wrecked);
+        assert_eq!(status.health, Some(0.0));
         assert_eq!(status.driver, None);
         result(game, "DrvDamageVehicle 20 TestCar", 0.0);
         result(game, "DrvMount TestCar", 0.0);
@@ -258,7 +258,7 @@ End))"#), XVal::Num(1.0));
             "Wreck 00000301",
         ]);
         result(game, "DrvRepairVehicle TestCar", 1.0);
-        assert!(!game.drivables_lifecycle.vehicle(CAR).unwrap().wrecked());
+        assert!(!game.other.drivables.vehicle(CAR).unwrap().wrecked);
         result(game, "DrvMount TestCar", 1.0);
         assert_eq!(game.console_out.last().unwrap(), "Mount 00000301 00000014");
     });
@@ -290,17 +290,17 @@ fn native_arguments_are_deferred_while_source_and_console_calls_succeed() {
         let fault = game.data.table.get(0x42F2).unwrap();
         assert_eq!(fault.encoding_source, fnv_script::table::EncodingSource::Default);
         result(game, "DrvSetFuel 8.5 TestCar", 1.0);
-        assert_eq!(game.drivables_lifecycle.vehicle(CAR).unwrap().fuel, Some(8.5));
+        assert_eq!(game.other.drivables.vehicle(CAR).unwrap().fuel_litres, Some(8.5));
 
         let source = r#"string_var reason
 let reason := "Needs service"
 TestCar.DrvSetVehicleFault reason
 SetFunctionValue (1)"#;
         assert_eq!(run(game, source), XVal::Num(1.0));
-        assert_eq!(game.drivables_lifecycle.vehicle(CAR).unwrap().fault, "Needs service");
+        assert_eq!(game.other.drivables.vehicle(CAR).unwrap().fault.as_deref(), Some("Needs service"));
         let console = game.run_console_line(r#"TestCar.DrvSetVehicleFault "Inspection""#, Default::default()).unwrap();
         assert_eq!(console.value.as_deref(), Some("1"));
-        assert_eq!(game.drivables_lifecycle.vehicle(CAR).unwrap().fault, "Inspection");
+        assert_eq!(game.other.drivables.vehicle(CAR).unwrap().fault.as_deref(), Some("Inspection"));
     });
 }
 
@@ -322,10 +322,10 @@ fn reload_preserves_vehicle_state_and_flushes_named_drivables_handlers() {
         let world = World::restore(forms, refs, &game.world.snapshot()).unwrap();
         let mut reloaded = Game::new(game.data, world, game.cfg);
         reloaded.put_session(game.take_session());
-        assert_eq!(reloaded.drivables_lifecycle.vehicle(vehicle).unwrap().driver, Some(driver));
-        let state = reloaded.drivables_lifecycle.vehicle(CAR).unwrap();
-        assert_eq!(state.fuel, Some(8.5));
-        assert_eq!(state.health, 82.5);
+        assert_eq!(reloaded.other.drivables.vehicle(vehicle).unwrap().driver, Some(driver));
+        let state = reloaded.other.drivables.vehicle(CAR).unwrap();
+        assert_eq!(state.fuel_litres, Some(8.5));
+        assert_eq!(state.health, Some(82.5));
         assert_eq!(state.driver, Some(PLAYER));
         for event in &events[..3] {
             assert_eq!(reloaded.dispatch_event(event, vec![], None), 0, "{event}");
@@ -333,7 +333,7 @@ fn reload_preserves_vehicle_state_and_flushes_named_drivables_handlers() {
         assert_eq!(reloaded.dispatch_event("OtherEvent", vec![], None), 1);
 
         assert_eq!(query(&mut reloaded, "DrvDismount"), XVal::Num(1.0));
-        assert_eq!(reloaded.drivables_lifecycle.vehicle(CAR).unwrap().driver, None);
+        assert_eq!(reloaded.other.drivables.vehicle(CAR).unwrap().driver, None);
         assert!(matches!(query(&mut reloaded, "DrvSpawnVehicle TestStatic TestCar"), XVal::Ref(id) if FormId(id).is_dynamic()));
     });
 }
@@ -358,13 +358,13 @@ fn pre_spawn_reload_releases_missing_vehicles_and_drivers_before_id_reuse() {
         let driver = spawn_ref(game, FormId(7));
         assert!(game.mount_drivable_actor(vehicle, PLAYER));
         assert!(game.mount_drivable_actor(CAR, driver));
-        game.drivables_lifecycle.set_restrictions(vehicle, true, true);
+        game.other.drivables.set_restrictions(vehicle, true, true);
 
         let world = World::restore(forms, refs, &pre_spawn).unwrap();
         let mut reloaded = Game::new(game.data, world, game.cfg);
         reloaded.put_session(game.take_session());
-        assert!(reloaded.drivables_lifecycle.vehicle(vehicle).is_none());
-        assert_eq!(reloaded.drivables_lifecycle.vehicle(CAR).unwrap().driver, None);
+        assert!(reloaded.other.drivables.vehicle(vehicle).is_none());
+        assert_eq!(reloaded.other.drivables.vehicle(CAR).unwrap().driver, None);
         result(&mut reloaded, "DrvDismount", 0.0);
         result(&mut reloaded, "DrvMount TestCar", 1.0);
 
@@ -373,8 +373,40 @@ fn pre_spawn_reload_releases_missing_vehicles_and_drivers_before_id_reuse() {
         assert_eq!(spawn_ref(&mut reloaded, BASE), vehicle);
         assert_eq!(spawn_ref(&mut reloaded, FormId(7)), driver);
         assert!(reloaded.mount_drivable_actor(vehicle, driver));
-        let state = reloaded.drivables_lifecycle.vehicle(vehicle).unwrap();
+        let state = reloaded.other.drivables.vehicle(vehicle).unwrap();
         assert!(!state.service_restricted && !state.recovery_restricted);
         assert_eq!(state.driver, Some(driver));
+    });
+}
+
+#[test]
+fn lifecycle_writers_share_game_other_drivables_with_status_queries() {
+    with_game(|game, _, _| {
+        result(game, "DrvSetFuel 7.5 TestCar", 1.0);
+        result(game, "DrvGetFuel TestCar", 7.5);
+        result(game, "TestCar.DrvGetFuelCapacity", 20.0);
+
+        result(game, "DrvDamageVehicle 25 TestCar", 1.0);
+        result(game, "DrvGetVehicleHealth TestCar", 75.0);
+        result(game, "TestCar.DrvGetVehicleCondition", 75.0);
+        result(game, "TestCar.IsVehicleWrecked", 0.0);
+
+        result(game, r#"DrvSetVehicleFault "Starter" TestCar"#, 1.0);
+        result(game, "DrvHasVehicleFault TestCar", 1.0);
+        result(game, r#"DrvSetVehicleFault "" TestCar"#, 1.0);
+        result(game, "DrvHasVehicleFault TestCar", 0.0);
+
+        result(game, "DrvSetVehicleLocked 1 TestCar", 1.0);
+        result(game, "TestCar.IsVehicleLocked", 1.0);
+        result(game, "DrvSetVehicleLocked 0 TestCar", 1.0);
+        result(game, "TestCar.IsVehicleLocked", 0.0);
+
+        result(game, "DrvMount TestCar", 1.0);
+        assert_eq!(query(game, "DrvGetPlayerVehicle"), XVal::Ref(CAR.0));
+        assert_eq!(query(game, "TestCar.DrvGetVehicleDriver"), XVal::Ref(PLAYER.0));
+        result(game, "TestCar.IsVehicleOccupied", 1.0);
+        result(game, "DrvDismount", 1.0);
+        assert_eq!(query(game, "DrvGetPlayerVehicle"), XVal::Ref(0));
+        result(game, "TestCar.IsVehicleOccupied", 0.0);
     });
 }

@@ -57,19 +57,42 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     ("fSandboxDurationMultWandering", Setting::Float(0.5)),
     ("iMinSandboxRescanSeconds", Setting::Int(3)),
     ("iMaxSandboxRescanSeconds", Setting::Int(6)),
-    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings;
-    // hypothesis: unprobed in running original]
-    // Activation, combat search, stealth, and weapon sound defaults absent from FalloutNV.esm.
+    // Activation, combat search, stealth, and weapon sound defaults absent from
+    // FalloutNV.esm (all 11 absent while the 11 other fSneak* GMSTs are present
+    // [observed: 2026-12-07, fnvtool esm inventory FalloutNV.esm]). These 11
+    // defaults were not live-probed in the running original [hypothesis].
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "iActivatePickLength, 150.000000"].
     ("iActivatePickLength", Setting::Int(150)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fCombatSearchSightRadius, 1536.000000"].
     ("fCombatSearchSightRadius", Setting::Float(1536.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fDetectionSneakLightMod, 0.000000"].
     ("fDetectionSneakLightMod", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakAlertMod, 0.200000"].
     ("fSneakAlertMod", Setting::Float(0.2)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakLightMoveMult, 0.010000"].
     ("fSneakLightMoveMult", Setting::Float(0.01)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakLightRunMult, 0.200000"].
     ("fSneakLightRunMult", Setting::Float(0.2)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakLostMin, -20.000000"].
     ("fSneakLostMin", Setting::Float(-20.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakSleepBonus, -0.200000"].
     ("fSneakSleepBonus", Setting::Float(-0.2)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakSoundsMult, 1.600000"].
     ("fSneakSoundsMult", Setting::Float(1.6)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "iSoundLevelLoud, 100.000000"].
     ("iSoundLevelLoud", Setting::Int(100)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "iSoundLevelNormal, 50.000000"].
     ("iSoundLevelNormal", Setting::Int(50)),
 ];
 

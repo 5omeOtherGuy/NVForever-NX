@@ -42,17 +42,24 @@ shipped in `FalloutNV.esm` (such as `fKnockbackForceMax`) are not seeded here.
 | `FCharacterDefaultTurningSpeed` | `Float` | `90.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fCharacterDefaultTurningSpeed, 90.000000"; setting name also on https://geckwiki.com/index.php?title=Settings, docs/spec-notes/actors.md §8.9]` | None yet (`actors.md §8.9` keeps `WALK_TURN_RATE`) |
 | `iAntiCheatDuration` | `Int` | `60` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iAntiCheatDuration, 60.000000"]` | None yet (script/console store parity) |
 | `fSeenDataUpdateRadius` | `Float` | `1024.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSeenDataUpdateRadius, 1024.000000"]` | None yet (script/console store parity) |
-| `iActivatePickLength` | `Int` | `150` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings; hypothesis: unprobed in running original]` | Matches existing `fnv-ai`/`coop` activation-range default (`150`) |
-| `fCombatSearchSightRadius` | `Float` | `1536.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings; hypothesis: unprobed in running original]` | None yet (script/console store parity) |
-| `fDetectionSneakLightMod` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings; hypothesis: unprobed in running original]` | `crates/fnv-game/src/detection.rs` (`Settings::default().light_mod`, already `0.0`) |
-| `fSneakAlertMod` | `Float` | `0.2` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings; hypothesis: unprobed in running original]` | `crates/fnv-game/src/detection.rs` (`Settings::default().alert_mod`, already `0.2`) |
-| `fSneakLightMoveMult` | `Float` | `0.01` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings; hypothesis: unprobed in running original]` | `crates/fnv-game/src/detection.rs` (`Settings::default().light_move_mult`, already `0.01`) |
-| `fSneakLightRunMult` | `Float` | `0.2` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings; hypothesis: unprobed in running original]` | `crates/fnv-game/src/detection.rs` (`Settings::default().light_run_mult`, already `0.2`) |
-| `fSneakLostMin` | `Float` | `-20.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings; hypothesis: unprobed in running original]` | None yet (script/console store parity) |
-| `fSneakSleepBonus` | `Float` | `-0.2` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings; hypothesis: unprobed in running original]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sleep_bonus`, already `-0.2`) |
-| `fSneakSoundsMult` | `Float` | `1.6` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings; hypothesis: unprobed in running original]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sounds_mult`, already `1.6`) |
-| `iSoundLevelLoud` | `Int` | `100` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings; hypothesis: unprobed in running original]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sound_loud`, already `100`) |
-| `iSoundLevelNormal` | `Int` | `50` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings; hypothesis: unprobed in running original]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sound_normal`, already `50`) |
+| `iActivatePickLength` | `Int` | `150` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iActivatePickLength, 150.000000"]` | Matches existing `fnv-ai`/`coop` activation-range default (`150`) |
+| `fCombatSearchSightRadius` | `Float` | `1536.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fCombatSearchSightRadius, 1536.000000"]` | None yet (script/console store parity) |
+| `fDetectionSneakLightMod` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fDetectionSneakLightMod, 0.000000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().light_mod`, already `0.0`) |
+| `fSneakAlertMod` | `Float` | `0.2` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakAlertMod, 0.200000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().alert_mod`, already `0.2`) |
+| `fSneakLightMoveMult` | `Float` | `0.01` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakLightMoveMult, 0.010000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().light_move_mult`, already `0.01`) |
+| `fSneakLightRunMult` | `Float` | `0.2` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakLightRunMult, 0.200000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().light_run_mult`, already `0.2`) |
+| `fSneakLostMin` | `Float` | `-20.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakLostMin, -20.000000"]` | None yet (script/console store parity) |
+| `fSneakSleepBonus` | `Float` | `-0.2` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakSleepBonus, -0.200000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sleep_bonus`, already `-0.2`) |
+| `fSneakSoundsMult` | `Float` | `1.6` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakSoundsMult, 1.600000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sounds_mult`, already `1.6`) |
+| `iSoundLevelLoud` | `Int` | `100` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iSoundLevelLoud, 100.000000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sound_loud`, already `100`) |
+| `iSoundLevelNormal` | `Int` | `50` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iSoundLevelNormal, 50.000000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sound_normal`, already `50`) |
+
+Absence from `FalloutNV.esm` was verified via
+`[observed: 2026-12-07, fnvtool esm inventory FalloutNV.esm]`, confirming all 11 settings
+above are absent from `FalloutNV.esm` while the 11 other `fSneak*` `GMST` records are
+present. The 11 seeded activation/search/stealth/sound defaults above were not
+live-probed in the running original game (`[hypothesis]` that the runtime matches the GECK
+wiki table).
 
 ## 3. Vanilla impact
 

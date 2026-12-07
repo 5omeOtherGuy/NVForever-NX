@@ -47,6 +47,9 @@ class Notice:
     licence: str
     source: str
     file: Path  # the licence text kept beside the translation
+    # Listed only when this package is among the programs' packages (an opt-in feature's
+    # library, such as mimalloc's); None lists it always.
+    package: str | None = None
 
 
 # Listed for every target: the Streamline declarations are compiled on Windows, the DLSS mode
@@ -73,6 +76,18 @@ NOTICES = (
         licence="BSD-3-Clause",
         source="https://github.com/SnapdragonGameStudios/snapdragon-gsr/tree/d926f074bcb9d714e179f1ce0fcb9ee2eeb5074e/sgsr/v2",
         file=REPO / "engine" / "vendor" / "sgsr2" / "LICENSE",
+    ),
+    # Only in a build with nvforever's opt-in feature `mimalloc` (#5244), which the release
+    # does not turn on: cargo metadata resolves the default features, so libmimalloc-sys is
+    # among the packages only when a build's features include it.
+    Notice(
+        name="Microsoft mimalloc",
+        what="C allocator library statically built into desktop nvforever via libmimalloc-sys "
+             "(c_src/mimalloc/*/LICENSE; libmimalloc-sys's top-level LICENSE.txt covers only the Rust bindings).",
+        licence="MIT",
+        source="https://github.com/microsoft/mimalloc",
+        file=REPO / "engine" / "nvforever" / "src" / "mimalloc-LICENSE",
+        package="libmimalloc-sys",
     ),
 )
 
@@ -168,6 +183,8 @@ def render(pkgs: list[dict], rustc: str, notices: tuple[Notice, ...] = NOTICES) 
     ]
     texts: dict[str, list[str]] = {}
     missing = []
+    built = {p["name"] for p in pkgs}
+    notices = tuple(n for n in notices if n.package is None or n.package in built)
     for p in pkgs:
         name = f"{p['name']} {p['version']}"
         source = p.get("repository") or (f"https://crates.io/crates/{p['name']}" if p.get("source") else None)

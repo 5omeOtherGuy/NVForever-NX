@@ -144,6 +144,7 @@ mod showoff_aux_timer_frames;
 mod showoff_combat_events;
 mod showoff_impact_explosion_events;
 mod showoff_json_jaxn;
+mod showoff_json_taoconfig;
 mod itr_pre_hit_damage;
 mod showoff_on_add;
 mod showoff_quest_imod_events;

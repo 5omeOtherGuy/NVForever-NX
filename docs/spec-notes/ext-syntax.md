@@ -70,6 +70,7 @@ observe)**; the compile cases settle it from the compiled order.
 | 12 | `#` | 1 | To number (ToNumber; ext-strings.md). |
 | 12 | `*` | 1 | Unbox: a string map's "value" element, otherwise the first element (ext-arrays.md). |
 | 12 | `&` | 1 | Box: a one-element array holding the value. |
+| 12 | `~` | 1 | Bitwise NOT [hypothesis: xNVSE unary prefix `~` bitwise NOT at precedence 12 with right-associativity (`~~x`) and integer operand demotion; design: VM evaluates via 64-bit signed `i64` truncating complement alongside `&`, `\|`, `<<`, `>>`, mapping non-finite `NaN`/`±Inf` operands to `0 -> ~0 = -1`]. |
 | 13 | `!` | 1 | Logical not. |
 | 14 | `( )` | — | Grouping. |
 | 15 | `[ ]` | 2 | Subscript: an array element by key, or a one-character string; the inside acts as if parenthesised. |

@@ -54,7 +54,10 @@ pub fn add_perk(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     if r != FormId::PLAYER_REF {
         let max = g.data.perks.get(&perk).map_or(1, |p| p.ranks.max(1));
         let rank = g.extra.entry(r).or_default().perks.entry(perk).or_default();
-        *rank = rank.saturating_add(1).min(max);
+        if *rank >= max {
+            return none();
+        }
+        *rank += 1;
         tracing::info!("perks: {} gains {} (rank {rank})", g.data.name(r), g.data.name(perk));
         return none();
     }
@@ -97,9 +100,11 @@ pub fn remove_perk(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     if crate::revision::keeps_perk(g, ctx, FormId::PLAYER_REF, perk) {
         return none();
     }
+    crate::revision::take_back_trait_mods(g, ctx, perk);
     if a.num_or(1, 0.0) != 0.0 {
         g.player.teammate_perks.remove(&perk);
     } else if let Some(before) = g.player.perks.remove(&perk) {
+        g.player.perk_order.retain(|&p| p != perk);
         if g.story_counts(ctx) {
             g.coop_story.record_perk(perk, before);
             tracing::info!("co-op story: {} took perk {} from the player", ctx.unit, g.data.name(perk));

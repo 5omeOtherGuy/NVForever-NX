@@ -149,6 +149,7 @@ struct Caches<'w> {
     swapped: Option<Res<'w, crate::texture_swap::Swapped>>,
     particles: Option<Res<'w, crate::particles::Particles>>,
     terrain: Option<Res<'w, crate::terrain::TerrainCache>>,
+    folded: Option<Res<'w, Assets<crate::terrain::TerrainMaterial>>>,
     grass: Option<Res<'w, crate::grass::GrassCache>>,
     trees: Option<Res<'w, crate::tree::TreeCache>>,
     water: Option<Res<'w, crate::water::WaterCache>>,
@@ -185,7 +186,7 @@ fn cache_census(real: Res<Time<Real>>, c: Caches, mut last: Local<f32>) {
         put("placed particle systems", Some(placed));
         put("shared particle systems", Some(shared));
     }
-    put("terrain materials", c.terrain.as_deref().map(|e| e.share(m)));
+    put("terrain materials", c.terrain.as_deref().zip(c.folded.as_deref()).map(|(e, f)| e.share(m, f)));
     let sounds = match (c.sfx.as_deref(), c.pcm.as_deref()) {
         (Some(s), Some(p)) => {
             let (n, idle, bytes) = s.file_share(p);

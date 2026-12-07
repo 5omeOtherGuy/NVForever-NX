@@ -34,7 +34,8 @@ pub struct Compiler {
     /// as lights.rs makes it in the game after the display-value patch.
     ambient_occlusion_hook: bool,
     /// `pbr_functions` also takes the reflection gate (nvforever lights/reflection_gate.rs)
-    /// after the ambient occlusion's hook, as lights.rs makes it in the game.
+    /// after the ambient occlusion's hook, as lights.rs makes it in the game; with the
+    /// physical patches, the reflection pairing in its place.
     reflection_gate: bool,
     /// `pbr_lighting` and `pbr_functions` take the physical PBR patches (the Physical lighting row).
     physical_pbr: bool,
@@ -62,16 +63,16 @@ impl Compiler {
     }
 
     /// The production sources with the physical PBR patches (`Fd_OrenNayar`, full
-    /// Cook-Torrance Fresnel, linear diffuse/ambient; the ambient occlusion's hook for them
-    /// comes with #3828's split part 2).
+    /// Cook-Torrance Fresnel, linear diffuse/ambient) and the ambient occlusion's hook for
+    /// them (#3828's split part 2).
     pub fn with_physical_pbr() -> Self {
-        Self::build(&[], false, false, true, false)
+        Self::build(&[], true, false, true, false)
     }
 
-    /// The physical PBR patches with the reflection gate after them (Physical lighting in a
-    /// run with authored reflections, nvforever lights.rs `gating`).
-    pub fn with_physical_pbr_and_gate() -> Self {
-        Self::build(&[], false, true, true, false)
+    /// The physical PBR patches with the reflection pairing after them (Physical lighting in
+    /// a run whose world camera gets the reflection cube, nvforever lights.rs `pairing`; #5367).
+    pub fn with_physical_pbr_and_pairing() -> Self {
+        Self::build(&[], true, true, true, false)
     }
 
     /// The production sources with the subsurface scattering hook (nvforever sss.rs), on
@@ -169,6 +170,10 @@ impl Compiler {
                             &production_display_shader::unix_lines(&source),
                         )
                         .expect("production physical PBR patch anchors match the selected shader");
+                        if self.ambient_occlusion_hook {
+                            source = production_ambient_occlusion_hook::physical_hook_patched(&source)
+                                .expect("the physical ambient occlusion hook's anchors match the selected shader");
+                        }
                     } else {
                         // LightsPlugin prepares this actual module before grass uses it.
                         source = production_display_shader::display_patched(
@@ -184,7 +189,10 @@ impl Compiler {
                         source = production_sss_hook::hook_patched(&source, self.physical_pbr)
                             .expect("the subsurface scattering hook's anchors match the selected shader");
                     }
-                    if self.reflection_gate {
+                    if self.reflection_gate && self.physical_pbr {
+                        source = production_reflection_gate::physical_pair_patched(&source)
+                            .expect("the reflection pairing's anchor matches the selected shader");
+                    } else if self.reflection_gate {
                         source = production_reflection_gate::gate_patched(&source)
                             .expect("the reflection gate's anchors match the selected shader");
                     }

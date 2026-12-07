@@ -93,7 +93,11 @@ Only the sun: the `Sun` light (sky.rs) carries the marker `OutdoorSunLight` whil
 extracted as bevy_pbr's `NvfOutdoorSun`, which sets `DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT`
 in its GPU flags; the hook tests that bit. At night the same light is the moon's, so V
 applies to the moonlight too. Indoors the same entity is the cell's directional light and
-is unmarked. The first-person arms' shade light and menu views' lights never carry it.
+is unmarked. Indoors is one rule for the sun visibility, the cloud shadows' producer, the
+volumetric clouds and the light in the air (sky.rs `indoors`, #5077): the streamer holds an
+interior cell, or the sky has interior lighting; an interior cell without lighting of its own
+leaves the sky's unset and is indoors by the streamer's cell alone. The first-person arms'
+shade light and menu views' lights never carry it.
 
 Which views: the world camera (`FlyCam`), the water reflection camera and a scope's lens
 camera. While Cloud shadows is switched on they keep their bindings, layout key bit and
@@ -183,6 +187,19 @@ shadows; off by default and in every preset; Continue waits for its pipelines), 
 formulas, their reasons, what is unmeasured and what is open for tuning:
 [terrain-shadows.md, "T2: the receivers"](terrain-shadows.md#t2-the-receivers). Smoke:
 `terrain-shadows`.
+
+Since #6074 the shadow-height map behind T is marched with a maximum mipmap of the
+heights [documented: A. Tevs, I. Ihrke, H.-P. Seidel, "Maximum mipmaps for fast, accurate,
+and scalable dynamic height field rendering", I3D 2008], so narrow distant ridges are no
+longer stepped over; under Physical lighting (§3.25 of graphics-enhanced.md) the heights
+are a 1,024 × 1,024 grid of 128-unit texels over the same 131,072 units, raised by the
+Level-4 object LOD blocks (mesas, cliffs, large buildings), with a cache of at most 128
+rasterised LOD squares [design]. T reads the texel size from the uniform, so nothing here
+changes with the grid. The details and constants:
+[terrain-shadows.md, "T0: the height source" and "The march"](terrain-shadows.md#t0-the-height-source).
+The sun's cascades (C) are not changed by it: Longer sun shadows reaches 1.5 times the
+shadow distance in both lighting modes, and T takes over where the last cascade ends
+(terrain-shadows.md, "The sun's cascades are not changed by this feature").
 
 ## 6. Not yet proved
 

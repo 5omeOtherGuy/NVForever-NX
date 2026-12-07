@@ -6,7 +6,7 @@
 import bevy_pbr::{
     render::forward_io::VertexOutput,
     render::mesh_functions::get_tag,
-    render::mesh_view_bindings::{view, globals, lights, view_transmission_texture, view_transmission_sampler},
+    render::mesh_view_bindings::{view, globals, lights, view_transmission_texture, view_transmission_sampler, fog as distance_fog},
     render::pbr_types,
     render::pbr_functions,
     render::view_transformations::{ndc_to_uv, position_ndc_to_world},
@@ -18,6 +18,7 @@ import bevy_pbr::{
 @if(NVF_SUN_VISIBILITY) import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT;
 @if(NVF_SUN_VISIBILITY) import nvforever::sun_visibility::nvf_sun_visibility;
 import nvforever::caustics::nvf_caustics_filtered;
+import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
 
 // During temporal upscaling, the main pass occupies only the render-sized region
 // of full-sized attachments. Geometry UVs and texture UVs are distinct.
@@ -268,11 +269,20 @@ const REFRACTION_DEPTH: f32 = 200.0;
 const SHALLOW_TINT_LENGTH: f32 = 90.0;
 const SHALLOW_TINT_FLOOR: f32 = 0.62;
 
+// Whether depth prepass value `d` is a world surface: not the sky (0), and not the
+// first-person arms and weapon, whose depth is squeezed into the nearest share of the range
+// (first_person_depth.wesl) and gives no world position (underwater_caustics.wesl skips
+// them the same way).
+fn is_world_depth(d: f32) -> bool {
+    return d > 0.0 && d <= 1.0 - FIRST_PERSON_DEPTH_SHARE;
+}
+
 // The opaque surface behind screen position `fc` (depth prepass): world position, and
-// w = 1 when there is one (0 for the sky or without a prepass).
+// w = 1 when there is one (0 for the sky, the first-person arms and weapon, or without a
+// prepass).
 fn scene_point(fc: vec2<f32>) -> vec4<f32> {
     @if(DEPTH_PREPASS) let d = prepass_utils::prepass_depth(vec4(fc, 0.0, 1.0), 0u);
-    @if(DEPTH_PREPASS) if d > 0.0 {
+    @if(DEPTH_PREPASS) if is_world_depth(d) {
         let ndc = frag_coord_to_ndc(vec4(fc, d, 1.0));
         return vec4(position_ndc_to_world(ndc), 1.0);
     }
@@ -284,8 +294,9 @@ fn scene_point(fc: vec2<f32>) -> vec4<f32> {
 // reflected ray is marched through the depth prepass and the opaque picture (the
 // transmission copy) is taken where it passes behind something. Steps grow by SSR_GROWTH
 // from SSR_FIRST units, SSR_STEPS of them (about 9,000 units in all), then four halvings
-// [engineering choices, by eye]. Returns the colour (display values: fogged and
-// tonemapped, as the copy holds them) and in w how much to trust it (0: no hit).
+// [engineering choices, by eye]. Returns the colour (the opaque pass's output, as the copy
+// holds it: fogged at the hit's own distance, and tonemapped when the shader tonemaps) and
+// in w how much to trust it (0: no hit). The first-person arms and weapon are never hit.
 const SSR_STEPS: i32 = 28;
 const SSR_FIRST: f32 = 24.0;
 const SSR_GROWTH: f32 = 1.16;
@@ -308,10 +319,11 @@ fn ssr(pos: vec3<f32>, R: vec3<f32>) -> vec4<f32> {
         }
         let scene = prepass_utils::prepass_depth(vec4(view.main_pass_viewport.xy + uv * size, 0.0, 1.0), 0u);
         // Distance along the view axis of the ray's point and of the scene there
-        // (reverse infinite z: distance = near / depth; the sky, depth 0, is never hit).
+        // (reverse infinite z: distance = near / depth; the sky, depth 0, and the
+        // first-person shapes are never hit: the ray passes on).
         let ray_z = -p.z;
         let near = view.clip_from_view[3][2];
-        let scene_z = select(1.0e9, near / scene, scene > 0.0);
+        let scene_z = select(1.0e9, near / scene, is_world_depth(scene));
         // Behind the scene, by less than a step's length (else it passed behind an object
         // it does not touch).
         if ray_z > scene_z && ray_z - scene_z < stride * 2.0 + 20.0 {
@@ -324,7 +336,7 @@ fn ssr(pos: vec3<f32>, R: vec3<f32>) -> vec4<f32> {
                 let cm = view.clip_from_view * vec4(pm, 1.0);
                 let um = ndc_to_uv(cm.xy / cm.w);
                 let sm = prepass_utils::prepass_depth(vec4(view.main_pass_viewport.xy + um * size, 0.0, 1.0), 0u);
-                if sm > 0.0 && -pm.z > near / sm {
+                if is_world_depth(sm) && -pm.z > near / sm {
                     hi = m;
                 } else {
                     lo = m;
@@ -408,7 +420,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // naga checks uniform control flow per function, and a textureSample written
     // directly in fragment() after this discard would fail validation, so water would
     // stop drawing.
-    if hidden_by_scene(in.position) {
+    let hidden = hidden_by_scene(in.position);
+    if hidden {
         discard;
     }
     // Keep the cost at one candidate pixel in 16 per frame. Rotate the grid so a
@@ -589,7 +602,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // fresnel term blended with a constant by the fresnel amount.
     var fr = 0.0;
     var reflected = vec3(0.0);
-    // Screen-space reflection where the mirror camera does not cover (display values).
+    // The reflected world or sky alone, without the sun's highlight (reflective types).
+    var sky = vec3(0.0);
+    // Screen-space reflection where the mirror camera does not cover (the copy's values).
     var traced = vec4(0.0);
     if above {
         let R = reflect(-V, N);
@@ -601,17 +616,34 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // jitter (FSR, TAA): the reflection camera draws without it, so the jittered
         // projection put each lookup up to half a render pixel off, differently in every
         // frame, and the reflections wobbled. Without jitter the two are the same.
-        let mirrored = pos + vec3(R.x, -R.y, R.z) * REFLECTION_SAMPLE_DISTANCE;
+        //
+        // A steep wave seen at a grazing angle reflects the ray down into the water
+        // (R.y < 0), where it would meet the surface again: its mirror image lies above the
+        // plane and the lookup lands on the wrong side of the reflection's horizon (and the
+        // trace marches into the bed). Both lookups take the ray turned level instead, what
+        // a ray skimming the surface sees; continuous as R.y crosses 0 [design]. The floor
+        // above 0 keeps a straight-down R a direction for normalize().
+        let R_level = normalize(vec3(R.x, max(R.y, 1.0e-3), R.z));
+        let mirrored = pos + vec3(R_level.x, -R_level.y, R_level.z) * REFLECTION_SAMPLE_DISTANCE;
         let clip = view.unjittered_clip_from_world * vec4(mirrored, 1.0);
-        var uv = frag_coord_to_uv(in.position.xy);
+        // Behind the camera (no projection): this pixel's own point, also without jitter.
+        let here = view.unjittered_clip_from_world * vec4(pos, 1.0);
+        var uv = ndc_to_uv(here.xy / here.w);
         if clip.w > 0.0 {
             uv = ndc_to_uv(clip.xy / clip.w);
         }
         let world_reflection = textureSampleLevel(reflection_texture, reflection_sampler, clamp(uv, vec2(0.0), vec2(1.0)), 0.0).rgb;
         let mirror_here = water.reflection_plane.y > 0.5 && abs(pos.y - water.reflection_plane.x) < 2.0;
-        let sky = select(sky_colour(R.y), world_reflection, mirror_here);
-        if !mirror_here && water.reflection_plane.z > 0.5 && water.reflection.a > 0.5 {
-            traced = ssr(pos, R);
+        sky = select(sky_colour(R.y), world_reflection, mirror_here);
+        // Discarded lanes can keep running as helpers. They need no reflection ray.
+        if !hidden && !mirror_here && water.reflection_plane.z > 0.5 && water.reflection.a > 0.5 {
+            traced = ssr(pos, R_level);
+            // The hit takes the reflected sky's place by its trust, before the sun's
+            // highlight is added and before the shore fade and the fog, as the mirror
+            // camera's picture does (drawn with the main view's fog, reflection.rs): the
+            // highlight stays and the rest applies to the hit as to the sky. With in-shader
+            // tonemapping the copy is tonemapped already; that case swaps after it (below).
+            @if(!TONEMAP_IN_SHADER) sky = mix(sky, traced.rgb, traced.w);
         }
         reflected = select(water.reflection.rgb, sky, water.reflection.a > 0.5);
         if lights.n_directional_lights > 0u {
@@ -662,9 +694,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     pbr.material.flags = pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
     colour = pbr_functions::main_pass_post_lighting_processing(pbr, colour);
     var result = colour.rgb * colour.a + refracted * (1.0 - colour.a);
-    // The traced reflection takes the reflected share's place [approximation: mixed in
-    // after fog and tonemapping, which the copy already has].
-    result = mix(result, traced.rgb, fr * traced.w);
+    // In-shader tonemapping (a view without HDR): the copy's values cannot be tonemapped
+    // again, so the hit replaces the sky's share as shown. That share is fr * edge of the
+    // pixel (`premultiplied`); the hit takes this pixel's fog as the sky did [approximation:
+    // exact were the tonemapping linear, as it is without it, where the swap is made above].
+    @if(TONEMAP_IN_SHADER) if traced.w > 0.0 {
+        let sky_shown = pbr_functions::main_pass_post_lighting_processing(pbr, vec4(sky, 1.0)).rgb;
+        var hit_shown = traced.rgb;
+        @if(DISTANCE_FOG) hit_shown = pbr_functions::apply_fog(distance_fog, vec4(hit_shown, 1.0), pos, view.world_position.xyz, in.position.xy).rgb;
+        result = max(result + fr * edge * traced.w * (hit_shown - sky_shown), vec3(0.0));
+    }
     if above && shot.z != 0.0 {
         result *= 1.0 + clamp(shot.z, -0.21, 0.35) * edge;
     }

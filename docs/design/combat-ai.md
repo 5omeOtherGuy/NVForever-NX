@@ -691,7 +691,12 @@ a way that stops short.
   the "once hurt" rule would never start it). At its flee spot it only flees on, and its
   weapon stays away (`Game::wants_weapon_out`). It still turns hostile, so crime,
   faction and reputation rules are unchanged. Smoke `child-flees-never-fights`; what the
-  original does is observer check 178.
+  original does is observer check 178. **Except a scripted fight** [owner decision
+  2026-12-05, #6084]: a child fights the target a script's StartCombat gave it, while
+  that is the actor it fights and until StopCombat. Fallout 3's birthday party (`CG02`)
+  is such a fight between Butch and the young player, which Officer Gomez's lines stop.
+  A child that turned hostile in any other way (a hit, a crime, its faction, Frenzied)
+  still only flees. Smoke `child-fights-startcombat-target`.
 - Log: `npc combat: … flees from … : group threat ratio … below its confidence …`,
   `ai … flees from … away / to cover / through door …`, `reached its flee spot`,
   `is cornered`, `turns to fight … again (hurt at its flee spot …)`, `flees on`.
@@ -747,7 +752,10 @@ that round (drawn, near the player) and the other actors of the loaded cells, wi
 `ALARM_RADIUS` (9,216 units [design on the original's farthest combat allies, 9,026];
 2,048 until the owner's playtest list 5 item 31, 4,096 until #972), that are
 its own kind (§12.4) or an ally or friend whose Assistance helps it; never against their
-own ally or friend. The alarm names the first of the foe's side to start fighting, not
+own ally or friend. Its own kind that never starts a fight and helps nobody (Aggression
+Unaggressive, Assistance Helps Nobody) does not hear it: it fights only for itself
+[documented: GECK wiki AI Data; #5018, Vault 3's caged captives share FiendFriendFaction
+with the Fiends and were drawn into their fight, then killed by Boone]. The alarm names the first of the foe's side to start fighting, not
 the sender's own foe, and a fighter keeps a target while a member of its group detects
 it (docs/spec-notes/combat-groups.md). An alarmed actor gets an alarm at the foe's position (`Cause::Ally`)
 and holds a grudge (`Assist`) when its records would not attack the foe; it goes Alert,
@@ -815,7 +823,9 @@ on again. This is in addition to §10.3 (an ally that sees a fight joins it). Lo
   not its target) stands within 40 units of the line from its eyes to its target's chest;
   it steps 128 units aside, away from them. Bystanders do not hold it back (the Fiends'
   brahmin stand among them: with them counted, the troopers held fire 126 times in one
-  fight). Log:
+  fight). A debug line now (`RUST_LOG=nvforever::npc_combat=debug`; not written at the
+  default info level since #5247, where the battle summary still counts `shots held for
+  someone in the line of fire`):
   `holds fire: … stands in its line of fire to …`.
 - **A wall in the way** [design: owner 2026-10-23, NPCs in combat shooting at walls]:
   a gun fires only when the shot can reach. Detection does not decide it: it says whom

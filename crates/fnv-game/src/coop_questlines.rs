@@ -259,11 +259,40 @@ pub struct QuestSync {
     /// The lines sat out, by [`LineDef::key`] (a key a later table lacks is kept, unused).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub sat_out: BTreeSet<String>,
+    /// The sync choice made with each host, by the host's proven key (hex), so joining the
+    /// same host again keeps it [design]. At most [`QuestSync::HOSTS_MAX`] hosts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub by_host: BTreeMap<String, bool>,
 }
 
 impl QuestSync {
+    /// Hosts remembered at most; a new host past it replaces the first one in key order.
+    pub const HOSTS_MAX: usize = 64;
+
     pub fn is_empty(&self) -> bool {
-        self.on.is_none() && self.sat_out.is_empty()
+        self.on.is_none() && self.sat_out.is_empty() && self.by_host.is_empty()
+    }
+
+    /// The choice made with the host holding `key`, if any.
+    pub fn host_choice(&self, key: &str) -> Option<bool> {
+        self.by_host.get(key).copied()
+    }
+
+    /// Remember `on` for the host holding `key`; whether that changed anything.
+    pub fn remember_host(&mut self, key: &str, on: bool) -> bool {
+        if key.is_empty() || key.len() > 64 {
+            return false;
+        }
+        if self.by_host.get(key) == Some(&on) {
+            return false;
+        }
+        if !self.by_host.contains_key(key) && self.by_host.len() >= Self::HOSTS_MAX {
+            if let Some(first) = self.by_host.keys().next().cloned() {
+                self.by_host.remove(&first);
+            }
+        }
+        self.by_host.insert(key.to_string(), on);
+        true
     }
 
     /// The lines sat out, as bits of [`LINES`].
@@ -509,5 +538,30 @@ mod tests {
         // Nothing chosen writes nothing; an older save without the field reads as default.
         assert_eq!(serde_json::to_string(&QuestSync::default()).unwrap(), "{}");
         assert_eq!(serde_json::from_str::<QuestSync>("{}").unwrap(), QuestSync::default());
+    }
+
+    #[test]
+    fn a_hosts_choice_is_remembered_by_its_key_and_bounded() {
+        let key = "ab".repeat(32);
+        let mut s = QuestSync::default();
+        assert_eq!(s.host_choice(&key), None);
+        assert!(s.remember_host(&key, true));
+        assert!(!s.remember_host(&key, true), "nothing changed");
+        assert_eq!(s.host_choice(&key), Some(true));
+        assert!(s.remember_host(&key, false));
+        assert_eq!(s.host_choice(&key), Some(false));
+        // Not a key: refused.
+        assert!(!s.remember_host("", true));
+        assert!(!s.remember_host(&"f".repeat(65), true));
+        // Round trip, and an older save without the field reads as none remembered.
+        let back: QuestSync = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+        assert!(!QuestSync { by_host: s.by_host.clone(), ..QuestSync::default() }.is_empty());
+        assert!(serde_json::from_str::<QuestSync>("{\"on\":true}").unwrap().by_host.is_empty());
+        // Bounded: a new host past the cap replaces one, the count stays.
+        for n in 0..QuestSync::HOSTS_MAX + 5 {
+            s.remember_host(&format!("{n:064x}"), true);
+        }
+        assert_eq!(s.by_host.len(), QuestSync::HOSTS_MAX);
     }
 }

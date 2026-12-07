@@ -40,7 +40,38 @@
 //!   units ahead; the Varmint Rifle's 14.8) and the forearm reached back past the camera.
 //!   The gun is then pushed on along the line of sight until the right hand is
 //!   [`MIN_GRIP_AHEAD`] ahead of the eye ([`eye_relief`]): the sights stay lined up on the
-//!   eye, a little further out.
+//!   eye, a little further out. That was 12 units at first, with the arms drawn at their
+//!   own field of view while the view zoomed; the rear sight ring then sat about 16 units
+//!   out, small in the middle of the view.
+//! - **The gun zooms with the view** [design: the owner, 2026-11-30, a screenshot of the
+//!   original's Cowboy Repeater down its sights: the rear sight ring fills about two fifths
+//!   of the view's height with the front post in it, the receiver below, no hand; camera.md
+//!   §4 "both points of view zoom" (hypothesis)]: while the sights come up the arms rig is
+//!   drawn as at the unzoomed view, the share of the way the sights are up
+//!   (`player_body.rs`, the lens), so it is magnified as the world is. The hand and
+//!   forearm, below and beside the line of sight, leave the frame, so the hand only needs
+//!   to be 3 units ahead of the eye: the Cowboy Repeater's ring then fills about a third of
+//!   the view's height (smoke `sights-cowboy-repeater`). Not with a 3D scope (its own eye
+//!   point and lens).
+//! - **During a shot** [design: #4960; the owner, 2026-11-29, the plain way, "close to
+//!   original"]: while an attack's, a reload's or a jam's clip is in, the sights line up
+//!   the gun as it was last only held ([`to_line_up`]), not the gun the clip moves. The
+//!   clip's kick, a lever worked and the clip's move of the camera node then play over the
+//!   lined-up hold as the clip has them, as in the original, which has no true iron
+//!   sights. Lined up on the moving gun, the sights undid each shot's motion by turning the
+//!   whole arms rig the other way about the eye. The CG02 BB gun's `2hrattackrightis.kf`
+//!   turns the gun muzzle up, about 80° off its hold, to work the lever, so the rig turned
+//!   as far and the right forearm and sleeve swung across the view [observed: smoke
+//!   `sights-fire-bbgun`; animation.md §9.5]. The original is broken there in its own
+//!   way: the hand, the sleeve and the barrel pass through the camera during the stroke
+//!   [observed: the owner's recording, animation.md §9.5]. So this is not parity.
+//! - **The kick stays off the eye** [design: the owner, 2026-11-30, the Service Rifle
+//!   fired down its sights: the rear sight came through the camera on each shot (smoke
+//!   `sights-fire-service-rifle`)]: the shot's clip, played over the lined-up hold, and the
+//!   sway's recoil pull the gun straight back, past the eye. While such a clip is in, the
+//!   gun is kept out along the view so the sights come no nearer the eye than where they
+//!   are held, less [`KICK_BACK`]; the clip's turn of the gun and its moves up and aside
+//!   still play.
 //! - While the sights are on the eye (any share of the way) the crosshair is not drawn
 //!   (`nvf_play::aim_zoom::TrueSights`) [design: the owner, 2026-10-20].
 //! - A switch of the settings page's Gameplay tab, on by default
@@ -58,8 +89,15 @@ pub const SIGHTS_IN_SECONDS: f32 = 0.35;
 pub const SIGHTS_OUT_SECONDS: f32 = 0.3;
 
 /// The least the gripping hand lies ahead of the eye down the sights, units (the Varmint
-/// Rifle's own is 14.8) [design].
-pub const MIN_GRIP_AHEAD: f32 = 12.0;
+/// Rifle's own is 14.8) [design: 12 at first (2026-11-17); 3 since the arms zoom with the
+/// view (the owner, 2026-11-30: the Cowboy Repeater's sights sat too far from the eye)].
+pub const MIN_GRIP_AHEAD: f32 = 3.0;
+
+/// The most a clip's kick (an attack's, with the sway's recoil) may bring the sights nearer
+/// the eye than they are held, units; past it the gun is kept out along the view
+/// (`player_body.rs` `keep_sights_ahead`) [design: the owner, 2026-11-30, the Service
+/// Rifle's rear sight came through the camera on each shot down the sights].
+pub const KICK_BACK: f32 = 0.5;
 
 /// How far past the eye along the line of sight the sighting point `sight` goes, so the
 /// hand at `grip` lies at least [`MIN_GRIP_AHEAD`] ahead of the eye; the weapon looks
@@ -102,6 +140,31 @@ pub fn correction(eye: Vec3, view: Vec3, sight: Vec3, barrel: Vec3, s: f32) -> A
     let turn = Quat::IDENTITY.slerp(Quat::from_rotation_arc(barrel, view), s);
     let to = sight + (eye - sight) * s;
     Affine3A::from_translation(to) * Affine3A::from_quat(turn) * Affine3A::from_translation(-sight)
+}
+
+/// A gun for the sights to line up, all in one frame: the camera node, the sighting point
+/// and the barrel's axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aim {
+    pub eye: Vec3,
+    pub sight: Vec3,
+    pub barrel: Vec3,
+}
+
+/// The gun the sights line up this frame. While the gun is only held: the gun as it is
+/// (`now`), kept in `held`. While an attack's, a reload's or a jam's clip moves it
+/// (`clip_moves`): the gun kept from before the clip, so the clip's motion of the gun, the
+/// arms and the camera node plays over a lined-up hold as the clip has it; the gun as it is
+/// when none was kept (a shot while the sights come up from the hip).
+pub fn to_line_up(held: &mut Option<Aim>, now: Aim, clip_moves: bool) -> Aim {
+    match (clip_moves, *held) {
+        (true, Some(h)) => h,
+        (true, None) => now,
+        (false, _) => {
+            *held = Some(now);
+            now
+        }
+    }
 }
 
 #[cfg(test)]
@@ -174,5 +237,52 @@ mod tests {
         assert!((none.transform_point3(Vec3::new(3.0, 5.0, 7.0)) - Vec3::new(3.0, 5.0, 7.0)).length() < 1e-5);
         let half = correction(eye, view, sight, barrel, 0.5);
         assert!((half.transform_point3(sight) - (sight + eye) / 2.0).length() < 1e-4);
+    }
+
+    #[test]
+    fn the_correction_turns_and_moves_with_the_frame_it_is_taken_in() {
+        // Taken in a node's parent's frame it is the same change as taken in the model's.
+        let (eye, view, sight, barrel) = (Vec3::new(0.0, -3.7, 118.0), Vec3::new(0.0, 1.0, -0.1), Vec3::new(1.0, 4.8, 114.4), Vec3::new(0.05, 1.0, 0.1));
+        let frame = Affine3A::from_rotation_translation(Quat::from_euler(bevy::math::EulerRot::XYZ, 0.4, -0.2, 0.9), Vec3::new(3.0, -2.0, 118.0));
+        let into = frame.inverse();
+        let model = correction(eye, view, sight, barrel, 0.7);
+        let local = correction(into.transform_point3(eye), into.transform_vector3(view), into.transform_point3(sight), into.transform_vector3(barrel), 0.7);
+        let p = Vec3::new(9.0, -8.0, 100.0);
+        assert!(((frame * local * into).transform_point3(p) - model.transform_point3(p)).length() < 1e-3);
+    }
+
+    /// The CG02 BB gun's shot down the sights (`2hrattackrightis.kf`, #4960): working the
+    /// lever, the clip turns the gun muzzle up 78° off its hold.
+    #[test]
+    fn a_shot_that_tips_the_gun_leaves_the_arms_where_the_held_gun_lines_them_up() {
+        let (eye, view) = (Vec3::new(0.0, -3.7, 118.0), Vec3::Y);
+        let held = Aim { eye, sight: Vec3::new(0.1, 1.1, 114.4), barrel: Vec3::Y };
+        let (hand, shoulder) = (Vec3::new(3.6, -1.0, 110.4), Vec3::new(8.9, -21.4, 102.6));
+        let tip = Quat::from_rotation_x(78f32.to_radians());
+        let tipped = Aim { eye, sight: hand + tip * (held.sight - hand), barrel: tip * held.barrel };
+        let on = |aim: Aim| correction(aim.eye, view, aim.sight, aim.barrel, 1.0).transform_point3(shoulder);
+        // Lined up on the tipped gun the arms turn the other way about the eye: the shoulder
+        // comes up past it.
+        assert!(on(tipped).z > eye.z, "{}", on(tipped));
+        // Lined up on the held gun it stays below the eye, where the hold has it.
+        assert!(on(held).z < eye.z - 10.0, "{}", on(held));
+        let mut kept = None;
+        assert_eq!(to_line_up(&mut kept, held, false), held);
+        assert_eq!(to_line_up(&mut kept, tipped, true), held);
+    }
+
+    #[test]
+    fn the_held_gun_is_kept_only_while_it_is_held() {
+        let a = Aim { eye: Vec3::ZERO, sight: Vec3::Y, barrel: Vec3::Y };
+        let b = Aim { sight: Vec3::X, ..a };
+        let mut kept = None;
+        // A clip moving the gun before any hold was kept: the gun as it is.
+        assert_eq!(to_line_up(&mut kept, a, true), a);
+        assert_eq!(kept, None);
+        assert_eq!(to_line_up(&mut kept, a, false), a);
+        assert_eq!(to_line_up(&mut kept, b, true), a);
+        // Held again: the new hold.
+        assert_eq!(to_line_up(&mut kept, b, false), b);
+        assert_eq!(kept, Some(b));
     }
 }

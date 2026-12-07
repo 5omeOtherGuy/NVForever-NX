@@ -454,6 +454,9 @@ pub struct Settings(
     Vec<(&'static str, NoteNow)>,
     /// Rows whose shared NEEDS rules the game answers itself ([`set_needs_in_game`]).
     Vec<(&'static str, DisabledStatus)>,
+    /// Rows read once when the game starts, whose change takes effect at the next start
+    /// ([`set_applies_at_start`]).
+    Vec<&'static str>,
 );
 
 /// Whether a row is shown now ([`set_shown_when`]).
@@ -598,6 +601,32 @@ impl Settings {
         by_choice.chain(by_module).collect()
     }
 
+    /// Row `i`'s own greyed reason, as its module gives it ([`set_disabled_status`]), apart
+    /// from the words of its NEEDS rules and of [`set_needs_in_game`]: the first thing
+    /// [`Settings::disabled_status`] looks at. It may still depend on another row's state
+    /// (nvforever's DLSS model row is greyed while DLSS is not what draws).
+    pub fn own_status(&self, world: &World, i: usize) -> Option<&'static str> {
+        let key = self.0.get(i)?.key;
+        self.2.iter().find(|(k, _)| *k == key).and_then(|(_, f)| f(world))
+    }
+
+    /// Whether row `key` is read once when the game starts, so a change takes effect at the
+    /// next start ([`set_applies_at_start`]). Marked so far: nvforever's renderer rows read
+    /// at the start (checked against their notes by its benchmark tests), the HUD and menu
+    /// scale rows (checked by `interface`'s tests) and the reports' Send row (marked, not
+    /// under a test: its registry needs the reports plugin). A row of another module that
+    /// takes effect at the next start and is not marked reads false here.
+    pub fn applies_at_start(&self, key: &str) -> bool {
+        self.11.contains(&key)
+    }
+
+    /// Whether the game answers row `key`'s NEEDS rules itself ([`set_needs_in_game`]): its
+    /// greyed status is then this run's own answer, which the rows it needs may not decide
+    /// (nvforever's settings sweep checks it once those rows are set).
+    pub fn needs_in_game(&self, key: &str) -> bool {
+        self.10.iter().any(|(k, _)| *k == key)
+    }
+
     /// Every row's state as a number: [`Setting::value`], a list's chosen index (-1: not
     /// listed).
     pub fn values(&self, world: &World) -> Vec<f32> {
@@ -644,6 +673,25 @@ pub fn wait_for_pipelines(app: &mut App, key: &'static str) {
     if !settings.3.contains(&key) {
         settings.3.push(key);
     }
+}
+
+/// Mark a row that is read once when the game starts: a change takes effect at the next
+/// start, as its note says ([`note_says_next_start`]). The benchmark's settings sweep
+/// measures such a row in a process of its own (nvforever `benchmark/sweep.rs`) [design,
+/// #5229].
+pub fn set_applies_at_start(app: &mut App, key: &'static str) {
+    app.init_resource::<Settings>();
+    let mut settings = app.world_mut().resource_mut::<Settings>();
+    if !settings.11.contains(&key) {
+        settings.11.push(key);
+    }
+}
+
+/// Whether a row's note says its change takes effect only at the next start or after a
+/// restart: the words the rows marked by [`set_applies_at_start`] use.
+pub fn note_says_next_start(note: &str) -> bool {
+    let note = note.to_ascii_lowercase();
+    note.contains("next start") || note.contains("restart")
 }
 
 fn pipeline_change(world: &mut World, key: &str, changed: bool) {
@@ -1089,6 +1137,54 @@ pub(crate) fn setup(app: &mut App) {
     // The page for the launcher, once every row is registered (crate::settings_menu).
     app.add_systems(PostStartup, crate::settings_menu::write_menu.after(check_notes));
     app.add_systems(Update, revert_unkept);
+}
+
+/// The play mode inside a benchmark process (`crate::BenchmarkRun`): the registry the play
+/// systems read, with no INI ([`SettingsFile`] `None`), no key bindings read and no
+/// launcher page written; the UI scale is fixed as at any start (systems order after it).
+/// nvforever's benchmark registration ([`setup_rows_only`]) adds its own one read of the
+/// rows it takes, when it takes any, and so the only `apply_stored` and
+/// `fix_smooth_terrain`: neither is added here, as a second copy of a system others order
+/// against is refused by the schedule.
+pub(crate) fn setup_for_benchmark(app: &mut App) {
+    app.init_resource::<Settings>();
+    app.insert_resource(SettingsFile(None));
+    app.add_systems(PostStartup, fix_ui_scale.after(apply_stored));
+}
+
+/// The rows' INI for a run without the settings page (nvforever's benchmark with
+/// `--benchmark-settings stored`): `file` is read once at `PostStartup` ([`apply_stored`],
+/// then the landscape's smoothing is fixed and the notes checked), then let go
+/// ([`SettingsFile`] `None`), so nothing later in the run can write it. Not the key
+/// bindings, the launcher's page (`settings_menu`) or the kept-choice timer: a run without
+/// the page has none of them.
+pub fn setup_rows_only(app: &mut App, file: SettingsFile) {
+    app.init_resource::<Settings>();
+    app.insert_resource(file);
+    app.add_systems(PostStartup, apply_stored);
+    app.add_systems(PostStartup, fix_smooth_terrain.after(apply_stored));
+    app.add_systems(PostStartup, check_notes.after(apply_stored));
+    app.add_systems(PostStartup, let_go_of_file.after(apply_stored).after(fix_smooth_terrain).after(check_notes));
+}
+
+/// After [`setup_rows_only`]'s read: no INI for the rest of the run.
+fn let_go_of_file(world: &mut World) {
+    world.insert_resource(SettingsFile(None));
+}
+
+/// Each row's state as the INI keeps it, (key, text), in the registry's order: a list's
+/// saved name, a switch's 1 or 0, a slider's number ([`Setting::stored_text`]).
+pub fn texts_now(world: &World) -> Vec<(&'static str, String)> {
+    let Some(settings) = world.get_resource::<Settings>() else { return Vec::new() };
+    settings
+        .list()
+        .iter()
+        .enumerate()
+        .map(|(i, s)| match settings.choices(i) {
+            Some(c) => (s.key, (c.save)(world)),
+            None => (s.key, s.stored_text(s.value(world))),
+        })
+        .collect()
 }
 
 /// Whether the landscape is smoothed is fixed for the run once the INI is read
@@ -2211,6 +2307,37 @@ size=1920x1080;kept
         let ini = std::fs::read_to_string(&path).unwrap();
         assert!(ini.contains("first=x") && ini.contains("second=y"), "both stored values written: {ini}");
         assert_eq!(pair(&start(&ini, false)), ("x".into(), "y".into()), "and loaded again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run without the settings page (nvforever's benchmark with stored settings) reads
+    /// the INI once and then has none: a later change through the registry changes the row
+    /// but leaves the file as it was.
+    #[test]
+    fn rows_only_reads_the_ini_once_and_never_writes_it() {
+        let dir = std::env::temp_dir().join(format!("nvf-settings-rows-only-{}", std::process::id()));
+        let path = dir.join("NVForever.ini");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = "[Settings]
+lamp=0
+reach=0.5
+";
+        std::fs::write(&path, text).unwrap();
+        let mut app = App::new();
+        app.insert_resource(Lamp(true)).insert_resource(Reach(1.0));
+        add_setting(&mut app, setting("lamp", "Test"));
+        add_setting(&mut app, slider("reach"));
+        setup_rows_only(&mut app, SettingsFile(Some(path.clone())));
+        app.update();
+        assert!(!app.world().resource::<Lamp>().0, "the stored state applied");
+        assert!(app.world().resource::<SettingsFile>().0.is_none(), "the file is let go after the read");
+        assert_eq!(texts_now(app.world()), [("lamp", "0".to_string()), ("reach", "0.50".to_string())]);
+        assert_eq!(flip(app.world_mut(), 0), Some(true));
+        step_slider(app.world_mut(), 1, 1);
+        app.update();
+        assert!(app.world().resource::<Lamp>().0, "the row itself still changes");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "nothing is written");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -535,7 +535,7 @@ pub fn draw(
 pub fn sweep(time: Res<Time<Real>>, paused: Res<crate::pause::Paused>, pip: Res<PipBoy>, mut fx: ResMut<ScreenFx>, mut frame: Local<u32>, mut beams: Query<(&mut Node, &mut Visibility, &mut ImageNode), With<ScreenFxBeam>>) {
     // Laid out in the Pip-Boy's screen texture, at its size whatever the UI scale (#1631).
     let _canvas = crate::interface::original_units();
-    if paused.0 {
+    if paused.0 || beams.is_empty() {
         return;
     }
     *frame = frame.wrapping_add(1);
@@ -543,15 +543,23 @@ pub fn sweep(time: Res<Time<Real>>, paused: Res<crate::pause::Paused>, pip: Res<
     for (mut node, mut visibility, mut image) in &mut beams {
         match beam_top(phase) {
             Some(top) => {
-                node.top = crate::interface::u(top);
-                image.rect = Some(beam_window(*frame));
-                *visibility = Visibility::Inherited;
+                let next_top = crate::interface::u(top);
+                if node.top != next_top {
+                    node.top = next_top;
+                }
+                let next_rect = Some(beam_window(*frame));
+                if image.rect != next_rect {
+                    image.rect = next_rect;
+                }
+                visibility.set_if_neq(Visibility::Inherited);
                 if !fx.swept && pip.warming.is_none() {
                     fx.swept = true;
                     info!("pipboy: the beam sweeps the screen ({BEAM_TRAVEL} s, every {BEAM_PERIOD} s)");
                 }
             }
-            None => *visibility = Visibility::Hidden,
+            None => {
+                visibility.set_if_neq(Visibility::Hidden);
+            }
         }
     }
 }
@@ -806,5 +814,46 @@ mod tests {
         app.update();
         assert!(layers(&mut app).is_empty());
         assert!(!app.world().resource::<ScreenFx>().announced);
+    }
+
+    #[test]
+    fn idle_sweep_between_passes_does_not_dirty_visibility_or_node() {
+        let mut app = app(Frame::Device);
+        app.init_resource::<Time<Real>>().init_resource::<crate::pause::Paused>();
+        app.add_systems(Update, sweep);
+        // First update spawns the beam via `draw` (initially `Visibility::Hidden`); commands apply at end of frame.
+        app.update();
+        // Advance time past the sweep travel window into the idle gap between sweeps.
+        app.world_mut().resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_secs_f32(BEAM_TRAVEL + 0.5));
+        app.update();
+        // Record change ticks after entering the idle gap.
+        let (idle_node_tick, idle_vis_tick) = {
+            let world = app.world_mut();
+            let mut q = world.query_filtered::<(Ref<Node>, Ref<Visibility>), With<ScreenFxBeam>>();
+            let (node, vis) = q.single(world).expect("beam exists");
+            assert_eq!(*vis, Visibility::Hidden);
+            (node.last_changed(), vis.last_changed())
+        };
+        // A second update still in the idle gap must not advance Node or Visibility change ticks.
+        app.world_mut().resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_secs_f32(0.1));
+        app.update();
+        {
+            let world = app.world_mut();
+            let mut q = world.query_filtered::<(Ref<Node>, Ref<Visibility>), With<ScreenFxBeam>>();
+            let (node, vis) = q.single(world).expect("beam exists");
+            assert_eq!(*vis, Visibility::Hidden);
+            assert_eq!(node.last_changed(), idle_node_tick, "Node should not be dirtied between sweeps");
+            assert_eq!(vis.last_changed(), idle_vis_tick, "Visibility should not be dirtied between sweeps");
+        }
+        // Advancing into the next sweep window must turn the beam back on and update its position.
+        let to_next_sweep = BEAM_PERIOD - (BEAM_TRAVEL + 0.6) + 0.1;
+        app.world_mut().resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_secs_f32(to_next_sweep));
+        app.update();
+        let world = app.world_mut();
+        let mut q = world.query_filtered::<(Ref<Node>, Ref<Visibility>), With<ScreenFxBeam>>();
+        let (node, vis) = q.single(world).expect("beam exists");
+        assert_eq!(*vis, Visibility::Inherited);
+        assert_ne!(vis.last_changed(), idle_vis_tick, "Visibility should change when a new sweep begins");
+        assert_ne!(node.last_changed(), idle_node_tick, "Node should update when the beam moves");
     }
 }

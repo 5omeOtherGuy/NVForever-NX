@@ -428,6 +428,17 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   Whether the game writes depth for blended shapes is open; within one blended mesh
   the triangles are drawn in their stored order.
 
+  Solid shapes that blend (#4290). The Goodsprings water tank and its hatch are one shape
+  (`nv_watertank.nif`, `DieselTankNV:2`): flags 4333 (blend, no test), BSShaderFlags2 bit 0
+  ZBuffer_Write set [documented: nif.xml for the names; observed: the values and the stored order, `fnvtool nif decode`], the hatch's side wall
+  last in the stored order, so here it was drawn over the tank's end. In the original the tank hides it from the end, and
+  from three other sides the hatch shows where it should; two lanterns of the Gomorrah (`spherelight.nif`, `moroccanlanternorange.nif`) hide
+  their own far side and the antique Mr Handy's saw blades do not cover their hubs [observed, captured 2026-11-25, the pictures private].
+  That the original writes depth there is a [hypothesis]. The game's renderer draws a placed shape of that kind (blended, lit, ZBuffer_Write,
+  nine tenths of its texture's texels solid, no environment map) a second time as its solid core, which
+  holds the depth [engineering choice; docs/design/volumetric-medium.md, "Solid cores of blended shapes"]. Other blended
+  shapes still write no depth (some have such a core while the light in the air is drawn).
+
   One kind of shape is cut by alpha without a NiAlphaProperty: object LOD blocks, whose
   shader sets BSShaderFlags2 bit 2 "LOD_Building" [documented: nif.xml]. The renderers
   alpha-test those at alpha above 128 [hypothesis; evidence in world.md §7 "Objects"].
@@ -994,6 +1005,17 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   (`StandardMaterial::depth_bias` would move it too, so the offset goes through the
   material's pipeline key instead).
 
+  Shapes in the plane of another without a decal bit [hypothesis, #5798]: an opaque or
+  alpha-tested shape with a triangle in the plane of an earlier shape of its model,
+  overlapping it, gets the same 64 steps as `StandardMaterial::depth_bias`
+  (`model::draw_over_earlier`; object LOD excepted), so it is drawn over that shape
+  every frame, as the file's order would draw it. Without it both pass the depth test
+  and whichever is drawn last wins, which changes from frame to frame: The Pitt's
+  market walls (`dlcpittmarketmidstr2way01.nif` in Fallout 3, the `scol\dlcpittscolmarketbld*`
+  pieces whose sub-meshes overlap), a bottle's label, a fridge's door. Blended shapes
+  are left out, as the material's bias would also move them in the draw order. The
+  model's log says which: `<path>: N shape(s) drawn over an earlier shape they lie on`.
+
   Effect [observed, `nvf-viewer --screenshot`, before and after]:
   - the lifted decals drew correctly before: the reversed 32-bit depth buffer resolves
     0.1 units at these distances. `utlhallsm1waypipe01.nif` differs in 8 pixels of
@@ -1382,8 +1404,17 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   as a constant (`nif_spawn::UNMASKED_SPECULAR`) [hypothesis: the game's highlight on
   these objects is that of an ordinary surface; how its shader reads a DXT1 normal map's
   alpha is not known, and an in-game picture of the vending machine in sunlight from the
-  side would settle it]. The 5 R8G8B8 normal maps decode with alpha 255 and are not
-  covered.
+  side would settle it]. **Alpha left white** (#6232): a normal map whose alpha averages
+  250 of 255 or more gets the same constant (`texture::FULL_MASK_MEAN`). Of the 2,998 maps
+  with alpha, 16 do (the next averages 245.6): three distant (LOD) building maps, a
+  dumpster, a cafeteria tray, the roulette table, the Gauss rifle, the Ripper and the gore
+  caps `gore\meatcapgore01_n.dds` (254.8, no texel under 226) and `gore\fxbasegore_n.dds`
+  [observed: `normal_mask_survey.rs`, which lists them]. Read as a full mask, the caps'
+  dark red meat (`MeatCapGore01.dds`, mean RGB 42 / 7 / 3) got an F0 of 0.16, 50 times
+  the median mask's, and drew as crumpled silvery foil (player report; our frames of
+  Chet's severed arm, warm light: gold foil before, red meat after) [hypothesis: an
+  unpainted channel, as for DXT1; a frame of the original's caps would settle it]. The 5
+  R8G8B8 normal maps decode with alpha 255 and fall under the same rule.
   Ambient light is diffuse only in the renderers: Bevy adds a specular part for its
   ambient light whenever F0 ≥ 0.02, which the NIF material shader subtracts again
   [hypothesis: the game's ambient is a flat colour term, highlights come from lights and
@@ -1596,6 +1627,28 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   of the weapons' shapes are such shapes, 88.9 % of those masked. 337 lit files set Env
   Map Fade, among them `clutter\junk\sodabottle01.nif` (gap audit §2.1).
 
+  Extensionless slot-4 paths [observed: read-only Fallout: New Vegas 1.4.0.525
+  data scan, 2026-12-02]. A scan of `BSShaderTextureSet` slot 4 in 86,735
+  archived and loose NIF entries and `TX04` in 3,277 plugin `TXST` records found
+  no extensionless path in the base-game or official FNV DLC archives and masters.
+  The [Nova Arizona](https://www.nexusmods.com/newvegas/mods/85915) archive
+  `NovaArizona - Main.bsa` contains
+  `meshes\aznovaarizona\architecture\dolansprings\azdolanspringsstorewindow.nif`.
+  In that model, `NV_GenStoreWindow:6` uses shader block 13 with Environment_Mapping
+  set and texture-set block 14, whose slot 4 names `textures\effects\shinybright_e`.
+  A loose `meshes\clutter\junk\toolbox01.nif` of unattributed origin names
+  `textures\effects\shinydull_e` in blocks 22 and 28, both linked to
+  Environment_Mapping shaders. Both corresponding `.dds` files in the installed
+  data and in the base-game archive Fallout - Textures2.bsa declare all six cube
+  faces. These paths and shader links can be reproduced
+  with `fnvtool nif decode --schema schemas/nif` on each NIF (use `--path` for the
+  archive member). The installed Nova Arizona release number was unverified.
+
+  These examples require the environment-cube lookup in slot 4. The adjacent
+  slot-5 mask and the diffuse and normal paths in these texture sets are already
+  empty or have extensions. Whether the original game tries `.dds` for the
+  extensionless cube path is [hypothesis]. The scan reads asset data only.
+
   What captures of the original showed (jobs envmap, envmap2 … envmap5, run 2026-11-16 at
   Primm, first person, 1280 × 720; measured in linear light; the pictures stay private).
   Exteriors only: interior shots fail in the capture setup, so nothing here is observed
@@ -1709,7 +1762,15 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
     alone, as the lit surfaces do. Window shapes keep #2462's unscaled term by default
     (`NVF_PLAY_DEBUG_ENV_LIGHT_WINDOW=scene` scales them too). Views without the world
     view's display-value lights (the minigame views) keep the term unscaled.
-  - No slot-5 mask: full strength [hypothesis; observer check 272].
+  - No slot-5 mask: masked by the normal map's alpha (full strength when the normal map
+    has no alpha channel) [hypothesis; observer check 272]. At full strength the Throwing
+    Spear (`weapons\1handgrenadethrow\spear.nif`, `chrome_e.dds`, scale 1, no mask) drew
+    grey chrome over its wooden shaft and grip wrap; the original shows the wrap's own
+    colour with highlights on its ridges and no grey sheen [observed: capture job
+    spear_4783 against NVForever's three variants at the same place, #4783]. The spear's
+    normal-map alpha is mid-grey on its metal parts and near black on the wood
+    [observed: the texture]. Window shapes keep full strength (#2462's rule;
+    `NVF_PLAY_DEBUG_ENV_NO_MASK_WINDOW`).
   - Cube orientation: the game-space reflection (x, y, z) as it is; window shapes take it as
     (x, z, y) [hypothesis: #4392, "The lookup" above; the wiki says the two differ by a flip;
     observer check 273].

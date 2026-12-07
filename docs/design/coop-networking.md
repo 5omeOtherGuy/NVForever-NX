@@ -360,6 +360,28 @@ greyed when not in co-op):
 
 **Launcher:** the Windows Firewall button stays (it is also needed for direct UDP).
 
+### Local sockets and Windows Firewall
+
+- [design] A loopback address code offers loopback candidates only and skips LAN address
+  discovery. Network hosts without a default route can use an active LAN IPv4 address.
+  Network codes keep the LAN broadcast candidates. A host with no usable local IPv4
+  address skips router mapping and uses the limited broadcast address in the code if
+  no public address is available. The birthday punch's extra sockets use loopback when
+  the session's sockets are loopback-only.
+- [design] The in-process matchmaking test service (`NVF_COOP_SIGNAL=local`) starts on the
+  first explicit online Co-op action that needs it, including Browse. Split screen and direct
+  loopback joins do not start it.
+- [design] The `--host <port>` and `--join <code-or-address>` game flags reach the existing
+  play startup Co-op configuration as one-time requests. Host ports are 1–65535. The two
+  flags are mutually exclusive and each conflicts with both split-screen flags. A live
+  host passes lobby details through save-load handoff. An online code can be reclaimed
+  when the matchmaking service retains the lobby across game processes. The in-process
+  test service starts with an empty lobby store in the successor process.
+- [design] Default Windows tests use loopback UDP for local transport and keep wildcard
+  UDP and live TCP listeners opt-in. The launcher report deletion tests use scripted status
+  codes for local cleanup and refusal handling. To run a listener test, pass its fully
+  qualified name as the Cargo test filter and add `-- --ignored --exact`.
+
 ---
 
 ## 11. What gets removed

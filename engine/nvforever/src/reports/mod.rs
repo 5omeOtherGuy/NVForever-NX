@@ -15,7 +15,10 @@
 //!   never sends to the project's server, as development sessions would skew what reports
 //!   show of players' games; it sends only to a server it is pointed at
 //!   (`NVF_REPORTS_ENDPOINT`, or `Endpoint=` in `[Reports]`). `NVF_REPORTS_PRODUCTION=1` lets
-//!   a local build send to the project's server (the owner's own testing).
+//!   a local build send to the project's server (the owner's own testing). One exception: a
+//!   benchmark result sent by hand (`--benchmark-upload`, bench_upload.rs) may go to the
+//!   project's server from a local build too, marked as not official, with reports on and
+//!   outside a developer or test run [owner 2026-12-01, relayed by a contributor].
 //! - **The summary** (summary.rs, collected here): written to
 //!   `<home>\reports\pending\session-<UTC time>-<pid>.json` every [`WRITE_EVERY`] and at
 //!   exit, so a crash leaves the latest copy. Only while reports are on.
@@ -30,6 +33,7 @@
 
 pub mod anomaly;
 pub mod asset_sources;
+pub(crate) mod bench_upload;
 pub mod snapshot;
 mod controls;
 mod delete;
@@ -88,7 +92,7 @@ pub fn redact(text: &str) -> String {
     redact_with(text, HIDDEN_FOLDERS.get().map_or(&[], Vec::as_slice))
 }
 
-fn redact_with(text: &str, folders: &[(String, &'static str)]) -> String {
+pub(crate) fn redact_with(text: &str, folders: &[(String, &'static str)]) -> String {
     let mut out = crate::crash::redact(text).into_owned();
     for (folder, shown) in folders {
         out = crate::crash::redact_folder(&out, folder, shown).into_owned();
@@ -99,7 +103,7 @@ fn redact_with(text: &str, folders: &[(String, &'static str)]) -> String {
 /// The folders [`redact`] hides for this run, longest (innermost) first; a root or a drive
 /// is left out, as it would hide every path. `mo2`: the Mod Organizer 2 folders of a
 /// `--mo2` run ([`mo2_folders`]).
-fn folders_to_hide(data: &Path, exe_dir: Option<&Path>, mo2: &[(PathBuf, &'static str)]) -> Vec<(String, &'static str)> {
+pub(crate) fn folders_to_hide(data: &Path, exe_dir: Option<&Path>, mo2: &[(PathBuf, &'static str)]) -> Vec<(String, &'static str)> {
     let data = std::path::absolute(data).unwrap_or_else(|_| data.to_path_buf());
     let mut v: Vec<(String, &'static str)> = Vec::new();
     let mut add = |p: &Path, shown: &'static str| {
@@ -121,6 +125,15 @@ fn folders_to_hide(data: &Path, exe_dir: Option<&Path>, mo2: &[(PathBuf, &'stati
     }
     v.sort_by_key(|(f, _)| std::cmp::Reverse(f.len()));
     v
+}
+
+/// Set [`redact`]'s folders for this run, as a session's are: the Data folder, the game
+/// folder, NVForever's own folder and the `--mo2` folders. Once per run (the first wins):
+/// [`ReportsPlugin`] in a game, the benchmark's driver before it writes a result (#5090),
+/// which never builds the plugin.
+pub(crate) fn hide_folders(data: &Path, mo2: &[(PathBuf, &'static str)]) {
+    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    let _ = HIDDEN_FOLDERS.set(folders_to_hide(data, exe_dir.as_deref(), mo2));
 }
 
 /// The folders of a `--mo2` run for [`ReportsPlugin::mo2_folders`]: the instance, and its
@@ -185,6 +198,13 @@ pub fn store_choice(home: &EngineHome, on: bool) -> Result<Reports, String> {
             if !r.past.iter().any(|(i, _)| *i == id) {
                 r.past.push((id, token));
             }
+        }
+        // Benchmark results kept for a later start were sent by hand under the ID just
+        // retired; turned on again, reports get a new one: they would never go (#5090).
+        let pending = home.reports().join("pending");
+        let gone = bench_upload::drop_kept(&pending);
+        if gone > 0 {
+            eprintln!("reports: {gone} benchmark result(s) not sent yet were deleted with reports turned off");
         }
     }
     r.save(home).map_err(|e| e.to_string())?;
@@ -304,6 +324,28 @@ fn may_send(c: SendCase) -> bool {
         return true;
     }
     c.endpoint_env || (!c.test_run && c.ini_endpoint)
+}
+
+/// Where something sent by hand goes (a hand report, form.rs; a benchmark result,
+/// bench_upload.rs), or why it cannot go (§8), from what the run was given:
+/// `NVF_REPORTS_ENDPOINT` first (a test server, even in a developer or smoke run); else
+/// nothing from a run [`forced_off`] holds back; else `[Reports] Endpoint`; else the
+/// project's server, only from an official build (or with `NVF_REPORTS_PRODUCTION=1`).
+pub(crate) fn hand_destination(endpoint_env: Option<&str>, forced_off: Option<&str>, ini_endpoint: Option<&str>, official: bool, production: bool) -> Result<String, String> {
+    let trimmed = |s: &str| s.trim().trim_end_matches('/').to_string();
+    if let Some(e) = endpoint_env.filter(|v| !v.trim().is_empty()) {
+        return Ok(trimmed(e));
+    }
+    if let Some(why) = forced_off {
+        return Err(format!("This run does not send reports ({why}; NVF_REPORTS_ENDPOINT for a test server)"));
+    }
+    if let Some(e) = ini_endpoint.filter(|v| !v.trim().is_empty()) {
+        return Ok(trimmed(e));
+    }
+    if official || production {
+        return Ok(upload::DEFAULT_ENDPOINT.to_string());
+    }
+    Err("This build does not send reports: only official releases send to the project's server".to_string())
 }
 
 /// Made by the release workflow (`.github/workflows/release.yml` sets it at build time).
@@ -499,9 +541,10 @@ impl Plugin for ReportsPlugin {
                 slider: None,
             },
         );
+        // Read when the run starts: the choice holds from the next start, as the note says.
+        nvf_play::settings::set_applies_at_start(app, SETTING_KEY);
         delete::add_row(app);
-        let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
-        let _ = HIDDEN_FOLDERS.set(folders_to_hide(&self.data, exe_dir.as_deref(), &self.mo2_folders));
+        hide_folders(&self.data, &self.mo2_folders);
         // A hand report needs no opt-in (§3.3): the form and the snapshot it sends are
         // there whatever the choice.
         form::add(app);
@@ -1061,7 +1104,9 @@ pub fn finish_earlier(summary: &Path, logs: &Path) -> Option<upload::Pending> {
     let pid = stem.rsplit('-').next()?;
     let dir = summary.parent()?;
     let names: Vec<String> = std::fs::read_dir(logs).map(|r| r.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
-    let find = |prefix: &str, ext: &str| names.iter().filter(|n| n.starts_with(prefix) && n.ends_with(&format!("-{pid}{ext}"))).max().map(|n| logs.join(n));
+    let pending: Vec<String> = std::fs::read_dir(dir).map(|r| r.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
+    let window = SessionFiles::of(name, &pending, &names)?;
+    let find = |prefix: &str, ext: &str| names.iter().filter(|n| n.starts_with(prefix) && n.ends_with(&format!("-{pid}{ext}")) && window.owns(n)).max().map(|n| logs.join(n));
     let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(summary).ok()?).ok()?;
     let crash = find("crash-", ".txt");
     // A crash report makes it a panic even when the game went on and exited normally (a
@@ -1110,6 +1155,79 @@ pub fn finish_earlier(summary: &Path, logs: &Path) -> Option<upload::Pending> {
     }
     let names: Vec<String> = std::fs::read_dir(dir).map(|r| r.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
     upload::pending_in(dir, &names).into_iter().find(|p| p.summary == summary)
+}
+
+/// Seconds a run's log is started before its session summary is named (the reports plugin
+/// is built after the log is opened, crash.rs) [design: room for a slow start].
+const LOG_BEFORE_SESSION_SECS: i64 = 600;
+
+/// Which files in the logs folder belong to one earlier session (#5897). Windows reuses
+/// process IDs, so a name ending in the session's ID can be another run's: a crash report,
+/// snapshot or recorder belongs only when stamped from the session's start until the next
+/// run with that ID started (its session or its log); the run log and the minidump only when
+/// stamped no later than the session's start and at most [`LOG_BEFORE_SESSION_SECS`] before
+/// (the minidump is named at start-up with the run log's stamp, crash.rs
+/// `native_crash::install`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SessionFiles {
+    /// The session's start, seconds since 1970 (UTC, from its file name).
+    start: i64,
+    /// The start of the next run with the same process ID, when one is known.
+    next: Option<i64>,
+}
+
+impl SessionFiles {
+    /// The window of `session` (a summary's file name), from the summaries waiting beside
+    /// it (`pending`) and the logs folder's names (`logs`).
+    fn of(session: &str, pending: &[String], logs: &[String]) -> Option<Self> {
+        let (start, pid) = stamp_and_pid(session)?;
+        let next = pending
+            .iter()
+            .filter(|n| n.starts_with("session-") && n.ends_with(".json"))
+            .chain(logs.iter().filter(|n| n.starts_with("nvforever-") && n.ends_with(".log")))
+            .filter_map(|n| stamp_and_pid(n))
+            .filter(|&(t, p)| p == pid && t > start)
+            .map(|(t, _)| t)
+            .min();
+        Some(Self { start, next })
+    }
+
+    /// Whether the logs folder's file `name` (of the session's process ID) is the session's.
+    fn owns(&self, name: &str) -> bool {
+        let Some((t, _)) = stamp_and_pid(name) else { return false };
+        if name.starts_with("nvforever-") || (name.starts_with("crash-") && name.ends_with(".dmp")) {
+            return t <= self.start && t >= self.start - LOG_BEFORE_SESSION_SECS;
+        }
+        t >= self.start && self.next.is_none_or(|n| t < n)
+    }
+}
+
+/// The time stamp (seconds since 1970, UTC) and process ID of a file named
+/// `<kind>-YYYYMMDD-HHMMSS-<pid>.<ext>` (crash.rs `stamp`).
+fn stamp_and_pid(name: &str) -> Option<(i64, &str)> {
+    let base = name.split('.').next()?;
+    let mut parts = base.rsplitn(4, '-');
+    let pid = parts.next()?;
+    let (time, date) = (parts.next()?, parts.next()?);
+    parts.next()?;
+    if date.len() != 8 || time.len() != 6 || !(date.bytes().chain(time.bytes())).all(|b| b.is_ascii_digit()) || pid.is_empty() {
+        return None;
+    }
+    let num = |s: &str| s.parse::<i64>().ok();
+    let (y, m, d) = (num(&date[..4])?, num(&date[4..6])?, num(&date[6..])?);
+    let secs = num(&time[..2])? * 3600 + num(&time[2..4])? * 60 + num(&time[4..])?;
+    Some((days_from_civil(y, m, d) * 86_400 + secs, pid))
+}
+
+/// (year, month, day) to days since 1970-01-01, proleptic Gregorian (H. Hinnant's
+/// `days_from_civil`, the inverse of crash.rs `civil_from_days`).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 /// A run log within the cap (§3.1): whole when small, else its first and last lines.
@@ -1258,6 +1376,60 @@ Path=x
         let p2 = finish_earlier(&s2, &logs).unwrap();
         assert_eq!(upload::end_of(&std::fs::read(&s2).unwrap()).as_deref(), Some("native"));
         assert!(p2.panic.is_none() && p2.log.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stamps_read_back_as_crash_rs_writes_them() {
+        for secs in [0_u64, 1_791_793_805, 1_798_761_599, 4_102_444_800] {
+            let name = format!("crash-{}-16348.txt", crate::crash::stamp(secs));
+            assert_eq!(stamp_and_pid(&name), Some((secs as i64, "16348")), "{name}");
+        }
+        assert_eq!(stamp_and_pid("crash-2026-16348.txt"), None);
+        assert_eq!(stamp_and_pid("session-20261203-14190x-16348.json"), None);
+    }
+
+    #[test]
+    fn another_run_with_the_same_process_id_keeps_its_crash_files() {
+        let root = std::env::temp_dir().join(format!("nvf-reports-pid-test-{}", std::process::id()));
+        let (pending, logs) = (root.join("pending"), root.join("logs"));
+        std::fs::create_dir_all(&pending).unwrap();
+        std::fs::create_dir_all(&logs).unwrap();
+        // The session of 2026-12-03 ended cleanly; a smoke run of 2026-11-21 that had the same
+        // process ID left a crash report, snapshot and log behind (#5897).
+        let s = pending.join("session-20261203-141907-16348.json");
+        std::fs::write(&s, r#"{"schema":"nvf-session/1","end":"clean"}"#).unwrap();
+        std::fs::write(logs.join("crash-20261121-234139-16348.txt"), "message: graphics device lost\n").unwrap();
+        std::fs::write(logs.join("snapshot-20261121-234139-16348.json"), "{}").unwrap();
+        std::fs::write(logs.join("recorder-20261121-234139-16348.jsonl"), "{}\n").unwrap();
+        std::fs::write(logs.join("nvforever-20261121-233900-16348.log"), "INFO old\n").unwrap();
+        // Its own log, opened a few seconds before its summary was named.
+        std::fs::write(logs.join("nvforever-20261203-141859-16348.log"), "INFO mine\n").unwrap();
+        // A later run with the ID again, which crashed.
+        std::fs::write(logs.join("nvforever-20261204-100000-16348.log"), "INFO later\n").unwrap();
+        std::fs::write(logs.join("crash-20261204-100500-16348.txt"), "message: later\n").unwrap();
+        let p = finish_earlier(&s, &logs).unwrap();
+        assert_eq!(upload::end_of(&std::fs::read(&s).unwrap()).as_deref(), Some("clean"), "a stale crash report does not make it a panic");
+        assert!(p.panic.is_none(), "{p:?}");
+        assert!(!pending.join("session-20261203-141907-16348.snapshot.json").exists());
+        assert!(!pending.join("session-20261203-141907-16348.recorder.jsonl.gz").exists(), "the old run's recorder");
+        let log = std::fs::read(pending.join("session-20261203-141907-16348.log.gz")).unwrap();
+        assert!(!log.is_empty(), "its own log is sent");
+        // The same files, judged for each run.
+        let names: Vec<String> = std::fs::read_dir(&logs).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        let w = SessionFiles::of("session-20261203-141907-16348.json", &[], &names).unwrap();
+        assert!(w.owns("nvforever-20261203-141859-16348.log") && !w.owns("nvforever-20261121-233900-16348.log") && !w.owns("nvforever-20261204-100000-16348.log"));
+        assert!(w.owns("crash-20261203-150000-16348.txt"), "a crash in the session");
+        assert!(!w.owns("crash-20261121-234139-16348.txt") && !w.owns("crash-20261204-100500-16348.txt"), "before it, or in the later run");
+        // A native crash: its minidump is named with the run log's stamp, before the session.
+        let n = pending.join("session-20261203-141907-16348.json");
+        std::fs::write(&n, r#"{"schema":"nvf-session/1","end":"unknown"}"#).unwrap();
+        std::fs::write(logs.join("crash-20261121-233900-16348.dmp"), "old dump").unwrap();
+        std::fs::write(logs.join("crash-20261203-141859-16348.dmp"), "my dump").unwrap();
+        let p = finish_earlier(&n, &logs).unwrap();
+        assert_eq!(upload::end_of(&std::fs::read(&n).unwrap()).as_deref(), Some("native"));
+        assert_eq!(p.dump.as_deref().map(|d| std::fs::read(d).unwrap()), Some(b"my dump".to_vec()), "its own minidump is kept");
+        assert!(w.owns("crash-20261203-141859-16348.dmp") && !w.owns("crash-20261121-233900-16348.dmp"), "not the earlier run's");
         let _ = std::fs::remove_dir_all(&root);
     }
 

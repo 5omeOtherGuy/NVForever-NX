@@ -32,6 +32,9 @@ pub const COOP_KILL_XP_SHARE: f64 = 0.5;
 /// the target [design: coop-shared-progress.md §4.2].
 pub const SHARE_WINDOW: f64 = 10.0;
 
+/// How many targets' hits are kept before the out-of-combat ones are dropped.
+const HITS_KEPT: usize = 64;
+
 /// What a guest earned for a kill on the host, for the guest's own character.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KillCredit {
@@ -81,6 +84,20 @@ pub struct CoopKills {
     pub hits_out: Vec<HitCredit>,
 }
 
+impl CoopKills {
+    /// `attacker` hit `target` for `dealt` health at game time `now`.
+    fn note_hit(&mut self, target: FormId, attacker: FormId, dealt: f64, now: f64) {
+        // Targets that never die by a credited kill (a script's, a cell reset's) would
+        // keep their entry for the whole session: drop what is out of combat by now.
+        if self.hits.len() >= HITS_KEPT {
+            self.hits.retain(|_, m| m.values().any(|&(_, at)| now - at <= SHARE_WINDOW));
+        }
+        let e = self.hits.entry(target).or_default().entry(attacker).or_default();
+        e.0 += dealt;
+        e.1 = now;
+    }
+}
+
 /// The other players' share of `xp`: [`COOP_KILL_XP_SHARE`], rounded down, at least 1
 /// (none of no XP).
 pub fn share_of(xp: f64) -> f64 {
@@ -97,9 +114,7 @@ impl Game<'_> {
             return;
         }
         let now = self.time;
-        let e = self.coop_kills.hits.entry(target).or_default().entry(attacker).or_default();
-        e.0 += dealt;
-        e.1 = now;
+        self.coop_kills.note_hit(target, attacker, dealt, now);
     }
 
     /// Whether `player` was in combat with `target`: its combat target, or a hit within
@@ -197,5 +212,25 @@ impl Game<'_> {
     /// A guest takes its hit on the host for its hit and damage challenges.
     pub fn take_coop_hit_credit(&mut self, h: &HitCredit) {
         self.challenge_hit(h.target, h.weapon, h.part, h.dealt, h.critical, h.crippled);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hits_on_targets_that_never_die_do_not_pile_up() {
+        let mut k = CoopKills::default();
+        for i in 0..500u32 {
+            k.note_hit(FormId(0x9000 + i), FormId::PLAYER_REF, 1.0, f64::from(i) * 30.0);
+        }
+        assert!(k.hits.len() <= HITS_KEPT + 1, "{}", k.hits.len());
+        // A target still in combat is kept.
+        let mut k = CoopKills::default();
+        for i in 0..HITS_KEPT as u32 + 5 {
+            k.note_hit(FormId(0x9000 + i), FormId::PLAYER_REF, 1.0, 1.0);
+        }
+        assert_eq!(k.hits.len(), HITS_KEPT + 5);
     }
 }

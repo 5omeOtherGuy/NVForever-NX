@@ -597,11 +597,7 @@ fn draw(
                 let Ok(m) = meshes.get(e) else { continue };
                 let Some(mut mat) = ctx.materials.get(&m.0).cloned() else { continue };
                 let name = names.get(e).map(|n| n.as_str()).unwrap_or("");
-                mat.base.unlit |= model::is_glow(name);
-                if mat.base.unlit {
-                    // An unlit copy takes no authored set (#2981).
-                    nvf_assets::authored::make_legacy(&mut mat);
-                }
+                light_shape_copy(&mut mat, model::is_glow(name));
                 let [r, g, b] = model::shade(name, r == o.roots[1]);
                 let c = mat.base.base_color.to_srgba();
                 mat.base.base_color = Color::srgba(c.red * r, c.green * g, c.blue * b, c.alpha);
@@ -698,9 +694,56 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<VigorStats>) {
     );
 }
 
+/// A machine shape's own copy: unlit when the model says so or it is a glow (`glow`). An
+/// unlit copy takes no authored set and no height map, the game's own included
+/// (`authored::clear_for_unlit_copy`: Bevy runs parallax before its unlit test; #2981,
+/// #5134).
+fn light_shape_copy(mat: &mut NifMaterial, glow: bool) {
+    mat.base.unlit |= glow;
+    if mat.base.unlit {
+        nvf_assets::authored::clear_for_unlit_copy(mat);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #5134: a glow shape's copy drops a game height map, whether it is kept in the legacy
+    /// look (setting on) or only on the material (setting off, no legacy look).
+    #[test]
+    fn a_glow_copy_drops_every_height_map() {
+        use nvf_assets::authored::{LegacyLook, Parallax};
+        let mut images = Assets::<Image>::default();
+        let game_height = Parallax::game(images.add(Image::default()));
+        let legacy = LegacyLook {
+            normal: None,
+            specular: None,
+            roughness: 0.5,
+            reflectance: 0.5,
+            metallic: 0.0,
+            tangents: true,
+            specular_tint: Color::WHITE,
+            parallax: game_height.clone(),
+            scripted_tint: None,
+        };
+        let mut on = NifMaterial::default();
+        game_height.put(&mut on.base);
+        on.extension.legacy = Some(legacy);
+        light_shape_copy(&mut on, true);
+        assert!(on.base.unlit);
+        assert!(on.base.depth_map.is_none());
+        assert!(on.extension.legacy.is_none());
+        let mut off = NifMaterial::default();
+        game_height.put(&mut off.base);
+        light_shape_copy(&mut off, true);
+        assert!(off.base.depth_map.is_none());
+        // A lit, non-glow shape keeps its height map.
+        let mut lit = NifMaterial::default();
+        game_height.put(&mut lit.base);
+        light_shape_copy(&mut lit, false);
+        assert!(!lit.base.unlit && lit.base.depth_map.is_some());
+    }
     use crate::loading::{Loading, LoadingPlugin, StartCover};
     use crate::script::NewGame;
     use crate::{Location, PlayState, Travel};

@@ -221,6 +221,10 @@ In the interface file [documented: `menus\sleep_wait_menu.xml` and the files it 
     stand still, the running game clock stops (only the waited hours are added), and
     scripts run their MenuMode blocks (code 1012), not their GameMode blocks. Whether the
     picture stands still as well is the menu pause switch (`--menu-pause`).
+    A script that counts real seconds across GameMode runs is stopped part-way by a
+    wait: the Strip's street-light show (VStreetLighting) waited through leaves its
+    beams on by day until the next night [observed: NVForever, #5766]; whether the
+    original does the same is observer check 5766-strip-lights-after-a-wait.
   - The people (actors living by their packages, `--npc-packages`). They stand still
     while the menu is up, like everything else. For each hour that passes in it:
     1. every actor the periodic choice covers chooses its package for the new hour

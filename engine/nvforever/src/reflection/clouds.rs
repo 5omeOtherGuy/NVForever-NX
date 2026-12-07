@@ -10,7 +10,7 @@ use super::{Reflection, ReflectionCamera, ReflectionGate};
 use crate::medium::{far_image, MediumOutput, MediumRequest};
 use crate::volumetric_clouds::{compose_uniform, CloudVolumeMaterial, CloudVolumeProxy, CloudVolumeShown, FLAT_CLOUD_LAYER};
 
-pub(super) const MIRROR_CLOUD_LAYER: usize = 23;
+pub(crate) const MIRROR_CLOUD_LAYER: usize = 23;
 
 /// The render world reports the image it wrote after the proxy's own draw pipeline is ready.
 /// Every replacement gets a fresh report slot too, so a late render cannot acknowledge it.

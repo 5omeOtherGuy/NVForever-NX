@@ -43,30 +43,38 @@
 //! opaque fragment `Y' = (1 - f) S' + f C'` the result is never below `(1 - f) S'` per
 //! channel near (shadow loses at most the budget share F_near of B_t).
 //!
-//! **What [`scaled_share`]'s caller passes** (at this base, sky.rs `update_sky`, the
-//! outdoor branch, read after it ran this frame) [verified against the code]:
-//! - `direct_luma`: [`display_luma`] of the `Sun` entity's `DirectionalLight::color` (its RGB
-//!   holds display values: sky.rs:2228-2231 sets it to `lights::display_color(
-//!   sky.color(ColorType::Sunlight).map(lights::linear_to_display))`, lights.rs:38/44).
-//! - `direct_scale`: that light's `illuminance / (PI x sky::light_unit())` (sky.rs:201).
-//!   `illuminance` is set every frame in `aim_sun` (sky.rs:2288) from
-//!   `full = PI x unit x sky.sun_scale() x sun_mod` (sky.rs:2176): the image space's Sunlight
-//!   Dimmer (`SkyState::sun_scale`, sky.rs:1006) and the screen modifiers' dimmer ratio
-//!   (`sun_mod`, sky.rs:2117-2118) are in it, times the horizon fade
-//!   `min(|sun_dir.y| / sin(HORIZON_FADE), 1)` (`HORIZON_FADE` 0.1 rad, sky.rs:95) and the
-//!   day/night share `SUN_SHARE` 0.75 by day or `MOON_SHARE` 0.5 for the opposite-direction
-//!   night light (sky.rs:192-193). So the quotient is `sun_scale x sun_mod x fade x share`.
-//! - `ambient_luma`: [`display_luma`] of `GlobalAmbientLight::color`'s RGB (display values,
-//!   the lightning flash added: sky.rs:2232-2233; its alpha -1 is the display-sum marker,
-//!   lights.rs:51, not a brightness).
-//! - `ambient_scale`: `GlobalAmbientLight::brightness / light_unit()`, i.e.
-//!   `AMBIENT_SHARE` 0.9 outdoors (sky.rs:191, :2234).
+//! **What [`scaled_share`]'s caller passes** (medium_air_light.rs `light_share`): the weather's
+//! direct and ambient terms in display values, as sky.rs `update_sky` publishes them in
+//! `SkyState::display_lights` (sky.rs `DisplayLights`) where it writes the `Sun` light and the
+//! `GlobalAmbientLight`, read after it ran this frame. The same under both lighting modes: under
+//! display lighting they are bit for bit those lights' own; under Physical lighting the sun light
+//! takes a linear colour (`SkyState::physical_sun_color`) and the physical gain
+//! (`PHYSICAL_SUN_GAIN` 6.8, by night `PHYSICAL_MOON_GAIN` 1.2), the display terms do not. The
+//! air's constants (budget, floor, bright hold, strength, the moon's tune) were fitted to the
+//! display terms; taken of the physical sun against the display ambient the share rose from about
+//! 0.6 to about 0.9 on a clear day (LootJunkieAzza/NVForever#5080) [design]. The outdoor terms
+//! [verified against the code]:
+//! - `direct_luma`: [`display_luma`] of the direct colour's RGB (display values:
+//!   `lights::display_color(sky.color(ColorType::Sunlight).map(lights::linear_to_display))`).
+//! - `direct_scale`: the display illuminance over `PI x sky::light_unit()`. sky.rs
+//!   `sun_illuminance` (without the physical gain), every frame, from
+//!   `full = PI x unit x sky.sun_scale() x sun_mod`: the image space's Sunlight Dimmer
+//!   (`SkyState::sun_scale`) and the screen modifiers' dimmer ratio (`sun_mod`) are in it, times
+//!   the horizon fade `min(|sun_dir.y| / sin(HORIZON_FADE), 1)` (`HORIZON_FADE` 0.1 rad) and the
+//!   day/night share `SUN_SHARE` 0.75 by day or `MOON_SHARE` 0.5 for the opposite-direction night
+//!   light (times MoonlightNVSE.ini's factor where it is given). So the quotient is
+//!   `sun_scale x sun_mod x fade x share`.
+//! - `ambient_luma`: [`display_luma`] of the ambient colour's RGB (display values, the lightning
+//!   flash added; its alpha -1 is the display-sum marker, lights.rs `display_ambient`, not a
+//!   brightness).
+//! - `ambient_scale`: the ambient brightness over `light_unit()`, i.e. `AMBIENT_SHARE` 0.9
+//!   outdoors.
 //!
-//! Two things besides: the
-//! colours are rewritten only when `SkyState::changed` (the sky's half-minute steps), the
-//! illuminance every frame; and by night the "sun" light is the weather's night Sunlight
-//! colour from the opposite direction (sky.rs:2282): the moon's light, drawn where the climate has a
-//! moon ([`air_source`]) with the moon's constants ([`MoonTune`]).
+//! Indoors the cell's directional and ambient colours and shares are published the same way.
+//! Two things besides: the colours are rewritten only when `SkyState::changed` (the sky's
+//! half-minute steps), the illuminance every frame; and by night the "sun" light is the weather's
+//! night Sunlight colour from the opposite direction (sky.rs `aim_sun`): the moon's light, drawn
+//! where the climate has a moon ([`air_source`]) with the moon's constants ([`MoonTune`]).
 //!
 //! The phase is two Henyey-Greenstein lobes [documented: Henyey and Greenstein 1941, "Diffuse
 //! radiation in the galaxy", Astrophysical Journal 93; Bauer 2019, slides 29-31 for mixing

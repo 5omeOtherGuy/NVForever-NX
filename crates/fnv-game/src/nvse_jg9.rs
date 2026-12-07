@@ -199,7 +199,7 @@ impl Game<'_> {
             self.other.jg9.fades_out.push((sound, fade as f32));
         }
         let frame = self.frame;
-        self.gaps.sounds.stop(sound, frame);
+        self.gaps.sounds.stop_stoppable(sound, frame);
     }
 
     /// The sounds made for files that `keep` keeps, stopped (fading over `fade`); whether
@@ -302,7 +302,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         // engine plays no loop points: what a script plays of it stops (see docs/spec-notes/ext-jg9.md §1).
         "stopsoundlooping" => {
             let Some(sound) = form(args, 0) else { return Some(Ok(yes(false))) };
-            let was = g.gaps.sounds.is_playing(sound, g.frame);
+            let was = g.gaps.sounds.is_stoppable_playing(sound, g.frame);
             g.stop_faded(sound, 0.0);
             yes(was)
         }

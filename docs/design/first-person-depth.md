@@ -87,7 +87,7 @@ cards) are not drawn over the arms. The passes that turn the prepass into distan
 | Pass | Effect of the squeeze | Done |
 |---|---|---|
 | Soft intersections (nif_material.wesl `soft_fade`) | a soft shape in front of the arms (the first-person flash) faded as if the arms were at the near plane | undone (`unsqueeze`) |
-| SSAO (ssao.wesl) | the arms flat at the near plane, no occlusion of their own | undone in `depth_at` |
+| SSAO (ssao.wesl) | the arms flat at the near plane, no occlusion of their own | excluded since #5168: `depth_at` reads depth above `1 − FIRST_PERSON_DEPTH_SHARE` as sky, so the arms and the weapon cast no occlusion on the world and, in the picture placement (`NVF_PLAY_DEBUG_AO=post`), receive none (the lighting placement already gave them a factor of 1, graphics-enhanced.md §3.1.2); until then the squeeze was undone there |
 | TAA (taa.wesl) | the arms read as nearer than `CAMERA_LOCKED` (48 units): all of them now count as moving with the camera, also a barrel reaching past 48 units | kept (as intended there) |
 | Motion blur and Pip-Boy sharpness (imagespace_blur.wesl) | the arms nearer than the sharp depth: kept sharp | kept |
 | Light shafts, eye mask | the arms are not sky | unchanged |

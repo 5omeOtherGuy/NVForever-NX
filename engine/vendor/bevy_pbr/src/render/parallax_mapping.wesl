@@ -87,6 +87,13 @@ fn parallaxed_uv(
 
     var current_layer_depth = 0.0;
     var texture_depth = sample_depth_map(uv, material_bind_group_slot);
+    // NVForever top guard (#5134): a texel at full height (depth 0) is hit at the first tap.
+    // Upstream's relief refinement then still steps back half a layer and binary-searches
+    // forward, ending a sub-texel shift behind the surface and spending its steps; the
+    // terrain march returns at once here too (nvforever terrain.wesl `parallax_shift`).
+    if texture_depth <= 0.0 {
+        return original_uv;
+    }
 
     // texture_depth > current_layer_depth means the depth map depth is deeper
     // than the depth the ray would be at this UV offset so the ray has not

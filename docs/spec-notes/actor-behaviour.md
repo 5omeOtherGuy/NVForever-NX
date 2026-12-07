@@ -407,6 +407,25 @@ caller branches and native/physical execution remain separately unqualified.
 - The gunfight observations (start order, targets, retargeting, deaths, end) are in
   ai-observer.md §7; nothing in the export contradicts them.
 
+### StartCombat target retention (#4990)
+
+- StartCombat orders an actor to fight [documented: [StartCombat](https://geckwiki.com/index.php?title=StartCombat)].
+  StopCombat ends the fight [documented: [StopCombat](https://geckwiki.com/index.php?title=StopCombat)].
+- [design] A StartCombat order can target a restrained actor. Restraint still
+  prevents the restrained actor from choosing to attack. Ordinary hostility,
+  ghost protection and the existing unconscious and knockout rules still apply.
+- [design] Search completion and target aging retain a StartCombat order
+  while both actors are loaded, including when they are beyond detection reach.
+  Sight, aim and firing use the normal combat rules. A temporary knockout on
+  either side suppresses attacks under the existing knockout rules. The order
+  can resume when both actors can fight and the target is detected again.
+- [design] Death, disabling, disappearance, or StopCombat clears the order.
+  Once the engine measures the pair, unloading either actor also clears
+  the order. Initial orders can still wait out of the loaded area until their
+  first measurement (docs/design/alert.md). A knockout before that
+  measurement leaves the initial order pending, even offscreen or across a save.
+  Combat resumes when the recovered target is detected.
+
 ## 5. Idles
 
 ### 5.1 Idle collections

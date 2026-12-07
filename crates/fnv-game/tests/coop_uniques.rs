@@ -419,6 +419,24 @@ fn party_round(players: &mut [(Game, Vec<FormId>)]) {
 }
 
 #[test]
+fn story_rollback_reinserts_a_removed_perk_in_acquisition_order() {
+    let f = fixture();
+    let g = game(&f);
+    let restored = FormId(QPERK);
+    let retained = FormId(FOLLOW_PERK);
+    let mut s = g.snapshot();
+    s.player.perks.insert(retained, 1);
+    s.player.perk_order.push(retained);
+    let mut story = fnv_game::coop_story::CoopStory::default();
+    story.record_perk(restored, 2);
+    story.record_perk(retained, 2);
+    story.undo_on(&mut s);
+    assert_eq!(s.player.perks.get(&restored), Some(&2));
+    assert_eq!(s.player.perks.get(&retained), Some(&2));
+    assert_eq!(s.player.perk_order, vec![retained, restored]);
+}
+
+#[test]
 fn a_companions_follow_perk_reaches_every_player_whoever_hired_it() {
     let f = fixture();
     let spot = FormId(FOLLOW_PERK);
@@ -441,12 +459,14 @@ fn a_companions_follow_perk_reaches_every_player_whoever_hired_it() {
     let mut s = party[0].0.snapshot();
     party[0].0.coop_story_to_undo().undo_on(&mut s);
     assert!(!s.player.perks.contains_key(&spot), "the host's save is without the lent perk");
+    assert!(!s.player.perk_order.contains(&spot));
     // The companion leaves the guest (its script takes the perk back): every player loses it.
     party[1].0.player.perks.remove(&spot);
     party_round(&mut party);
     party_round(&mut party);
     for (i, (g, m)) in party.iter().enumerate() {
         assert!(!g.player.perks.contains_key(&spot), "player {i} lost the follow perk");
+        assert!(!g.player.perk_order.contains(&spot));
         assert!(m.is_empty());
     }
     // A player's own perk is never taken: the host hires its own, then another's leaves.

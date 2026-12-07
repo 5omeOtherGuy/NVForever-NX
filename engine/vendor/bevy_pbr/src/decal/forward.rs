@@ -1,6 +1,6 @@
 use crate::{
     ExtendedMaterial, Material, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
-    MaterialPlugin, StandardMaterial,
+    MaterialPlugin, MeshPipelineKey, StandardMaterial,
 };
 use bevy_app::{App, Plugin};
 use bevy_asset::{Asset, Assets, Handle};
@@ -19,7 +19,7 @@ use bevy_render::{
     texture::GpuImage,
     RenderDebugFlags,
 };
-use bevy_shader::load_shader_library;
+use bevy_shader::{load_shader_library, ShaderDefVal};
 use bevy_shape::Rectangle;
 
 /// Plugin to render [`ForwardDecal`]s.
@@ -137,7 +137,7 @@ impl MaterialExtension for ForwardDecalMaterialExt {
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialExtensionKey<Self>,
+        key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.depth_stencil.as_mut().unwrap().depth_compare = Some(CompareFunction::Always);
 
@@ -145,6 +145,26 @@ impl MaterialExtension for ForwardDecalMaterialExt {
 
         if let Some(fragment) = &mut descriptor.fragment {
             fragment.shader_defs.push("FORWARD_DECAL".into());
+        }
+
+        // NVForever ambient occlusion: forward decals project onto the prepass depth surface
+        // without writing depth, so bevy_pbr's depth-write rule omits NVF_AMBIENT_OCCLUSION;
+        // opt them in when the view carries the occlusion bindings.
+        if key.mesh_key.contains(MeshPipelineKey::NVF_AMBIENT_OCCLUSION)
+            && !descriptor
+                .vertex
+                .shader_defs
+                .contains(&ShaderDefVal::from("PREPASS_PIPELINE"))
+        {
+            let ao_def = ShaderDefVal::from("NVF_AMBIENT_OCCLUSION");
+            if !descriptor.vertex.shader_defs.contains(&ao_def) {
+                descriptor.vertex.shader_defs.push(ao_def.clone());
+            }
+            if let Some(fragment) = &mut descriptor.fragment
+                && !fragment.shader_defs.contains(&ao_def)
+            {
+                fragment.shader_defs.push(ao_def);
+            }
         }
 
         if let Some(label) = &mut descriptor.label {

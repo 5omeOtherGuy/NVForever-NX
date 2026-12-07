@@ -59,7 +59,7 @@ fn source(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let q = clamp(base + vec2(1 + 2 * (i & 1), 1 + 2 * (i >> 1u)), vec2(0), dims - 1);
         let d = sky_depth_at(q);
         if d <= 0.0 || shafts.source.z / d > shafts.source.y {
-            let s = textureLoad(picture, q, 0).rgb;
+            let s = clamp(textureLoad(picture, q, 0).rgb, vec3(0.0), vec3(1.0));
             c += s * smoothstep(0.04, 0.4, luminance(s));
         }
     }
@@ -102,7 +102,8 @@ fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let p = vec2<i32>(floor(in.position.xy));
     let src = textureLoad(picture, p, 0);
     let add = textureSampleLevel(rays, picture_sampler, in.uv, 0.0).rgb * shafts.tint.rgb * shafts.sun.z;
-    // Added as light, kept below white without a hard clip.
-    let c = src.rgb + add * (1.0 - src.rgb * 0.5);
+    // Added as light, kept below white in SDR without a hard clip; clamp src in the
+    // roll-off weight so HDR highlights (> 1, or > 2) never invert or subtract light (#5065).
+    let c = src.rgb + add * (1.0 - clamp(src.rgb, vec3(0.0), vec3(1.0)) * 0.5);
     return vec4(c, src.a);
 }

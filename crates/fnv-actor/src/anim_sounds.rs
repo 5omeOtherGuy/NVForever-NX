@@ -63,6 +63,18 @@ pub enum KeySound<'a> {
     Foley { armor: bool, gait: Gait },
 }
 
+/// Read an NVForever KF `ScriptLine: <command>` key, with a case-insensitive
+/// prefix and a nonempty trimmed command [design, `docs/spec-notes/ext-knvse.md`].
+pub fn parse_script_line(key: &str) -> Option<&str> {
+    let key = key.trim();
+    let (head, rest) = key.split_once(':')?;
+    if !head.trim().eq_ignore_ascii_case("scriptline") {
+        return None;
+    }
+    let cmd = rest.trim();
+    (!cmd.is_empty()).then_some(cmd)
+}
+
 /// Read one text key; `None` for keys that ask for no sound.
 pub fn parse(key: &str) -> Option<KeySound<'_>> {
     let key = key.trim();
@@ -92,12 +104,23 @@ pub fn parse(key: &str) -> Option<KeySound<'_>> {
 
 /// The text keys a clip passed going from clip time `from` to `to` (both within
 /// `start..=stop`). A clip that went round (`to < from`) passed the keys after `from` and
-/// those up to `to`; `from` = `None` starts at the clip's start (keys there included).
+/// those up to `to`, from where it went back to: its `StartLoop` key when it has one and
+/// `to` is not before it (an idle that repeats its StartLoop..EndLoop stretch, `idle_play`
+/// `IdleKeys`), else its start. So the keys before a loop's stretch sound once, not on
+/// every pass (a switched-off protectron's `Sound: NPCRobotProtectronDeactivate` at
+/// 0.27 s, before its 3.53-3.90 s stretch, #5519). `from` = `None` starts at the clip's
+/// start (keys there included).
 pub fn passed<'a>(keys: &'a [(f32, String)], start: f32, from: Option<f32>, to: f32) -> impl Iterator<Item = &'a str> + 'a {
     let from = from.unwrap_or(start - 1e-4);
+    let back_to = loop_start(keys).filter(|l| to >= l - 1e-4).unwrap_or(start);
     keys.iter()
-        .filter(move |(t, _)| if to >= from { *t > from && *t <= to } else { *t > from || (*t >= start - 1e-4 && *t <= to) })
+        .filter(move |(t, _)| if to >= from { *t > from && *t <= to } else { *t > from || (*t >= back_to - 1e-4 && *t <= to) })
         .map(|(_, k)| k.as_str())
+}
+
+/// The time of a clip's `StartLoop` key (any case, spaces ignored), if it has one.
+fn loop_start(keys: &[(f32, String)]) -> Option<f32> {
+    keys.iter().find(|(_, k)| k.lines().any(|l| l.chars().filter(|c| !c.is_whitespace()).collect::<String>().eq_ignore_ascii_case("startloop"))).map(|(t, _)| *t)
 }
 
 /// The gait of a movement clip: its `Enum: Armor…`/`Foley…` keys say it; else its name
@@ -533,5 +556,41 @@ mod tests {
         assert!(foley_for(&heavy, false, Gait::Run).is_none());
         assert_eq!(worn_foley(vec![vec![], cloth.clone(), heavy.clone()]), heavy);
         assert_eq!(worn_foley(vec![cloth.clone()]), cloth);
+    }
+
+    #[test]
+    fn parse_script_line_handles_case_and_whitespace() {
+        assert_eq!(
+            parse_script_line(r#"ScriptLine: FixtureRef.AuxVarSetStr "*_Fixture" "Fixture\Prop.nif""#),
+            Some(r#"FixtureRef.AuxVarSetStr "*_Fixture" "Fixture\Prop.nif""#)
+        );
+        assert_eq!(parse_script_line("scriptLine: Player.Say Hit"), Some("Player.Say Hit"));
+        assert_eq!(parse_script_line("  SCRIPTLINE :  imod MoonshineIS  "), Some("imod MoonshineIS"));
+        assert_eq!(parse_script_line("ScriptLine:   "), None);
+        assert_eq!(parse_script_line("Sound: NPCHumanEatingFoodChewy"), None);
+        assert_eq!(parse_script_line("BlendIn:1"), None);
+        assert_eq!(parse_script_line("start"), None);
+    }
+
+    #[test]
+    fn a_loop_stretch_going_back_passes_only_its_own_keys() {
+        // MTSpecialIdle_Deactivate.kf's keys [observed: fnvtool nif decode, #5519].
+        let keys: Vec<(f32, String)> = [(0.0, "start"), (0.2667, "Sound: NPCRobotProtectronDeactivate"), (3.5333, "StartLoop"), (3.9, "EndLoop"), (4.0, "end")]
+            .iter()
+            .map(|(t, k)| (*t, k.to_string()))
+            .collect();
+        let sound = "Sound: NPCRobotProtectronDeactivate";
+        // Played from the start: the sound once.
+        assert!(passed(&keys, 0.0, None, 0.5).any(|k| k == sound));
+        // The stretch repeats, 3.90 back to 3.53: not the sound again.
+        let round: Vec<&str> = passed(&keys, 0.0, Some(3.88), 3.6).collect();
+        assert!(!round.contains(&sound), "{round:?}");
+        assert!(round.contains(&"EndLoop") && round.contains(&"StartLoop"), "{round:?}");
+        // Started over from the beginning (before StartLoop): heard again.
+        assert!(passed(&keys, 0.0, Some(3.88), 0.3).any(|k| k == sound));
+        // A clip without a loop stretch goes round its whole length, as before.
+        let plain: Vec<(f32, String)> = vec![(0.1, "Sound: A".into()), (0.9, "Sound: B".into())];
+        let round: Vec<&str> = passed(&plain, 0.0, Some(0.8), 0.2).collect();
+        assert_eq!(round, ["Sound: A", "Sound: B"]);
     }
 }

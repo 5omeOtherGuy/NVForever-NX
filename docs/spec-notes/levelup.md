@@ -58,6 +58,12 @@ pieces with the character-creation menus (chargen.md).
   its top and one at 335 (less its thickness), each 3 short of the width with a line
   fading down at its right end; the text in font 2 at 0, 20 wrapping 40 short of the
   width; the counter in font 6 20 under the second line.
+  NVForever cuts the text off at the second line (nine lines of font 2 show) and scrolls
+  a longer one by lines: the wheel over it, or the arrows of a scroll bar drawn at the
+  box's right end only then; the scroll starts over at the top for each row [design:
+  before this the text ran on over the counter ("CHOOSE 1 PERK") with no way to read
+  it, observed 2026-12-04 on Lucky Number, eleven lines; the original's own handling of a
+  long description here is not captured].
 - Buttons right-aligned at 1014 from y 60, each under the one before.
 
 ## 3. What the screenshots add

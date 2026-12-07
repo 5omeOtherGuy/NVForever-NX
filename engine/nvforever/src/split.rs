@@ -24,10 +24,12 @@
 //!   stays player 1's (Focus, below). It quits when player 1's game has been gone for
 //!   [`P1_GONE`]. It joins the lobby `p1.txt` names (`join=127.0.0.1:<port>#<secret>`,
 //!   [`p2_join`]) under the name [`P2_NAME`], as any guest does.
-//! - **Character**: player 2 continues as the current character [design]. Player 1's game
-//!   writes its newest save into player 2's home ([`continue_save`]) and starts player 2's
-//!   on its main menu, black, with the Load Game page up: its list of saves (the one) is
-//!   the picker. Choosing among premade characters is a later part.
+//! - **Characters**: player 2 plays one of four premades (`fnv_game::split_premade`) or a
+//!   copy of player 1's current character. Player 1's game writes those five saves into
+//!   player 2's home ([`premade_saves`], fresh each session, under the reserved names
+//!   `Premade - <Name>` and `Premade - Current character`) and starts player 2's on its
+//!   main menu, black, with the Load Game page up: its list of saves is the picker. Player
+//!   2's own saves stay where they are and show there beside the five.
 //! - **Session files** in `<player 1's home>\split\`: `p1.txt` (player 1's process, window,
 //!   the layout, the screen's rectangle and the loopback address and secret player 2's game
 //!   joins, which it follows when a load's restart had to take another port) and `p2.txt`
@@ -85,7 +87,7 @@
 //!   the windows move or player 2's game loads (it says player 2 is joining meanwhile).
 //!
 //! Not in this part: player 2 joining another player's lobby through player 1's game, the
-//! XP catch-up and progress kept with the host save, premade characters to pick from, and a cover over the
+//! XP catch-up and the premades' progress kept with the host save, a cover over the
 //! windows while a load restarts (the backdrop's black shows meanwhile).
 //!
 //! Log: `split: split screen on`, `split: split screen ended (...)`,
@@ -1134,8 +1136,8 @@ fn p1_watch_focus(mut p1: ResMut<P1>, windows: Query<&Window, With<PrimaryWindow
 }
 
 /// Player 1's session: hosting, its window on its half, player 2's game, the files.
-/// What starting player 2 reads from player 1's game: its world and lobby.
-type GameParts<'w> = (Option<Res<'w, nvf_play::PlayWorld>>, Option<ResMut<'w, crate::coop::Coop>>);
+/// What starting player 2 reads from player 1's game: its scripts, world and lobby.
+type GameParts<'w> = (Option<Res<'w, nvf_play::script::ScriptState>>, Option<Res<'w, nvf_play::PlayWorld>>, Option<ResMut<'w, crate::coop::Coop>>);
 
 #[allow(clippy::too_many_arguments)]
 fn p1_session(
@@ -1146,7 +1148,7 @@ fn p1_session(
     mut windows: Query<(&mut Window, Option<&RawHandleWrapper>), With<PrimaryWindow>>,
     monitors: Query<&Monitor, With<PrimaryMonitor>>,
     mut saved: MessageReader<nvf_play::save::SaveDone>,
-    (play, mut coop): GameParts,
+    (script, play, mut coop): GameParts,
     (mut split, mut save_asks, layout): (ResMut<SplitScreen>, MessageWriter<nvf_play::save::SaveRequest>, Res<SplitLayout>),
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     reaper: Res<P2Reaper>,
@@ -1246,9 +1248,17 @@ fn p1_session(
                     if reaper.child.is_some() {
                         return;
                     }
-                    let game = play.as_deref().map(|play| HostGame { plugins: nvf_play::save::plugin_list(&play.0) });
-                    // The world is up a little after the first frame: player 2's character
-                    // waits for it, rather than player 2 never starting.
+                    let data = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.data);
+                    let game = match (data, sim.as_deref(), play.as_deref()) {
+                        (Some(data), Some(sim), Some(play)) => {
+                            let opening = fnv_game::split_premade::Opening::find(data, sim.refs);
+                            let location = opening.outside.map(|o| nvf_play::console::place_name(&play.0, o.cell.0));
+                            Some(PremadeData { data, forms: sim.forms, plugins: nvf_play::save::plugin_list(&play.0), opening, location })
+                        }
+                        _ => None,
+                    };
+                    // The scripts' data is up a little after the world is: player 2's
+                    // characters wait for it, rather than player 2 never starting.
                     if game.is_none() {
                         return;
                     }
@@ -1312,10 +1322,10 @@ fn p1_session(
             p1.p2_seen = now;
         }
         if kv(&p2, "left").as_deref() == Some("1") {
-            info!("split: player 2 left");
+            info!("split: player 2 left ({}); its last lines: {}", kv(&p2, "why").unwrap_or_else(|| "no reason given".into()), p2_last_lines(&p1.dir, 12));
             split.ask = Some(false);
         } else if now - p1.p2_seen > P2_GONE {
-            info!("split: player 2's game is gone");
+            info!("split: player 2's game is gone; its last lines: {}", p2_last_lines(&p1.dir, 12));
             split.ask = Some(false);
         }
     }
@@ -1379,17 +1389,23 @@ fn kv(text: &str, key: &str) -> Option<String> {
     text.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim().to_string()))
 }
 
-/// What making player 2's save needs of this game: its load order.
-struct HostGame {
+/// What making the premades' saves needs of this game: its data (editor IDs, leveled
+/// lists) and its load order.
+struct PremadeData {
+    data: &'static fnv_game::GameData,
+    forms: &'static fnv_sim::FormStore,
     plugins: Vec<fnv_save::PluginEntry>,
+    /// Doc Mitchell's opening done, for the premades' defaults.
+    opening: fnv_game::split_premade::Opening,
+    /// The name of the place outside Doc Mitchell's house, for the load list.
+    location: Option<String>,
 }
 
 /// Starts player 2's game: this program again, joining this game's lobby for this PC
-/// ([`p2_join`]), in its own home on player 2's half. Its one save is this game's
-/// newest ([`continue_save`]: player 2 continues as the current character), and it starts
-/// on its main menu, black, with the Load Game page up ([`p2_picker`]), so player 2 loads it
-/// there.
-fn start_p2(dir: &Path, (at, size): (IVec2, UVec2), game: Option<&HostGame>) -> Result<std::process::Child, String> {
+/// ([`p2_join`]), in its own home on player 2's half. Its saves are the four premades
+/// ([`premade_saves`]), and it starts on its main menu, black, with the Load Game page up
+/// ([`p2_picker`]), so player 2 picks one there.
+fn start_p2(dir: &Path, (at, size): (IVec2, UVec2), game: Option<&PremadeData>) -> Result<std::process::Child, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let home = dir.join("p2-home");
     std::fs::create_dir_all(home.join("saves")).map_err(|e| e.to_string())?;
@@ -1400,7 +1416,7 @@ fn start_p2(dir: &Path, (at, size): (IVec2, UVec2), game: Option<&HostGame>) -> 
     if mine.plugins_file().is_file() {
         let _ = std::fs::copy(mine.plugins_file(), theirs.plugins_file());
     }
-    let made = continue_save(&mine.saves(), &home, game)?;
+    let made = premade_saves(&mine.saves(), &home, game)?;
     let args = p2_args(&crate::command_line(), dir, (at, size));
     // What player 2's game writes before its log is up (a refused command line, a game
     // folder it cannot use) and its console after, where player 1's game can read it
@@ -1430,7 +1446,7 @@ fn start_p2(dir: &Path, (at, size): (IVec2, UVec2), game: Option<&HostGame>) -> 
         .env_remove(test_pads::ENV)
         .spawn()
         .map_err(|e| e.to_string())?;
-    info!("split: player 2's game started (pid {}) to load {made}", child.id());
+    info!("split: player 2's game started (pid {}) to pick from {made}", child.id());
     write_file(&dir.join("p2.txt"), &format!("pid={}\n{}", child.id(), started_line(child.id())));
     Ok(child)
 }
@@ -1489,7 +1505,7 @@ fn p2_ended(child: &mut Option<std::process::Child>, dir: &Path, current: impl F
     let status = child.as_mut()?.try_wait().ok()??;
     let pid = child.take().map_or(0, |c| c.id());
     if status.success() {
-        info!("split: player 2's game (pid {pid}) ended ({status})");
+        info!("split: player 2's game (pid {pid}) ended ({status}); its last lines: {}", p2_last_lines(dir, 12));
         return None;
     }
     if let Some(other) = current().filter(|p| *p != pid) {
@@ -1498,6 +1514,27 @@ fn p2_ended(child: &mut Option<std::process::Child>, dir: &Path, current: impl F
     }
     let console = std::fs::read(dir.join(P2_CONSOLE)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     Some(format!("player 2's game (pid {pid}) ended ({status}); its console: {}", console_tail(&console, 12)))
+}
+
+/// Player 2's own log's last `n` lines (newest `nvforever-*.log` in its home's `logs`), on
+/// one line, for player 1's log: a split-screen report holds player 1's log only, so this is
+/// how it says why player 2's game ended (#5497).
+fn p2_last_lines(dir: &Path, n: usize) -> String {
+    let logs = dir.join("p2-home").join("logs");
+    let newest = std::fs::read_dir(&logs).into_iter().flatten().flatten().filter(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        name.starts_with("nvforever-") && name.ends_with(".log")
+    }).max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+    let text = newest.and_then(|e| {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = std::fs::File::open(e.path()).ok()?;
+        let len = f.metadata().ok()?.len();
+        f.seek(SeekFrom::Start(len.saturating_sub(64 << 10))).ok()?;
+        let mut b = Vec::new();
+        f.read_to_end(&mut b).ok()?;
+        Some(String::from_utf8_lossy(&b).into_owned())
+    }).unwrap_or_default();
+    console_tail(&text, n)
 }
 
 /// The last `n` lines of a console's text that say something, without its colour codes,
@@ -1532,46 +1569,105 @@ fn strip_ansi(text: &str) -> String {
     out
 }
 
-/// Player 2's saves: one, `<p2 home>\saves\Continue.nvfsave`, this game's newest save, as
-/// it is: player 2 continues as the current character [design: a stand-in until the
-/// characters player 2 can pick are their own part]. Joining takes only the character; the
-/// world is the host's.
+/// The start of the file name of each save [`premade_saves`] makes. Player 2's own saves
+/// are `Save <n>`, `quicksave`, `autosave` or what its player typed; none of those starts
+/// like this, so a generated save never lands on one of them, and the next session's
+/// rewrite of the generated ones leaves every other file alone.
+const GENERATED_PREFIX: &str = "Premade - ";
+
+/// The file name (stem) of the premade `name`'s save.
+fn premade_stem(name: &str) -> String {
+    format!("{GENERATED_PREFIX}{name}")
+}
+
+/// The file name (stem) of the copy of player 1's current character.
+fn continue_stem() -> String {
+    format!("{GENERATED_PREFIX}Current character")
+}
+
+/// One save [`premade_saves`] makes: its file name (stem), header, picture and body.
+struct Generated {
+    stem: String,
+    header: fnv_save::SaveHeader,
+    shot: Vec<u8>,
+    body: Vec<u8>,
+}
+
+/// Writes `saves` into `dir` (each over its own last session's file) and nothing else:
+/// player 2's own saves in `dir` stay where they are. Errors if a stem is not a name a
+/// save may be written under, or does not carry [`GENERATED_PREFIX`].
+fn write_generated(dir: &Path, saves: &[Generated]) -> Result<(), String> {
+    for g in saves {
+        if !g.stem.starts_with(GENERATED_PREFIX) {
+            return Err(format!("{}: not a reserved name", g.stem));
+        }
+        let to = fnv_save::path_of(dir, &g.stem).map_err(|e| e.to_string())?;
+        fnv_save::write(&to, &g.header, &g.shot, &g.body, false).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Player 2's generated saves, in `<p2 home>\saves`: one per premade (`Premade - <Name>`:
+/// the premade's defaults on top of this game's newest save,
+/// `fnv_game::split_premade::premade_snapshot`) and a copy of player 1's current character
+/// (`Premade - Current character`: this game's newest save as it is; joining takes only
+/// the character, the world is the host's). They are fresh templates, rewritten each
+/// session.
 ///
-/// Any other save there (those player 2's game made) moves to `<p2 home>\old-saves`, so the
-/// Load Game page lists this one only. Returns what was made, for the log.
-fn continue_save(host_saves: &Path, p2_home: &Path, game: Option<&HostGame>) -> Result<String, String> {
+/// Player 2's own saves in that folder (those its game made, including any made from these)
+/// are not touched: they show on the Load Game page beside the generated ones. Returns what
+/// was made, for the log.
+fn premade_saves(host_saves: &Path, p2_home: &Path, game: Option<&PremadeData>) -> Result<String, String> {
+    use fnv_game::split_premade::{premade_snapshot, resolve, PREMADES};
     let saves = p2_home.join("saves");
-    let name = format!("{CONTINUE_SAVE}.{}", fnv_save::EXTENSION);
-    if let Ok(entries) = std::fs::read_dir(&saves) {
-        let old = p2_home.join("old-saves");
-        for e in entries.flatten() {
-            let file = e.file_name().to_string_lossy().into_owned();
-            if e.path().is_file() && !file.eq_ignore_ascii_case(&name) {
-                let _ = std::fs::create_dir_all(&old);
-                if let Err(err) = std::fs::rename(e.path(), old.join(&file)) {
-                    warn!("split: {file} left in player 2's saves: {err}");
-                }
+    let Some(game) = game else { return Err("the game's data is not loaded yet".into()) };
+    // The base of them all: this game's newest save, read once.
+    let b = read_base(host_saves, &game.plugins)?;
+    let mut made = Vec::new();
+    let mut out = Vec::new();
+    for (n, p) in PREMADES.iter().enumerate() {
+        let r = resolve(p, |e| game.data.by_edid(e), game.forms, b.header.saved_unix ^ (n as u64 + 1));
+        if !r.missing.is_empty() {
+            warn!("split: {}: not in the load order: {}", p.name, r.missing.join(", "));
+        }
+        let mut body = b.body.clone();
+        body.game = premade_snapshot(&body.game, p, &r, &game.opening);
+        body.engine.magazine = None;
+        body.engine.magazine_ammo = None;
+        if game.opening.done.as_ref().is_some_and(|d| body.engine.active_quest == Some(d.quest.0)) {
+            body.engine.active_quest = None;
+        }
+        let mut h = b.header.clone();
+        h.kind = fnv_save::SaveKind::Manual;
+        h.player_name = p.name.to_string();
+        h.level = 1;
+        h.plugins = game.plugins.clone();
+        // Its place: right outside Doc Mitchell's house (where a load starts it).
+        if let Some(o) = game.opening.outside {
+            h.place = fnv_save::Place { world: o.world.map(|w| w.0).or(h.place.world), interior: None, feet: o.pos, heading_deg: o.rot[2].to_degrees(), pitch_deg: 0.0 };
+            if let Some(l) = &game.location {
+                h.location = l.clone();
             }
         }
+        let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
+        out.push(Generated { stem: premade_stem(p.name), header: h, shot: b.shot.clone(), body: bytes });
+        made.push(format!("{} (defaults)", p.name));
     }
-    let Some(game) = game else { return Err("the game is not loaded yet".into()) };
-    let b = read_base(host_saves, &game.plugins)?;
-    let mut body = b.body;
-    // Nothing held, nothing mid-reload from player 1's game.
+    // Player 1's current character as it is: nothing held, nothing mid-reload.
+    let mut body = b.body.clone();
     body.engine.magazine = None;
     body.engine.magazine_ammo = None;
-    let mut h = b.header;
+    let mut h = b.header.clone();
     h.kind = fnv_save::SaveKind::Manual;
     h.plugins = game.plugins.clone();
     let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
-    fnv_save::write(&saves.join(&name), &h, &b.shot, &bytes, false).map_err(|e| e.to_string())?;
-    Ok(format!("{CONTINUE_SAVE} ({})", h.player_name))
+    made.push(format!("{} ({})", continue_stem(), h.player_name));
+    out.push(Generated { stem: continue_stem(), header: h, shot: b.shot.clone(), body: bytes });
+    write_generated(&saves, &out)?;
+    Ok(made.join(", "))
 }
 
-/// The name of player 2's one save ([`continue_save`]).
-const CONTINUE_SAVE: &str = "Continue";
-
-/// The save player 2's character is made from.
+/// The save the generated saves are made from.
 struct Base {
     header: fnv_save::SaveHeader,
     shot: Vec<u8>,
@@ -1580,7 +1676,7 @@ struct Base {
 
 /// This game's newest save, remapped to the load order running now.
 fn read_base(host_saves: &Path, plugins: &[fnv_save::PluginEntry]) -> Result<Base, String> {
-    let path = newest_save(host_saves).ok_or("no save for player 2's character yet: save once first")?;
+    let path = newest_save(host_saves).ok_or("no save for player 2's characters yet: save once first")?;
     let shot = fnv_save::read(&path).map(|f| f.shot).unwrap_or_default();
     let (header, body, _) = nvf_play::save::read_for_load(&path, plugins)?;
     Ok(Base { header, shot, body })
@@ -1855,8 +1951,8 @@ fn p2_session(time: Res<Time>, mut p2: ResMut<P2>, mut windows: Query<(&mut Wind
 }
 
 /// Player 2's game starts on its main menu, black, joining player 1's lobby for this PC
-/// ([`p2_join`]). This opens the Load Game page once, which lists player 2's one save
-/// ([`continue_save`]) and is player 2's picker: picking one loads it (`nvf_play::save`,
+/// ([`p2_join`]). This opens the Load Game page once, which lists the four premades' saves
+/// ([`premade_saves`]) and is player 2's picker: picking one loads it (`nvf_play::save`,
 /// `crate::handoff`), in a new run started with `--load <Name>.nvfsave`, which joins again.
 /// Back from the page ends split screen [design: the simpler of reopening the picker and
 /// ending]: player 2's game tells player 1's it left (`left=1` in `p2.txt`) and quits;
@@ -1869,11 +1965,39 @@ fn p2_picker(mut p2: ResMut<P2>, main_menu: Option<Res<nvf_play::main_menu::Main
             p2.picker = Picker::Asked;
             info!("split: player 2 picks a character");
         }
-        Picker::Asked if matches!(*page, nvf_play::pause::Page::Load { .. }) => p2.picker = Picker::Up,
+        Picker::Asked if matches!(*page, nvf_play::pause::Page::Load { .. }) => {
+            // Only what the player does while the page is up counts: a stale flag from an
+            // earlier pick that failed must not read a later Back as a pick.
+            nvf_play::pause::LOAD_PAGE_PICKED.store(false, std::sync::atomic::Ordering::Relaxed);
+            nvf_play::pause::LOAD_PAGE_BACK.store(false, std::sync::atomic::Ordering::Relaxed);
+            p2.picker = Picker::Up;
+        }
         Picker::Up if up && *page == nvf_play::pause::Page::Main && request.0.is_none() => {
+            // Only Back on the page ends split screen. Picking a save also sends the page to
+            // the column (the load starts), which ended it too: player 2's game quit 6-14 s
+            // after joining, as soon as its player picked (#5497). Anything else that
+            // closes the page opens the picker again.
+            let flag = |f: &std::sync::atomic::AtomicBool| f.swap(false, std::sync::atomic::Ordering::Relaxed);
+            if flag(&nvf_play::pause::LOAD_PAGE_PICKED) {
+                // Picking a character sends the page to the column as the load starts; this
+                // run ends in the load and the new run joins again (module notes).
+                info!("split: player 2 picked a character: loading it");
+                p2.picker = Picker::Done;
+                return;
+            }
+            if !nvf_play::pause::LOAD_PAGE_BACK.load(std::sync::atomic::Ordering::Relaxed) {
+                info!("split: player 2's character picker was closed by something other than Back (joining the host's world?): opening it again");
+                request.0 = Some(nvf_play::pause::Page::Load { selected: 0 });
+                p2.picker = Picker::Asked;
+                return;
+            }
+            nvf_play::pause::LOAD_PAGE_BACK.store(false, std::sync::atomic::Ordering::Relaxed);
             p2.picker = Picker::Done;
             info!("split: player 2 went back from the picker: leaving split screen");
-            write_file(&p2.dir.join("p2.txt"), &format!("pid={}\n{}left=1\n", std::process::id(), started_line(std::process::id())));
+            write_file(&p2.dir.join("p2.txt"), &format!("pid={}
+{}left=1
+why=went back from the character picker
+", std::process::id(), started_line(std::process::id())));
             exit.write(AppExit::Success);
         }
         _ => {}
@@ -2660,6 +2784,84 @@ mod tests {
         assert_eq!(console_tail("", 3), "(nothing)");
     }
 
+    #[test]
+    fn player_1s_log_can_quote_player_2s_last_lines() {
+        let dir = std::env::temp_dir().join(format!("nvf-split-p2log-{}", std::process::id()));
+        let logs = dir.join("p2-home").join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        assert_eq!(p2_last_lines(&dir, 3), "(nothing)", "no log yet");
+        std::fs::write(logs.join("nvforever-20261203-010101-7.log"), "one
+two
+three
+four
+").unwrap();
+        std::fs::write(logs.join("events-20261203-010101-7.jsonl"), "{}
+").unwrap();
+        assert_eq!(p2_last_lines(&dir, 2), "three | four");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #5497: the page dropping to the column without Back (joining the host's world did
+    /// it) must not end split screen; Back must.
+    #[test]
+    fn player_2s_picker_ends_split_screen_on_back_only() {
+        use nvf_play::pause::{Page, PageRequest, LOAD_PAGE_BACK, LOAD_PAGE_PICKED};
+        use std::sync::atomic::Ordering;
+        let dir = std::env::temp_dir().join(format!("nvf-split-picker-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = App::new();
+        app.add_message::<AppExit>().init_resource::<PageRequest>().insert_resource(Page::Main)
+            .insert_resource({
+                let mut menu = nvf_play::main_menu::MainMenu::default();
+                menu.open = true;
+                menu
+            })
+            .insert_resource(P2 { dir: dir.clone(), socket: None, guard: PadGuard::default(), pad: None, last: PadState::default(), owner: None, mine: None, placed: None, half: None, p1_seen: 0.0, file_at: f32::NEG_INFINITY, picker: Picker::Waiting, restacked: false })
+            .add_systems(Update, p2_picker);
+        let exits = |app: &App| app.world().resource::<Messages<AppExit>>().len();
+        app.update();
+        assert_eq!(app.world().resource::<PageRequest>().0, Some(Page::Load { selected: 0 }), "the picker is asked for");
+        // The page comes up; then something else drops it to the column.
+        app.world_mut().resource_mut::<PageRequest>().0 = None;
+        *app.world_mut().resource_mut::<Page>() = Page::Load { selected: 0 };
+        app.update();
+        LOAD_PAGE_BACK.store(false, Ordering::Relaxed);
+        *app.world_mut().resource_mut::<Page>() = Page::Main;
+        app.update();
+        assert_eq!(exits(&app), 0, "no Back: player 2 stays");
+        assert_eq!(app.world().resource::<PageRequest>().0, Some(Page::Load { selected: 0 }), "the picker is opened again");
+        // A pick: the page goes to the column as the load starts; no exit, no reopening.
+        app.world_mut().resource_mut::<PageRequest>().0 = None;
+        *app.world_mut().resource_mut::<Page>() = Page::Load { selected: 0 };
+        app.update();
+        app.update();
+        nvf_play::pause::LOAD_PAGE_PICKED.store(true, Ordering::Relaxed);
+        *app.world_mut().resource_mut::<Page>() = Page::Main;
+        app.update();
+        assert_eq!(exits(&app), 0, "a pick is not Back");
+        assert_eq!(app.world().resource::<PageRequest>().0, None, "and the picker stays shut while the load starts");
+        assert_eq!(app.world().resource::<P2>().picker, Picker::Done);
+        app.world_mut().resource_mut::<P2>().picker = Picker::Waiting;
+        app.update();
+        app.world_mut().resource_mut::<PageRequest>().0 = None;
+        // A pick that failed (the page stays on Load, the flag stays up), then Back.
+        app.world_mut().resource_mut::<PageRequest>().0 = None;
+        *app.world_mut().resource_mut::<Page>() = Page::Load { selected: 0 };
+        app.update();
+        app.update();
+        LOAD_PAGE_PICKED.store(true, Ordering::Relaxed);
+        app.update();
+        // (pause.rs clears the pick when it sets Back.)
+        LOAD_PAGE_PICKED.store(false, Ordering::Relaxed);
+        LOAD_PAGE_BACK.store(true, Ordering::Relaxed);
+        *app.world_mut().resource_mut::<Page>() = Page::Main;
+        app.update();
+        assert_eq!(exits(&app), 1, "Back leaves split screen");
+        let text = std::fs::read_to_string(dir.join("p2.txt")).unwrap();
+        assert!(text.contains("left=1") && text.contains("why=went back"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(windows)]
     #[test]
     fn player_2s_game_ending_with_an_error_is_seen_and_a_clean_end_is_not() {
@@ -2731,5 +2933,72 @@ mod tests {
         write_p1_file(&dir, Layout::TopBottom, (IVec2::ZERO, UVec2::new(2560, 1440)), None, None, None, None, None);
         assert_eq!(p2_join(&dir), None, "not before player 1 has a lobby");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn generated(stem: &str, name: &str, body: &str) -> Generated {
+        let mut header = fnv_save::SaveHeader::new(fnv_save::SaveKind::Manual);
+        header.player_name = name.into();
+        Generated { stem: stem.into(), header, shot: Vec::new(), body: body.as_bytes().to_vec() }
+    }
+
+    fn session(dir: &Path, tag: &str) {
+        let mut all: Vec<Generated> = ["Ranger", "Bruiser", "Talker", "Scout"].iter().map(|n| generated(&premade_stem(n), n, tag)).collect();
+        all.push(generated(&continue_stem(), "Courier", tag));
+        write_generated(dir, &all).unwrap();
+    }
+
+    fn body_of(dir: &Path, stem: &str) -> Vec<u8> {
+        fnv_save::read(&fnv_save::path_of(dir, stem).unwrap()).unwrap().body
+    }
+
+    #[test]
+    fn generated_saves_are_written_and_player_2s_own_stay_across_sessions() {
+        let dir = std::env::temp_dir().join(format!("nvf-p2-saves-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        session(&dir, "one");
+        for n in ["Ranger", "Bruiser", "Talker", "Scout"] {
+            assert_eq!(body_of(&dir, &premade_stem(n)), b"one", "{n}");
+        }
+        assert_eq!(body_of(&dir, &continue_stem()), b"one", "the copy of player 1's character");
+        // Player 2's own saves, one made from a premade, and the rolling slots; some named
+        // like the premades or the old "Continue" (a save its player typed).
+        let own = ["Save 1", "Save 2", "quicksave", "autosave", "Ranger", "Continue"];
+        for n in own {
+            let mut g = generated(n, "Ranger", &format!("mine {n}"));
+            g.header.kind = fnv_save::SaveKind::Manual;
+            let to = fnv_save::path_of(&dir, n).unwrap();
+            fnv_save::write(&to, &g.header, &g.shot, &g.body, false).unwrap();
+        }
+        // The next session rewrites the generated ones and leaves player 2's alone.
+        session(&dir, "two");
+        for n in own {
+            assert_eq!(body_of(&dir, n), format!("mine {n}").as_bytes(), "{n} untouched");
+        }
+        assert_eq!(body_of(&dir, &premade_stem("Ranger")), b"two", "a fresh template");
+        assert_eq!(body_of(&dir, &continue_stem()), b"two");
+        assert!(!dir.join("old-saves").exists() && !dir.parent().unwrap().join("old-saves").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generated_names_cannot_be_the_names_player_2s_game_gives_its_saves() {
+        use fnv_game::split_premade::PREMADES;
+        let mut stems: Vec<String> = PREMADES.iter().map(|p| premade_stem(p.name)).collect();
+        stems.push(continue_stem());
+        for s in &stems {
+            assert!(fnv_save::check_manual_name(s).is_ok(), "{s} is a name a save may have");
+            assert!(s.starts_with(GENERATED_PREFIX));
+            // Not `Save <n>`, not a rolling slot, not a bare premade name.
+            assert!(!s.starts_with("Save ") && !["quicksave", "autosave", "systemsave"].iter().any(|r| r.eq_ignore_ascii_case(s)));
+            assert!(!PREMADES.iter().any(|p| p.name.eq_ignore_ascii_case(s)) && !s.eq_ignore_ascii_case("Continue"));
+        }
+        let mut sorted = stems.clone();
+        sorted.sort_by_key(|s| s.to_lowercase());
+        sorted.dedup_by_key(|s| s.to_lowercase());
+        assert_eq!(sorted.len(), stems.len(), "no two generated saves share a name");
+        // Never writes under a name outside the reserved prefix.
+        let dir = std::env::temp_dir().join(format!("nvf-p2-reserved-{}", std::process::id()));
+        assert!(write_generated(&dir, &[generated("Save 1", "x", "")]).is_err());
+        assert!(!dir.exists());
     }
 }

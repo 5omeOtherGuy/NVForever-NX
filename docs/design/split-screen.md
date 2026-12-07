@@ -14,9 +14,23 @@ needs the Co-op switch (Gameplay, Co-op), and a game that never turns it on is u
   files and starts player 2's game.
 - **Player 2's game** is this program again (`--split-p2 <session folder>`), started by
   player 1's, in a home of its own, joined to that lobby under the name Player 2. Its
-  window is borderless on its half and never takes the focus. It continues as the
-  current character, which its player loads on the Load Game page of its black main menu
-  (picking among premade characters is a later part).
+  window is borderless on its half and never takes the focus. It plays the character its
+  player picks on the Load Game page of its black main menu: one of four premades (Ranger,
+  Bruiser, Talker, Scout), a copy of player 1's current character, or a save of its own.
+
+## Player 2's saves
+
+Player 1's game writes five saves into player 2's home each time it starts split screen:
+the four premades (the premade's defaults on top of player 1's newest save, starting
+outside Doc Mitchell's house with the opening done) and `Premade - Current character`, a
+copy of player 1's newest save as it is (joining takes only the character; the world is the
+host's). They are fresh templates, so each session rewrites them. Their file names all start
+with `Premade - `, which player 2's own saves (`Save <n>`, `quicksave`, `autosave`, or a name
+its player typed) do not, so a generated save never overwrites one of theirs.
+
+Player 2's own saves stay where they are, across sessions, and show on its Load Game page
+next to the five. A save made from a premade is one of them: it keeps its progress, and the
+next session does not touch it.
 
 Why two processes: the world, its scripts and its memory are the host's. A second game
 in the same process would need a second world; as a guest, player 2's game follows the
@@ -77,7 +91,6 @@ taskbar is lowered by marking player 1's window full screen for it.
 
 - Player 2 joining a lobby of another player, or player 1's network lobby, through player 1's
   game (#3910's relay: `Msg::Relayed` and a guest that takes games behind it).
-- The XP catch-up and progress kept with the host save.
-- Premade characters to pick from (player 2 continues as the current character).
+- The XP catch-up and the premades' progress kept with the host save.
 - A cover over the windows while a load restarts: the backdrop's black shows meanwhile.
 - A memory budget for player 2's game.

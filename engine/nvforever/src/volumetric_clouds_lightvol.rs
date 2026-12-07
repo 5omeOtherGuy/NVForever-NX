@@ -613,6 +613,8 @@ pub fn lv_light_cell(u: &mut CloudVolumeUniform, across: f32) {
 /// The scheduler of the two levels' sets [design, B2], pure so the swap bookkeeping is tested on
 /// the CPU: [`LvSchedule::plan`] once a frame, [`LvSchedule::encoded`] once its work went on the
 /// GPU (a plan that never did resets everything: no front may claim layers that were not written).
+/// A frame whose work cannot be encoded for a reason known before it is planned takes
+/// [`LvSchedule::hold`] instead (#5078).
 #[derive(Clone, Debug)]
 pub struct LvSchedule {
     pub cfg: LvConfig,
@@ -725,6 +727,27 @@ impl LvSchedule {
         let near = if cfg.levels.near() { self.step(0, u, (cam, field)) } else { None };
         self.last = Some(*u);
         LvPlan { levels: [near, far], fronts: self.fronts(), trace: self.trace_block(u, cam, field), event }
+    }
+
+    /// The frame's plan when its sweep cannot be encoded for a reason known before planning (the
+    /// clouds' noise not on the GPU, the producer's pipeline still compiling: `gpu::lv_prepare`):
+    /// no work, and the state as it stands: no drop checks, no layer counted, `pending` and the
+    /// last uniform untouched (#5078). A [`LvSchedule::plan`] made and then not encoded still resets
+    /// everything at the next plan; a held frame never does. The trace's uniform is the fronts' as
+    /// [`LvSchedule::plan`] gives it, for this camera. While the last plan is still pending (made and
+    /// not encoded) its fronts are not trusted: a front promoted by that plan never had its last
+    /// layers written, so the held frame gives the trace no front at all (the legacy light), until
+    /// the next plan resets.
+    pub fn hold(&self, u: &CloudVolumeUniform, cam: Vec3) -> LvPlan {
+        let field = DVec2::new(f64::from(cam.x), f64::from(cam.z)) + lv_drift_units(u);
+        if self.pending {
+            let mut none = self.clone();
+            for level in &mut none.levels {
+                level.front = None;
+            }
+            return LvPlan { levels: [None, None], fronts: [None, None], trace: none.trace_block(u, cam, field), event: None };
+        }
+        LvPlan { levels: [None, None], fronts: self.fronts(), trace: self.trace_block(u, cam, field), event: None }
     }
 
     /// One level's work this frame: a sweep started from this frame's snapshot when none is under
@@ -1135,6 +1158,11 @@ pub(crate) mod gpu {
             self.producer.get_or_insert_with(queue);
         }
 
+        /// Whether the producer's pipeline is compiled (what [`lv_encode`] needs to draw a plan's layers).
+        pub(crate) fn producer_ready(&self, cache: &PipelineCache) -> bool {
+            self.producer.is_some_and(|id| cache.get_render_pipeline(id).is_some())
+        }
+
         /// The trace's pipeline of `entry` and variant, asked for (`queue`) once in a run.
         pub(crate) fn want_trace(&mut self, entry: &'static str, views: bool, queue: impl FnOnce() -> CachedRenderPipelineId) {
             if self.trace(entry, views).is_none() {
@@ -1307,6 +1335,9 @@ pub(crate) mod gpu {
         pub entry: (&'static str, &'static str),
         /// The frame's camera (the trace's origin, world).
         pub cam: Vec3,
+        /// Whether the trace pass has what a sweep reads this frame: the clouds' noise textures on
+        /// the GPU (medium.rs `MediumPass::noise`). Without it the frame is held, not planned.
+        pub noise: bool,
     }
 
     /// The producer's bindings 0-6 (volumetric_clouds_lightvol.wesl): the slice (dynamic offset),
@@ -1447,6 +1478,18 @@ pub(crate) mod gpu {
             state.told_taps = taps;
             info!("volumetric clouds: light volume: {taps} near taps now (LIGHT_TAPS {})", cfg.taps);
         }
+        // The producer is asked for while the volume is on, before any plan needs it.
+        pipelines.want_producer(|| cx.cache.queue_render_pipeline(producer_pipeline(&state.producer_layout, cx.assets.load(LV_SHADER), cx.fullscreen)));
+        // A frame whose sweep the trace pass cannot encode for a reason known here (the noise not on
+        // the GPU, the producer still compiling) is held, not planned (#5078): a plan counts its
+        // layers as written, so one never encoded drops every set at the next plan. The trace pass
+        // encodes a plan whatever the size of the view's buffer (the light volume is world-space),
+        // so a resize, an upscaler's quality or a cloud level switch no longer drops the sets.
+        if !(cx.noise && pipelines.producer_ready(cx.cache)) {
+            state.plan = None;
+            *planned = false;
+            return state.schedule.hold(clouds, cx.cam).trace;
+        }
         let plan = state.schedule.plan(clouds, cx.cam);
         // The shared reader's frame of reference (stage 2i M2): the trace's own (`LvSchedule::plan`'s
         // field position for this camera and drift).
@@ -1456,9 +1499,6 @@ pub(crate) mod gpu {
             if let Some(u) = level.as_ref().and_then(|p| p.upload) {
                 snap.set(u);
                 snap.write_buffer(cx.device, cx.queue);
-            }
-            if level.is_some() {
-                pipelines.want_producer(|| cx.cache.queue_render_pipeline(producer_pipeline(&state.producer_layout, cx.assets.load(LV_SHADER), cx.fullscreen)));
             }
         }
         if let Some(why) = plan.event {
@@ -1533,17 +1573,19 @@ pub(crate) mod gpu {
     /// trace's light-volume pipeline and the bind group of the fronts, or `None` while a pipeline
     /// compiles, the volume is off or no level has a finished set yet, so the trace draws its
     /// legacy variant meanwhile (a plan that could not be encoded resets the sets next frame).
+    /// The layers need the producer and the bind groups alone, not the trace's own pipeline
+    /// (#5078): a light-volume variant of the trace still compiling does not undo the plan.
     pub(crate) fn lv_encode(gpu: &mut LvGpu, ctx: &mut RenderContext, (cache, device): (&PipelineCache, &RenderDevice), inputs: LvInputs, diagnostics: Option<&DiagnosticsRecorder>) -> Option<(RenderPipeline, BindGroup)> {
         let LvGpu(state, _, pipelines) = gpu;
         let state = state.as_mut()?;
-        // The producer for each level with layers this frame, the trace by this frame's uniform.
+        // The producer for each level with layers this frame (`lv_prepare` planned only with it
+        // compiled).
         let mut producers: [Option<RenderPipeline>; 2] = [None, None];
         for (i, producer) in producers.iter_mut().enumerate() {
             if state.plan.as_ref().is_some_and(|plan| plan.levels[i].is_some()) {
                 *producer = Some(cache.get_render_pipeline(pipelines.producer?)?.clone());
             }
         }
-        let trace = cache.get_render_pipeline(pipelines.trace(state.key.entry, state.views)?)?.clone();
         let (t, c, nb, ns, ne) = inputs;
         let key: LvGroupKey = (t.buffer()?.id(), c.buffer()?.id(), state.slices.buffer()?.id(), [state.snaps[0].buffer()?.id(), state.snaps[1].buffer()?.id()], nb.id(), ns.id(), ne.id());
         if state.groups.as_ref().is_none_or(|g| g.key != key) {
@@ -1574,6 +1616,8 @@ pub(crate) mod gpu {
         if near.is_none() && far.is_none() {
             return None;
         }
+        // The trace by this frame's uniform.
+        let trace = cache.get_render_pipeline(pipelines.trace(state.key.entry, state.views)?)?.clone();
         Some((trace, groups.trace[near.unwrap_or(0) & 1][far.unwrap_or(0) & 1].clone()))
     }
 }

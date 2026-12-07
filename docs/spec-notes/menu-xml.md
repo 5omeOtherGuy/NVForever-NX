@@ -218,10 +218,12 @@ original") [design]:
   kind, its menu, its neighbours, its place: a button row, a title, a prompt).
   `sCloseButton`, a button at the foot of the tutorial box, reads "Close"; `sNext` reads
   "Next".
-- The original's text is not looked up by any route: not from screenshots, not from
-  `GetGameSetting` or `GetStringGameSetting` readings, not from memory of the game, not
-  from any list of game-setting values. An observer dump may say only which names the
-  original fills in, not what they say.
+- The original's text is not looked up from the program: not from `GetGameSetting` or
+  `GetStringGameSetting` readings, not from any list of game-setting values, not from the
+  executable. An observer dump may say only which names the original fills in, not what
+  they say. Since 2026-12-03 (#5560, LEGAL.md) a label seen on the original's screen in
+  the running game may be used, tagged `[observed: …]` with where it was seen and checked
+  in game; the rest of this list still holds where no such observation is cited.
 - Wording is not changed on purpose either: a short generic label ("Close", "Next",
   "Back", "OK") stays what the use calls for even if it is the original's word. A longer
   label (a prompt, a sentence) is written fresh from what the menu needs. The menu files'
@@ -266,11 +268,12 @@ an unprefixed entity is not a known numeric or menu-class constant (`sym_number`
 NVForever checks `Source::game_string` (load-order GMSTs first, then `BUILT_IN`, without
 case) for both lone entities and compound text; when found, it expands to that text and
 records the read in `game_strings_read` (and `built_in_label` for lone built-in labels).
-When not found, it stays a named constant `Value::Sym` (or literal `&name;` in compound
-text) without recording a missing game-string read [hypothesis: whether the original reads
-an unknown unprefixed `&sName;` as empty or literal text has not been observed; keeping
-unmatched unprefixed entities as symbols preserves unknown UI constants such as `&center;`
-and `&scale;`].
+When no setting matches, stock constants and numeric symbols keep their `Value::Sym`
+type. In an XML `<string>`, an unknown entity remains literal text with its original case,
+including when it is the entire value or a `copy` operand [design]. Non-string traits
+continue to interpret lone entities as symbols. Unknown unprefixed entities do not record
+a missing game-string read [hypothesis: whether the original reads
+an unknown unprefixed `&sName;` as empty or literal text has not been observed].
 
 The names with no record in the vanilla masters, by spelling:
 
@@ -411,8 +414,11 @@ docs/handoff/ui-tile-tree-tasks.md]: `x` `y` `width` `height` `depth` `alpha` `v
   [design] RGB clamps to 0–255; brightness passes unchanged. Colour does not multiply
   through ancestors. Numeric `systemcolor` is retained for the renderer to map; unknown
   named constants retain their names as well, and absence stays absent.
-- [design] `locus`, `id`, `target`, input traits, menu fades and stacking traits have
-  no extra layout effect yet. No undocumented meaning is assigned to them.
+- [design] In the baseline additive layout, children use their parent's origin regardless
+  of `locus`. The StartMenu Mods page uses the `by_locus` rule (§10.1), and the default
+  HUD mod-overlay draw honors explicitly false `locus` (§3.1.2).
+- [design] `id`, `target`, input traits, menu fades and stacking traits have no extra
+  layout effect here. No undocumented meaning is assigned to them.
 
 ### 3.1.2 Drawing interpretation (T5 part C)
 
@@ -422,6 +428,11 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
 - [documented: hud.md §14] Places are interface units, 960 to the view's height at
   every size (`screen()` is 960 × width/height wide); [design] one unit is
   height/960 window pixels (`interface::u`), as the current HUD.
+- [design] The default HUD mod-overlay draw honors an explicitly false locus
+  (#5784). Its children use the incoming origin, so a child that copies the parent's
+  coordinates applies that offset once. True and omitted locus both retain additive
+  placement. This rule is specific to the HUD mod-overlay draw. The whole HUD keeps
+  its existing layout, and HUD overlays have no tile hit testing.
 - [design] Which tiles: §7's `mod_added_tiles` roots, and inside them each tile
   `mod_tile_drawn` accepts: Injected and Template always, Code never, File tiles only
   against the archived file's name paths. Since #975 `fnv_vfs::Vfs` keeps the highest
@@ -479,8 +490,13 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
   fonts 1-8, two lines 67, 67, 63, 73, 53, 76, 80, 116 (fonts.md §3.1). NVForever's
   `draw::measure` gives that height (`tallest_glyph` + (lines - 1) × `line_pitch`; until
   this change lines × the font's size); the layout uses it for a text tile without its
-  own `height` (§3.1.1), and the code writes no text tile's `height` into the tree
-  [design: not yet needed].
+  own `height` (§3.1.1). In the HUD's mod text sizing pass, the code publishes
+  height for clipped runtime template rows and for injected text with no clipping
+  ancestor [design: #5471 and #5803, hud.md]. When an ancestor enables clipping,
+  remove the injected text's engine-owned height, preserving authored and script-owned
+  heights. Measure an absent height again once no ancestor clips. The HUD checks
+  injected sizing after scripts settle and evaluates dependent expressions before
+  drawing if sizing changed.
 - [hypothesis] Colour: a tile's own `systemcolor`; else its own non-black
   `red`/`green`/`blue` when it sets any; else the nearest tile above's `systemcolor` (so
   child prefabs that copy missing `red`/`green`/`blue` traits from a parent — evaluating to
@@ -507,8 +523,9 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
   and `RadiationMeter/radiation_text_value` (`fnv_game::ui_hud::write_text_widths`),
   only with the game's fonts. A tile without a `string` keeps its width [design].
 - The other HUD text tiles whose file gives no `width` (the ones mods add) are measured the
-  same way, in their own font and wrap, again when their string changes; the engine marks
-  the width it wrote (`_NVFMeasured`) so it keeps measuring that tile (#4493)
+  same way, using their own font and wrap. The engine marks the width it wrote
+  (`_NVFMeasured`) to keep that tile eligible for measurement (#4493). A later script
+  write takes ownership of the width, even when it writes the same value [design: #5803].
   [hypothesis: the original measures every text tile; observed in FadedLight's Nuclear
   Sunset fork: MAPMO's clock centres itself by its own width, read 0 and ran off the right
   edge] (`fnv_game::ui_hud::unmeasured_texts`, `nvf-play/src/tiles/draw.rs`).
@@ -870,6 +887,22 @@ pages]
 - With `*`, the first child that leads to a full match is taken [hypothesis].
 - GetUIFloat returns -999 when the trait is not found [documented: GetUIFloat];
   SetUIFloatAlt, ModUIFloat return 1 on a change and 0 otherwise [documented].
+- [design] An XML `<string>` can use player character codes from
+  [ext-format.md §6](ext-format.md). The text follows the current player,
+  including through a `copy` expression, and a script setter can still replace
+  the expression and write literal text.
+- [documented: deployed plain text, [Barter Categories Icons 0.1.8](https://www.nexusmods.com/newvegas/mods/87508)]
+  `BarterCategories/SetVariables.txt` calls `SetUIFloatAlt "ContainerMenu/_BC_CategoryIconSize" iconSize`
+  and `SetUIFloatAlt "ContainerMenu/_ActiveCategoryID" defaultCategory`.
+  In `menus/prefabs/BarterCategories/category_icon.xml`, both dimensions use
+  `<copy src="io" trait="_BC_CategoryIconSize" />`. No DLL or C++ source was consulted.
+- [design: #5951] NVForever's SetUIFloat and SetUIFloatAlt initialize a missing
+  underscore-prefixed user trait when exactly one tile matches the full path, including
+  wildcard paths. A recognized menu must be open or persistent. A closed menu may still
+  have tiles during its close callback. Those tiles accept existing-trait writes only.
+  Explicit child indices retain each setter's counting rules. The new trait uses the
+  ordinary tree write path so expressions that read it can reevaluate. The
+  original-game single-setter creation rule remains open (item 4 below).
 
 ## 6. Updates
 
@@ -882,6 +915,20 @@ that also have operators; observer check §8 item 3].
 
 Vanilla, 2026-10-26: 3,529 tiles, 40,583 traits, 19,541 with operators, over the 49
 menus; every menu settles [observed: fnvtool ui menus; loading all 49 takes 0.4 s].
+
+- [design] The shared menu-open dispatch builds and evaluates ContainerMenu
+  and BarterMenu tiles before their open callbacks. This covers
+  ShowBarterMenu before the engine draws Barter.
+- [design] The engine acknowledges ShowBarterMenu and Classic Trade
+  requests whose callers already opened Barter. A tutorial opened by
+  the Barter callback remains on top. Dismissing it resumes Barter and
+  dispatches the tutorial close event.
+- [design] A tutorial open during input handling owns the frame's item-menu
+  input, including the press that dismisses it. Its wheel input neither
+  accumulates toward an item-menu step nor sets the wheel hold. Barter accepts
+  fresh input on a later frame without another Barter open callback.
+- [design] The ordinary frame update retires closed item-menu trees so
+  a reopened Container menu starts with fresh tiles.
 
 ### 6.1 Structural `childcount` in expressions
 
@@ -1020,6 +1067,13 @@ this change.
    following a valid entry, and unobserved 3rd-line tokens (such as `false`) still
    emit `malformed include/target` warnings [design].
 
+   - `[design]` **Omitted line-2 condition default:** A 1-line `<prefab>::<target>`
+     public entry with no condition line (at EOF or immediately followed by another
+     valid `<prefab>::<target>` entry) defaults its omitted condition to
+     `Condition::True` (unconditionally enabled) while retaining any following entry.
+     Malformed condition lines (including non-entry lines containing `:`) still emit a
+     warning and skip the entry.
+
    [design] `fnv_ui::uio::{Lists, Condition, Report}` parses forgivingly, records
    malformed lines with list/line locations, and evaluates against a `Source` plus
    an active-plugin predicate. `Source::list(dir)` defaults empty; `MemSource`, the
@@ -1031,7 +1085,11 @@ this change.
 
    [design] `Ui::configure_uio` runs before loading menus. Menu entries apply after
    the file's ordinary includes; prefab entries modify the fragment before expansion,
-   including template bodies. Named targets use the first matching tile in file order
+   including template bodies. When a named menu entry does not match a live tile in the
+   menu, NVForever falls back to the first matching tile inside the menu's `<template>`
+   bodies in tree pre-order (expanding includes before splicing so later template
+   instantiations inherit the injection, matching prefab template patching). Named
+   targets use the first matching tile in file order
    [hypothesis: duplicate-name selection is unmeasured]. An untargeted entry appends
    to the menu root or prefab fragment; a named one appends within that tile
    [hypothesis: UIO's insertion position is unmeasured; appending preserves existing
@@ -1090,7 +1148,13 @@ What the original can settle (copied to docs/handoff/observer-checks.md):
    holding what.
 3. **Whether a set trait holds.** `SetUIFloat` on a trait that has operators (a HUD
    piece's `x`), then change what it reads (a screen size change will do), and read it
-   again.
+   again. [hypothesis, 2026-12-04, from a mod's behaviour in the original: Forced Entry
+   hides its HUD bar with `SetUIFloat … visible 0` while the bar's `visible` copies HUD
+   pieces that the original writes to 0 under every menu (hud.md §14.3); the bar stays
+   hidden there after a menu closes, so the script's value outlasts the change.] Since
+   then the script setters (`SetUIFloat`, `SetUIFloatAlt`, `SetUIString`, `SetUIStringEx`,
+   `SetUIStringAlt`, `ModUIFloat`) drop the trait's expression (`fnv_ui::Ui::set_by_script`);
+   the engine's own writes keep it. Still worth the capture to confirm.
 4. **Whether SetUIFloat makes a missing trait.** `SetUIFloat "HUDMainMenu/_NewTrait" 5`
    then `GetUIFloat` on it.
 5. **What the deprecated forms' "children tiles bug" is.** The wiki says SetUIFloat,
@@ -1511,6 +1575,19 @@ power of two (`256`, `512`, `1024`, `2048`) [design], driving both the render-ta
 `Image` extent and the size published to `RuntimeImages`. When the INI is absent, omits
 `textureSize`, or specifies a non-finite / `< 1` / invalid value, NVForever defaults to
 `1024` so unmodded vanilla behavior is unchanged [design].
+
+[hypothesis] Realtime Pip-Boy Map's UIO override may change the Modern Minimap HUD
+tile's visibility and move it off-screen for a rendering path that depends on
+`Depth Resolve`. The third-party XML interaction is unverified in the original game.
+
+[design] While `Depth Resolve` is absent from NVForever's `PLUGINS` registry, startup
+temporarily disables only an enabled UIO entry that matches all three identifiers:
+`stentorious\realtimepipboymap\modernminimap.xml` as the include,
+`menus\prefabs\stentorious\modernminimap\main.xml` as a prefab target, and
+`modernminimap` as the tile. The HUD prefab retains its layout and other injections
+still apply. This temporary compatibility exception is NVForever behavior, separate
+from original-game behavior. No mod DLL or source code was consulted. The loader
+tests use synthetic XML and trait values.
 
 [hypothesis] The plugin's camera is orthographic with north up. This has not been observed
 in the original game. Open: the plugin's exact look (classic mode's shading, interiors

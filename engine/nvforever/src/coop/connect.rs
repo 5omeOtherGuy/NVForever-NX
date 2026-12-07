@@ -9,8 +9,8 @@
 //! **A load keeps the lobby.** A load starts the game again (`crate::handoff`): a host's run
 //! hands its port to the new run ([`hand_over`]), which hosts on it again with the same
 //! key, the same code (an online code taken back from the service with the lobby's
-//! secret, `host_again`) and the same choices, so the guests' sessions start again by
-//! themselves (`nvf_coop::noise`, a host started again) [design].
+//! secret, `host_again`) and the same choices when matchmaking state survives the restart,
+//! so the guests' sessions start again (`nvf_coop::noise`, a host started again) [design].
 //!
 //! Log: `co-op: hosting on UDP port <p> (encrypted; this game's key <fp>)`, `co-op: lobby
 //! code <code> ...`, `co-op: joining ...`, `co-op: online: <note>`, `co-op: <name> asks to
@@ -191,7 +191,7 @@ pub(super) fn host_link(port: u16, name: &str, o: &HostOptions, place: &str, fri
     }
     let socks = socks.map_err(|e| trf("Cannot open UDP port {port} on this PC ({e}): is another game using it?", &[("port", &port), ("e", &e)]).to_string())?;
     let (mut stack, control) = Stack::host(socks, identity(), None);
-    if let Some(service) = nvf_coop::signal_io::service() {
+    if let Some(service) = super::test_service::service() {
         match again {
             Some((code, secret)) => {
                 stack.go_online_again(&service, code, secret);
@@ -213,12 +213,12 @@ pub(super) fn host_link(port: u16, name: &str, o: &HostOptions, place: &str, fri
 /// A guest's link to the host `at` names (an online code, an address code, or an address),
 /// with the lobby's password (empty: none; the service checks it for an online code).
 pub(super) fn guest_link(at: &str, name: &str, password: &str) -> Result<(Link, Control), String> {
-    let me = identity();
-    let token = stack::token_of(&me.public());
     if let Some(nvf_signal::code::JoinForm::Online(code)) = nvf_signal::code::JoinForm::parse(at) {
-        let Some(service) = nvf_coop::signal_io::service() else {
+        let Some(service) = super::test_service::service() else {
             return Err(tr("That is an online code, and Co-op connection is set to LAN only: change it in Settings to join.").into());
         };
+        let me = identity();
+        let token = stack::token_of(&me.public());
         let fp = me.fingerprint();
         let (stack, control) = Stack::join_online(&service, code, name, &load_order(), password, me).map_err(|e| trf("Cannot open a connection: {e}", &[("e", &e)]).to_string())?;
         info!("co-op: joining online code {at} through {service} as {name} (encrypted; this game's key {fp})");
@@ -227,7 +227,7 @@ pub(super) fn guest_link(at: &str, name: &str, password: &str) -> Result<(Link, 
         return Ok((Link::new(s).map_err(|e| e.to_string())?, control));
     }
     let (candidates, key) = match Lobby::decode(at) {
-        Some(l) => (l.candidates(reach::local_ip()), l.key()),
+        Some(l) => (l.candidates(reach::local_ip), l.key()),
         None if at.contains('.') || at.contains(':') => (resolve(at).into_iter().collect(), 0),
         None => (Vec::new(), 0),
     };
@@ -235,6 +235,8 @@ pub(super) fn guest_link(at: &str, name: &str, password: &str) -> Result<(Link, 
         return Err(tr("That is not a lobby code: check it with the host.").into());
     }
     let socks = Sockets::guest(&candidates).map_err(|e| trf("Cannot open a connection: {e}", &[("e", &e)]).to_string())?;
+    let me = identity();
+    let token = stack::token_of(&me.public());
     info!("co-op: joining {candidates:?} as {name} (encrypted; this game's key {})", me.fingerprint());
     let (stack, control) = Stack::guest(socks, me, key);
     let admission = stack.admission();
@@ -286,7 +288,8 @@ pub(super) fn take_reach(coop: &mut Coop) {
     let Some(r) = coop.reaching.as_ref().and_then(|rx| rx.lock().ok()?.try_recv().ok()) else { return };
     coop.reaching = None;
     let code = r.lobby.encode();
-    info!("co-op: lobby code {code} (host {}, this network {}, port {}; open to the internet: {})", r.lobby.host, r.local, r.lobby.port, r.opened);
+    let local = r.local.map_or_else(|| "none".into(), |ip| ip.to_string());
+    info!("co-op: lobby code {code} (host {}, this network {local}, port {}; open to the internet: {})", r.lobby.host, r.lobby.port, r.opened);
     if let Some(link) = &coop.link {
         link.set_lobby(r.lobby.key());
     }
@@ -322,6 +325,15 @@ pub(super) fn online_event(coop: &mut Coop, e: OnlineEvent, notes: &mut Vec<Stri
             coop.link = None;
             coop.control = None;
             coop.fail(&why);
+        }
+        // In the host's game until now: the session ended, not a join that failed.
+        OnlineEvent::Dropped(why) => {
+            info!("co-op: the session ended: {why}");
+            coop.link = None;
+            coop.control = None;
+            let shown = fnv_util::words::tr_str(&why).to_string();
+            coop.joining = Joining::Failed(shown.clone());
+            notes.push(shown);
         }
         OnlineEvent::HostAt(at) => info!("co-op: the host is at {at}: saying hello there"),
         OnlineEvent::HostVia(at) => info!("co-op: the host is reached through another player at {at} (relayed)"),

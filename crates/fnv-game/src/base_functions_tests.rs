@@ -200,7 +200,7 @@ fn last_hit_critical_reads_the_last_hit() {
     let f = fixture();
     let mut g = game(&f);
     assert_eq!(n(&mut g, "MemberARef.GetLastHitCritical"), 0.0, "never hit");
-    let hit = |critical| LastHit { attacker: Some(FormId::PLAYER_REF), weapon: None, location: 0, critical };
+    let hit = |critical| LastHit { attacker: Some(FormId::PLAYER_REF), weapon: None, location: 0, critical, explosion: false };
     g.extra.entry(MEMBER_A).or_default().last_hit = Some(hit(true));
     assert_eq!(n(&mut g, "MemberARef.GetLastHitCritical"), 1.0);
     g.extra.entry(MEMBER_A).or_default().last_hit = Some(hit(false));

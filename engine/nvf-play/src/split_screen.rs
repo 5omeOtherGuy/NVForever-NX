@@ -7,7 +7,7 @@
 //!   the main menu's **Split Screen** loads the newest save straight into split screen
 //!   ([`SplitScreen::on_load`]).
 //! - Player 2's game ([`PlayerTwo`]): its main menu is a black screen, with no pictures,
-//!   music or entries, under the join screen's picker of its one character [design: player 2's half is black until player 2 loads it].
+//!   music or entries, under the join screen's picker of premade characters [design: player 2's half is black until player 2 picks a character].
 
 use bevy::prelude::*;
 

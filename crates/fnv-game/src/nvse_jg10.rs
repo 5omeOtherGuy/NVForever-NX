@@ -534,6 +534,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         "refreshidle" => {
             if let Some(a) = subject.filter(|&a| is_actor(g, a)) {
                 if num(args, 0, 0.0) != 0.0 {
+                    g.clear_pending_idle_requests(a);
                     g.gaps.idle_stops.push(a);
                 }
             }

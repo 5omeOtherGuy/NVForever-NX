@@ -622,7 +622,7 @@ impl Game<'_> {
         }
         // The player's tweak: a frenzied actor's kill is the player's; Aggression 3 is
         // Frenzied [documented: GECK wiki Aggression; design: docs/design/tweaks.md].
-        self.tweaks.frenzy_kill_xp && actor::actor_value(self, killer, crate::actor_values::AGGRESSION).is_ok_and(|v| v >= 3.0)
+        self.tweaks.frenzy_kill_xp && self.is_frenzied(killer)
     }
 
     /// Health damage an effect does (a burn, a poison): as a hit's, kept at 1 for an
@@ -659,6 +659,18 @@ impl Game<'_> {
         }
     }
 
+    /// Whether scripted `DamageActorValue Health` cannot kill `r`: Child races are spared,
+    /// whereas `SetGhost 1` actors still die [observed 2026-11-25:
+    /// w6d7_42_ghost_child_invulnerable_and_damageav_lethal,
+    /// dmg0(d=1,hp=0.0,dNeg=1)|ghost(g=1,d=1,hp=-400.0)|chdD=0|essD=0]; Invulnerable
+    /// creatures remain spared [hypothesis].
+    fn is_damageav_immune(&self, r: FormId) -> bool {
+        let invulnerable = self
+            .base_data_source(r)
+            .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, crate::actor_values::acbs::INVULNERABLE, |d| d.invulnerable));
+        invulnerable || self.actor_race(r).is_some_and(|race| self.data.child_races.contains(&race))
+    }
+
     /// A script lowered `r`'s Health (DamageActorValue): at 0 or less it dies, an essential
     /// actor is knocked out [hypothesis: unconscious.md §2.2, observer-checks.md check 89].
     /// Nobody is credited, so no XP, karma or challenge. A god-mode player stands [design], and so does an actor whose record gives
@@ -667,7 +679,7 @@ impl Game<'_> {
     /// hit brings is still the attacker's (the boxing gloves' `DamageAV Health 10`,
     /// unconscious.md §1).
     pub(crate) fn health_lowered(&mut self, r: FormId) {
-        if self.is_dead(r) || self.is_immune(r) || self.hits_running.contains(&r) {
+        if self.is_dead(r) || self.is_damageav_immune(r) || self.hits_running.contains(&r) {
             return;
         }
         let player = r == FormId::PLAYER_REF;
@@ -687,21 +699,29 @@ impl Game<'_> {
         }
     }
 
+    /// The result of a hit whose target cannot take damage.
+    fn inactive_hit(&mut self, target: FormId, damage: f64, max_health: f64) -> Option<HitResult> {
+        if !self.is_dead(target) && !self.is_immune(target) {
+            return None;
+        }
+        let health = actor::actor_value(self, target, HEALTH).unwrap_or(0.0);
+        let corpse = self.is_dead(target);
+        Some(HitResult { health, max_health, immune: true, corpse, overkill: if corpse { damage.max(0.0) } else { 0.0 }, ..HitResult::default() })
+    }
+
     /// Apply `damage` health damage to `target` (see the module notes).
     pub fn hit(&mut self, target: FormId, damage: f64, mut info: HitInfo) -> HitResult {
         // The difficulty scales the player's hits and the hits on the player, limb damage
         // too (`crate::difficulty`, docs/spec-notes/difficulty.md §3).
         let mult = self.damage_mult(info.attacker, target);
         let base = damage;
-        let damage = damage * mult;
+        let mut damage = damage * mult;
         if let Some(l) = info.limb.as_mut() {
             l.damage *= mult;
         }
         let max_health = actor::actor_value_base(self, target, HEALTH);
-        if self.is_dead(target) || self.is_immune(target) {
-            let health = actor::actor_value(self, target, HEALTH).unwrap_or(0.0);
-            let corpse = self.is_dead(target);
-            return HitResult { health, max_health, immune: true, corpse, overkill: if corpse { damage.max(0.0) } else { 0.0 }, ..HitResult::default() };
+        if let Some(result) = self.inactive_hit(target, damage, max_health) {
+            return result;
         }
         // In a conversation with a player (co-op): only the players' hits land, or
         // nobody's when the host's setting is off ([`talk_guard`]). Empty outside a session.
@@ -723,6 +743,19 @@ impl Game<'_> {
         if mult != 1.0 && base > 0.0 {
             let by = info.attacker.map_or_else(|| "nobody".to_string(), |a| a.to_string());
             tracing::debug!(target: "fnv_game::difficulty", "difficulty: a hit of {base:.1} on {target} by {by} is {damage:.1} (x{mult:.2})");
+        }
+        // Falls and drowning share this path with an unknown location and no
+        // combat source. Shaped combat hits can have either a source or a location.
+        if self.handled("itr:onprehitdamage")
+            && damage.is_finite()
+            && damage > 0.0
+            && (info.location >= 0 || info.attacker.is_some() || info.weapon.is_some() || info.projectile.is_some() || info.explosion)
+            && (target != FormId::PLAYER_REF || self.immortal_mode() != 2)
+        {
+            damage = self.pre_hit_health_damage(target, &info, damage);
+            if let Some(result) = self.inactive_hit(target, damage, max_health) {
+                return result;
+            }
         }
         let before = actor::actor_value(self, target, HEALTH).unwrap_or(max_health);
         let essential = self.is_essential(target);
@@ -775,7 +808,7 @@ impl Game<'_> {
         if let Some(a) = info.attacker {
             self.note_player_hit(target, a, dealt);
         }
-        let this_hit = crate::game::LastHit { attacker: info.attacker, weapon: info.weapon, location: info.location, critical: info.critical };
+        let this_hit = crate::game::LastHit { attacker: info.attacker, weapon: info.weapon, location: info.location, critical: info.critical, explosion: info.explosion };
         {
             let e = self.extra.entry(target).or_default();
             e.last_hit = Some(this_hit);

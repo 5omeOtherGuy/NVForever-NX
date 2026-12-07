@@ -416,7 +416,7 @@ pub fn plan(install: &Path, payload_files: &[PathBuf], exists: impl Fn(&Path) ->
     }
     let mut aside: BTreeSet<PathBuf> = copy.iter().filter(|r| exists(&install.join(r))).cloned().collect();
     for f in old.map_or(&[][..], |m| &m.files[..]) {
-        if let Some(rel) = safe_rel(Path::new(f)).filter(|r| !ours(r) && !copy.contains(r)) {
+        if let Some(rel) = safe_rel(Path::new(f)).filter(|r| !ours(r) && !copy.iter().any(|c| same_rel(c, r))) {
             if exists(&install.join(&rel)) {
                 aside.insert(rel);
             }
@@ -629,6 +629,17 @@ fn same_folder(a: &Path, b: &Path) -> bool {
                 x == y
             }
         }
+    }
+}
+
+/// Whether two install-relative paths name one file: the same text, without case on Windows
+/// (`foo.dll` and `Foo.dll` are one file on NTFS), with its case elsewhere.
+fn same_rel(a: &Path, b: &Path) -> bool {
+    let (x, y) = (a.to_string_lossy(), b.to_string_lossy());
+    if cfg!(windows) {
+        x.eq_ignore_ascii_case(&y)
+    } else {
+        x == y
     }
 }
 
@@ -936,6 +947,33 @@ mod tests {
         assert!(plan(install, &payload, exists, None, "0.7.0", "../0.8.0").is_err());
     }
 
+    #[test]
+    fn relative_paths_compare_without_case_on_windows() {
+        assert!(same_rel(Path::new("schemas/a.toml"), Path::new("schemas/a.toml")));
+        assert_eq!(same_rel(Path::new("schemas/a.toml"), Path::new("schemas/A.toml")), cfg!(windows));
+    }
+
+    /// #4595: a release that renames a file only by case keeps the new file. NTFS treats
+    /// `schemas/a.toml` and `schemas/A.toml` as one file, so the old manifest's name must not
+    /// be retired after the new one is in place.
+    #[cfg(windows)]
+    #[test]
+    fn a_case_only_rename_keeps_the_new_file() {
+        let d = tmp("case");
+        let install = d.join("NVForever");
+        put(&install.join("schemas").join("a.toml"), "a 0.7.0");
+        let payload = d.join("payload");
+        put(&payload.join("schemas").join("A.toml"), "a 0.8.0");
+        let old = Manifest { version: "0.7.0".into(), files: vec!["schemas/a.toml".into()] };
+        let files = vec![PathBuf::from("schemas").join("A.toml")];
+        let p = plan(&install, &files, |p| p.exists(), Some(&old), "0.7.0", "0.8.0").unwrap();
+        assert_eq!(p.aside, vec![PathBuf::from("schemas").join("A.toml")], "the old name is the same file");
+        apply(&install, &payload, &p, None).unwrap();
+        assert_eq!(read(&install.join("schemas").join("A.toml")), "a 0.8.0");
+        assert!(read_manifest(&install).unwrap().files.contains(&"schemas/A.toml".to_string()));
+        let _ = fs::remove_dir_all(&d);
+    }
+
     /// A release folder as a player has it: programs, a schema, a file of their own.
     fn fixture_install(dir: &Path, version: &str) {
         for p in [launcher_exe(), programs()[0].clone(), programs()[1].clone()] {
@@ -1104,6 +1142,7 @@ mod tests {
     /// fixture release on a local server into a fixture install; then the same with a
     /// checksum list that does not match, which must leave the install alone.
     #[test]
+    #[cfg_attr(windows, ignore = "opens a TCP listener on Windows")]
     fn update_from_a_local_release() {
         let Some(target) = target() else { return };
         let d = tmp("served");

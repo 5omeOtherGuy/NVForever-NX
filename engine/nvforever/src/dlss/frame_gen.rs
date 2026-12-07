@@ -398,7 +398,7 @@ impl Fullscreen {
         Self { pipeline, layout, groups: Vec::new() }
     }
 
-    /// Draws every pixel of `target` (load, not clear) from `inputs`.
+    /// Replaces every pixel of `target` from `inputs`.
     fn draw(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, inputs: &[&wgpu::TextureView], target: &wgpu::TextureView) {
         let group = match self.groups.iter().find(|(k, _)| k.iter().eq(inputs.iter().copied())) {
             Some((_, group)) => group.clone(),
@@ -419,7 +419,7 @@ impl Fullscreen {
                 view: target,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
             })],
             depth_stencil_attachment: None,
             timestamp_writes: None,

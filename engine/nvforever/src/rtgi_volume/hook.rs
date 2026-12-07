@@ -20,14 +20,16 @@ pub const DIFFUSE_LINE: &str = "        direct_light += nvf_display_to_linear(mi
 /// is the sum itself, so the line is the one it replaces. The occlusion
 /// is the ambient's own: `diffuse_occlusion`, times the ambient occlusion's factor per colour
 /// channel where its hook runs (ssao_lighting/hook.rs `AMBIENT_LINE_HOOKED`; its one read of
-/// the texels is used again).
+/// the texels is used again). The bounce is linear light, so it takes the plain fit on the
+/// factor as it is (ssao_lighting.wesl `nvf_ao_multibounce_linear`, the values it took
+/// before #5169), not the display sum's decoded and re-encoded one [design].
 pub const DIFFUSE_LINE_HOOKED: &str = "        @if(!NVF_RTGI_VOLUME)
         direct_light += nvf_display_to_linear(min(nvf_linear_to_display(diffuse_color) * nvf_sum, vec3(1.0))) / view_bindings::view.exposure;
         // NVForever RTGI volume (nvforever rtgi_volume.rs): the light with the volume's bounce.
         @if(NVF_RTGI_VOLUME && !NVF_AMBIENT_OCCLUSION)
         let nvf_rtgi_occlusion = diffuse_occlusion;
         @if(NVF_RTGI_VOLUME && NVF_AMBIENT_OCCLUSION)
-        let nvf_rtgi_occlusion = diffuse_occlusion * nvf_ao_multibounce(nvf_ao_ambient, diffuse_color);
+        let nvf_rtgi_occlusion = diffuse_occlusion * nvf_ao_multibounce_linear(nvf_ao_ambient, diffuse_color);
         @if(NVF_RTGI_VOLUME)
         direct_light += nvf_display_to_linear(min(nvf_linear_to_display(diffuse_color) * pow(max(nvf_rtgi_light(nvf_weights.x * nvf_ambient, nvf_sum, nvf_rtgi_occlusion, in.world_position.xyz, in.N, in.V), vec3(0.0)), vec3(1.0 / 2.2)), vec3(1.0))) / view_bindings::view.exposure;
 ";

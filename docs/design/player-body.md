@@ -426,7 +426,7 @@ itself turns exactly as the mouse says.
 - It turns and moves `Bip01 Translate` about the eye in the view's frame, after the
   clips are blended, so the camera does not move; it fades out (0.15 s) under the
   Pip-Boy, while an idle drives the view and in third person.
-- A switch, off by default since 2026-11-16 (`--weapon-sway` / `--no-weapon-sway`), Weapon Inertia on the settings page (key
+- A switch, on by default since 2026-11-30 (off from 2026-11-16; `--weapon-sway` / `--no-weapon-sway`), Weapon Inertia on the settings page (key
   `weapon-inertia`, "Weapon sway" and `weapon-sway` until 2026-11-15). The exit summary gives the most turn lag, the deepest bob and the
   deepest jump or landing dip.
 
@@ -641,14 +641,19 @@ three states on the settings page from every part on, then walk, aim, fire, jump
 crouch: the last times must be within the fades after the switch (about 6 s), not during
 the motion after it.
 
-The Global Toggle and Advanced Recoil are on by default; Movement Inertia, Weapon Handling,
-Animation Smoothing, Weapon Inertia and Camera Motion are off (each turned on by its own
-switch, `--movement-inertia`, `--weapon-handling`, `--animation-smoothing`, `--weapon-sway`,
-`--head-bob`, or on the page) [design: the owner, 2026-11-16, "make sure all advanced movement
-features are off by default except the improved/advanced recoil"]. A saved choice in the INI
-stays. At the start and at each change the log says which of the switches kept in
+The Global Toggle, Advanced Recoil and Weapon Inertia are on by default; Movement Inertia,
+Weapon Handling, Animation Smoothing and Camera Motion are off (each turned on by its own
+switch, `--movement-inertia`, `--weapon-handling`, `--animation-smoothing`, `--head-bob`, or
+on the page; Weapon Inertia off by `--no-weapon-sway`) [design: the owner, 2026-11-16, "make
+sure all advanced movement features are off by default except the improved/advanced recoil";
+Weapon Inertia on by default again by the owner's decision of 2026-11-30 on #4682 and #4940:
+the first-person clips stay as they are, nothing bobs by code with the row off, and the
+row's bob is the one shown where the clips leave the arms still (a two-handed weapon on the
+`mt` clips, a crippled leg's root-only `hurt\` clips, animation.md §9.5)]. A saved choice in
+the INI stays. At the start and at each change the log says which of the switches kept in
 `MovementInertia` are on (`advanced movement: Global Toggle on, ...`; smoke
-`advanced-movement-defaults`). Until 2026-11-16 all were on by default.
+`advanced-movement-defaults`), and the exit summary whether Weapon Inertia was (`player body
+summary: weapon sway on`). Until 2026-11-16 all were on by default.
 
 ### 1.4a.4 Advanced Movement: Sprint (#3000)
 
@@ -680,7 +685,8 @@ by eye; the speed and the AP rate the request's in #3000].
   sprint ends and starts again only after Sprint is let go and AP came back. God mode spends
   none.
 - **What stops it**: Sprint let go, aiming or blocking, the trigger, a reload (#3000;
-  `Combat::player_reloading`, logged `sprint: ended (reloading)`), sneaking or
+  `Combat::player_reloading`, logged `sprint: ended (reloading)`), a pending hotkey swap
+  while the previous weapon is being put away [design, #5419], sneaking or
   crouching (the press stops it at once, eased out), over-encumbered, swimming or more than 30 units deep in water, a script's
   movement lock, no AP. A jump does not: its speed carries into the air. Held on, the sprint
   comes back once the stop is gone. The log: `sprint: started, …`, `sprint: ended (<why>)
@@ -876,6 +882,11 @@ and "Body in first person" on the settings page (key `first-person-body`).
   The player's heading and pitch are set to the level view nearest the leaning one.
   In third person the pivot is lifted up to 40 units (`LYING_PIVOT_UP`) so the camera
   clears the bed. Facts and what was seen: docs/spec-notes/furniture.md §7.
+- In a conversation's close-up (docs/design/dialogue-play.md §8.8, 2026-11-30) the
+  body is not drawn, upright, seated or lying, from the moment the zoom is wanted until
+  it has eased out; the conversation's aim has the view, so the seated and lying limits
+  above do not turn it back meanwhile, and a view left beyond them comes round at 4
+  rad/s afterwards. The shadow stays.
 - The shadow is the whole body's, head and arms included: §1.6.
 
 Checked 2026-10-10 on the owner's install [observed in NVForever: screenshots kept

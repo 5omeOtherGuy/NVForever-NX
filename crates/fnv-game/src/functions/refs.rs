@@ -364,6 +364,13 @@ pub fn get_in_zone(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 pub fn get_in_same_cell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let t = a.form(0)?;
+    // A companion a co-op guest leads is with its leader, not the host: the followers
+    // quest's own wait-dismissal ("a waiting companion left in another cell from the
+    // player") asks about the host, and the roster's grace is what lets such a companion
+    // go (`crate::coop_companions`).
+    if t == FormId::PLAYER_REF && g.coop_led(r) {
+        return yes(true);
+    }
     let (c1, c2) = (g.cell_of(r), g.cell_of(t));
     yes(c1.is_some() && c1 == c2)
 }
@@ -537,7 +544,18 @@ pub fn mark_for_delete(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, Stri
 
 pub fn set_destroyed(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
-    g.extra.entry(r).or_default().destroyed = a.num_or(0, 1.0) != 0.0;
+    let on = a.num_or(0, 1.0) != 0.0;
+    // A co-op guest's own quest stages run (its new game's opening), but the stage that
+    // takes a door's destruction back runs only in the host's world: a guest's opening
+    // destroyed Doc Mitchell's front door (VCG01) and it stayed shut to the guest after
+    // the host had walked out [observed: co-op quest pilot, 2026-12-01]. As with
+    // DisablePlayerControls, a guest's quest scripts do not destroy references here; a
+    // reference's own script (one the guest set off) still does [design].
+    if on && g.coop_guest && ctx.quest.is_some() {
+        tracing::info!("co-op: {} would destroy {r} in this guest's world: not here (the host's world decides)", ctx.unit);
+        return none();
+    }
+    g.extra.entry(r).or_default().destroyed = on;
     none()
 }
 
@@ -601,7 +619,9 @@ pub fn get_is_lock_broken(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, S
 }
 
 /// `Ref.Activate [actor] [flag]`: with no actor the calling reference's action reference
-/// (inside OnActivate: whoever activated it) is used, and without one nothing happens;
+/// (inside OnActivate: whoever activated it) is used, and without one nothing happens
+/// (returns silently rather than failing the call) [documented: GECK wiki Activate;
+/// hypothesis / design: silent no-op matches the disabled-actor guard below];
 /// flag 0 runs the default action, bypassing OnActivate; flag 1 runs the OnActivate block
 /// instead [documented: GECK wiki Activate].
 ///
@@ -614,7 +634,9 @@ pub fn get_is_lock_broken(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, S
 pub fn activate(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let target = ctx.subject()?;
     let kept = || g.action_refs.get(&target).copied();
-    let actor = a.opt_form(0).or(ctx.action_ref).or_else(kept).ok_or("no action reference")?;
+    let Some(actor) = a.opt_form(0).or(ctx.action_ref).or_else(kept) else {
+        return none();
+    };
     // "Disabled actors cannot be forced to activate objects via Activate" [documented:
     // GECK wiki Disable notes].
     if matches!(base_sig(g, actor).as_ref(), Some(b"NPC_") | Some(b"CREA")) && !g.world.is_enabled(actor).unwrap_or(true) {
@@ -658,6 +680,18 @@ pub fn list_members(g: &Game, list: FormId) -> Vec<FormId> {
     v
 }
 
+/// Zero-allocation membership test for a form list: matches [`list_members`].contains(&item).
+#[inline]
+pub fn list_members_contains(g: &Game, list: FormId, item: FormId) -> bool {
+    if let Some(v) = g.list_edits.get(&list) {
+        return v.contains(&item);
+    }
+    if !g.form_lists.is_empty() && g.form_lists.get(&list).is_some_and(|v| v.contains(&item)) {
+        return true;
+    }
+    g.data.form_lists.get(&list).is_some_and(|v| v.contains(&item))
+}
+
 /// The items that can repair `item`: the members of its repair list (WEAP/ARMO `REPL`),
 /// authored, overridden by `SetRepairList`, and added at run time (docs/spec-notes/repair.md §5).
 pub fn repair_list(g: &Game, item: FormId) -> Vec<FormId> {
@@ -669,11 +703,10 @@ pub fn is_in_list(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let list = a.form(0)?;
     let b = base_of(g, r);
-    let m = list_members(g, list);
     // The base form only: a list holding the reference itself reads 0 [documented: GECK
     // wiki IsInList, "Will return False (0) if the form list contains the object's
     // reference itself, rather than its base form"].
-    yes(b.is_some_and(|b| m.contains(&b)))
+    yes(b.is_some_and(|b| list_members_contains(g, list, b)))
 }
 
 /// Inserts at index 0 [documented: catalogue summary]. A form a script added before moves

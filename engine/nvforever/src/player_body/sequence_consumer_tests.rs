@@ -164,6 +164,7 @@ fn authored_rig(world: &mut World, view: View, root_x: f32) -> OwnedRig {
         skeleton: "owned".into(),
         animator: Animator::new(skel, vec![root, driven, unbound], None),
         clips,
+        clip_info_by_path: HashMap::new(),
         variants: HashMap::new(),
         overrides: Arc::default(),
         active_clip: None,
@@ -194,11 +195,12 @@ fn authored_rig(world: &mut World, view: View, root_x: f32) -> OwnedRig {
         scope_eye: None,
         use_lens: false,
         sight_relief: None,
+        sights_line: SightsLine::default(),
         drawn: vec![],
         spawned_forms: vec![],
         shown: None,
         seen: None,
-        furniture: None,
+        furniture: None, furniture_over: None,
         since_attack: f32::INFINITY,
         attack_loop: None,
         wound_up: None,
@@ -258,6 +260,7 @@ fn neutral_frame(dt: f32) -> Frame {
         spin_now: false,
         wind_now: false,
         throw_held: false,
+        attack_held: false,
     }
 }
 

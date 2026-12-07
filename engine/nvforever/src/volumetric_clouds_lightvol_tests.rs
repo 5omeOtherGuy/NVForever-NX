@@ -453,6 +453,25 @@ fn the_light_volume_shaders_are_valid_wgsl() {
     assert!(producer.contains(&format!("const LV_STEP: f32 = {:.1};", lv::LV_SWEEP_STEP)));
 }
 
+/// The producer stores at most the largest finite half (#5078), as the CPU mirror's [`lv::lv_store`]
+/// does: a long grazing path through dense cloud would otherwise write +Inf into the R16Float texel.
+#[test]
+fn the_producer_clamps_to_half_range() {
+    let producer = include_str!("volumetric_clouds_lightvol.wesl").replace("\r\n", "\n");
+    assert!(producer.contains(&format!("const LV_HALF_MOST: f32 = {:.1};", lv::LV_HALF_MOST)), "the shader's bound is the mirror's");
+    assert_eq!(lv::LV_HALF_MOST, half::f16::MAX.to_f32(), "the largest finite R16Float");
+    let body = &producer[producer.find("fn lv_produce(").expect("the producer")..];
+    let body = &body[..body.find("\n}\n").expect("its end")];
+    assert!(body.trim_end().ends_with("return clamp(tau + up, 0.0, LV_HALF_MOST);"), "the stored depth is clamped");
+    // The other store is the zero of a node whose ray never reaches the next layer.
+    assert_eq!(body.matches("return ").count(), 2, "two stores");
+    assert!(body.contains("        return 0.0;\n"), "the early store is zero");
+    // The mirror's store of the same values.
+    assert_eq!(lv::lv_store(f32::MAX), lv::LV_HALF_MOST);
+    assert_eq!(lv::lv_store(1e9), lv::LV_HALF_MOST);
+    assert_eq!(lv::lv_store(-3.0), 0.0);
+}
+
 /// The view variant of the march differs from what a run draws in two functions' bodies alone (with the
 /// light volume off and on): `vc_view_code`, 0 without a view, and `vc_count_turn`, empty without one; the
 /// refined march's stretches end at the sampling ceiling for a camera under it (volumetric_clouds_model2_tests.rs
@@ -789,6 +808,55 @@ fn the_light_volume_restarts_on_a_jump() {
         s.encoded();
         assert_eq!(p.fronts[1].is_some(), frame >= 31, "frame {frame}");
     }
+}
+
+/// A frame whose sweep cannot be encoded for a reason known before planning (the noise not on the
+/// GPU, the producer compiling: `gpu::lv_prepare`) is held, not planned (#5078): no work, no drop,
+/// the fronts read, and the state exactly as it was, so the next plan is the one it would have been
+/// without the held frames. A plan made and never encoded still resets everything at the next plan,
+/// held frames between them or not.
+#[test]
+fn the_light_volume_holds_a_frame_it_cannot_encode() {
+    let cfg = lv::LvConfig { levels: lv::LvLevels::Both, cells: [lv::LV_ACROSS, lv::LV_FAR_ACROSS], taps: 0, spread: lv::LV_SPREAD };
+    let cam = Vec3::new(3_000.0, 900.0, -8_000.0);
+    let u = lv_frame_uniform(0.5, 45.0, [2.0, -1.0]);
+    let mut s = lv::LvSchedule::new(cfg);
+    for _ in 0..45 {
+        s.plan(&u, cam);
+        s.encoded();
+    }
+    let fronts = s.fronts();
+    assert!(fronts.iter().all(Option::is_some), "warm");
+    let reader = format!("{:?}", s.reader_bakes());
+    let twin = s.clone();
+    // Held frames (a resize's frames once gave this: the trace pass skipped the sweep): the fronts
+    // read, nothing swept, nothing dropped.
+    for frame in 0..6 {
+        let h = s.hold(&u, cam + Vec3::X * 10.0 * frame as f32);
+        assert_eq!(h.levels, [None, None], "frame {frame}: no work");
+        assert_eq!((h.fronts, h.event), (fronts, None), "frame {frame}");
+        assert_eq!((h.trace.lv.y, h.trace.lv.z), (1.0, 1.0), "frame {frame}: both levels read");
+        assert_eq!(format!("{:?}", s.reader_bakes()), reader, "frame {frame}: the shared reader's sets stay");
+    }
+    // The next plan is the one the schedule gives without the held frames.
+    let mut twin = twin;
+    let (p, q) = (s.plan(&u, cam), twin.plan(&u, cam));
+    // Compared as printed: a value that is not a number in a uniform prints the same.
+    assert_eq!(format!("{p:?}"), format!("{q:?}"), "a held frame changes nothing");
+    assert_eq!(format!("{:?}", s.levels), format!("{:?}", twin.levels));
+    assert!(p.event.is_none() && p.fronts.iter().all(Option::is_some), "{p:?}");
+    s.encoded();
+    // A plan made and not encoded (a genuine failure) still drops everything, held frames or not.
+    // The held frames after it give the trace no front: the plan's promotions were never written.
+    s.plan(&u, cam);
+    for _ in 0..3 {
+        let h = s.hold(&u, cam);
+        assert_eq!((h.fronts, h.event), ([None, None], None));
+        assert_eq!((h.trace.lv.y, h.trace.lv.z), (0.0, 0.0), "no level read while a plan is pending");
+    }
+    let p = s.plan(&u, cam);
+    assert_eq!(p.fronts, [None, None], "nothing claimed that was not written");
+    assert_eq!(p.event, Some("a frame's sweep was not drawn"));
 }
 
 /// Small `DENSITY`, `SHAPE` and `EROSION` edits (the inputs the light's field reads), below the weather's

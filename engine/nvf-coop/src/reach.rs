@@ -23,7 +23,7 @@ pub struct Reach {
     /// The code's address: the internet one when it is known, else this network's.
     pub lobby: Lobby,
     /// This PC's address on its network (friends there find the host by broadcast).
-    pub local: Ipv4Addr,
+    pub local: Option<Ipv4Addr>,
     /// The router opened the port; friends outside the host's network can come in.
     pub opened: bool,
     /// What the host should know (why friends outside may not get in), if anything.
@@ -32,25 +32,31 @@ pub struct Reach {
 
 /// Find the host's addresses and open `port` on its router.
 pub fn open(port: u16) -> Reach {
-    let local = local_ip().unwrap_or(Ipv4Addr::LOCALHOST);
+    let public = std::env::var(ADDRESS_ENV).ok().and_then(|a| a.trim().parse().ok());
+    open_with(port, local_ip(), public, crate::prefs::port_mapping())
+}
+
+fn open_with(port: u16, local: Option<Ipv4Addr>, public: Option<Ipv4Addr>, map_port: bool) -> Reach {
     let reach = |addr: Ipv4Addr, opened, note| Reach { lobby: Lobby::ip(addr, port), local, opened, note };
-    if let Some(public) = std::env::var(ADDRESS_ENV).ok().and_then(|a| a.trim().parse::<Ipv4Addr>().ok()) {
+    if let Some(public) = public {
         return reach(public, true, None);
     }
-    if !crate::prefs::port_mapping() {
+    // A network host with no usable address still offers LAN discovery [design].
+    let lan = local.unwrap_or(Ipv4Addr::BROADCAST);
+    if !map_port {
         let why = if crate::prefs::connection() == crate::prefs::Connection::LanOnly { "Co-op connection is LAN only" } else { "the router port setting is off" };
-        return reach(local, false, Some(format!("Only players on your network can join ({why}).")));
+        return reach(lan, false, Some(format!("Only players on your network can join ({why}).")));
     }
-    match open_router(local, port) {
+    match local.ok_or_else(|| "no local IPv4 address found".to_string()).and_then(|ip| open_router(ip, port)) {
         Ok(public) if carrier_nat(public) => reach(
-            local,
+            lan,
             false,
             Some("Your internet provider shares your address (carrier NAT): only friends on your network, or on Tailscale, can join.".into()),
         ),
         Ok(public) => reach(public, true, None),
         Err(why) => {
             let note = format!("Your router did not open the port ({why}): friends outside your network need UDP port {port} forwarded to this PC, or Tailscale.");
-            reach(stun().unwrap_or(local), false, Some(note))
+            reach(stun().unwrap_or(lan), false, Some(note))
         }
     }
 }
@@ -88,13 +94,24 @@ fn carrier_nat(ip: Ipv4Addr) -> bool {
     (a == 100 && (64..128).contains(&b)) || ip.is_private() || ip.is_unspecified()
 }
 
-/// This PC's address on its network: the one a packet to the internet would leave from
-/// (`connect` on UDP only picks the route; nothing is sent).
+/// This PC's IPv4 address on its network. Prefer the address the internet route uses
+/// (`connect` on UDP sends nothing), then an active LAN interface [design].
 pub fn local_ip() -> Option<Ipv4Addr> {
+    pick_local_ip(route_ip(), || {
+        netdev::get_interfaces().into_iter().filter(|i| i.is_up() && !i.is_loopback()).flat_map(|i| i.ipv4).map(|net| net.addr())
+    })
+}
+
+fn pick_local_ip<I: Iterator<Item = Ipv4Addr>>(routed: Option<Ipv4Addr>, interfaces: impl FnOnce() -> I) -> Option<Ipv4Addr> {
+    let usable = |ip: &Ipv4Addr| !(ip.is_unspecified() || ip.is_loopback() || ip.is_broadcast() || ip.is_multicast());
+    routed.filter(usable).or_else(|| interfaces().find(usable))
+}
+
+fn route_ip() -> Option<Ipv4Addr> {
     let s = UdpSocket::bind("0.0.0.0:0").ok()?;
     s.connect("8.8.8.8:80").ok()?;
     match s.local_addr().ok()?.ip() {
-        IpAddr::V4(ip) if !ip.is_unspecified() => Some(ip),
+        IpAddr::V4(ip) => Some(ip),
         _ => None,
     }
 }
@@ -136,6 +153,33 @@ pub fn stun() -> Option<Ipv4Addr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::code::DEFAULT_PORT;
+
+    #[test]
+    fn lan_host_without_a_default_route_advertises_its_interface() {
+        let host = Ipv4Addr::new(192, 168, 4, 26);
+        let guest = Ipv4Addr::new(192, 168, 5, 40);
+        let host_ip = pick_local_ip(None, || [Ipv4Addr::LOCALHOST, host].into_iter());
+        let guest_ip = pick_local_ip(None, || std::iter::once(guest));
+        let reach = open_with(DEFAULT_PORT, host_ip, None, false);
+        assert_eq!(reach.local, Some(host));
+        assert!(!reach.opened);
+        let lobby = Lobby::decode(&reach.lobby.encode()).unwrap();
+        let candidates = lobby.candidates(|| guest_ip);
+        assert_eq!(candidates[0], SocketAddr::from((host, DEFAULT_PORT)));
+        assert!(candidates.contains(&SocketAddr::from(([192, 168, 7, 255], DEFAULT_PORT))));
+        assert_eq!(candidates.last(), Some(&SocketAddr::from((Ipv4Addr::BROADCAST, DEFAULT_PORT))));
+    }
+
+    #[test]
+    fn network_host_without_a_usable_address_still_offers_lan_discovery() {
+        let reach = open_with(DEFAULT_PORT, None, None, false);
+        let lobby = Lobby::decode(&reach.lobby.encode()).unwrap();
+        assert_eq!(
+            lobby.candidates(|| None),
+            [SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_PORT)), SocketAddr::from((Ipv4Addr::BROADCAST, DEFAULT_PORT))]
+        );
+    }
 
     #[test]
     fn carrier_nat_addresses() {

@@ -657,20 +657,20 @@ type ViewFilter = Or<(With<FlyCam>, With<ReflectionCamera>, With<LensCamera>, Wi
 type LightCandidate = (Entity, Has<Sun>, Has<OutdoorSunLight>);
 type LightFilter = Or<(With<Sun>, With<OutdoorSunLight>)>;
 
-/// Put [`OutdoorSunLight`] on the sun light while outdoors and the plumbing is on or the
-/// light in the air wants it (absent: off), and [`SunVisibilityView`] on the world cameras
-/// while the plumbing is on; take them off otherwise.
+/// Put [`OutdoorSunLight`] on the sun light while outdoors ([`crate::sky::indoors`], the sky
+/// there) and the plumbing is on or the light in the air wants it (absent: off), and
+/// [`SunVisibilityView`] on the world cameras while the plumbing is on; take them off otherwise.
 pub(crate) fn mark_targets(
     mut commands: Commands,
     vis: Res<SunVisibility>,
     air: Option<Res<crate::medium_air_demand::AirWanted>>,
-    sky: Option<Res<SkyState>>,
+    (sky, streamer): (Option<Res<SkyState>>, Option<Res<crate::world::Streamer>>),
     lights: Query<LightCandidate, LightFilter>,
     views: Query<ViewCandidate, ViewFilter>,
 ) {
     let active = vis.active();
     let sun_wanted = active || air.is_some_and(|a| a.0);
-    let outdoors = sky.is_some_and(|s| s.interior.is_none());
+    let outdoors = sky.is_some() && !crate::sky::indoors(streamer.as_deref(), sky.as_deref());
     for (e, sun, marked) in &lights {
         let want = sun_wanted && outdoors && sun;
         if want && !marked {
@@ -697,12 +697,14 @@ pub const CLOUD_VOLUME_ROOM_MARGIN: u32 = 4;
 
 /// The mesh view layout's sampled textures at its fullest when [`MeshPipelineViewLayouts`] is not
 /// there to count them (bevy_pbr mesh_view_bindings.rs `layout_entries` for
-/// [`fullest_view_key`]): the point and directional shadow maps (2, 5), the depth and motion
-/// prepasses (20, 22), the view transmission
+/// [`fullest_view_key`], #5077): the point shadow maps and their far maps (2, 50), the directional
+/// shadow maps (5), the depth, normal and motion prepasses (20, 21, 22), the view transmission
 /// texture every 3D camera has (24, nvf-assets nif_material.rs), the sun visibility's cloud and
-/// terrain maps (40, 41), the light volume's arrays (45, 46), the ambient occlusion (44) and,
-/// on a device without binding arrays, [`REFLECTION_CUBE_TEXTURES`].
-pub const FULLEST_VIEW_TEXTURES: u32 = 10 + REFLECTION_CUBE_TEXTURES;
+/// terrain maps (40, 41), the ambient occlusion (44), the light volume's arrays (45, 46), the RTGI
+/// volume (48) and, on a device without binding arrays, [`REFLECTION_CUBE_TEXTURES`]. The skin
+/// colour's bindings (51, 52) are storage textures, counted against another limit
+/// [verified against the code: the test `fullest_view_textures_are_the_layouts`].
+pub const FULLEST_VIEW_TEXTURES: u32 = 13 + REFLECTION_CUBE_TEXTURES;
 /// A view's reflection cube (nvf-assets reflection_cube.rs: Bevy's `ENVIRONMENT_MAP`) without
 /// binding arrays: the diffuse and the specular cube (bevy_pbr environment_map.rs
 /// `get_bind_group_layout_entries`; with them they are arrays, counted against another limit).
@@ -764,14 +766,18 @@ impl CloudVolumeRoom {
 
 /// The mesh view layout key at its fullest in this game of a view with the light volume's arrays:
 /// every key bit such a view can have (graphics.rs: the depth prepass always, motion vectors with a
-/// temporal method; the transmission texture
+/// temporal method; the normal prepass, which no camera of the game asks for today but a view may
+/// carry (medium.rs follows it); the transmission texture
 /// on every 3D camera; fog; the reflection cube of authored materials; the sun visibility and the
-/// ambient occlusion in the lighting). Not the tonemapping in the shader (a table more): the arrays
+/// ambient occlusion in the lighting; the RTGI volume, rtgi_volume/; the skin colour,
+/// sss/screen.rs). Not the tonemapping in the shader (a table more): the arrays
 /// come with the Volumetric clouds row, which keeps the main view HDR, and the mirror's and the
-/// lens's cameras always are.
+/// lens's cameras always are. Nor the layout bits of Bevy features the game does not use (the
+/// test `fullest_view_textures_are_the_layouts` lists them).
 pub fn fullest_view_key() -> MeshPipelineViewLayoutKey {
     MeshPipelineViewLayoutKey::from(
         MeshPipelineKey::DEPTH_PREPASS
+            | MeshPipelineKey::NORMAL_PREPASS
             | MeshPipelineKey::MOTION_VECTOR_PREPASS
             | MeshPipelineKey::ENVIRONMENT_MAP
             | MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE
@@ -780,7 +786,9 @@ pub fn fullest_view_key() -> MeshPipelineViewLayoutKey {
             | MeshPipelineKey::NVF_CLOUD_VISIBILITY
             | MeshPipelineKey::NVF_TERRAIN_VISIBILITY
             | MeshPipelineKey::NVF_CLOUD_VOLUME_VISIBILITY
-            | MeshPipelineKey::NVF_AMBIENT_OCCLUSION,
+            | MeshPipelineKey::NVF_AMBIENT_OCCLUSION
+            | MeshPipelineKey::NVF_RTGI_VOLUME
+            | MeshPipelineKey::NVF_SKIN_ALBEDO,
     )
 }
 
@@ -1576,6 +1584,37 @@ pub(crate) mod tests {
         }
     }
 
+    /// #5077: an interior cell without lighting of its own (the streamer's cell set, the sky's
+    /// interior lighting not) is indoors: the sun light is not marked, for the surface rows and
+    /// for the light in the air; out of the cell, marked again. No streamer: the sky decides.
+    #[test]
+    fn a_lightless_interior_is_indoors() {
+        use crate::medium_air_demand::AirWanted;
+        use crate::sky::cartographer_live_tests::test_streamer;
+        let images = Handle::<Image>::default();
+        for (surface, air) in [(true, false), (false, true)] {
+            let mut app = App::new();
+            let vis = if surface { SunVisibility { cloud: Some(checker_cloud(images.clone())), ..default() } } else { SunVisibility::default() };
+            app.insert_resource(vis).insert_resource(SkyState::default()).insert_resource(AirWanted(air)).add_systems(Update, mark_targets.run_if(marking_needed));
+            let sun = app.world_mut().spawn((Sun, DirectionalLight::default())).id();
+            app.update();
+            assert!(app.world().get::<OutdoorSunLight>(sun).is_some(), "no streamer, the sky outdoors: marked ({surface}, {air})");
+            app.insert_resource(test_streamer(Some(0x0001_0000)));
+            app.update();
+            assert!(app.world().resource::<SkyState>().interior.is_none());
+            assert!(app.world().get::<OutdoorSunLight>(sun).is_none(), "the streamer's interior, no cell lighting: unmarked ({surface}, {air})");
+            app.world_mut().resource_mut::<crate::world::Streamer>().interior = None;
+            app.update();
+            assert!(app.world().get::<OutdoorSunLight>(sun).is_some(), "outdoors again: marked ({surface}, {air})");
+        }
+        let (inside, outside) = (test_streamer(Some(1)), test_streamer(None));
+        let unlit = SkyState::default();
+        let mut lit = SkyState::default();
+        lit.interior = Some(Default::default());
+        assert!(crate::sky::indoors(Some(&inside), Some(&unlit)) && crate::sky::indoors(Some(&outside), Some(&lit)) && crate::sky::indoors(None, Some(&lit)));
+        assert!(!crate::sky::indoors(Some(&outside), Some(&unlit)) && !crate::sky::indoors(None, None) && !crate::sky::indoors(Some(&outside), None));
+    }
+
     #[test]
     fn hook_sits_in_the_sun_loop_outside_the_receiver_condition() {
         let (_, out) = hooked();
@@ -1765,8 +1804,8 @@ pub(crate) mod tests {
     /// fullest pipeline's fragment textures with them, plus the margin, fit the adapter's
     /// `max_sampled_textures_per_shader_stage`; else the weather-only layout, where every source but
     /// the aid `weather` takes the weather's layers. The counts here are this build's: the fullest
-    /// view layout 10 with the arrays (shadow maps 2, depth and motion prepasses 2,
-    /// transmission 1, sun visibility 2 + 2, ambient occlusion 1), two more with a reflection cube
+    /// view layout 13 with the arrays (shadow maps 3, depth, normal and motion prepasses 3,
+    /// transmission 1, sun visibility 2 + 2, ambient occlusion 1, RTGI volume 1; #5077), two more with a reflection cube
     /// on a device without binding arrays; StandardMaterial's 8 with `pbr_specular_textures`, the
     /// NIF material's 12, the folded terrain's 28 with #3322's and #3846's height maps, drawn where it is bindless
     /// only (its textures are in binding arrays then), and 10
@@ -1785,19 +1824,19 @@ pub(crate) mod tests {
         let sky = standard + textures(&unix_lines(include_str!("sky.rs")), "pub struct SkyDisplay {", "\n}\n");
         assert_eq!((standard, nif, folded, sky), (8, 12, 28, 10));
         // Not bindless: the folded terrain is not drawn; with a reflection cube (no binding arrays)
-        // 24 with the arrays, 28 with the margin.
+        // 27 with the arrays, 31 with the margin.
         let others = [nif, standard + 2, standard, sky];
         let material = most_textures((folded, false), &others);
-        assert_eq!((FULLEST_VIEW_TEXTURES, material), (12, 12));
+        assert_eq!((FULLEST_VIEW_TEXTURES, material), (15, 12));
         assert!(!CloudVolumeRoom::new(16, FULLEST_VIEW_TEXTURES, material, false).fits, "WebGPU's default 16");
-        assert!(!CloudVolumeRoom::new(27, FULLEST_VIEW_TEXTURES, material, false).fits, "one short of the margin");
-        assert!(CloudVolumeRoom::new(28, FULLEST_VIEW_TEXTURES, material, false).fits);
-        assert!(CloudVolumeRoom::new(26, FULLEST_VIEW_TEXTURES - REFLECTION_CUBE_TEXTURES, material, false).fits, "the cube takes two of them");
-        // Bindless, the cubes in binding arrays: 20 with the arrays, 24 with the margin. A bindless
+        assert!(!CloudVolumeRoom::new(30, FULLEST_VIEW_TEXTURES, material, false).fits, "one short of the margin");
+        assert!(CloudVolumeRoom::new(31, FULLEST_VIEW_TEXTURES, material, false).fits);
+        assert!(CloudVolumeRoom::new(29, FULLEST_VIEW_TEXTURES - REFLECTION_CUBE_TEXTURES, material, false).fits, "the cube takes two of them");
+        // Bindless, the cubes in binding arrays: 23 with the arrays, 27 with the margin. A bindless
         // terrain counts with what it keeps outside them.
         assert_eq!((most_textures((0, true), &[0, 0, 0, sky]), most_textures((folded, true), &others)), (10, 28));
         let view = FULLEST_VIEW_TEXTURES - REFLECTION_CUBE_TEXTURES;
-        assert!(!CloudVolumeRoom::new(23, view, sky, true).fits && CloudVolumeRoom::new(24, view, sky, true).fits);
+        assert!(!CloudVolumeRoom::new(26, view, sky, true).fits && CloudVolumeRoom::new(27, view, sky, true).fits);
         assert!(CloudVolumeRoom::new(1 << 20, FULLEST_VIEW_TEXTURES, 28, false).fits, "a desktop adapter's limit");
         // The views that take the arrays are HDR, so none tonemaps in the shader; the cube is
         // counted with the others.
@@ -1852,6 +1891,51 @@ pub(crate) mod tests {
         assert!(mesh.contains("            if key.contains(MeshPipelineKey::NVF_CLOUD_VOLUME_VISIBILITY) {\n                shader_defs.push(\"NVF_CLOUD_VOLUME\".into());"));
         assert!(view.contains("                if sun.cloud_volume {\n                    layout_key |= MeshPipelineViewLayoutKey::NVF_CLOUD_VOLUME;"));
         assert_eq!(view.matches("(45, &sun.light_near)").count(), 1, "bound in the one place, under cloud_volume");
+    }
+
+    /// #5077: [`FULLEST_VIEW_TEXTURES`] is what bevy_pbr lays out for [`fullest_view_key`] (counted
+    /// on wgpu's no-op device, the reflection cube as on a device without binding arrays), and every
+    /// view layout bit that adds a fragment-stage sampled texture is in the key or among the bits it
+    /// leaves out on purpose: the tonemapping in the shader (the views with the arrays are HDR),
+    /// Bevy's own SSAO (the game's occlusion is `NVF_AMBIENT_OCCLUSION`), irradiance volumes, the
+    /// atmosphere, the deferred prepass and the blue noise, Bevy features no camera of the game
+    /// carries [verified against the code].
+    #[test]
+    fn fullest_view_textures_are_the_layouts() {
+        use bevy::render::renderer::RenderAdapter;
+        use bevy::tasks::block_on;
+        type K = MeshPipelineViewLayoutKey;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            flags: wgpu::InstanceFlags::default(),
+            memory_budget_thresholds: default(),
+            display: None,
+            backend_options: wgpu::BackendOptions { noop: wgpu::NoopBackendOptions { enable: true, ..default() }, ..default() },
+        });
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("the no-op adapter");
+        let (device, _queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..default() })).expect("the no-op device");
+        let mut world = World::new();
+        world.insert_resource(RenderDevice::from(device));
+        world.insert_resource(RenderAdapter::new(adapter));
+        world.run_system_cached(bevy::pbr::init_mesh_pipeline_view_layouts).expect("the layouts");
+        let layouts = world.resource::<MeshPipelineViewLayouts>();
+        let textures = |key: K| view_counts(layouts, key).textures;
+        let full = fullest_view_key();
+        let cube = textures(full) - textures(full.difference(K::ENVIRONMENT_MAP));
+        assert!(cube == 0 || cube == REFLECTION_CUBE_TEXTURES, "the cube's {cube}");
+        assert_eq!(textures(full) - cube + REFLECTION_CUBE_TEXTURES, FULLEST_VIEW_TEXTURES, "the fallback is the layout's count");
+        // The three bits #5077 added: the normal prepass and the RTGI volume one sampled texture
+        // each, the skin colour none (storage textures, another limit).
+        for (bit, more) in [(K::NORMAL_PREPASS, 1), (K::NVF_RTGI_VOLUME, 1), (K::NVF_SKIN_ALBEDO, 0)] {
+            assert!(full.contains(bit), "{bit:?}");
+            assert_eq!(textures(full) - textures(full.difference(bit)), more, "{bit:?}");
+        }
+        let left_out = K::TONEMAP_IN_SHADER | K::SCREEN_SPACE_AMBIENT_OCCLUSION | K::IRRADIANCE_VOLUME | K::ATMOSPHERE | K::DEFERRED_PREPASS | K::STBN;
+        assert!(!full.intersects(left_out));
+        for bit in K::all().iter().filter(|b| !full.contains(*b)) {
+            assert!(textures(full | bit) == textures(full) || left_out.contains(bit), "{bit:?} adds a sampled texture the fullest key leaves out");
+        }
+        assert!(textures(full | K::TONEMAP_IN_SHADER) > textures(full), "the left-out list holds a bit that does add one");
     }
 
     /// The automatic source's gate when the volumetric sky is shown.

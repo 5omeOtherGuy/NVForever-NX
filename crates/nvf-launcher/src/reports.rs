@@ -66,6 +66,10 @@ pub struct Deleted {
 /// failure the IDs the server did take are forgotten already, so trying again asks only for
 /// the rest.
 pub fn delete_all(home: &EngineHome) -> Result<Deleted, String> {
+    delete_all_with(home, delete_request)
+}
+
+fn delete_all_with(home: &EngineHome, request: impl Fn(&str, &str) -> Option<u16>) -> Result<Deleted, String> {
     let r = Reports::load(home);
     let url = endpoint(&r);
     let all = installs(&r);
@@ -74,7 +78,7 @@ pub fn delete_all(home: &EngineHome) -> Result<Deleted, String> {
     }
     let mut failed = 0;
     for (id, token) in &all {
-        if done(delete_request(&format!("{url}/v1/install/{id}"), token)) {
+        if done(request(&format!("{url}/v1/install/{id}"), token)) {
             let mut r = Reports::load(home);
             r.past.retain(|(i, _)| i != id);
             r.save(home).map_err(|e| format!("deleted on the server, but could not be noted here: {e}"))?;
@@ -200,12 +204,11 @@ mod tests {
     #[test]
     fn a_pending_report_that_cannot_be_removed_is_counted() {
         use std::os::unix::fs::PermissionsExt;
-        let (url, _) = serve(204);
-        let h = home("left", &url, false);
+        let h = home("left", DEFAULT_ENDPOINT, false);
         let pending = h.reports().join("pending");
         // A read-only folder: its files cannot be removed (Unix; Windows has no such folder).
         std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let r = delete_all(&h);
+        let r = delete_all_with(&h, |_, _| Some(204));
         std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(0o755)).unwrap();
         // Run as root, the folder's mode does not stop the removal: nothing to count then.
         let expected = if pending.join("session-1.json").exists() { 1 } else { 0 };
@@ -220,12 +223,11 @@ mod tests {
     #[test]
     fn a_pending_report_held_open_is_counted() {
         use std::os::windows::fs::OpenOptionsExt;
-        let (url, _) = serve(204);
-        let h = home("held", &url, false);
+        let h = home("held", DEFAULT_ENDPOINT, false);
         let file = h.reports().join("pending").join("session-1.json");
         // FILE_SHARE_READ only: others may read it, not delete it.
         let held = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&file).unwrap();
-        let r = delete_all(&h);
+        let r = delete_all_with(&h, |_, _| Some(204));
         drop(held);
         assert_eq!(r, Ok(Deleted { ids: 2, left: 1 }));
         assert!(file.exists());
@@ -235,17 +237,17 @@ mod tests {
     /// #4591: a pending report that cannot be read (its ID unknown) is counted and kept.
     #[test]
     fn an_unreadable_pending_report_is_counted() {
-        let (url, _) = serve(204);
-        let h = home("unreadable", &url, false);
+        let h = home("unreadable", DEFAULT_ENDPOINT, false);
         let file = h.reports().join("pending").join("session-3.json");
         std::fs::write(&file, b"{\"install_id\":\"ol").unwrap();
-        assert_eq!(delete_all(&h), Ok(Deleted { ids: 2, left: 1 }));
+        assert_eq!(delete_all_with(&h, |_, _| Some(204)), Ok(Deleted { ids: 2, left: 1 }));
         assert!(file.exists());
         assert!(!h.reports().join("pending").join("session-1.json").exists());
         let _ = std::fs::remove_dir_all(&h.root);
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "opens a TCP listener on Windows")]
     fn deletes_every_install_and_takes_a_new_id() {
         let (url, seen) = serve(204);
         let h = home("ok", &url, true);
@@ -265,16 +267,14 @@ mod tests {
 
     #[test]
     fn reports_off_leave_no_id_and_a_refusal_keeps_them() {
-        let (url, _) = serve(404);
-        let h = home("off", &url, false);
-        assert_eq!(delete_all(&h), Ok(Deleted { ids: 2, left: 0 }), "404: nothing left under that ID, which is what was asked");
+        let h = home("off", DEFAULT_ENDPOINT, false);
+        assert_eq!(delete_all_with(&h, |_, _| Some(404)), Ok(Deleted { ids: 2, left: 0 }), "404: nothing left under that ID, which is what was asked");
         let r = Reports::load(&h);
         assert_eq!((r.install_id, r.delete_token), (None, None));
         let _ = std::fs::remove_dir_all(&h.root);
 
-        let (url, _) = serve(500);
-        let h = home("refused", &url, true);
-        assert!(delete_all(&h).is_err());
+        let h = home("refused", DEFAULT_ENDPOINT, true);
+        assert!(delete_all_with(&h, |_, _| Some(500)).is_err());
         let r = Reports::load(&h);
         assert_eq!(r.install_id.as_deref(), Some("now"), "kept, to try again");
         assert_eq!(r.past.len(), 1);

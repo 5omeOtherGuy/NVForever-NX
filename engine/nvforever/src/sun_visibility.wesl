@@ -97,6 +97,11 @@ fn nvf_cloud_transmittance(P: vec3<f32>, L: vec3<f32>) -> f32 {
     }
     let only = (nvf_sun.mode.x & 8u) != 0u;
     let up = L.y;
+    // A light at or below the low-sun band casts no shadow: answered before the volume's reads
+    // when no debug view needs them (#5077; the same K).
+    if (nvf_sun.mode.x & 48u) == 0u && up <= nvf_sun.volume.y {
+        return 1.0;
+    }
     let r = lvr_optical_depth(nvf_light_near, nvf_light_far, nvf_sun_visibility_sampler, nvf_sun.light_volume, P, L);
     // The debug views (NVF_PLAY_DEBUG_CLOUD_SHADOWS_SOURCE=share|depth): the covered share, the
     // depth over 8, in place of K.

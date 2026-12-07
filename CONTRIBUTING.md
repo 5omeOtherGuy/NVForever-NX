@@ -49,10 +49,13 @@ These come from [LEGAL.md](LEGAL.md), which has the full reasoning.
      debug symbols and translated decompiled code.
    - **niftools `nif.xml`** and **xEdit's definitions**: read them as documentation. Don't
      generate code from them.
-5. **Don't transcribe the original's text.** Words the game shows that are not in its
-   data files (built-in labels, a terminal's header) are not copied from the screen or
-   the program. Read them from the load order when it has them; otherwise write
-   NVForever's own wording.
+5. **Take the original's text from the screen, never from the program.** Words the game
+   shows that are not in its data files (built-in labels, a terminal's header) are read
+   from the load order when it has them. Otherwise a word seen on the original's screen
+   in the running game may be used, tagged `[observed: …]` with where it was seen and
+   checked in game; or write NVForever's own wording. Never pull text out of
+   `FalloutNV.exe` or another game binary (strings tools, hex editors, disassemblers,
+   memory dumps) or dump the built-in game-setting values in bulk (LEGAL.md).
 6. **Commit no game data.** That means no `.esm`/`.esp`/`.bsa`, meshes, textures, audio,
    saves or executables, and no screenshots or frames rendered from game data. Goldens,
    dumps and captures made from your copy stay in a private folder outside the

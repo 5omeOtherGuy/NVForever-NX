@@ -746,6 +746,14 @@ pub struct Ai {
     pub events: Vec<Logged>,
     /// Furniture in use: the reference and its user.
     taken: BTreeMap<FormId, FormId>,
+    /// Idle markers a sandbox chose, kept for the actor going to or standing at them: the
+    /// reference and its user. Apart from [`Self::taken`], which says what an actor sits
+    /// or lies on ([`Self::furniture_of`]); a sandbox's choice passes over both. Without
+    /// it several actors chose one marker, and those put at their choice on the player's
+    /// arrival stood on one spot (#5499: four of Vikki and Vance's residents on
+    /// DefaultHumanIdleMarker 0x00162C27) [design: the original lets one actor use an
+    /// idle marker at a time, GECK wiki Idle Marker, "an actor" uses it; not captured].
+    markers: BTreeMap<FormId, FormId>,
     /// Which furniture an actor may be given ([`Ai::set_furniture_facts`]).
     pub(crate) furniture: crate::furniture::Eligibility,
     /// Hellos and random conversations ([`Ai::social`]).
@@ -774,17 +782,22 @@ pub struct Ai {
     /// The scripts' navmesh switches last applied to the graph
     /// ([`Ai::apply_navmesh_switches`]).
     applied_switches: Option<BTreeMap<u32, bool>>,
-    /// The world's lock serial last brought into the graph ([`Ai::apply_door_locks`]).
-    applied_locks: Option<(u64, u64)>,
+    /// The world's epoch, lock serial, and presence serial last brought into the graph
+    /// ([`Ai::apply_door_locks`]).
+    applied_locks: Option<(u64, u64, u64)>,
     /// Doors the game has locked that are not in the world now: their locks are left out
     /// of the graph until they are enabled ([`Ai::apply_door_locks`]).
     withheld_locks: Vec<u32>,
-    /// The world's presence serial and the graph's obstacle stamp after the obstacles
-    /// were last brought into the graph ([`Ai::obstacles_in_line`]).
-    applied_obstacles: Option<(u64, u64)>,
-    /// The world's presence serial last brought into the graph's load doors
+    /// The world's epoch, presence serial, and the graph's obstacle stamp after the
+    /// obstacles were last brought into the graph ([`Ai::obstacles_in_line`]).
+    applied_obstacles: Option<(u64, u64, u64)>,
+    /// The world's epoch and presence serial last brought into the graph's load doors
     /// ([`Ai::apply_door_presence`]).
-    applied_presence: Option<u64>,
+    applied_presence: Option<(u64, u64)>,
+    /// Lazily-built reverse index of doors and obstacles by FormID and enable-parent
+    /// ancestors so presence ticks stay O(changed) instead of scanning every door/obstacle
+    /// in the world on dynamic or unrelated presence changes [design].
+    presence_index: Option<NavPresenceIndex>,
     /// Doors that open in place, closed, that an unreachable report named as closing a
     /// package's way ([`Ai::why_unreachable`]); one that opens brings the packages set
     /// aside back ([`Ai::apply_doors_opened`]).
@@ -838,6 +851,104 @@ struct Stall {
     to: Option<Place>,
 }
 
+/// Reverse index of navmesh doors and obstacles (plus their enable-parent ancestor chains)
+/// keyed by the graph/world topology snapshot [design].
+struct NavPresenceIndex {
+    nav_ptr: usize,
+    world_epoch: u64,
+    full_serial: u64,
+    doors_len: usize,
+    in_place_len: usize,
+    obstacle_count: usize,
+    doors: std::collections::HashSet<u32>,
+    door_dependents: std::collections::HashMap<FormId, Vec<u32>>,
+    obstacle_dependents: std::collections::HashMap<FormId, Vec<u32>>,
+}
+
+impl NavPresenceIndex {
+    fn index_enable_parents(
+        world: &fnv_sim::World<'_>,
+        root: u32,
+        dependents: &mut std::collections::HashMap<FormId, Vec<u32>>,
+    ) {
+        let child = FormId(root);
+        let Some(mut parent) = world.enable_parent(child) else { return };
+        let mut visited = std::collections::HashSet::from([child]);
+        while visited.insert(parent.reference) {
+            // Follow the links once per reference, even in a cycle. The live
+            // presence check handles missing parents, inversion and own-enable overrides.
+            dependents.entry(parent.reference).or_default().push(root);
+            let Some(next) = world.enable_parent(parent.reference) else { break };
+            parent = next;
+        }
+    }
+
+    fn build(game: &Game, nav: &NavGraph) -> Self {
+        let door_refs = nav.door_refs();
+        let mut doors = std::collections::HashSet::with_capacity(door_refs.len());
+        let mut door_dependents: std::collections::HashMap<FormId, Vec<u32>> = std::collections::HashMap::new();
+        for d in door_refs {
+            doors.insert(d);
+            Self::index_enable_parents(&game.world, d, &mut door_dependents);
+        }
+        let obstacle_count = nav.obstacles.len();
+        let mut obstacle_dependents: std::collections::HashMap<FormId, Vec<u32>> = std::collections::HashMap::new();
+        for &r in nav.obstacles.keys() {
+            Self::index_enable_parents(&game.world, r, &mut obstacle_dependents);
+        }
+        NavPresenceIndex {
+            nav_ptr: nav as *const NavGraph as usize,
+            world_epoch: game.world.presence_epoch(),
+            full_serial: game.world.presence_full_serial(),
+            doors_len: nav.doors.len(),
+            in_place_len: nav.in_place.len(),
+            obstacle_count,
+            doors,
+            door_dependents,
+            obstacle_dependents,
+        }
+    }
+
+    fn matches(&self, game: &Game, nav: &NavGraph) -> bool {
+        self.nav_ptr == (nav as *const NavGraph as usize)
+            && self.world_epoch == game.world.presence_epoch()
+            && self.full_serial == game.world.presence_full_serial()
+            && self.doors_len == nav.doors.len()
+            && self.in_place_len == nav.in_place.len()
+            && self.obstacle_count == nav.obstacles.len()
+    }
+
+    fn affected_doors(&self, changes: &[(u64, FormId)]) -> Vec<u32> {
+        let mut out = Vec::new();
+        for &(_, id) in changes {
+            if self.doors.contains(&id.0) {
+                out.push(id.0);
+            }
+            if let Some(deps) = self.door_dependents.get(&id) {
+                out.extend_from_slice(deps);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    fn affected_obstacles(&self, nav: &NavGraph, changes: &[(u64, FormId)]) -> Vec<u32> {
+        let mut out = Vec::new();
+        for &(_, id) in changes {
+            if nav.obstacles.contains_key(&id.0) {
+                out.push(id.0);
+            }
+            if let Some(deps) = self.obstacle_dependents.get(&id) {
+                out.extend_from_slice(deps);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
 /// An actor's speeds in the order [`Stall::gait`] counts them.
 fn gait_speeds(s: &ActorSpeeds) -> [f32; 4] {
     [s.calm.walk, s.calm.run, s.alert.walk, s.alert.run]
@@ -880,9 +991,13 @@ fn hdist(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
+fn usable_bearing(from: [f32; 3], to: [f32; 3]) -> bool {
+    hdist(from, to) >= 1.0
+}
+
 impl Ai {
     pub fn new(cfg: AiConfig) -> Ai {
-        Ai { cfg, agents: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), paces: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), lead_progress: BTreeMap::new(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new() }
+        Ai { cfg, agents: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), markers: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), paces: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, presence_index: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), lead_progress: BTreeMap::new(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new() }
     }
 
     /// Give the AI what the assets say about furniture and skeletons ([`crate::furniture`]),
@@ -956,15 +1071,85 @@ impl Ai {
     /// 0x0D009B07 (lock level 255, no key, disabled when Death From Above gets there) made
     /// every path past it unreachable (issue #2766). Its lock comes back when it is
     /// enabled, so the world's presence serial is watched as well as the lock serial.
+    fn presence_index_for(&mut self, game: &Game, nav: &NavGraph) -> &NavPresenceIndex {
+        let rebuild = self.presence_index.as_ref().is_none_or(|idx| !idx.matches(game, nav));
+        if rebuild {
+            self.presence_index = Some(NavPresenceIndex::build(game, nav));
+        }
+        self.presence_index.as_ref().expect("just built")
+    }
+
     pub fn apply_door_locks(&mut self, game: &mut Game, nav: &mut NavGraph) -> Option<Vec<FormId>> {
-        let serial = (game.world.lock_serial(), game.world.presence_serial());
+        let world_epoch = game.world.presence_epoch();
+        let serial = (world_epoch, game.world.lock_serial(), game.world.presence_serial());
         if self.applied_locks == Some(serial) {
             return None;
         }
+        let prev = self.applied_locks;
         // Only the presence moved (references enabled, disabled, created): the doors to
         // look at are those that hold a lock or have one withheld, not every door.
-        let locks_moved = self.applied_locks.is_none_or(|a| a.0 != serial.0);
+        let locks_moved = prev.is_none_or(|a| a.0 != serial.0 || a.1 != serial.1);
         self.applied_locks = Some(serial);
+        // Fast path when only presence_serial moved in the same world: check only doors
+        // (or enable-parent descendants) that actually changed presence.
+        if !locks_moved {
+            if let Some(prev_presence) = prev.map(|a| a.2) {
+                if let Some(changes) = game.world.nav_presence_changes_since(prev_presence) {
+                    if changes.is_empty() {
+                        return None;
+                    }
+                    let affected = self.presence_index_for(game, nav).affected_doors(changes);
+                    let relevant: Vec<u32> = affected
+                        .into_iter()
+                        .filter(|d| nav.door_locks.contains_key(d) || self.withheld_locks.contains(d))
+                        .collect();
+                    if relevant.is_empty() {
+                        return None;
+                    }
+                    let mut states = Vec::with_capacity(relevant.len());
+                    for id in relevant {
+                        let there = game.world.is_enabled(FormId(id)).is_err() || game.present(FormId(id));
+                        let lock = game.world.lock_of(FormId(id)).filter(|l| l.locked);
+                        if lock.is_some() && !there {
+                            if !self.withheld_locks.contains(&id) {
+                                self.withheld_locks.push(id);
+                            }
+                        } else {
+                            self.withheld_locks.retain(|&w| w != id);
+                        }
+                        states.push((id, lock.filter(|_| there).map(|l| fnv_nav::graph::DoorLock { level: l.level, key: l.key.map(|k| k.0) })));
+                    }
+                    let changes = nav.sync_door_locks(states);
+                    self.locked_doors = nav.door_locks.keys().copied().collect();
+                    self.locked_doors.sort_unstable();
+                    if changes.is_empty() {
+                        return None;
+                    }
+                    let mut again: Vec<FormId> = Vec::new();
+                    if !changes.unlocked.is_empty() {
+                        again.extend(game.unblock_packages());
+                    }
+                    if !changes.locked.is_empty() {
+                        again.extend(self.agents.iter().filter(|(_, a)| a.walker.follower.as_ref().is_some_and(|f| f.through_doors(&changes.locked))).map(|(id, _)| *id));
+                    }
+                    again.sort();
+                    again.dedup();
+                    for actor in &again {
+                        if let Some(a) = self.agents.get_mut(actor) {
+                            a.walker.follower = None;
+                            a.walker.tri = fnv_nav::graph::NONE;
+                            a.activity = Activity::None;
+                            a.package = None;
+                            a.goal = None;
+                            a.sandbox = None;
+                            a.errand = None;
+                            a.following = None;
+                        }
+                    }
+                    return Some(again);
+                }
+            }
+        }
         // [design, #2538] Include cold load doors: their applicable lock can live on
         // the other side, even when this side has never been materialised.
         let doors: Vec<u32> = if locks_moved {
@@ -1034,14 +1219,44 @@ impl Ai {
     /// [design: as for a door locked and unlocked, [`Ai::apply_door_locks`]]. Returns the
     /// actors sent to plan again, `None` when no door changed.
     pub fn apply_door_presence(&mut self, game: &mut Game, nav: &mut NavGraph) -> Option<Vec<FormId>> {
-        let serial = game.world.presence_serial();
+        let world_epoch = game.world.presence_epoch();
+        let serial = (world_epoch, game.world.presence_serial());
         if self.applied_presence == Some(serial) {
             return None;
         }
+        let prev = self.applied_presence;
         self.applied_presence = Some(serial);
+        // Fast path: inspect only doors (or their enable-parent descendants) that changed
+        // presence since `prev`, avoiding an O(all_doors) scan on dynamic or unrelated edits.
+        let doors_to_check: Vec<u32> = if let Some((prev_world, prev_serial)) = prev {
+            if prev_world == world_epoch {
+                if let Some(changes) = game.world.nav_presence_changes_since(prev_serial) {
+                    if changes.is_empty() {
+                        return None;
+                    }
+                    let affected = self.presence_index_for(game, nav).affected_doors(changes);
+                    if affected.is_empty() {
+                        return None;
+                    }
+                    affected
+                } else {
+                    let _ = self.presence_index_for(game, nav);
+                    nav.door_refs()
+                }
+            } else {
+                let _ = self.presence_index_for(game, nav);
+                nav.door_refs()
+            }
+        } else {
+            let _ = self.presence_index_for(game, nav);
+            nav.door_refs()
+        };
         // A door the world does not know (no placed reference) is left as the graph has it.
         // Doors that open in place too (#2405): one not there bars nothing.
-        let states: Vec<(u32, bool)> = nav.door_refs().into_iter().filter(|&d| game.world.is_enabled(FormId(d)).is_ok()).map(|d| (d, game.present(FormId(d)))).collect();
+        let states: Vec<(u32, bool)> = doors_to_check.into_iter().filter(|&d| game.world.is_enabled(FormId(d)).is_ok()).map(|d| (d, game.present(FormId(d)))).collect();
+        if states.is_empty() {
+            return None;
+        }
         let changes = nav.sync_door_presence(states);
         if changes.is_empty() {
             return None;
@@ -1099,9 +1314,40 @@ impl Ai {
             debug_assert!(nav.obstacles.iter().all(|(&r, o)| o.enabled == game.present(FormId(r))), "obstacle cache out of line with the game");
             return None;
         }
-        let states: Vec<(u32, bool)> = nav.obstacles.keys().map(|&r| (r, game.present(FormId(r)))).collect();
+        let world_epoch = game.world.presence_epoch();
+        let cur_serial = game.world.presence_serial();
+        let cur_stamp = nav.obstacles_stamp();
+        let obs_to_check: Option<Vec<u32>> = if let Some((prev_world, prev_serial, prev_stamp)) = self.applied_obstacles {
+            if prev_world == world_epoch && prev_stamp == cur_stamp {
+                if let Some(changes) = game.world.nav_presence_changes_since(prev_serial) {
+                    if changes.is_empty() {
+                        self.applied_obstacles = Some((world_epoch, cur_serial, cur_stamp));
+                        return None;
+                    }
+                    let affected = self.presence_index_for(game, nav).affected_obstacles(nav, changes);
+                    if affected.is_empty() {
+                        self.applied_obstacles = Some((world_epoch, cur_serial, cur_stamp));
+                        return None;
+                    }
+                    Some(affected)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let states: Vec<(u32, bool)> = match obs_to_check {
+            Some(ids) => ids.into_iter().map(|r| (r, game.present(FormId(r)))).collect(),
+            None => {
+                let _ = self.presence_index_for(game, nav);
+                nav.obstacles.keys().map(|&r| (r, game.present(FormId(r)))).collect()
+            }
+        };
         let changed = nav.sync_obstacles(states);
-        self.applied_obstacles = Some((game.world.presence_serial(), nav.obstacles_stamp()));
+        self.applied_obstacles = Some((world_epoch, cur_serial, nav.obstacles_stamp()));
         if changed.is_empty() {
             return None;
         }
@@ -1129,7 +1375,7 @@ impl Ai {
     /// learnt again or switched) are the ones seen after the last poll. [`Game::present`]
     /// reads nothing else, so a poll now would find every obstacle as the graph has it.
     pub fn obstacles_in_line(&self, game: &Game, nav: &NavGraph) -> bool {
-        self.applied_obstacles == Some((game.world.presence_serial(), nav.obstacles_stamp()))
+        self.applied_obstacles == Some((game.world.presence_epoch(), game.world.presence_serial(), nav.obstacles_stamp()))
     }
 
     /// Give `actor` speeds of its own; its walker turns at its own rate from now on, and
@@ -1289,7 +1535,7 @@ impl Ai {
         a.search = None;
         a.following = None;
         a.errand = None;
-        self.taken.retain(|_, user| *user != actor);
+        self.release(actor);
     }
 
     /// Keep `actor` where it is from now on: no package moves it, no sandbox, no walk,
@@ -1306,7 +1552,7 @@ impl Ai {
         a.chat = None;
         a.errand = None;
         self.set_using(game, actor, None);
-        self.taken.retain(|_, user| *user != actor);
+        self.release(actor);
     }
 
     /// A rooted actor that never turns either: no conversation, spoken line, script Look
@@ -1688,9 +1934,28 @@ impl Ai {
         // Dialogue package that has already started its conversation in place: it would
         // greet a second time (the line that releases the actor is said in that
         // conversation, as in Hardin's power armor training, #2309).
+        //
+        // Not a patrol either: it goes on from the point it was at or walking to. Begun
+        // again, a patrol that does not repeat starts over at its first point, and the
+        // walk of 0 units back to the point it stood on ran that point's arrival script
+        // again. Pete in the Nellis museum restrains himself on each mural marker
+        // (PeteMarkerRef1-8, result script `setrestrained 1` + `sayto`), and his
+        // SayToDone block releases him; restarted, he told part 01 of the story every
+        // 10 s and never left the first marker (#3458) [observed: the records,
+        // NellisPeteSCRIPT, PetePatrol; hypothesis: the original keeps a package's
+        // progress across a restraint, as the markers' chain needs].
         if !restrained && self.restrained.remove(&actor) {
             let a = self.agents.get_mut(&actor).expect("listed");
-            if !matches!(a.talk, Some(Talking::Speaking | Talking::Done)) {
+            if let (Some(package), Some(Goal::Route(route))) = (a.package, a.goal.clone()) {
+                // Stopped on its way (`Activity::Staying`, below): the walk to the
+                // point it was going to is planned again. Waiting at a point, it goes on
+                // once the wait is over (`wait_until`, as when free).
+                if a.activity == Activity::Staying {
+                    if let Some(&(point, place)) = route.points.get(a.route_at) {
+                        self.plan(game, nav, actor, package, place, Some(point));
+                    }
+                }
+            } else if !matches!(a.talk, Some(Talking::Speaking | Talking::Done)) {
                 a.package = None;
             }
         }
@@ -1705,7 +1970,8 @@ impl Ai {
         } else if self.woken.remove(&actor) {
             self.agents.get_mut(&actor).expect("listed").package = None;
         }
-        // ResetAI (`Game::take_ai_reset`): the package is taken up afresh even when the
+        // ResetAI or reevaluation of an invalidated errand (`Game::take_ai_reset`):
+        // the package is taken up afresh even when the
         // same one is chosen again: off its furniture, the old goal, route and walk gone,
         // what a loaded save kept of its progress forgotten, and begun again. The request
         // waits while the AI does not run (off, dead, out cold, rooted: returned above). A
@@ -1744,7 +2010,7 @@ impl Ai {
             a.walk_up = None;
             a.walk_pace = None;
             self.set_using(game, actor, None);
-            self.taken.retain(|_, user| *user != actor);
+            self.release(actor);
             // What the old package had it use ends with it.
             if let Some(e) = game.extra.get_mut(&actor) {
                 e.used_item = None;
@@ -1862,20 +2128,28 @@ impl Ai {
     /// to the player where the original's stays still [observed: playtest 2026-11-04,
     /// issue #1543]).
     pub fn update_held(&mut self, game: &mut Game, dt: f32) {
-        let Some(actor) = game.dialogue.as_ref().map(|c| c.actor) else { return };
-        let Some(a) = self.agents.get(&actor) else { return };
+        let _ = self.turn_held(game, Some(dt));
+    }
+
+    /// Face the player in one update when the picture is frozen in dialogue.
+    /// Return the speaker whose new heading the renderer should use immediately.
+    pub fn update_held_instant(&mut self, game: &mut Game) -> Option<FormId> {
+        self.turn_held(game, None)
+    }
+
+    fn turn_held(&mut self, game: &mut Game, dt: Option<f32>) -> Option<FormId> {
+        let actor = game.dialogue.as_ref()?.actor;
+        let a = self.agents.get(&actor)?;
         if a.using.is_some() || a.rooted || game.extra.get(&actor).is_some_and(|e| e.dead) {
-            return;
+            return None;
         }
         if let (Some(Goal::Talk(talk)), Some(Talking::Speaking)) = (&a.goal, a.talk) {
             if talk.no_headtracking {
-                return;
+                return None;
             }
         }
-        let space = a.walker.space;
-        if let Some(t) = goal::place_of_ref(game, FormId::PLAYER_REF).filter(|t| t.space == space) {
-            self.face(game, actor, t, dt);
-        }
+        let target = goal::place_of_ref(game, FormId::PLAYER_REF).filter(|t| t.space == a.walker.space)?;
+        self.turn_to(game, actor, target, dt).then_some(actor)
     }
 
     /// One update of a Dialogue package [documented: GECK wiki, Dialogue Package,
@@ -2454,18 +2728,25 @@ impl Ai {
     /// heading. One that never turns ([`Ai::fix_heading`]) keeps its heading, whoever
     /// asks: its conversation, a line it says to someone, a fight.
     pub(crate) fn face(&mut self, game: &mut Game, actor: FormId, to: Place, dt: f32) {
+        self.turn_to(game, actor, to, Some(dt));
+    }
+
+    fn turn_to(&mut self, game: &mut Game, actor: FormId, to: Place, dt: Option<f32>) -> bool {
         let a = self.agents.get_mut(&actor).expect("listed");
-        if a.fixed {
-            return;
+        if a.fixed || !usable_bearing(a.walker.feet, to.pos) {
+            return false;
         }
         let d = [to.pos[0] - a.walker.feet[0], to.pos[1] - a.walker.feet[1]];
-        if d[0].hypot(d[1]) < 1.0 {
-            return;
+        let heading = heading_of(d);
+        if let Some(dt) = dt {
+            a.walker.face(heading, dt);
+        } else {
+            a.walker.heading = heading;
         }
-        a.walker.face(heading_of(d), dt);
         let (feet, heading) = (Place { space: a.walker.space, pos: a.walker.feet }, a.walker.heading);
         let cell = goal::cell_of_place(game.world.placed, &feet);
         let _ = game.set_actor_place(actor, cell, feet.pos, heading);
+        true
     }
 
     /// Whether `actor` is where the game is loaded: in one of the cells around the
@@ -2482,6 +2763,12 @@ impl Ai {
         goal::cell_of_place(game.world.placed, &place).is_some_and(|c| game.loaded_cells.contains(&c))
     }
 
+    /// What `actor` had kept for it, furniture and idle markers, is free again.
+    fn release(&mut self, actor: FormId) {
+        self.taken.retain(|_, user| *user != actor);
+        self.markers.retain(|_, user| *user != actor);
+    }
+
     /// Furniture kept for, or used by, actors other than `actor`.
     pub(crate) fn taken_by_others(&self, actor: FormId) -> Vec<FormId> {
         self.taken.iter().filter(|(_, u)| **u != actor).map(|(f, _)| *f).collect()
@@ -2489,7 +2776,7 @@ impl Ai {
 
     /// Keep furniture for `actor` (it is on its way to it).
     pub(crate) fn reserve(&mut self, actor: FormId, furniture: FormId) {
-        self.taken.retain(|_, user| *user != actor);
+        self.release(actor);
         self.taken.insert(furniture, actor);
     }
 
@@ -2502,7 +2789,7 @@ impl Ai {
         a.held_seat = None;
         if let Some(f) = furniture.filter(|_| a.using.is_none() && game.body_looks().iter().any(|(w, _)| *w == actor)) {
             a.held_seat = Some(f);
-            self.taken.retain(|_, user| *user != actor);
+            self.release(actor);
             self.taken.insert(f, actor);
             return;
         }
@@ -2511,7 +2798,7 @@ impl Ai {
         }
         a.using = furniture;
         // What the actor had, or had its eye on, is free again.
-        self.taken.retain(|_, user| *user != actor);
+        self.release(actor);
         if let Some(f) = furniture {
             self.taken.insert(f, actor);
         }
@@ -2703,7 +2990,7 @@ impl Ai {
         self.set_using(game, actor, None);
         // A pending choice or a Look-held seat can reserve furniture without using
         // it. set_using(None) alone does not release those reservations.
-        self.taken.retain(|_, user| *user != actor);
+        self.release(actor);
     }
 
     /// A sandboxing actor whose behaviour is over chooses the next one and sets off.
@@ -2714,7 +3001,13 @@ impl Ai {
             return;
         }
         let at = Place { space: a.walker.space, pos: a.walker.feet };
-        let choice = sb.next(game, nav, &self.taken, actor, at, &mut self.furniture);
+        // Furniture and idle markers held by others are passed over alike.
+        let held: BTreeMap<FormId, FormId> = if self.markers.is_empty() {
+            self.taken.clone()
+        } else {
+            self.taken.iter().chain(self.markers.iter()).map(|(o, u)| (*o, *u)).collect()
+        };
+        let choice = sb.next(game, nav, &held, actor, at, &mut self.furniture);
         // A guard's small area reaches its spots closer than the usual arrival distance.
         let reach = sb.reach();
         // Up from what it was on, unless it stays on the same thing; the furniture it
@@ -2723,9 +3016,12 @@ impl Ai {
             sb.got_up = a.using.is_some();
             self.set_using(game, actor, None);
         }
-        self.taken.retain(|_, user| *user != actor);
+        self.release(actor);
         if let Some(f) = choice.doing.furniture() {
             self.taken.insert(f, actor);
+        }
+        if let crate::sandbox::Doing::AtIdleMarker(m) = choice.doing {
+            self.markers.insert(m, actor);
         }
         let near = choice.target.is_none_or(|to| match reach {
             Some(r) => to.space == at.space && hdist(at.pos, to.pos) <= r && (at.pos[2] - to.pos[2]).abs() <= 256.0,
@@ -2757,7 +3053,7 @@ impl Ai {
             }
             Err(_) => {
                 a.sandbox.as_mut().expect("checked").failed(game, &choice);
-                self.taken.retain(|_, user| *user != actor);
+                self.release(actor);
             }
         }
     }
@@ -2814,17 +3110,7 @@ impl Ai {
                 }
             }
             Goal::Route(route) => {
-                // A repeatable patrol starts at the nearest point, another at the first
-                // [documented: GECK wiki, Patrol Package].
-                // After a load, where the save had it ([`crate::progress`]).
-                let start = match self.restored_patrol(actor, package, route.points.len()) {
-                    Some(i) => {
-                        self.log(game, actor, AiEvent::Resumed { package, patrol_point: Some(route.points[i].0), sandbox: false });
-                        i
-                    }
-                    None if route.repeatable => nearest_point(route, feet),
-                    None => 0,
-                };
+                let start = self.patrol_start(game, actor, package, route, feet);
                 self.agents.get_mut(&actor).expect("listed").route_at = start;
                 let (point, place) = route.points[start];
                 self.plan(game, nav, actor, package, place, Some(point));
@@ -2852,6 +3138,20 @@ impl Ai {
                 self.log(game, actor, AiEvent::NotCarriedOut { package, why });
             }
             Goal::Missing(why) => self.unreachable(game, actor, package, why.to_string()),
+        }
+    }
+
+    /// The point a patrol taken up begins at: a repeatable patrol starts at the nearest
+    /// point, another at the first [documented: GECK wiki, Patrol Package]; after a load,
+    /// where the save had it ([`crate::progress`]).
+    fn patrol_start(&mut self, game: &mut Game, actor: FormId, package: FormId, route: &Route, feet: Place) -> usize {
+        match self.restored_patrol(actor, package, route.points.len()) {
+            Some(i) => {
+                self.log(game, actor, AiEvent::Resumed { package, patrol_point: Some(route.points[i].0), sandbox: false });
+                i
+            }
+            None if route.repeatable => nearest_point(route, feet),
+            None => 0,
         }
     }
 
@@ -2887,6 +3187,12 @@ impl Ai {
             return;
         }
         let near = at(&goal);
+        // A patrol taken up while restrained starts, once released, where `begin` would
+        // have started it (the release plans the walk to `route_at`).
+        if let Goal::Route(route) = &goal {
+            let start = self.patrol_start(game, actor, package, route, feet);
+            self.agents.get_mut(&actor).expect("listed").route_at = start;
+        }
         self.agents.get_mut(&actor).expect("listed").goal = Some(goal);
         if near {
             self.agents.get_mut(&actor).expect("listed").activity = Activity::There;
@@ -3281,14 +3587,20 @@ impl Ai {
         // Read only in Combat: one left set as the actor leaves it, before the fight's next
         // frame clears it, means nothing.
         let taken = game.active_weapon_use(actor).is_some_and(|w| w.taken) && game.awareness.state(actor) == fnv_game::awareness::State::Combat;
-        if taken {
-            let enemy = game.awareness.get(actor).and_then(|aw| aw.combat_target()).map(|(_, t)| t.at);
-            if let Some(at) = enemy.filter(|_| standing) {
-                self.combat_face(game, actor, Place { space, pos: at }, dt);
-            }
-        } else if let Some(t) = game.active_weapon_use(actor).filter(|w| w.in_place && standing).map(|w| w.target) {
-            if let Some(at) = goal::weapon_target_place(game, t, space) {
-                self.face(game, actor, at, dt);
+        if standing && !a.fixed {
+            let aim = if taken {
+                game.awareness.get(actor).and_then(|aw| aw.combat_target()).map(|(_, t)| Place { space, pos: t.at })
+            } else {
+                game.active_weapon_use(actor).filter(|w| w.in_place).and_then(|w| goal::weapon_target_place(game, w.target, space))
+            };
+            if let Some(at) = aim.filter(|at| usable_bearing(a.walker.feet, at.pos)) {
+                // [design] With a usable aim bearing, marker alignment must not undo its turn.
+                self.agents.get_mut(&actor).expect("listed").face_to = None;
+                if taken {
+                    self.combat_face(game, actor, at, dt);
+                } else {
+                    self.face(game, actor, at, dt);
+                }
             }
         }
         script.is_some()
@@ -3474,10 +3786,7 @@ impl Ai {
                 // owner's playtest list 7 item 30: they did not use their markers;
                 // hypothesis: the original uses the furniture at the point, as the
                 // dance idles conditioned on it (furniture.md §3) say].
-                let furniture = game.world.placed.get(point).is_some_and(|p| game.data.furniture.contains_key(&p.base));
-                if furniture && self.taken.get(&point).is_none_or(|u| *u == actor) && self.furniture.fits_assigned(game, actor, point) {
-                    self.set_using(game, actor, Some(point));
-                }
+                self.use_patrol_furniture(game, actor, point);
                 return;
             }
             self.patrol_on(game, nav, actor);
@@ -3513,9 +3822,26 @@ impl Ai {
                 self.plan(game, nav, actor, package, place, Some(point));
             }
             None => {
+                // A patrol that ends at furniture sits there (Pvt. Morales's bench at Camp
+                // McCarran, her DefaultPatrolCasual to a linked VBench01 with no idle
+                // time, #5912) [observed: in the original she sits on it, capture
+                // o36d_morales_5912; packages.md Patrol]. A
+                // point with an idle time is in use already (`arrived`).
+                if let Some(point) = route.points.get(at).map(|p| p.0).filter(|_| !on_point) {
+                    self.use_patrol_furniture(game, actor, point);
+                }
                 self.agents.get_mut(&actor).expect("listed").activity = Activity::There;
                 game.package_goal_met(actor);
             }
+        }
+    }
+
+    /// Use the patrol point `point` when it is furniture that is free (or kept for
+    /// `actor`) and fits it (`crate::furniture`).
+    fn use_patrol_furniture(&mut self, game: &Game, actor: FormId, point: FormId) {
+        let furniture = game.world.placed.get(point).is_some_and(|p| game.data.furniture.contains_key(&p.base));
+        if furniture && self.taken.get(&point).is_none_or(|u| *u == actor) && self.furniture.fits_assigned(game, actor, point) {
+            self.set_using(game, actor, Some(point));
         }
     }
 }

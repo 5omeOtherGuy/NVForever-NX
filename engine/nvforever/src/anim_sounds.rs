@@ -31,7 +31,7 @@
 //!   again [design]. Nothing else plays a type: the original plays no Aware, Idle or
 //!   Attack sound that no key names, nor the Securitrons' type-21 siren, on becoming
 //!   aware, in combat, idling, after a crime alarm or on dying [observed 2026-11-06,
-//!   observer batch o28, audio.md §16.1; issue #989]. A living creature in earshot sounds its Conscious Loop, and while it
+//!   observer batch o28, audio.md §16.1; issue #989]. A living creature in earshot sounds its Conscious Loop (not while out cold, #5519), and while it
 //!   moves its Movement Loop, as `nvf_play::sfx::SoundSource`s (played by
 //!   `nvf_play::ambient`); the loop's chance is rolled once per creature [design]. A
 //!   creature without sounds steps like a person.
@@ -55,7 +55,7 @@ use crate::player_body::PlayerBody;
 use crate::world::bevy_to_game;
 use bevy::prelude::*;
 use fnv_actor::anim_sounds::{
-    Side, armour_foley, armour_step, clip_gait, footstep_candidates, footstep_family, foley_for, land_texture_material, parse, passed, worn_foley, ArmourStep, FoleySound, KeySound,
+    Side, armour_foley, armour_step, clip_gait, footstep_candidates, footstep_family, foley_for, land_texture_material, parse, parse_script_line, passed, worn_foley, ArmourStep, FoleySound, KeySound,
 };
 use fnv_combat::rng::SplitMix;
 use fnv_phys::{layers, Filter, Key, Owner};
@@ -67,7 +67,7 @@ use nvf_assets::anim_play::{BlendPlayer, Clip};
 use nvf_play::doors::DoorSound;
 use nvf_play::phys::PhysState;
 use nvf_play::player::{Player, BodySet};
-use nvf_play::combat::{is_dead, ActorHit};
+use nvf_play::combat::{is_dead, is_out_cold, ActorHit};
 use nvf_play::script::ScriptState;
 use nvf_play::sfx::{ActorSound, KeyedSound, PlaySound, SecondListener, Sfx, SoundSource};
 use fnv_actor::anim_sounds::{creature_key_type, creature_sound, creature_sound_type_name, creature_sounds, pick_creature_sound, CreatureSound};
@@ -170,9 +170,15 @@ pub struct AnimSounds {
     /// Armour sounds by the worn list (player) or the reference (actors).
     worn: HashMap<Vec<FormId>, Worn>,
     actor_worn: HashMap<u32, Worn>,
-    /// The footsteps played this frame and whose they are, for IsSoundPlaying
-    /// ([`tell_game`]).
-    told: Vec<(FormId, FormId)>,
+    /// The named animation sounds and footsteps played this frame, with their source
+    /// references and a flag for named keys, for IsSoundPlaying ([`tell_game`]).
+    told: Vec<(FormId, FormId, bool)>,
+    /// Clip time last frame for KF `ScriptLine:` text keys (tracked independently of
+    /// audio `HEARD_WEIGHT` and `Sfx` availability so blend-in/blend-out script keys
+    /// never drop) [design].
+    script_last: HashMap<Playing, f32>,
+    /// Bounded set of failed `ScriptLine:` commands already logged this session.
+    script_failed: HashSet<String>,
     /// Landscape: per exterior cell, its texture coverage; per LTEX its material.
     land: HashMap<(u32, i32, i32), Option<Arc<Coverage>>>,
     ltex: HashMap<u32, Option<u32>>,
@@ -186,6 +192,8 @@ pub struct AnimSounds {
     creatures: HashMap<u32, Option<Arc<Vec<CreatureSound>>>>,
     /// Each creature's conscious loop, rolled against its chance once.
     conscious: HashMap<u32, Option<FormId>>,
+    /// Creatures out cold whose loops were stopped, each logged once until it is up (#5519).
+    out_cold: HashSet<u32>,
     /// Where each creature was last frame.
     last_pos: HashMap<Entity, Vec3>,
     /// The player on the ground last frame, and seconds in the air then.
@@ -201,6 +209,8 @@ impl Default for AnimSounds {
             worn: HashMap::new(),
             actor_worn: HashMap::new(),
             told: Vec::new(),
+            script_last: HashMap::new(),
+            script_failed: HashSet::new(),
             land: HashMap::new(),
             ltex: HashMap::new(),
             unknown: HashSet::new(),
@@ -210,6 +220,7 @@ impl Default for AnimSounds {
             steps: HashMap::new(),
             creatures: HashMap::new(),
             conscious: HashMap::new(),
+            out_cold: HashSet::new(),
             last_pos: HashMap::new(),
             air: None,
         }
@@ -332,10 +343,10 @@ fn foley_of(lo: &fnv_esm::LoadOrder, schema: &fnv_esm::Schema, worn: &[FormId]) 
     Arc::new((foley, step))
 }
 
-/// How long a footstep the game played counts as playing for IsSoundPlaying: the sound's
-/// own length is not known here [engineering choice: half a second, inside the 0.5–1 s a
-/// step's sound read 1 in the probe of #2541; scripts that watch for a footfall (Titans of
-/// the New West's TNWFootstepUDF) look every frame for it starting].
+/// How long a footstep counts as playing for IsSoundPlaying [engineering choice:
+/// half a second, inside the 0.5–1 s a footstep read 1 in the probe of #2541].
+/// Named animation keys use the same window because decoded durations are unavailable
+/// here [design, #5656; docs/spec-notes/audio.md §10.2].
 const TOLD_SECONDS: f64 = 0.5;
 
 /// A sound an actor makes (a clip's key, a step, a rustle, a jump): the player's own, or
@@ -377,6 +388,7 @@ fn sound_heard(
             }
             if let Some(sound) = s.sound(edid) {
                 play_key(out, actor, sound, at);
+                s.told.push((sound, source, true));
             }
         }
         KeySound::Foot(side) => {
@@ -400,13 +412,13 @@ fn sound_heard(
             *s.counts.grounds.entry(family).or_default() += 1;
             debug!("anim sounds: {:?} footstep {family}{} {:?} {side:?}", h.who, if stairs { " stairs" } else { "" }, gait);
             play_key(out, actor.as_deref_mut(), sound, at);
-            s.told.push((sound, source));
+            s.told.push((sound, source, false));
             // Armour's footfall, beside the ground's step (#2541).
             if let Some(step) = armour.filter(|_| !swimming) {
                 if let Some(sound) = s.sound(step.record(side)) {
                     s.counts.armour_steps += 1;
                     play_key(out, actor, sound, at);
-                    s.told.push((sound, source));
+                    s.told.push((sound, source, false));
                 }
             }
         }
@@ -485,8 +497,132 @@ fn player_keys(
     }
 }
 
-/// The footsteps played this frame go to the game's list of playing sounds, on the actor
-/// whose step it was, so IsSoundPlaying reads them (#2541).
+/// Like [`keys_of`], for KF `ScriptLine:` keys: allows a slightly wider initial start
+/// window (0.5 s) and always reads from clip start on a brand-new `Once` clip so early
+/// keys (e.g. `t = 0.033s` during `BlendIn:1`) never miss on slow frames [design].
+fn script_keys_of<'a>(
+    last: &HashMap<Playing, f32>,
+    seen: &mut Vec<(Playing, f32)>,
+    playing: Playing,
+    clip: &'a Clip,
+    now: f32,
+    once: bool,
+) -> Vec<&'a str> {
+    seen.push((playing, now));
+    let from = match last.get(&playing) {
+        Some(&t) if once && now < t => None,
+        Some(&t) => Some(t),
+        None if once || now - clip.start <= 0.5 => None,
+        None => return Vec::new(),
+    };
+    if from == Some(now) {
+        return Vec::new();
+    }
+    passed(&clip.text_keys, clip.start, from, now).collect()
+}
+
+/// Track both rigs' clocks so changing POV cannot replay previously passed keys.
+/// The shown rig alone contributes commands [design].
+fn player_script_lines(
+    first: Option<&nvf_assets::anim_blend::Animator>,
+    third: Option<&nvf_assets::anim_blend::Animator>,
+    first_shown: bool,
+    last: &HashMap<Playing, f32>,
+    seen: &mut Vec<(Playing, f32)>,
+    queued: &mut Vec<(FormId, String)>,
+) {
+    for (first_person, animator) in [(true, first), (false, third)] {
+        let Some(a) = animator else { continue };
+        for l in &a.layers {
+            if l.weight <= 0.0 || (l.ease <= 0.0 && l.is_leaving()) {
+                continue;
+            }
+            if !l.clip.text_keys.iter().any(|(_, k)| parse_script_line(k).is_some()) {
+                continue;
+            }
+            let playing = (Who::Player(first_person), Arc::as_ptr(&l.clip) as usize, l.tag);
+            let now = l.sample_time(a.phase);
+            if first_person == first_shown {
+                let keys = script_keys_of(last, seen, playing, &l.clip, now, l.mode == Mode::Once);
+                queued.extend(keys.into_iter().filter_map(parse_script_line).map(|cmd| (FormId::PLAYER_REF, cmd.to_owned())));
+            } else {
+                seen.push((playing, now));
+            }
+        }
+    }
+}
+
+/// Remember a failure for once-per-command logging within the same limits as the cache.
+fn remember_script_failure(failed: &mut HashSet<String>, cmd: &str) -> bool {
+    use fnv_game::game::{ANIM_SCRIPT_LINE_MAX_BYTES, ANIM_SCRIPT_LINE_MAX_ENTRIES};
+    cmd.len() <= ANIM_SCRIPT_LINE_MAX_BYTES
+        && failed.len() < ANIM_SCRIPT_LINE_MAX_ENTRIES
+        && failed.insert(cmd.to_owned())
+}
+
+/// Execute KF `ScriptLine:` text keys passed on the shown player rig and drawn NPCs.
+/// Runs independently of audio (`Sfx`) and without the `HEARD_WEIGHT` audio threshold so
+/// keys near `BlendIn` or `BlendOut` always fire [design].
+fn run_script_lines(
+    mut s: ResMut<AnimSounds>,
+    body: Option<Res<PlayerBody>>,
+    actors: Query<(Entity, &BlendPlayer, &ActorRig)>,
+    mut script: Option<ResMut<ScriptState>>,
+    mut sim: Option<ResMut<SimState>>,
+    mut seen: Local<Vec<(Playing, f32)>>,
+) {
+    let Some(rt) = script.as_deref_mut().and_then(|st| st.rt.as_mut()) else { return };
+    let s = &mut *s;
+    seen.clear();
+    let mut queued: Vec<(FormId, String)> = Vec::new();
+    if let Some(body) = body.as_deref() {
+        let (first, third, first_shown) = body.script_animators();
+        player_script_lines(first, third, first_shown, &s.script_last, &mut seen, &mut queued);
+    }
+    for (e, bp, rig) in &actors {
+        let who = Who::Actor(e);
+        for (slot_idx, layer) in bp.layers.iter().enumerate() {
+            let Some(l) = layer else { continue };
+            if l.weight <= 0.0 {
+                continue;
+            }
+            let clip = &l.clip.clip;
+            if !clip.text_keys.iter().any(|(_, k)| parse_script_line(k).is_some()) {
+                continue;
+            }
+            let now = clip.start + l.phase.clamp(0.0, 1.0) * clip.length();
+            let playing = (who, Arc::as_ptr(clip) as usize, slot_idx as u32);
+            let once = clip.cycle_type == 2;
+            for k in script_keys_of(&s.script_last, &mut seen, playing, clip, now, once) {
+                if let Some(cmd) = parse_script_line(k) {
+                    queued.push((FormId(rig.reference), cmd.to_string()));
+                }
+            }
+        }
+    }
+    s.script_last.clear();
+    s.script_last.extend(seen.drain(..));
+    if queued.is_empty() {
+        return;
+    }
+    let run_all = |game: &mut fnv_game::Game<'_>| execute_script_lines(game, queued, &mut s.script_failed);
+    match sim.as_deref_mut() {
+        Some(sim) => nvf_play::script::with_world(rt, sim, |rt| run_all(&mut rt.game)),
+        None => run_all(&mut rt.game),
+    }
+}
+
+fn execute_script_lines(game: &mut fnv_game::Game<'_>, queued: Vec<(FormId, String)>, failed: &mut HashSet<String>) {
+    for (actor, cmd) in queued {
+        let Err(err) = game.run_anim_script_line(actor, &cmd) else { continue };
+        if remember_script_failure(failed, &cmd) {
+            debug!("anim scriptline failed on {:08X}: {cmd:?}: {err}", actor.0);
+        }
+    }
+}
+
+/// Publish this frame's named keys and footsteps to IsSoundPlaying on their actor
+/// references (#2541, #5656).
 fn tell_game(mut s: ResMut<AnimSounds>, script: Option<ResMut<nvf_play::script::ScriptState>>) {
     if s.told.is_empty() {
         return;
@@ -495,9 +631,16 @@ fn tell_game(mut s: ResMut<AnimSounds>, script: Option<ResMut<nvf_play::script::
         s.told.clear();
         return;
     };
-    let frame = rt.game.frame;
-    for (sound, source) in s.told.drain(..).filter(|(_, src)| src.0 != 0) {
-        rt.game.gaps.sounds.engine_played(sound, source, frame, TOLD_SECONDS);
+    publish_sounds(&mut s, &mut rt.game.gaps.sounds, rt.game.frame);
+}
+
+fn publish_sounds(s: &mut AnimSounds, sounds: &mut fnv_game::nvse_sound::SoundState, frame: u64) {
+    for (sound, source, anim_key) in s.told.drain(..).filter(|(_, src, _)| src.0 != 0) {
+        if anim_key {
+            sounds.engine_played_anim_key(sound, source, frame, TOLD_SECONDS);
+        } else {
+            sounds.engine_played(sound, source, frame, TOLD_SECONDS);
+        }
     }
 }
 
@@ -546,12 +689,20 @@ fn actor_keys(
             continue;
         }
         let who = Who::Actor(e);
-        // A creature's sounds, and its loops while it lives.
+        // A creature's sounds, and its loops while it lives and is awake: an out-cold one
+        // (a robot switched off by SetUnconscious or the perk's Deactivate, #5519) sounds no
+        // Conscious Loop [hypothesis: the type's name].
         let creature = rig.and_then(|r| creature_list(s, &d, actor_world.as_deref(), r)).filter(|l| !l.is_empty());
         let before = s.last_pos.get(&e).copied();
         moved.insert(e, feet);
         if let (Some(list), Some(r)) = (&creature, rig) {
-            if !is_dead(script.as_deref(), r.reference) {
+            let cold = is_out_cold(script.as_deref(), r.reference);
+            if cold && s.out_cold.insert(r.reference) {
+                info!("anim sounds: {:08X} is out cold: its Conscious and Movement Loops stop", r.reference);
+            } else if !cold {
+                s.out_cold.remove(&r.reference);
+            }
+            if !is_dead(script.as_deref(), r.reference) && !cold {
                 let conscious = *s.conscious.entry(r.reference).or_insert_with(|| {
                     let (pick, roll) = (s.rng.next_f32(), s.rng.next_f32());
                     pick_creature_sound(list, creature_sound::CONSCIOUS_LOOP, pick, roll).map(FormId)
@@ -890,7 +1041,7 @@ impl Plugin for AnimSoundsPlugin {
         app.init_resource::<AnimSounds>()
             .add_systems(
                 Update,
-                (player_keys.after(BodySet), actor_keys.after(crate::locomotion::drive), actor_jumps, door_sounds.after(nvf_play::doors::DoorSystems), creature_hits, tell_game).chain().before(nvf_play::sfx::SfxSet),
+                (player_keys.after(BodySet), actor_keys.after(crate::locomotion::drive), run_script_lines.after(BodySet).after(crate::locomotion::drive), actor_jumps, door_sounds.after(nvf_play::doors::DoorSystems), creature_hits, tell_game).chain().before(nvf_play::sfx::SfxSet),
             )
             .add_systems(
                 Update,
@@ -936,13 +1087,7 @@ mod tests {
         (actors, own)
     }
 
-    /// Every sound a clip of another actor's names (a `Sound:` key, a footfall, the armour's
-    /// footfall, a rustle) goes by its record's distances ([`ActorSound`]); the player's own
-    /// plays at the listener as it did (#3444). So does a creature's hit, once, as the blow
-    /// lands.
-    #[test]
-    fn an_actors_sounds_are_actor_sounds() {
-        const AT: [f32; 3] = [1.0, 2.0, 3.0];
+    fn sound_app() -> App {
         let mut app = App::new();
         app.add_message::<PlaySound>().add_message::<ActorSound>().add_message::<ActorHit>();
         let (lo, schema): (&'static fnv_esm::LoadOrder<'static>, &'static fnv_esm::Schema) = (Box::leak(Box::new(fnv_esm::LoadOrder::new(&[]).unwrap())), Box::leak(Box::default()));
@@ -954,13 +1099,50 @@ mod tests {
         s.by_edid = [("testkey", 1), ("fstdirtwalkl", 2), ("fstarmorl", 3)].into_iter().map(|(n, i)| (n.to_string(), FormId(i))).collect();
         s.creatures.insert(7, Some(Arc::new(vec![CreatureSound { kind: creature_sound::HIT, sound: 5, chance: 100 }])));
         app.insert_resource(s);
+        app
+    }
+
+    #[test]
+    fn named_animation_sound_is_published_once_per_crossed_key() {
+        let mut app = sound_app();
+        let who = Who::Player(true);
+        let playing = (who, 1, 0);
+        let source = FormId::PLAYER_REF;
+        let clip = clip(&[(0.4, "Sound: TestKey"), (0.4, "Sound: MissingKey")]);
+        let sample = move |In(now): In<f32>, mut s: ResMut<AnimSounds>, d: Res<PlayWorld>, mut out: MessageWriter<PlaySound>| {
+            let mut seen = Vec::new();
+            let keys = keys_of(&s.last, &mut seen, playing, &clip, now, true);
+            s.last.extend(seen);
+            for key in keys.into_iter().filter_map(parse) {
+                sound_heard(&mut s, &mut out, None, &mut None, &d, 1, Heard { who, clip: &clip, key }, None, [0.0; 3], Vec::new(), &(Vec::new(), None), false, source);
+            }
+        };
+        let sample = app.world_mut().register_system(sample);
+
+        for (time, crossed) in [(0.0, false), (0.5, true), (0.5, false), (0.8, false), (0.0, false), (0.5, true)] {
+            app.world_mut().run_system_with(sample, time).unwrap();
+            let published = std::mem::take(&mut app.world_mut().resource_mut::<AnimSounds>().told);
+            assert_eq!(published, crossed.then_some((FormId(1), source, true)).into_iter().collect::<Vec<_>>());
+            assert_eq!(played_by(&mut app), (vec![], crossed.then_some((FormId(1), None)).into_iter().collect()));
+        }
+    }
+
+    /// Every sound a clip of another actor's names (a `Sound:` key, a footfall, the armour's
+    /// footfall, a rustle) goes by its record's distances ([`ActorSound`]); the player's own
+    /// plays at the listener as it did (#3444). So does a creature's hit, once, as the blow
+    /// lands.
+    #[test]
+    fn an_actors_sounds_are_actor_sounds() {
+        const AT: [f32; 3] = [1.0, 2.0, 3.0];
+        let mut app = sound_app();
         let keys = |player: bool| {
             move |mut s: ResMut<AnimSounds>, d: Res<PlayWorld>, mut out: MessageWriter<PlaySound>, mut actors: MessageWriter<ActorSound>| {
                 let clip = clip(&[]);
                 let worn = (vec![FoleySound { sound: 4, chance: 100, armor: true, gait: Some(Gait::Walk) }], Some(ArmourStep::Heavy));
                 for key in [KeySound::Sound("TestKey"), KeySound::Foot(Side::Left), KeySound::Foley { armor: true, gait: Gait::Walk }] {
                     let (who, actor, at) = if player { (Who::Player(false), None, None) } else { (Who::Actor(Entity::PLACEHOLDER), Some(&mut actors), Some(AT)) };
-                    sound_heard(&mut s, &mut out, actor, &mut None, &d, 1, Heard { who, clip: &clip, key }, at, AT, Vec::new(), &worn, false, FormId(0));
+                    let source = if player { FormId::PLAYER_REF } else { FormId(7) };
+                    sound_heard(&mut s, &mut out, actor, &mut None, &d, 1, Heard { who, clip: &clip, key }, at, AT, Vec::new(), &worn, false, source);
                 }
             }
         };
@@ -968,6 +1150,13 @@ mod tests {
         assert_eq!(played_by(&mut app), ((1..=4).map(|i| (FormId(i), AT)).collect(), vec![]), "another actor's");
         app.world_mut().run_system_once(keys(true)).unwrap();
         assert_eq!(played_by(&mut app), (vec![], (1..=4).map(|i| (FormId(i), None)).collect()), "the player's own");
+
+        let mut sounds = fnv_game::nvse_sound::SoundState::default();
+        publish_sounds(&mut app.world_mut().resource_mut::<AnimSounds>(), &mut sounds, 10);
+        let published: Vec<_> = sounds.played.iter().map(|p| (p.sound, p.source, p.anim_key)).collect();
+        assert_eq!(published, [FormId(7), FormId::PLAYER_REF].into_iter().flat_map(|source| {
+            (1..=3).map(move |sound| (FormId(sound), Some(source), sound == 1))
+        }).collect::<Vec<_>>());
 
         let rig = ActorRig { reference: 7, base: 8, body: 8, skeleton: String::new(), skel: Default::default(), nodes: vec![], base_scale: 1.0 };
         app.world_mut().spawn((rig, GlobalTransform::IDENTITY));
@@ -1107,5 +1296,104 @@ mod tests {
         // from its start, not round its end.
         let last: HashMap<Playing, f32> = [(p, 0.6)].into();
         assert_eq!(parsed(keys_of(&last, &mut seen, p, &c, 0.05, true)), vec![KeySound::Sound("A")]);
+    }
+
+    #[test]
+    fn script_keys_fire_from_start_through_blend_out() {
+        let mut c = clip(&[
+            (0.0, "start"),
+            (0.0333, r#"ScriptLine: FixtureRef.AuxVarSetStr "*_FixturePath" "Fixture\Prop.nif""#),
+            (0.1000, r#"ScriptLine: FixtureRef.AuxVarSetFlt "*_FixturePhase" 1"#),
+            (1.5667, r#"ScriptLine: FixtureRef.AuxVarSetFlt "*_FixturePhase" 3"#),
+            (1.6333, "End"),
+        ]);
+        c.stop = 1.6333;
+        let p: Playing = (Who::Player(true), 7, 1001);
+        let mut last = HashMap::new();
+        let mut seen = Vec::new();
+        let step = |last: &mut HashMap<Playing, f32>, seen: &mut Vec<(Playing, f32)>, t: f32| -> Vec<String> {
+            seen.clear();
+            let out: Vec<String> = script_keys_of(last, seen, p, &c, t, true)
+                .into_iter()
+                .filter_map(parse_script_line)
+                .map(str::to_string)
+                .collect();
+            *last = seen.iter().copied().collect();
+            out
+        };
+        assert_eq!(
+            step(&mut last, &mut seen, 0.05),
+            vec![r#"FixtureRef.AuxVarSetStr "*_FixturePath" "Fixture\Prop.nif""#]
+        );
+        assert_eq!(step(&mut last, &mut seen, 0.12), vec![r#"FixtureRef.AuxVarSetFlt "*_FixturePhase" 1"#]);
+        assert!(step(&mut last, &mut seen, 1.00).is_empty());
+        assert_eq!(step(&mut last, &mut seen, 1.60), vec![r#"FixtureRef.AuxVarSetFlt "*_FixturePhase" 3"#]);
+        assert!(step(&mut last, &mut seen, 1.6333).is_empty());
+    }
+
+    #[test]
+    fn special_script_line_dispatches_once_with_both_player_rigs_playing() {
+        use nvf_assets::anim_blend::Animator;
+
+        let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = fnv_esm::Schema::load_dir(schemas.join("fnv")).unwrap();
+        let functions = schemas.join("script/functions.json");
+        let catalogue = serde_json::from_slice(&std::fs::read(&functions).unwrap()).unwrap();
+        let order = fnv_esm::LoadOrder::new(&[]).unwrap();
+        let forms = fnv_sim::FormStore::build(&order, &schema);
+        let refs = fnv_sim::RefTable::build(&order, &schema);
+        let data = fnv_game::GameData::build(&order, &schema, fnv_script::FunctionTable::load(&functions).unwrap(), &catalogue, &refs);
+        let world = fnv_sim::World::new(&forms, &refs, Default::default());
+        let mut game = fnv_game::Game::new(&data, world, Default::default());
+        let mut failed = HashSet::new();
+
+        let clip = Arc::new(clip(&[(0.04, r#"ScriptLine: PrintC "special ScriptLine fired""#)]));
+        let animator = || {
+            let mut animator = Animator::new(Arc::default(), Vec::new(), None);
+            let layer = animator.want(&clip, 1001, 1.0, Mode::Once, 0.0);
+            animator.layers[layer].time = 0.05;
+            animator
+        };
+        let (first, third) = (animator(), animator());
+        let mut seen = Vec::new();
+        let mut queued = Vec::new();
+        player_script_lines(Some(&first), Some(&third), true, &HashMap::new(), &mut seen, &mut queued);
+        execute_script_lines(&mut game, queued, &mut failed);
+        assert!(failed.is_empty());
+        assert_eq!(game.console_out, ["special ScriptLine fired"]);
+
+        let last = seen.drain(..).collect();
+        let mut queued = Vec::new();
+        player_script_lines(Some(&first), Some(&third), false, &last, &mut seen, &mut queued);
+        execute_script_lines(&mut game, queued, &mut failed);
+        assert!(failed.is_empty());
+        assert_eq!(game.console_out, ["special ScriptLine fired"], "a POV change must not replay the command");
+    }
+
+    #[test]
+    fn script_failure_tracking_does_not_retain_overlong_commands() {
+        use fnv_game::game::ANIM_SCRIPT_LINE_MAX_BYTES;
+
+        let mut failed = HashSet::new();
+        let at_limit = "x".repeat(ANIM_SCRIPT_LINE_MAX_BYTES);
+        assert!(remember_script_failure(&mut failed, &at_limit));
+        for suffix in 0..10 {
+            assert!(!remember_script_failure(&mut failed, &format!("{at_limit}{suffix}")));
+        }
+        assert_eq!(failed.len(), 1);
+    }
+
+    #[test]
+    fn script_failure_tracking_stops_at_the_entry_limit() {
+        use fnv_game::game::ANIM_SCRIPT_LINE_MAX_ENTRIES;
+
+        let mut failed = HashSet::new();
+        for index in 0..ANIM_SCRIPT_LINE_MAX_ENTRIES {
+            assert!(remember_script_failure(&mut failed, &format!("Command {index}")));
+        }
+        for index in 0..10 {
+            assert!(!remember_script_failure(&mut failed, &format!("Rejected {index}")));
+        }
+        assert_eq!(failed.len(), ANIM_SCRIPT_LINE_MAX_ENTRIES);
     }
 }

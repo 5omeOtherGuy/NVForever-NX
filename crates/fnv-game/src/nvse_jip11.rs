@@ -96,7 +96,7 @@ fn field_num(g: &Game, f: FormId, sub: &str, path: &str) -> Option<f64> {
 }
 
 /// A weapon mod slot's effect (WEAP DNAM `effect_mod1..3`), by the schema's name.
-fn mod_effect(g: &Game, w: FormId, slot: u8) -> Option<String> {
+pub(crate) fn mod_effect(g: &Game, w: FormId, slot: u8) -> Option<String> {
     match crate::nvse::record_value(g, w, "DNAM", &format!("effect_mod{slot}"))? {
         XVal::Str(s) => Some(s),
         // WeaponModEffect [documented: the Layer 1 schema, objects.json].
@@ -138,12 +138,18 @@ impl Game<'_> {
         (1.0 - (threshold - condition.clamp(0.0, 1.0)).max(0.0) * self.condition_damage_penalty().max(0.0)).max(0.0)
     }
 
-    /// A hit on `target`: whether its damage before armour got past the target's DT
-    /// (GetArmourPenetrated) [documented: "had penetrated the actor's DT, or was
-    /// fully-absorbed by it"]. The engine tells it before the hit is dealt, so the hit's
-    /// OnHit block reads it.
+    /// A hit on `target`: whether post-DT/DR damage exceeded the 20% armour floor
+    /// (`GetArmourPenetrated`) [observed: w6d6_02_pure_dr_85_floor_and_armour_penetrated,
+    /// w6d6p2_02_ap_floor_threshold]. The engine tells it before the hit is dealt, so
+    /// the hit's OnHit block reads it.
+    pub fn note_armour_penetrated(&mut self, target: FormId, penetrated: bool) {
+        self.other.jip11.penetrated.insert(target, penetrated);
+    }
+
+    /// Compatibility wrapper comparing `(raw - dt)` against `0.2 * raw` when no DR is
+    /// supplied (`GetArmourPenetrated`).
     pub fn note_armour_hit(&mut self, target: FormId, raw: f64, dt: f64) {
-        self.other.jip11.penetrated.insert(target, raw > dt);
+        self.note_armour_penetrated(target, (raw - dt) > raw * 0.2);
     }
 
     /// The player's breath for GetActorDiveBreath: the seconds left, and whether under
@@ -475,7 +481,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             let Some(code) = av(args, 0) else { return Some(Ok(zero)) };
             let r = match form(args, 1) {
                 Some(b) if g.world.peek(b).is_some() || b == FormId::PLAYER_REF => Some(b),
-                Some(b) => g.world.placed.refs.iter().find(|(_, p)| p.base == b).map(|(&r, _)| r),
+                Some(b) => g.world.placed.first_of_base(b),
                 None => subject,
             };
             XVal::Num(r.and_then(|r| g.base_actor_value(r, code).ok()).unwrap_or(0.0))

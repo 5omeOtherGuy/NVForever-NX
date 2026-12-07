@@ -457,6 +457,9 @@ Rigging, and already-equipped Power Armor training checks) re-evaluates immediat
 without re-equipping or reloading the cell remains uncaptured; overrides retain the
 module's session-only lifetime.
 
+### Zero biped slots mask (`w6d7p2_31`)
+- **`SetEquipmentSlotsMask 0` makes armor unequippable** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `ShowOffNVSE Plugin 184`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, committed probe `w6d7p2_31_set_equipment_slots_mask_settled` in `tools/capture/nvse/catalogs/wave6d7_zero_slot_armor.json`]: clearing an `ARMO`'s biped slots mask to `0` prevents equipping it (`m0=0(eq=0,occ=72)`), while moving it to another non-zero slot (`128`, slot 7) allows equipping alongside an UpperBody armor (`PROBE|w6d7p2_31_set_equipment_slots_mask_settled|orig=4|m80=128(l=1,c=1,s7=1,s2=1,occ=204)|m0=0(eq=0,occ=72)`).
+
 ## 12. Read-only INI getters (`GetNumericINISetting`, `GetStringINISetting`)
 
 - `GetNumericINISetting "key:section"` and `GetStringINISetting "key:section"` look up INI
@@ -468,3 +471,16 @@ module's session-only lifetime.
   (`tools/capture/nvse/catalogs/wave6d2_jip_lutana_observed.json`):
   `PROBE|w6d2p3_20_numeric_and_string_ini_readonly|wh=1280/720,eqLo=1|fov=75.0,grid=5|miss=-1,noCol=-1,strNum=-1|lang=[ENGLISH]`;
   zero DLL, PDB, or third-party source consulted].
+
+## UI getters work out the tree before answering (2026-12-01)
+
+`GetUIFloat`, `GetUIFloatAlt`, `GetUIFloatInherited` and `GetUIString` bring the tile tree's
+traits up to date (the trait pass of `Ui::update`, `Ui::update_values`, which leaves the
+count of frames that reshaped the tree alone) before they answer [design]. A script that
+injects a tile whose traits copy another tile's (the screen's size, say) and reads them on
+the next line then gets the copied value; before this the tree worked traits out once a
+frame, so the read gave 0 (a headless NVForever run of a minigame mod, whose menu opener read
+the screen size of a tile it had just injected and returned silently, showed it; the unit test
+`an_injected_tile_reads_what_it_copies_at_once` reproduces the shape) [design]. That the original
+answers from an up-to-date tree [hypothesis: a minigame mod written for it reads its injected
+tile at once and works there; nothing in this repo observes the original answering a read in the frame a trait was set except menu-xml.md §10.1's word-width case, which is a measured text trait and does not decide this]. Only GetUIFloat, GetUIFloatAlt, GetUIFloatInherited and GetUIString work the tree out first; GetMCMFloat and the tile readers of ui_more still answer from the last frame.

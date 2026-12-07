@@ -47,6 +47,11 @@ struct LvSlice {
 const LV_STEP: f32 = 250.0;
 const LV_STEPS_MOST: u32 = 64u;
 
+// The largest finite R16Float value (volumetric_clouds_lightvol.rs LV_HALF_MOST): a texel holds at
+// most this, as `lv_store` clamps on the CPU. Past it the store would be +Inf, and a zero weight
+// times it in a reader is NaN.
+const LV_HALF_MOST: f32 = 65504.0;
+
 @fragment
 fn lv_produce(in: FullscreenVertexOutput) -> @location(0) f32 {
     let v = volume;
@@ -99,5 +104,5 @@ fn lv_produce(in: FullscreenVertexOutput) -> @location(0) f32 {
             up = w * up + (1.0 - w) * o.y;
         }
     }
-    return max(tau + up, 0.0);
+    return clamp(tau + up, 0.0, LV_HALF_MOST);
 }

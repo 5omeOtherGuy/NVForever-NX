@@ -301,8 +301,8 @@ fn finish_parallel(
 #[derive(Default)]
 struct RenderContextStateInner {
     command_encoder: Option<CommandEncoder>,
-    // NVForever encoder spans: a GPU time span is open on `command_encoder`.
-    span_open: bool,
+    // NVForever encoder spans: ID of the GPU time span currently open on `command_encoder`.
+    encoder_span_id: Option<u64>,
     commands: Vec<PendingCommandBuffer>,
     render_device: Option<RenderDevice>,
 }
@@ -399,7 +399,7 @@ impl SystemBuffer for RenderContextState {
         }
 
         inner.render_device = None;
-        inner.span_open = false;
+        inner.encoder_span_id = None;
     }
 }
 
@@ -466,20 +466,23 @@ impl<'w, 's> RenderContext<'w, 's> {
         let short = short.rsplit("::").next().unwrap_or(short);
         let span_name = alloc::format!("enc:{short}");
         let encoder = self.state.command_encoder(name);
-        crate::diagnostic::RecordDiagnostics::begin_time_span(recorder, encoder, span_name.into());
-        self.state.0.span_open = true;
+        let id = crate::diagnostic::RecordDiagnostics::begin_time_span_id(
+            recorder,
+            encoder,
+            span_name.into(),
+        );
+        self.state.0.encoder_span_id = Some(id);
     }
 
     fn end_encoder_span(&mut self) {
-        if !self.state.0.span_open {
+        let Some(span_id) = self.state.0.encoder_span_id.take() else {
             return;
-        }
-        self.state.0.span_open = false;
+        };
         if let (Some(recorder), Some(encoder)) = (
             self.diagnostics_recorder.as_deref(),
             self.state.0.command_encoder.as_mut(),
         ) {
-            crate::diagnostic::RecordDiagnostics::end_time_span(recorder, encoder);
+            crate::diagnostic::RecordDiagnostics::end_time_span_id(recorder, encoder, span_id);
         }
     }
 

@@ -440,7 +440,12 @@ pub fn gpu_frame_ms<'a>(passes: impl IntoIterator<Item = (&'a str, f64, f64)>) -
     let mut total = None;
     for (path, ms, age) in passes {
         let Some(pass) = path.strip_prefix("render/").and_then(|p| p.strip_suffix("/elapsed_gpu")) else { continue };
-        if pass.contains('/') || !(0.0..=GPU_STALE_SECS).contains(&age) || !ms.is_finite() {
+        if pass.contains('/')
+            || pass.starts_with("enc:")
+            || pass.starts_with("zz:")
+            || !(0.0..=GPU_STALE_SECS).contains(&age)
+            || !ms.is_finite()
+        {
             continue;
         }
         *total.get_or_insert(0.0) += ms;
@@ -783,6 +788,8 @@ mod tests {
             ("render/main_opaque_pass_3d/sub/elapsed_gpu", 1.0, 0.1),
             ("render/tonemapping/elapsed_gpu", 0.5, 0.0),
             ("render/tonemapping/elapsed_cpu", 9.0, 0.0),
+            ("render/enc:main_opaque_pass/elapsed_gpu", 9.0, 0.0),
+            ("render/zz:frame_gpu_wall/elapsed_gpu", 12.0, 0.0),
             ("render/old_pass/elapsed_gpu", 7.0, 5.0),
             ("else/elapsed_gpu", 2.0, 0.0),
         ];

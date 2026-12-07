@@ -43,6 +43,7 @@ fn send(w: &mut Ws, v: serde_json::Value) {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "opens a TCP listener on Windows")]
 fn a_join_through_the_server() {
     let server = Server::start("127.0.0.1:0".parse().unwrap(), deployment_config(138, vec!["stun.example:3478".into()])).unwrap();
     let at = server.addr;
@@ -93,6 +94,7 @@ fn a_join_through_the_server() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "opens a TCP listener on Windows")]
 fn browse_and_report_over_http() {
     let server = Server::start("127.0.0.1:0".parse().unwrap(), deployment_config(0, vec![])).unwrap();
     let at = server.addr;

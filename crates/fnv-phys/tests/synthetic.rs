@@ -670,7 +670,9 @@ fn ramp(w: &mut PhysWorld, deg: f32) {
 
 #[test]
 fn character_respects_slope_limit() {
-    for (deg, climbs) in [(25.0f32, true), (60.0, false)] {
+    // 45.5: the treads of Lonesome Road's false stair (#6041), inside the original's
+    // walkable range; 49.5: past the slope the original's player stood below (physics.md §6.6).
+    for (deg, climbs) in [(25.0f32, true), (45.5, true), (49.5, false), (60.0, false)] {
         let mut w = ground();
         ramp(&mut w, deg);
         let mut c = w.add_character(1, CharacterParams::default(), [0.0, 0.0, 1.0]);
@@ -893,6 +895,27 @@ fn a_reference_made_in_the_terrain_shell_is_lifted_onto_it_and_rests() {
     let b = w.ref_bodies(7)[0];
     assert!(b.sleeping && (b.translation[2] - (TERRAIN_SHELL + 5.0)).abs() < 0.5, "{b:?}");
     assert_eq!(w.lift_ref(0x77, 1.0), 0, "no such reference");
+}
+
+#[test]
+fn a_reference_body_is_placed_where_another_game_has_it() {
+    // A co-op guest's copy of a box the host moves: put where the host has it, still and
+    // asleep, its collider with it, without building it again.
+    let mut w = ground();
+    w.add_ref(&at(7, [100.0, 100.0, 50.0]), &[object(boxed([5.0, 5.0, 5.0]), Motion::Dynamic)]);
+    let turn = [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    assert!(w.place_ref_body(7, [300.0, 120.0, 40.0], &turn));
+    let b = w.ref_bodies(7)[0];
+    assert!(b.sleeping && b.linvel == [0.0; 3], "{b:?}");
+    assert!((b.translation[0] - 300.0).abs() < 1e-3 && (b.translation[1] - 120.0).abs() < 1e-3, "{b:?}");
+    assert!((b.rotation[1] + 1.0).abs() < 1e-5, "{b:?}");
+    let low = w.ref_lowest_z(7).expect("colliders");
+    assert!((low - 35.0).abs() < 0.5, "the collider went with it: lowest {low}");
+    // Asleep, it stays there.
+    w.step();
+    assert!((w.ref_bodies(7)[0].translation[2] - 40.0).abs() < 1e-3);
+    assert!(!w.place_ref_body(0x77, [0.0; 3], &turn), "no such reference");
+    assert!(!w.place_ref_body(7, [0.0; 3], &[2.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]), "not a rotation");
 }
 
 /// A body moving at `speed` units/s along x from `x0` (game units), stepped for 0.25 s of
@@ -2022,6 +2045,23 @@ fn bit_identical_part_writes_are_skipped_and_dirty_nothing() {
     w.set_actor_parts(0x10, person([200.0, 0.0, 0.0], true), &signed);
     assert_eq!(w.actor_part_count(0x10), 3);
     assert_eq!(w.refresh_stats().hitvol_written, 13);
+}
+
+#[test]
+fn a_hit_volume_only_mark_waits_for_a_query_that_can_see_it() {
+    let mut w = ground();
+    w.set_actor_parts(0x10, person([200.0, 0.0, 0.0], false), &three_parts(0.0));
+    w.update_queries();
+    let before = w.refresh_stats();
+    // The parts move: a mark whose only cause is the actor's hit volumes.
+    w.set_actor_parts(0x10, person([200.0, 0.0, 0.0], false), &three_parts(5.0));
+    let blind = Filter { no_actors: true, ..Default::default() };
+    assert!(w.queries_no_hitvol().ray([0.0, 0.0, 90.0], [1.0, 0.0, 0.0], 1000.0, &blind).is_none());
+    assert_eq!(w.refresh_stats().refreshes, before.refreshes, "no rebuild for volumes the ray cannot see (#4962, #5397)");
+    // The query that keeps them rebuilds once, and meets the part where it moved.
+    let hit = w.queries().ray([0.0, 0.0, 90.0], [1.0, 0.0, 0.0], 1000.0, &Filter::default()).unwrap();
+    assert_eq!(w.refresh_stats().refreshes, before.refreshes + 1);
+    assert_eq!(hit.owner, Owner::Actor { form_id: 0x10, layer: layers::BIPED, part: 0 });
 }
 
 #[test]

@@ -190,7 +190,9 @@ fn air_slice_width(z: f32) -> f32 {
 // The share of fog at distance d (medium_air.rs `fog_share`).
 fn air_fog_share(d: f32) -> f32 {
     let x = clamp((d - air.fog.x) / max(air.fog.y - air.fog.x, 1.0), 0.0, 1.0);
-    return select(0.0, pow(x, air.fog.z) * air.fog.w, x > 0.0);
+    // Both arguments guarded: select() evaluates both sides, and pow(0, <= 0) is undefined (an
+    // unusable fog in the debug views); the same for every x > 0 and power > 1e-6.
+    return select(0.0, pow(select(1.0, x, x > 0.0), max(air.fog.z, 1.0e-6)) * air.fog.w, x > 0.0);
 }
 
 // One Henyey-Greenstein lobe scaled to mean 1 over the sphere, g held to +-0.99.

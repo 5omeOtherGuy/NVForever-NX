@@ -24,11 +24,12 @@
 //!   each on the CPU, measured), and the patched renderer still samples them. Each light
 //!   keeps a slot while it casts, so others coming and going do not move it: a point light
 //!   a cube of the cube texture, a spot light a layer of the sun's texture past its
-//!   cascades. Each texture keeps room for its slots, grown in fours ([`grown_room`]; the
-//!   spot lights' also for the other shadowed spot lights, the flashlight,
-//!   [`MapTextureInputs`]). A texture the renderer makes anew (the room grew, the Shadow
-//!   resolution row, the sun's cascades changed) holds no light's maps: its lights draw
-//!   again as if new.
+//!   cascades. The point pools keep room in groups of four and shrink to the peak demand in a
+//!   rolling 10-second window, compacting slots that would no longer fit after fades finish
+//!   ([`resize_shadow_pool`]). The spot pool grows only while the mode is on because the
+//!   shared sun texture retains its layer high-water mark. It also accounts for other
+//!   shadowed spot lights ([`MapTextureInputs`]).
+//!   When a texture is remade or slots move, the affected maps must be redrawn.
 //! - **Redrawn where something changed.** A face is marked when, since it was drawn, a
 //!   shadow-casting shape moved (its bounds' centre or corner more than [`MOVE_EPS`], so a
 //!   turn in place counts), appeared or was shown or hidden with its bounds in the face, a
@@ -176,6 +177,8 @@
 //!   mesh's transform that index held by then (slabs and shards of shadow around the player
 //!   in the Primm casino, 2026-11-25).
 //!   Aid `NVF_LIGHT_SHADOW_KEEP_PHASES=0` (phases go with the views, as before).
+
+use std::collections::VecDeque;
 
 use bevy::camera::primitives::{Aabb, CubemapFrusta, Frustum, Sphere, CUBE_MAP_FACES};
 use bevy::camera::visibility::{CubemapVisibleEntities, RenderLayers, VisibilitySystems, VisibleMeshEntities};
@@ -706,28 +709,34 @@ struct LampState {
     drew_fresh: bool,
 }
 
+impl LampState {
+    fn dirty_all_maps(&mut self) {
+        (self.dirty, self.static_dirty, self.pending) = (ALL_FACES, ALL_FACES, 0);
+    }
+}
+
 /// The casting lights' slots and states.
 #[derive(Resource, Default)]
 struct LampShadowState {
     lamps: EntityHashMap<LampState>,
     /// Stable slots of the casting point lights in the cube texture (the near one).
     slots: EntityHashMap<u32>,
-    /// The cube texture's room, in lights; it only grows while a mode stays on.
+    /// The cube texture's room, in lights.
     capacity: u32,
+    point_shrink: PoolShrinkHysteresis,
     /// The same for the far cube texture ([`Tuning::near`]): a point light has a slot in
     /// one of the two.
     far_slots: EntityHashMap<u32>,
     far_capacity: u32,
+    far_shrink: PoolShrinkHysteresis,
     far_maps_key: Option<(usize, u32, bool)>,
     /// The row's choice last frame.
     choice_was: usize,
     /// Stable slots of the casting spot lights past the sun's cascades in its texture, and
-    /// the room kept there for them; it only grows while a mode stays on.
+    /// the room requested there for them. The shared sun texture has its own layer high-water mark.
     spot_slots: EntityHashMap<u32>,
     spot_capacity: u32,
-    /// What the cube texture (its side, its room) and the sun's texture (its side, the spot
-    /// room, the cascades) were made for last frame: when either changes the renderer takes
-    /// a new texture, which holds no light's maps.
+    /// The previous sizes, capacities and layouts used to decide which maps must be redrawn.
     point_maps_key: Option<(usize, u32, bool)>,
     spot_maps_key: Option<(usize, u32, usize)>,
     frame: u64,
@@ -759,6 +768,32 @@ struct LampShadowState {
     /// The point lights' cube side before a mode set its own, given back when the row is
     /// switched off.
     cube_before: Option<usize>,
+}
+
+impl LampShadowState {
+    fn update_pool_capacities(&mut self, tune: Option<Tuning>, far_side: usize, other_spots: u32, dt: f32) {
+        let Some(tune) = tune else {
+            (self.capacity, self.far_capacity, self.spot_capacity) = (0, 0, 0);
+            return;
+        };
+
+        // Keep the transients' reserve while there are lamps so a muzzle flash can use
+        // the existing texture.
+        let reserve = if self.slots.is_empty() { 0 } else { tune.transients as u32 };
+        self.capacity = resize_shadow_pool(self.capacity, &mut self.slots, &mut self.lamps, reserve, dt, &mut self.point_shrink);
+        if far_side > 0 {
+            self.far_capacity = resize_shadow_pool(self.far_capacity, &mut self.far_slots, &mut self.lamps, 0, dt, &mut self.far_shrink);
+        } else {
+            self.far_capacity = 0;
+            self.far_shrink = PoolShrinkHysteresis::default();
+        }
+
+        // Dropping room here would redraw the spot maps without releasing any layers.
+        // Leave room for other shadowed spots (e.g. the flashlight) once a lamp uses the pool.
+        if !self.spot_slots.is_empty() || self.spot_capacity > 0 {
+            self.spot_capacity = grown_room(self.spot_capacity, self.spot_slots.values().copied(), other_spots);
+        }
+    }
 }
 
 /// The lamps' pre-draw under one loading screen.
@@ -916,12 +951,11 @@ impl Plugin for LightShadowsPlugin {
     }
 }
 
-/// What else decides the size of the sun's shadow texture the spot lights' maps are in
-/// (main world): the other shadowed spot lights (the flashlight), which take slots of their
-/// own past the lamps' (bevy_pbr's patched `prepare_lights`), and the sun's cascades, which
-/// come before them.
+/// Other users of the shared textures: non-ALCS point lights, spot lights such as the
+/// flashlight, and the sun's cascades ahead of the spot layers.
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 struct MapTextureInputs {
+    other_points: bool,
     other_spots: u32,
     cascades: usize,
 }
@@ -931,13 +965,15 @@ struct MapTextureInputs {
 const MAX_CASCADES: usize = 4;
 
 /// Count what [`MapTextureInputs`] holds. Separate from [`shadow_lights`], whose query
-/// holds the lamps' `SpotLight`s mutably.
+/// holds the lamps' point and spot lights mutably.
 fn watch_map_textures(
     mut inputs: ResMut<MapTextureInputs>,
+    points: Query<&PointLight, (Without<SessionLight>, Without<ShadowSource>)>,
     spots: Query<&SpotLight, (Without<SessionLight>, Without<ShadowSource>)>,
     suns: Query<(&DirectionalLight, &CascadeShadowConfig)>,
 ) {
     let now = MapTextureInputs {
+        other_points: points.iter().any(|p| p.shadow_maps_enabled),
         other_spots: spots.iter().filter(|s| s.shadow_maps_enabled).count() as u32,
         cascades: suns.iter().filter(|(d, _)| d.shadow_maps_enabled).map(|(_, c)| c.bounds.len().min(MAX_CASCADES)).sum(),
     };
@@ -964,11 +1000,111 @@ pub fn leaving_fade(fade: f32, drawn: bool, transient: bool, alive: bool, dt: f3
     (fade > 0.0).then_some(fade)
 }
 
-/// The room a texture keeps for `slots` and `others` lights besides them: `room`, grown in
-/// fours until it holds the highest slot and the others.
-pub fn grown_room(room: u32, slots: impl Iterator<Item = u32>, others: u32) -> u32 {
+/// Real seconds of peak demand before giving back unused room [design].
+const SHRINK_HYSTERESIS_SECS: f64 = 10.0;
+/// Keep the existing allocation granularity of four lights [design].
+const POOL_ALIGN: u32 = 4;
+
+#[derive(Default)]
+struct PoolShrinkHysteresis {
+    elapsed_secs: Option<f64>,
+    // Aligned demands decrease from front to back, so there is at most one sample per size.
+    peaks: VecDeque<(f64, u32)>,
+}
+
+/// Grow immediately, or give back whole groups of slots after a window of lower demand.
+fn hysteresis_room_timed(
+    room: u32,
+    needed_count: u32,
+    align: u32,
+    dt_secs: f32,
+    window: &mut PoolShrinkHysteresis,
+) -> u32 {
+    let needed_rounded = needed_count.div_ceil(align) * align;
+    if needed_rounded > room {
+        window.elapsed_secs = Some(0.0);
+        window.peaks.clear();
+        return needed_rounded;
+    }
+
+    let now = window.elapsed_secs.map_or(0.0, |elapsed| elapsed + f64::from(dt_secs));
+    window.elapsed_secs = Some(now);
+    while window.peaks.front().is_some_and(|&(time, _)| now - time >= SHRINK_HYSTERESIS_SECS) {
+        window.peaks.pop_front();
+    }
+    // An equal or larger demand supersedes earlier samples because it expires later.
+    while window.peaks.back().is_some_and(|&(_, needed)| needed <= needed_rounded) {
+        window.peaks.pop_back();
+    }
+    window.peaks.push_back((now, needed_rounded));
+    if now < SHRINK_HYSTERESIS_SECS {
+        return room;
+    }
+
+    let peak_needed = window.peaks[0].1;
+    if peak_needed == 0 || peak_needed <= room.saturating_sub(align) {
+        peak_needed
+    } else {
+        room
+    }
+}
+
+/// Keep the slots that fit. Move the rest in old-slot order into the lowest free slots [design].
+fn compact_slots_to_capacity(slots: &mut EntityHashMap<u32>, new_capacity: u32) -> Vec<Entity> {
+    debug_assert!(slots.len() <= new_capacity as usize);
+    let mut overflow: Vec<_> = slots
+        .iter()
+        .filter(|&(_, &slot)| slot >= new_capacity)
+        .map(|(&e, &slot)| (slot, e))
+        .collect();
+    if overflow.is_empty() {
+        return Vec::new();
+    }
+
+    overflow.sort_unstable_by_key(|&(slot, entity)| (slot, entity.to_bits()));
+    let mut occupied = vec![false; new_capacity as usize];
+    for &slot in slots.values().filter(|&&slot| slot < new_capacity) {
+        occupied[slot as usize] = true;
+    }
+    let holes = (0..new_capacity).filter(|&slot| !occupied[slot as usize]);
+    let mut moved = Vec::with_capacity(overflow.len());
+    for ((_, entity), slot) in overflow.into_iter().zip(holes) {
+        slots.insert(entity, slot);
+        moved.push(entity);
+    }
+    moved
+}
+
+fn resize_shadow_pool(
+    room: u32,
+    slots: &mut EntityHashMap<u32>,
+    lamps: &mut EntityHashMap<LampState>,
+    reserved: u32,
+    dt: f32,
+    window: &mut PoolShrinkHysteresis,
+) -> u32 {
+    // Demand is the number of occupied slots, including lamps still fading out.
+    let next_room = hysteresis_room_timed(room, slots.len() as u32 + reserved, POOL_ALIGN, dt, window);
+    // Recreating the pool discards the old maps. Keep them until its lamps finish fading.
+    if next_room < room && slots.keys().any(|entity| {
+        let lamp = &lamps[entity];
+        lamp.leaving || (!lamp.fresh && lamp.fade < 1.0)
+    }) {
+        return room;
+    }
+    for entity in compact_slots_to_capacity(slots, next_room) {
+        // A moved lamp cannot sample or copy any of its previous layers [design].
+        let lamp = lamps.get_mut(&entity).expect("occupied slot has a lamp");
+        lamp.dirty_all_maps();
+        lamp.reslot = !lamp.fresh;
+    }
+    next_room
+}
+
+/// Grow in groups of four to hold the highest slot and the other spot lights.
+fn grown_room(room: u32, slots: impl Iterator<Item = u32>, others: u32) -> u32 {
     let needed = slots.map(|s| s + 1).max().unwrap_or(0) + others;
-    room.max(needed.div_ceil(4) * 4)
+    room.max(needed.div_ceil(POOL_ALIGN) * POOL_ALIGN)
 }
 
 /// Whether a texture made anew only grew: more room (`now` over `before`) and the rest of
@@ -1674,8 +1810,8 @@ type Outputs<'w> = (
 pub const SHADOW_STRENGTH: f32 = 1.1;
 
 /// What the casting lights' log line was last written for: the choice, the point and spot
-/// lights casting, and the rooms of the near and far cube textures.
-type Logged = (usize, usize, usize, u32, u32);
+/// lights casting, and the rooms of the near, far and spot pools.
+type Logged = (usize, usize, usize, u32, u32, u32);
 
 /// Choose the lights that cast, mark what changed in their maps, choose which draw this
 /// frame, and set them up for Bevy and the patched renderer.
@@ -1755,24 +1891,13 @@ fn shadow_lights(
         _ => (EntityHashSet::default(), EntityHashSet::default()),
     };
     let (near_side, far_side) = cube_sides(settings.choice, directional.as_ref().map_or(2048, |d| d.size));
-    // Another choice: other sides, so both textures are made anew, with room for what casts
-    // now and no more (a room only grows while a choice stays).
+    // A new mode starts with fresh windows and point pools sized to the new demand.
     if state.choice_was != settings.choice {
         (state.choice_was, state.capacity, state.far_capacity) = (settings.choice, 0, 0);
+        state.point_shrink = PoolShrinkHysteresis::default();
+        state.far_shrink = PoolShrinkHysteresis::default();
     }
     let far_side = if tune.is_some_and(|t| t.near > 0) { far_side } else { 0 };
-    if tune.is_some() {
-        let side = near_side;
-        state.cube_before.get_or_insert(cube.size);
-        if cube.size != side {
-            cube.size = side;
-        }
-    } else if let Some(side) = state.cube_before.take() {
-        // Off: Bevy's cube side as it was.
-        if cube.size != side {
-            cube.size = side;
-        }
-    }
     // Their states and slots. A light no longer chosen is held, its slot kept and nothing
     // drawn, while its shadow fades out; then it loses them, as does a light despawned.
     let mut lamps: Vec<Lamp> = Vec::with_capacity(chosen.len());
@@ -1792,7 +1917,7 @@ fn shadow_lights(
         // cube's side.
         let scale = match &spot {
             Some(s) if !is_point => map_scale(directional.as_ref().map_or(2048, |d| d.size) as f32, s.outer_angle.tan()),
-            _ => map_scale(cube.size as f32, 1.0),
+            _ => map_scale(near_side as f32, 1.0),
         };
         let range = point.map(|p| p.range).or(spot.map(|s| s.range)).unwrap_or(0.0);
         let transient = transients.contains(&e);
@@ -1948,23 +2073,19 @@ fn shadow_lights(
     state.slots.retain(|e, _| state.lamps.get(e).is_some_and(|s| !s.spot));
     state.far_slots.retain(|e, _| state.lamps.get(e).is_some_and(|s| !s.spot));
     state.spot_slots.retain(|e, _| state.lamps.get(e).is_some_and(|s| s.spot));
-    // The transients' room is kept from the first lamp on: the texture grown for a muzzle
-    // flash's slot is a new one, and every lamp in it lost its maps and faded in again at
-    // the first shot (2026-11-25).
-    state.capacity = match tune {
-        Some(t) => grown_room(state.capacity, state.slots.values().copied(), if state.slots.is_empty() { 0 } else { t.transients as u32 }),
-        None => 0,
-    };
-    state.far_capacity = match tune {
-        Some(_) if far_side > 0 => grown_room(state.far_capacity, state.far_slots.values().copied(), 0),
-        _ => 0,
-    };
-    // The spot lights' room also holds the other shadowed spot lights (the flashlight), so
-    // switching one on or off does not change the texture; none while no lamp spot casts.
-    state.spot_capacity = match tune {
-        Some(_) if !state.spot_slots.is_empty() || state.spot_capacity > 0 => grown_room(state.spot_capacity, state.spot_slots.values().copied(), inputs.other_spots),
-        _ => 0,
-    };
+    state.update_pool_capacities(tune, far_side, inputs.other_spots, dt);
+    if tune.is_some() {
+        state.cube_before.get_or_insert(cube.size);
+        // The renderer requires at least one cube. Use a 1×1 cube when nothing needs it.
+        let side = if state.capacity == 0 && !inputs.other_points { 1 } else { near_side };
+        if cube.size != side {
+            cube.size = side;
+        }
+    } else {
+        if let Some(side) = state.cube_before.take().filter(|&side| side != cube.size) {
+            cube.size = side;
+        }
+    }
     // A texture made anew holds no light's maps: its lights draw again as if new, and those
     // leaving are dropped.
     // The static cache gives the cube texture another use (copied into): another texture.
@@ -1979,6 +2100,8 @@ fn shadow_lights(
     let grew_point = state.point_maps_key.is_some_and(|k| regrown(k.1, point_key.1, (k.0, k.2) == (point_key.0, point_key.2)));
     let grew_spot = state.spot_maps_key.is_some_and(|k| regrown(k.1, spot_key.1, (k.0, k.2) == (spot_key.0, spot_key.2)));
     let grew_far = state.far_maps_key.is_some_and(|k| regrown(k.1, far_key.1, (k.0, k.2) == (far_key.0, far_key.2)));
+    let shrank_point = state.point_maps_key.is_some_and(|k| point_key.1 < k.1);
+    let shrank_far = state.far_maps_key.is_some_and(|k| far_key.1 < k.1);
     (state.point_maps_key, state.spot_maps_key, state.far_maps_key) = match tune {
         Some(_) => (Some(point_key), Some(spot_key), Some(far_key)),
         None => (None, None, None),
@@ -1987,12 +2110,12 @@ fn shadow_lights(
         let in_sight: EntityHashSet = lamps.iter().filter(|l| l.seen).map(|l| l.entity).collect();
         let mut redrawn = 0;
         state.lamps.retain(|e, s| {
-            let (made_anew, grew) = if s.spot {
-                (new_spot, grew_spot)
+            let (made_anew, grew, shrank) = if s.spot {
+                (new_spot, grew_spot, false)
             } else if s.far {
-                (new_far, grew_far)
+                (new_far, grew_far, shrank_far)
             } else {
-                (new_point, grew_point)
+                (new_point, grew_point, shrank_point)
             };
             if !made_anew {
                 return true;
@@ -2004,12 +2127,19 @@ fn shadow_lights(
             // whatever the frame's draws, and its shadow stays as it was (as a lamp that
             // changed texture, [`LampState::reslot`]). Until 2026-11-25 every lamp of the
             // texture lost its shadow and faded in again whenever a lamp more needed room.
-            if keeps_shadow(grew, s.fresh, s.transient, in_sight.contains(e)) {
-                (s.reslot, s.dirty, s.static_dirty, s.pending) = (true, ALL_FACES, ALL_FACES, 0);
+            // On shrink, redraw all previously drawn maps at once, including relocated
+            // lamps and lamps outside the camera's view, so their shadow fades stay intact.
+            let seen = in_sight.contains(e);
+            s.dirty_all_maps();
+            if (shrank && !s.fresh) || keeps_shadow(grew, s.fresh, s.transient, seen) {
+                s.reslot = true;
+                if !seen {
+                    reslot_unseen.push(*e);
+                }
                 redrawn += 1;
                 return true;
             }
-            (s.fresh, s.reslot, s.dirty, s.static_dirty, s.pending) = (true, false, ALL_FACES, ALL_FACES, 0);
+            (s.fresh, s.reslot) = (true, false);
             if !s.transient {
                 s.fade = 0.0;
             }
@@ -2577,7 +2707,7 @@ fn shadow_lights(
     removed.clear();
     idle.frames = if tune.is_some() { 0 } else { idle.frames.saturating_add(1).min(WIND_DOWN_FRAMES) };
 
-    let now = (settings.choice, points, spots, state.capacity, state.far_capacity);
+    let now = (settings.choice, points, spots, state.capacity, state.far_capacity, state.spot_capacity);
     if *logged != Some(now) {
         *logged = Some(now);
         match tune {
@@ -3076,7 +3206,7 @@ mod tests {
     }
 
     #[test]
-    fn spot_lights_keep_stable_slots_and_their_room_grows_in_fours() {
+    fn spot_lights_keep_stable_slots_and_reuse_holes() {
         let e = |n: u32| Entity::from_raw_u32(n).unwrap();
         let mut slots: EntityHashMap<u32> = EntityHashMap::default();
         assert_eq!(assign_slot(&mut slots, e(10)), 0);
@@ -3087,13 +3217,155 @@ mod tests {
         slots.remove(&e(10));
         assert_eq!(assign_slot(&mut slots, e(13)), 0);
         assert_eq!((slots[&e(11)], slots[&e(12)]), (1, 2));
-        // The room: in fours, never shrinking, with the other shadowed spot lights.
-        assert_eq!(grown_room(0, std::iter::empty(), 0), 0);
-        assert_eq!(grown_room(0, [0, 1, 2].into_iter(), 0), 4);
-        assert_eq!(grown_room(0, [0, 1, 2].into_iter(), 1), 4, "and the flashlight");
-        assert_eq!(grown_room(0, [0, 1, 2].into_iter(), 2), 8);
-        assert_eq!(grown_room(8, [0].into_iter(), 0), 8, "never shrinks");
-        assert_eq!(grown_room(4, [4].into_iter(), 0), 8);
+    }
+
+    #[test]
+    fn spot_pool_keeps_room_and_slots_when_point_pool_shrinks() {
+        let point = Entity::from_raw_u32(1).unwrap();
+        let spot = Entity::from_raw_u32(2).unwrap();
+        let mut state = LampShadowState { capacity: 8, ..default() };
+        state.slots.insert(point, 7);
+        state.spot_slots.insert(spot, 7);
+        state.lamps.insert(point, test_state(false, 0));
+        state.lamps.insert(spot, test_state(false, 0));
+        let mode = tuning(2);
+        assert!(mode.is_some());
+
+        state.update_pool_capacities(mode, 0, 1, 0.0);
+        assert_eq!(state.spot_capacity, 12, "grow to cover the highest slot and reserve");
+        state.update_pool_capacities(mode, 0, 1, 10.0);
+        assert_eq!(state.capacity, 4);
+        assert_eq!(state.slots[&point], 0);
+        assert!(state.lamps[&point].reslot);
+        assert_eq!(state.spot_capacity, 12);
+        assert_eq!(state.spot_slots[&spot], 7);
+        assert_eq!(state.lamps[&spot].dirty, 0);
+        assert!(!state.lamps[&spot].reslot);
+
+        state.spot_slots.clear();
+        state.update_pool_capacities(mode, 0, 0, 10.0);
+        assert_eq!(state.spot_capacity, 12, "keep room even when the spot pool is empty");
+    }
+
+    #[test]
+    fn a_mode_with_no_far_side_clears_far_capacity() {
+        let mode = tuning(2);
+        assert!(mode.is_some());
+        let mut state = LampShadowState { far_capacity: 8, ..default() };
+        state.update_pool_capacities(mode, 0, 0, 0.0);
+        assert_eq!(state.far_capacity, 0);
+    }
+
+    #[test]
+    fn a_demand_spike_grows_in_fours_and_resets_the_window() {
+        let mut window = PoolShrinkHysteresis::default();
+        assert_eq!(hysteresis_room_timed(8, 1, POOL_ALIGN, 0.0, &mut window), 8);
+        assert_eq!(hysteresis_room_timed(8, 9, POOL_ALIGN, 0.5, &mut window), 12);
+        assert_eq!(hysteresis_room_timed(12, 5, POOL_ALIGN, 9.5, &mut window), 12);
+        assert_eq!(hysteresis_room_timed(12, 1, POOL_ALIGN, 0.5, &mut window), 8);
+    }
+
+    #[test]
+    fn brief_dips_do_not_shrink_a_pool() {
+        let mut window = PoolShrinkHysteresis::default();
+        for _ in 0..3 {
+            assert_eq!(hysteresis_room_timed(8, 0, POOL_ALIGN, 9.0, &mut window), 8);
+            assert_eq!(hysteresis_room_timed(8, 5, POOL_ALIGN, 0.5, &mut window), 8);
+            assert_eq!(hysteresis_room_timed(8, 3, POOL_ALIGN, 0.5, &mut window), 8);
+        }
+    }
+
+    #[test]
+    fn sustained_lower_demand_shrinks_to_the_rounded_window_peak() {
+        let mut window = PoolShrinkHysteresis::default();
+        assert_eq!(hysteresis_room_timed(16, 0, POOL_ALIGN, 0.0, &mut window), 16);
+        assert_eq!(hysteresis_room_timed(16, 5, POOL_ALIGN, 1.0, &mut window), 16);
+        assert_eq!(hysteresis_room_timed(16, 0, POOL_ALIGN, 8.75, &mut window), 16);
+        assert_eq!(hysteresis_room_timed(16, 2, POOL_ALIGN, 0.25, &mut window), 8);
+        assert_eq!(hysteresis_room_timed(8, 2, POOL_ALIGN, 1.0, &mut window), 4);
+    }
+
+    #[test]
+    fn a_brief_peak_expires_ten_seconds_after_its_last_sample() {
+        let mut window = PoolShrinkHysteresis::default();
+        assert_eq!(hysteresis_room_timed(8, 1, POOL_ALIGN, 0.0, &mut window), 8);
+        assert_eq!(hysteresis_room_timed(8, 5, POOL_ALIGN, 1.0, &mut window), 8);
+        assert_eq!(hysteresis_room_timed(8, 1, POOL_ALIGN, 9.0, &mut window), 8);
+        assert_eq!(hysteresis_room_timed(8, 1, POOL_ALIGN, 0.75, &mut window), 8);
+        assert_eq!(hysteresis_room_timed(8, 1, POOL_ALIGN, 0.25, &mut window), 4);
+    }
+
+    #[test]
+    fn compacted_slots_keep_their_order_and_rebake_relocated_lamps() {
+        let e = |n| Entity::from_raw_u32(n).unwrap();
+        let original = [(e(7), 10), (e(8), 1), (e(9), 6)];
+        let expected = [(e(7), 2), (e(8), 1), (e(9), 0)].into_iter().collect();
+        for entries in [original, [original[2], original[1], original[0]]] {
+            let mut slots = entries.into_iter().collect();
+            let mut lamps = entries.into_iter().map(|(e, _)| (e, test_state(false, 0))).collect::<EntityHashMap<_>>();
+            lamps.get_mut(&e(9)).unwrap().pending = 1;
+            let mut window = PoolShrinkHysteresis::default();
+            assert_eq!(resize_shadow_pool(12, &mut slots, &mut lamps, 1, 0.0, &mut window), 12);
+            assert_eq!(resize_shadow_pool(12, &mut slots, &mut lamps, 1, 10.0, &mut window), 4);
+            assert_eq!(slots, expected);
+            for moved in [e(7), e(9)] {
+                let lamp = &lamps[&moved];
+                assert_eq!((lamp.dirty, lamp.static_dirty, lamp.pending), (ALL_FACES, ALL_FACES, 0));
+                assert!(lamp.reslot);
+                assert_eq!(lamp.fade, 1.0);
+            }
+            assert_eq!(lamps[&e(8)].dirty, 0);
+        }
+    }
+
+    #[test]
+    fn a_pool_shrinks_only_after_its_lamps_finish_fading() {
+        let leaving = Entity::from_raw_u32(1).unwrap();
+        let staying = Entity::from_raw_u32(2).unwrap();
+        let mut slots: EntityHashMap<_> = [(leaving, 0), (staying, 7)].into_iter().collect();
+        let mut lamps: EntityHashMap<_> = [(leaving, test_state(false, 0)), (staying, test_state(false, 0))].into_iter().collect();
+        let mut window = PoolShrinkHysteresis::default();
+        assert_eq!(resize_shadow_pool(8, &mut slots, &mut lamps, 0, 0.0, &mut window), 8);
+
+        let half = FADE_SECS * 0.5;
+        let lamp = lamps.get_mut(&leaving).unwrap();
+        lamp.fade = leaving_fade(lamp.fade, true, false, true, half).unwrap();
+        lamp.leaving = true;
+        assert_eq!(resize_shadow_pool(8, &mut slots, &mut lamps, 0, 10.0, &mut window), 8);
+        assert_eq!((slots[&leaving], slots[&staying]), (0, 7));
+        assert!(!lamps[&staying].reslot);
+
+        assert_eq!(leaving_fade(lamps[&leaving].fade, true, false, true, half), None);
+        lamps.remove(&leaving);
+        slots.remove(&leaving);
+        let lamp = lamps.get_mut(&staying).unwrap();
+        lamp.fade = fade_step(0.0, true, half);
+        assert_eq!(resize_shadow_pool(8, &mut slots, &mut lamps, 0, half, &mut window), 8);
+        assert_eq!(slots[&staying], 7);
+
+        let lamp = lamps.get_mut(&staying).unwrap();
+        lamp.fade = fade_step(lamp.fade, true, half);
+        assert_eq!(resize_shadow_pool(8, &mut slots, &mut lamps, 0, half, &mut window), 4);
+        assert_eq!(slots[&staying], 0);
+        assert_eq!(lamps[&staying].fade, 1.0);
+        assert!(lamps[&staying].reslot);
+    }
+
+    #[test]
+    fn an_empty_pool_releases_all_slots_and_can_grow_again() {
+        let mut slots = EntityHashMap::default();
+        let mut lamps = EntityHashMap::default();
+        let mut window = PoolShrinkHysteresis::default();
+        assert_eq!(resize_shadow_pool(8, &mut slots, &mut lamps, 0, 0.0, &mut window), 8);
+        assert_eq!(resize_shadow_pool(8, &mut slots, &mut lamps, 0, 9.5, &mut window), 8);
+        assert_eq!(resize_shadow_pool(8, &mut slots, &mut lamps, 0, 0.5, &mut window), 0);
+        assert!(slots.is_empty());
+        let entity = Entity::from_raw_u32(1).unwrap();
+        lamps.insert(entity, test_state(true, ALL_FACES));
+        assert_eq!(assign_slot(&mut slots, entity), 0);
+        assert_eq!(resize_shadow_pool(0, &mut slots, &mut lamps, 3, 0.1, &mut window), 4);
+        assert!(lamps[&entity].fresh);
+        assert_eq!(lamps[&entity].dirty, ALL_FACES);
     }
 
     #[test]

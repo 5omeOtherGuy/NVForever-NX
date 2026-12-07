@@ -990,7 +990,12 @@ fn a_place_near_loaded_collision_only_is_refused_and_a_character_goes_exactly_wh
     assert!(p.ready_at(start));
     assert!(p.ready_near(start, 256.0), "the middle of a square is far from its neighbours");
     assert!(!p.ready_near([CELL_SIZE - 10.0, start[1], 50.0], 256.0), "the square next door is not in");
-    assert!(p.add_npc(7, [start[0] + 200.0, start[1] + 200.0, 200.0]));
+    // Standing on the terrain there; from 200 units up the ground is not its floor (#5332).
+    let at = [start[0] + 200.0, start[1] + 200.0, 200.0];
+    let ground = p.ground_below(at, 0.0, 400.0).expect("terrain under the place").point[2];
+    assert!(ground < at[2] - super::NPC_SNAP_DOWN, "the fixture's terrain lies far under 200");
+    assert!(!p.add_npc(7, at), "ground far below is not the actor's floor");
+    assert!(p.add_npc(7, [at[0], at[1], ground + 1.0]));
     assert_eq!(p.npc_spot(7, [CELL_SIZE - 10.0, start[1], 50.0]), Err(NpcSpotRefused::NotLoaded));
     assert_eq!(p.npc_spot(8, start), Err(NpcSpotRefused::NotLoaded), "no character");
     // Everything in: a spot on the sloping terrain, and the character put on it to the unit.
@@ -1013,6 +1018,28 @@ fn a_place_near_loaded_collision_only_is_refused_and_a_character_goes_exactly_wh
     // The player takes up room.
     p.place_player(feet, 48.0, 400.0);
     assert_eq!(p.npc_spot(7, [at[0] + 5.0, at[1], at[2]]), Err(NpcSpotRefused::NoRoom));
+}
+
+/// #5397: adding an actor read the drawn ground under it with a ray after the character had
+/// joined the world, and that ray rebuilt the whole broad and narrow phase for a ground it
+/// leaves characters out of. The ray now comes first, and the body sits where it did.
+#[test]
+fn adding_an_actor_reads_the_drawn_ground_without_a_query_rebuild() {
+    let (d, sim) = (play_data(), sim());
+    let ctx = LoadCtx { d: &d, sim: &sim, data: None };
+    let mut p = PhysState { fake: Some(fake_cell), loader: loader::Loader::manual(), ..Default::default() };
+    let start = centre(0, 0);
+    p.stream(&ctx, start, CELLS_PER_FRAME);
+    let at = [start[0] + 200.0, start[1] + 200.0, 200.0];
+    let ground = p.ground_below(at, 0.0, 400.0).expect("terrain under the place").point[2];
+    let before = p.world.refresh_stats().refreshes;
+    assert!(p.add_npc(7, [at[0], at[1], ground + 1.0]));
+    assert_eq!(p.world.refresh_stats().refreshes, before, "adding an actor rebuilt the world's queries");
+    let ch = p.npcs[&7].ch.clone();
+    let sink = p.npcs[&7].sink;
+    let later = super::drawn_sink(&ch, p.drawn_ground(&ch));
+    assert_eq!(p.world.refresh_stats().refreshes, before + 1, "the same ray after the add rebuilds the world: what the old order ran");
+    assert!((sink - later).abs() < 1e-4, "the sink is the drawn ground's: {sink} against {later}");
 }
 
 /// #3428: a placed item of several dynamic bodies (the teddy bear) becomes one dynamic
@@ -1381,4 +1408,28 @@ fn a_ragdoll_standing_on_a_floor_below_the_terrain_is_not_lifted() {
     box_at(&mut p, 0x0900_0012, [2000.0, 2000.0, t - 400.0], LEVEL, object(50.0, Motion::Static));
     let pose = [(0, [2600.0, 2000.0, t - 200.0]), (1, [2000.0, 2010.0, t - 345.0])];
     assert_eq!(p.lift_from_under(&pose, 0.0), None);
+}
+
+#[test]
+fn swapping_equal_ref_count_cells_advances_ref_cell_rev_and_invalidates_mines_idle_key() {
+    let (d, sim) = (play_data(), sim());
+    let ctx = LoadCtx { d: &d, sim: &sim, data: None };
+    let mut p = state(true);
+    let cell_a = PhysCell::Exterior(0, 0);
+    let cell_b = PhysCell::Exterior(1, 0);
+
+    p.load(&ctx, cell_a);
+    let len_a = p.ref_cell.len();
+    let rev_a = p.ref_cell_or_created_rev();
+    let key_a = crate::mines::mines_idle_key(&sim, &p, None);
+    assert!(len_a > 0 && rev_a > 0);
+
+    // Swap cell A for cell B with the exact same ref count: len() matches, but the revision
+    // and MinesIdleKey must advance so mines::tick rescans the new cell's placed mines.
+    p.unload(cell_a);
+    p.load(&ctx, cell_b);
+    assert_eq!(p.ref_cell.len(), len_a);
+    assert!(p.ref_cell_or_created_rev() > rev_a);
+    let key_b = crate::mines::mines_idle_key(&sim, &p, None);
+    assert_ne!(key_a, key_b);
 }

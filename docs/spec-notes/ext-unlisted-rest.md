@@ -285,8 +285,13 @@ original's answer and changes nothing.
 | -1 | GetActorCoverState (ITR, Doc not in cover), GetWeapAdditionalFloat (One111, before and after the setter), HudBarSetForceHide (SUP) |
 | 1 | GetExtraAccuracyPenaltyMult (JG, no key); GetCameraShotPath (JG: 1, 3 after SetCameraShotPath); SetCameraShotPath, SetMusicTypePath, SetMediaLocationControllerOverride, ClearMediaLocationControllerOverride (JG); BaseCopyFaceGenFrom (ShowOff) |
 | 0 | SetDismemberedLimbVelocity (ITR); SetWeapAdditionalFloat, SetWeapAdditionalFlag, SetOnDamageCalcFlag (One111); IsTemporaryReference (ShowOff: 0 for the player, a placed Doc and a placed record reference alike); Get/SetLevelUpMenu…, Get/SetNoEquipShowOff (the getter read 0 after the setter), GetLiveEffectBaseTrait, SetLiveEffectMagnitudeModifier (ShowOff); `MessageExAltShowoff` returns 0 and increments `GetNumQueuedCornerMessages` [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN 57.30 + ShowOffNVSE Plugin 184, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated staging copy, read-only, `w6d13_10_corner_messages_queue_clear_and_message_traits` (`tools/capture/nvse/catalogs/wave6d13_ui_controls_camera_anim.json`): `q(0,1,2,so=0:3,clr=0)`; no DLL or source consulted] |
-| empty array | GetEligiblePerksEx (ITR), GetPipboyRadioVoiceEntryData (ShowOff), CompareNifBlocks (SUP) |
+| empty array | GetPipboyRadioVoiceEntryData (ShowOff), CompareNifBlocks (SUP) |
 | no form | SayTo_GetSpeakingActor, SayTo_GetQuest (ShowOff) outside a SayTo |
+
+**Historical stub — GetEligiblePerksEx (ITR).** The earlier probe recorded
+an empty array [observed for the inputs probed]. NVForever previously
+mirrored that result with an empty-array stub. See the
+[replacement implementation and typed probes](ext-itr.md#geteligibleperksex-5697).
 
 **Answers NVForever does not match**, with what the original gave:
 - **GetActorCoverInfo** (ITR): a string map of five keys the probe did not read. NVForever
@@ -297,16 +302,21 @@ original's answer and changes nothing.
   and "".
 - **ShowingOffDisable / Enable** (ShowOff), **SpawnTempParticle** (ITR) and
   **SUPGetConditionVarFloat** (SUP) failed the call. NVForever answers 0.
-- **GetCurrentDialogue** (ITR) did not compile as an array, and its return was not seen.
-  NVForever answers 0.
+- **GetCurrentDialogue** (ITR) did not compile as an array in the native probe, and its
+  native return was not seen [observed, earlier probe]. A later original-game
+  probe identified the string return and calling-reference requirement. See
+  [the ITR spec note](ext-itr.md#getcurrentdialogue-5696).
 - **SetExtraAccuracyPenaltyMult / RemoveExtraAccuracyPenaltyMult** (JG) and
   GetExtraAccuracyPenaltyMult with a key did not compile in the probe. NVForever answers 1.
 
 **No argument pattern compiled**, so the shape is unknown. These get optional arguments
-and answer 0: AddPerkEntry (One111); GetPackedPlayerFOV, JGLegacyWorldToScreen,
-SetBlockTransform, SetDialogResponseOverrideValues (JG); SetFactionCombatReactionTemp
-(ShowOff); HudBarGetPos, GetCalculatedPosFrame, GetNifBlockTranslationToVars,
-TopicReplaceTopicInfo (SUP).
+and answer 0: AddPerkEntry (One111); GetPackedPlayerFOV, SetBlockTransform,
+SetDialogResponseOverrideValues (JG); SetFactionCombatReactionTemp (ShowOff); HudBarGetPos,
+GetCalculatedPosFrame, GetNifBlockTranslationToVars, TopicReplaceTopicInfo (SUP).
+
+JGLegacyWorldToScreen (JG) also had no compiled pattern, but its callers show seven
+arguments; its projection is `nvse_jg_nif::world_to_screen` and the VM writes the named
+locals since #5151 (`docs/spec-notes/ext-jg-nif-camera.md` §2).
 
 ## 9. JIP LN (batch 5)
 

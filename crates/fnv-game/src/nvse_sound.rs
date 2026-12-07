@@ -14,12 +14,12 @@ use fnv_sim::FormId;
 use serde_json::Value as Json;
 use std::collections::HashMap;
 
-/// A sound a script asked for.
+/// A sound recorded for script queries.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Played {
     pub id: u32,
     pub sound: FormId,
-    /// `PlaySound3D`'s reference; `None` for `PlaySound`.
+    /// The source reference, if placed at one.
     pub source: Option<FormId>,
     /// The frame it was asked for in.
     pub frame: u64,
@@ -27,6 +27,8 @@ pub struct Played {
     /// looping sound.
     pub until: Option<f64>,
     pub looping: bool,
+    /// A named animation key tracked for IsSoundPlaying.
+    pub anim_key: bool,
     /// The frame StopSound stopped it in.
     pub stopped: Option<u64>,
 }
@@ -53,7 +55,7 @@ impl SoundState {
     /// Note a sound asked for in `frame`; its id for the engine.
     pub fn ask(&mut self, sound: FormId, source: Option<FormId>, frame: u64) -> u32 {
         self.next_id = self.next_id.wrapping_add(1);
-        self.played.push(Played { id: self.next_id, sound, source, frame, until: None, looping: false, stopped: None });
+        self.played.push(Played { id: self.next_id, sound, source, frame, until: None, looping: false, anim_key: false, stopped: None });
         self.next_id
     }
 
@@ -63,9 +65,18 @@ impl SoundState {
     /// `FSTArmorPowerR` read 1 on walking actors' footfalls; the earlier hypothesis that
     /// the game's own sounds are not counted is wrong for footsteps].
     pub fn engine_played(&mut self, sound: FormId, source: FormId, frame: u64, seconds: f64) {
+        self.record_engine_sound(sound, source, frame, seconds, false);
+    }
+
+    /// A resolved Sound: key on an actor or player clip [design, #5656].
+    pub fn engine_played_anim_key(&mut self, sound: FormId, source: FormId, frame: u64, seconds: f64) {
+        self.record_engine_sound(sound, source, frame, seconds, true);
+    }
+
+    fn record_engine_sound(&mut self, sound: FormId, source: FormId, frame: u64, seconds: f64, anim_key: bool) {
         self.next_id = self.next_id.wrapping_add(1);
         let until = Some(self.clock + seconds);
-        self.played.push(Played { id: self.next_id, sound, source: Some(source), frame, until, looping: false, stopped: None });
+        self.played.push(Played { id: self.next_id, sound, source: Some(source), frame, until, looping: false, anim_key, stopped: None });
     }
 
     /// The engine's word on sound `id`: it lasts `seconds`, or (`None`) it loops.
@@ -80,14 +91,24 @@ impl SoundState {
     }
 
     /// StopSound of `sound` in `frame`: every playing of it not stopped yet is stopped, and
-    /// the engine is told (with the last id asked for so far) when there was one. A playing
-    /// asked for earlier in the same frame is stopped too, before it is heard
+    /// the engine is told when there was a stoppable playing. Named animation keys clear
+    /// their query entries only. A playing asked for earlier in the same frame is
+    /// stopped too, before it is heard
     /// [engineering choice; the original's behaviour is not known, audio.md §11.5].
     pub fn stop(&mut self, sound: FormId, frame: u64) {
+        self.stop_matching(sound, frame, true);
+    }
+
+    /// Stop the playings eligible for StopSoundLooping and the path sound commands.
+    pub(crate) fn stop_stoppable(&mut self, sound: FormId, frame: u64) {
+        self.stop_matching(sound, frame, false);
+    }
+
+    fn stop_matching(&mut self, sound: FormId, frame: u64, include_anim_keys: bool) {
         let mut any = false;
-        for p in self.played.iter_mut().filter(|p| p.sound == sound && p.stopped.is_none()) {
+        for p in self.played.iter_mut().filter(|p| p.sound == sound && p.stopped.is_none() && (include_anim_keys || !p.anim_key)) {
             p.stopped = Some(frame);
-            any = true;
+            any |= !p.anim_key;
         }
         if any {
             self.stops.push((sound, self.next_id));
@@ -112,6 +133,11 @@ impl SoundState {
     /// Whether any playing of `sound` counts as playing in `frame` ([`SoundState::playing`]).
     pub fn is_playing(&self, sound: FormId, frame: u64) -> bool {
         self.played.iter().any(|p| p.sound == sound && self.playing(p, frame))
+    }
+
+    /// Whether StopSoundLooping sees a currently playing sound.
+    pub(crate) fn is_stoppable_playing(&self, sound: FormId, frame: u64) -> bool {
+        self.played.iter().any(|p| p.sound == sound && !p.anim_key && self.playing(p, frame))
     }
 }
 
@@ -206,7 +232,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
     let zero = XVal::Num(0.0);
     let frame = g.frame;
     let v = match name {
-        // `sound [source]`: a sound a script played is playing (`SoundState::playing`); with a source, only one
+        // `sound [source]`: whether a recorded sound is playing (`SoundState::playing`); with a source, only one
         // played at that reference [observed: sound1, PlaySound3D on the player read 1
         // with the player, 0 with Doc Mitchell's base, 1 with no source; a looping SOUN
         // (EMTMedicalBeep01) still 1 after 120 frames, a one-shot (UIVATSLoop) 1 for one
@@ -250,7 +276,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         "getsoundplayers" => {
             let Some(s) = form(args, 0) else { return Some(Ok(zero)) };
             let st = &g.gaps.sounds;
-            let mut at: Vec<u32> = st.played.iter().filter(|p| p.sound == s && st.playing(p, frame)).filter_map(|p| p.source.map(|r| r.0)).collect();
+            let mut at: Vec<u32> = st.played.iter().filter(|p| p.sound == s && !p.anim_key && st.playing(p, frame)).filter_map(|p| p.source.map(|r| r.0)).collect();
             at.dedup();
             if at.is_empty() {
                 zero

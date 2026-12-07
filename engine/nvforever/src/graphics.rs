@@ -276,6 +276,10 @@ pub struct Graphics {
     /// Skin, eyes, hair and foliage scattering (graphics-enhanced.md §3.26; needs
     /// `physical_pbr`; fixed at the start: nvf_assets `authored::set_sss_enabled`) [design, #1503].
     pub subsurface_scattering: bool,
+    /// One bounce of screen-space indirect light (ssgi.rs; off in both presets; a live
+    /// switch; `NVF_SSGI=1`/`0`/`debug` overrides it in a build with the developer aids)
+    /// [design, #3827].
+    pub ssgi: bool,
     /// The sun's light in the air (medium_air_demand.rs; a prototype, off in every preset)
     /// [design, #3032 stage 3].
     pub volumetric_light: bool,
@@ -290,7 +294,7 @@ pub const AUTHORED_REFLECTIONS_KEY: &str = "authored-reflections";
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
 /// shadow-filter, full-detail, distant-object and cloud-level choices that are not vanilla's, in the
 /// order of [`Graphics::describe`].
-pub const KEYS: [&str; 34] = [
+pub const KEYS: [&str; 35] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -324,6 +328,7 @@ pub const KEYS: [&str; 34] = [
     "night-sky-detail",
     "physical-pbr",
     "subsurface-scattering",
+    "ssgi",
     "distant-lights",
 ];
 
@@ -407,6 +412,7 @@ impl Graphics {
             night_sky_detail: false,
             physical_pbr: false,
             subsurface_scattering: false,
+            ssgi: false,
             // Off in every preset: a prototype of our own [design, #3032 stage 3].
             volumetric_light: false,
         }
@@ -440,6 +446,7 @@ impl Graphics {
             "night-sky-detail" => &mut self.night_sky_detail,
             "physical-pbr" => &mut self.physical_pbr,
             "subsurface-scattering" => &mut self.subsurface_scattering,
+            "ssgi" => &mut self.ssgi,
             AUTHORED_MATERIALS_KEY => &mut self.authored_materials,
             AUTHORED_REFLECTIONS_KEY => &mut self.authored_reflections,
             "distant-lights" => &mut self.distant_lights,
@@ -496,7 +503,7 @@ impl Graphics {
             (self.fine_shadows, "longer shadows"),
             (self.bloom, "bloom"),
             (self.glow, "light glow"),
-            (self.glow && !self.eye_adaptation, "no eye adaptation"),
+            ((self.glow || self.physical_pbr) && !self.eye_adaptation, "no eye adaptation"),
             (self.glow && !self.neon_glow, "no neon glow"),
             (self.sharpen, "sharpening"),
             (self.anisotropic, "16x anisotropic filtering"),
@@ -527,6 +534,7 @@ impl Graphics {
             (self.night_sky_detail, "night sky detail"),
             (self.physical_pbr, "physical PBR lighting"),
             (self.subsurface_scattering, "subsurface scattering"),
+            (self.ssgi, "screen-space global illumination"),
             (self.distant_lights, "distant lights"),
         ];
         let mut on: Vec<&str> = names.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
@@ -793,7 +801,7 @@ impl Plugin for GraphicsPlugin {
         app.insert_resource(g)
             .insert_resource(MsaaSetting(self.1))
             .insert_resource(DirectionalLightShadowMap { size: SHADOW_MAP })
-            .add_plugins((crate::ssao::SsaoPlugin, crate::post::PostPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, crate::heat_haze::HeatHazePlugin, crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin, crate::upscaler::sgsr2::Sgsr2Plugin))
+            .add_plugins((crate::ssao::SsaoPlugin, crate::ssgi::SsgiPlugin, crate::post::PostPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, crate::heat_haze::HeatHazePlugin, crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin, crate::upscaler::sgsr2::Sgsr2Plugin))
             .add_systems(Startup, |g: Res<Graphics>| info!("graphics: {}", g.describe()))
             .add_systems(Update, (crate::upscaler::follow_request, apply, sun_shadow_key.pipe(sun_shadow_quality).after(crate::sky::update_sky)).chain())
             .add_systems(PostUpdate, log_shadow_map.before(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades));
@@ -860,13 +868,20 @@ impl Plugin for GraphicsPlugin {
                         .filter_map(|d| Some((d.path().as_str().trim_start_matches("render/").trim_end_matches("/elapsed_gpu").to_string(), d.average()?)))
                         .collect();
                     passes.sort_by(|a, b| b.1.total_cmp(&a.1));
-                    let total: f64 = passes.iter().filter(|(n, _)| !n.contains('/')).map(|(_, t)| t).sum();
-                    let list: Vec<String> = passes.iter().filter(|(n, _)| !n.contains('/')).take(12).map(|(n, t)| format!("{n} {t:.2}")).collect();
-                    info!("gpu time: {total:.2} ms in all top-level passes; {}", list.join(", "));
+                    let is_real_top = |n: &str| !n.contains('/') && !n.starts_with("enc:") && !n.starts_with("zz:");
+                    let total: f64 = passes.iter().filter(|(n, _)| is_real_top(n)).map(|(_, t)| t).sum();
+                    let list: Vec<String> = passes.iter().filter(|(n, _)| is_real_top(n)).take(12).map(|(n, t)| format!("{n} {t:.2}")).collect();
+                    let wall = passes.iter().find(|(n, _)| n == "zz:frame_gpu_wall").map(|(_, t)| format!(" (wall {t:.2} ms)")).unwrap_or_default();
+                    info!("gpu time: {total:.2} ms{wall} in all top-level passes; {}", list.join(", "));
                     // FSR's parts (fsr.rs sub-spans): AMD's upscaler and NVForever's passes.
                     let fsr: Vec<String> = passes.iter().filter_map(|(n, t)| n.strip_prefix("nvf_fsr_3_1/").map(|part| format!("{part} {t:.3}"))).collect();
                     if !fsr.is_empty() {
                         info!("gpu time in FSR: {}", fsr.join(", "));
+                    }
+                    // The screen-space bounce light's stages (ssgi.rs sub-spans, #5222).
+                    let ssgi: Vec<String> = passes.iter().filter_map(|(n, t)| n.strip_prefix("nvf_ssgi/").map(|part| format!("{part} {t:.3}"))).collect();
+                    if !ssgi.is_empty() {
+                        info!("gpu time in SSGI: {}", ssgi.join(", "));
                     }
                     // The player's fixed steps over the whole period (none logged when no
                     // frame was played).
@@ -1106,7 +1121,7 @@ fn apply(
     eye: Res<crate::eye_adapt::EyeCurve>,
     cutouts: Option<ResMut<nvf_assets::nif_material::BlendedCutouts>>,
     map: Option<Res<DirectionalLightShadowMap>>,
-    mut done: Local<Option<(Graphics, Msaa, bool, UpscalerChoice, Vec<Entity>, bool)>>,
+    mut done: Local<Option<(Graphics, Msaa, bool, UpscalerChoice, Vec<Entity>, bool, bool)>>,
     work: Option<ResMut<crate::quality_probe::Work>>,
     air: Option<Res<crate::medium_air_demand::AirWanted>>,
 ) {
@@ -1132,10 +1147,12 @@ fn apply(
     });
     let mut entities: Vec<Entity> = cams.iter().map(|c| c.0).chain(suns.iter().map(|s| s.0)).collect();
     entities.sort_unstable();
-    // The light in the air (medium_air_demand.rs) is composed in the HDR picture too; absent
-    // (tests, or before its plugin) it counts as off.
+    // The light in the air (medium_air_demand.rs) and live HDR output (hdr.rs) keep the main
+    // view HDR even when glow and upscaling are off; absent (tests, or before its plugin) air
+    // counts as off. Track `hdr` so live Display-page HDR switches re-apply `Hdr` (#5065).
     let air = air.is_some_and(|a| a.0);
-    if aa_matches && done.as_ref().is_some_and(|(d, m, supported, effective, previous, was_air)| *d == *g && *m == msaa.0 && *supported == fsr_support.0 && *effective == upscaler && *previous == entities && *was_air == air) {
+    let hdr = crate::hdr::on();
+    if aa_matches && done.as_ref().is_some_and(|(d, m, supported, effective, previous, was_air, was_hdr)| *d == *g && *m == msaa.0 && *supported == fsr_support.0 && *effective == upscaler && *previous == entities && *was_air == air && *was_hdr == hdr) {
         return;
     }
     let first = done.is_none();
@@ -1146,7 +1163,7 @@ fn apply(
     let sgsr2_changed = done.as_ref().is_none_or(|(_, _, _, effective, ..)| effective.sgsr2() != sgsr2);
     let fsr_changed = done.as_ref().is_none_or(|(_, _, _, effective, ..)| effective.fsr() != fsr);
     let dlss_changed = done.as_ref().is_none_or(|(_, _, _, effective, ..)| effective.dlss() != dlss);
-    *done = Some((*g, msaa.0, fsr_support.0, upscaler, entities, air));
+    *done = Some((*g, msaa.0, fsr_support.0, upscaler, entities, air, hdr));
     if let Some(mut work) = work {
         work.graphics += 1;
     }
@@ -1159,9 +1176,10 @@ fn apply(
         }
         // FSR already runs its own RCAS sharpening; do not sharpen the picture twice.
         if g.bloom || (g.sharpen && fsr.is_none()) {
-            e.insert(PostEffects::new_with_hdr_glow(g.bloom, g.sharpen && fsr.is_none(), nvf_assets::authored::physical_pbr() && g.glow));
+            let fx = PostEffects::new_with_hdr_glow(g.bloom, g.sharpen && fsr.is_none(), nvf_assets::authored::physical_pbr() && g.glow);
+            e.insert((fx, crate::post::PostEffectsBase(fx.params)));
         } else {
-            e.remove::<PostEffects>();
+            e.remove::<(PostEffects, crate::post::PostEffectsBase)>();
         }
         // The light glow: an HDR main view (values over 1 kept until the tonemapper) and
         // Bevy's energy-conserving bloom on it, its strength and the bright pass's set
@@ -1180,7 +1198,7 @@ fn apply(
         // the glow and the upscaler say [design, #3032 decision 10]; the light in the air of
         // stage 3 likewise.
         // Physical lighting works on linear light up to the tonemapper (§3.25).
-        if temporal || g.volumetric_clouds || crate::hdr::on() || air || nvf_assets::authored::physical_pbr() {
+        if temporal || g.volumetric_clouds || hdr || air || nvf_assets::authored::physical_pbr() || crate::ssgi::effective_enabled(g.ssgi) {
             e.insert(bevy::camera::Hdr);
         }
         // Eye adaptation (eye_adapt.rs) and the bright pass need the HDR view; each has
@@ -1259,6 +1277,11 @@ fn apply(
             e.insert(crate::heat_haze::HeatHaze::default());
         } else {
             e.remove::<crate::heat_haze::HeatHaze>();
+        }
+        if crate::ssgi::effective_enabled(g.ssgi) {
+            e.insert(crate::ssgi::ScreenSpaceGi::default());
+        } else {
+            e.remove::<crate::ssgi::ScreenSpaceGi>();
         }
     }
     let reach = if g.fine_shadows { FINE_SHADOW_REACH } else { 1.0 };
@@ -1784,6 +1807,12 @@ mod tests {
         assert_eq!(off.describe(), "vanilla (no engine-level improvements)");
         // Bloom, when on, adds to the glow.
         assert!(Graphics::only(&["bloom".into()]).unwrap().describe().contains("light glow"));
+        // #5135: eye adaptation runs with the glow or under Physical lighting, so its absence
+        // is said under either.
+        let only = |keys: &[&str]| Graphics::only(&keys.iter().map(|k| k.to_string()).collect::<Vec<_>>()).unwrap().describe();
+        assert!(only(&["no-glow", "no-eye-adaptation", "physical-pbr"]).contains("no eye adaptation"));
+        assert!(only(&["no-eye-adaptation"]).contains("no eye adaptation"));
+        assert!(!only(&["no-glow", "no-eye-adaptation"]).contains("eye adaptation"), "it would not run anyway");
     }
 
     /// #2661: the mesh terrain blend is off in both looks, so the enhanced look leaves it
@@ -1940,6 +1969,31 @@ mod tests {
             app.update();
             assert!(!app.world().entity(camera).contains::<bevy::camera::Hdr>(), "{selected:?}: off again: not HDR");
         }
+    }
+
+    /// Switching HDR output live (Display page) must add and remove `Hdr` on the camera even
+    /// when `Graphics`, MSAA, upscaler and entities stay unchanged (#5065).
+    #[test]
+    fn live_hdr_output_toggle_updates_camera_hdr_with_glow_off() {
+        use std::sync::atomic::Ordering::Relaxed;
+        struct RestoreHdr(bool);
+        impl Drop for RestoreHdr {
+            fn drop(&mut self) {
+                bevy::render::view::window::NVF_HDR_SURFACE.store(self.0, Relaxed);
+            }
+        }
+        let _hdr = crate::hdr::test_lock();
+        let _restore = RestoreHdr(bevy::render::view::window::NVF_HDR_SURFACE.swap(false, Relaxed));
+        let (mut app, camera) = aa_app(ScreenAa::Off, true);
+        app.world_mut().resource_mut::<Graphics>().glow = false;
+        app.update();
+        assert!(!app.world().entity(camera).contains::<bevy::camera::Hdr>(), "glow off and HDR output off: not HDR");
+        bevy::render::view::window::NVF_HDR_SURFACE.store(true, Relaxed);
+        app.update();
+        assert!(app.world().entity(camera).contains::<bevy::camera::Hdr>(), "live HDR output on must insert Hdr");
+        bevy::render::view::window::NVF_HDR_SURFACE.store(false, Relaxed);
+        app.update();
+        assert!(!app.world().entity(camera).contains::<bevy::camera::Hdr>(), "live HDR output off must remove Hdr");
     }
 
     #[test]

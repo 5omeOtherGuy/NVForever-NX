@@ -43,3 +43,60 @@ Design and measurements: [fsr-upscaling](../design/fsr-upscaling.md).
   No frame generation.
 
 Sources, licences and the changes to the vendored code: `engine/vendor/README.md`.
+
+## Optional signed Vulkan DLLs
+
+- SDK artifact verification, 2026-11-29. Downloaded the two files from the official tag's
+  [`Kits/FidelityFX/signedbin/`](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v2.4.0/Kits/FidelityFX/signedbin/)
+  for the [AMD FSR SDK 2.4.0 release](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0).
+  The Windows Authenticode status was Valid for both. Both certificates had subject
+  `CN=Advanced Micro Devices, O=Advanced Micro Devices, S=California, C=US`.
+
+  | Filename | Bytes | SHA-256 |
+  | --- | ---: | --- |
+  | `amd_fidelityfx_loader_vk.dll` | 39,184 | `38a56a01fb3565c0757d9f5c1e4e69de4b65e5f2e5769b323b200dc1f142bab9` |
+  | `amd_fidelityfx_upscaler_vk.dll` | 36,135,696 | `4a7e895af6e0b615d40a84d59eb8c2b1054ad91cdd0c739567940270d51bdab7` |
+
+- [documented: AMD FSR SDK v2.4.0, Effect DLL lookup and release notes] The SDK's Vulkan
+  loader searches already loaded modules, then the application's directory, then the
+  loader's own directory for effect DLLs. The v2.4.0 release lists the upscaling provider
+  as 4.1.2 with FSR 3.1.6 also available in the SDK.
+  See [AMD FSR API, Effect DLL lookup](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/Kits/FidelityFX/docs/getting-started/ffx-api.md#effect-dll-lookup)
+  and the [release notes](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0).
+- Windows validation, 2026-11-29. NVForever's cache-only verifier accepted both release files.
+  Windows loaded the verified pair with System32 import search and found all five API exports
+  in the loader. This check stopped before creating a Vulkan upscaling context.
+- [observed 2026-12-01, #5046] The two Vulkan DLLs installed by the launcher
+  produced gameplay frames in Goodsprings with stock `FalloutNV.esm` on a GeForce
+  GTX 1060. The game selected FSR 3.1 Quality, and dispatched at 853x480 -> 1280x720.
+  The context log reads `FSR: downloaded AMD FidelityFX SDK 2.4.0 initialized provider 3.1.6`. The dispatch used the verified loader
+  in `ffx/`, with frame generation off.
+- [documented: Microsoft Learn, WINTRUST_FILE_INFO, WINTRUST_DATA and WTHelperGetProvCertFromChain]
+  Windows WinTrust can verify a file through a handle and use its local cache for certificate
+  validation. The provider state exposes the certificate chain for the verified signer.
+  See [WINTRUST_FILE_INFO](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/ns-wintrust-wintrust_file_info),
+  [WINTRUST_DATA](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/ns-wintrust-wintrust_data),
+  and [WTHelperGetProvCertFromChain](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/nf-wintrust-wthelpergetprovcertfromchain).
+- [documented: Microsoft Learn, DLL redirection, GetFinalPathNameByHandleW, FILE_ID_INFO and FILE_RENAME_INFO]
+  Windows application DLL redirection can override full-path loads when the executable has
+  a sibling `.local` file or directory. Windows exposes the final path and file ID through
+  the open file handle. The handle-based rename can refuse an existing destination.
+  See [DLL redirection](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-redirection),
+  [GetFinalPathNameByHandleW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew),
+  [FILE_ID_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info),
+  and [FILE_RENAME_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info).
+- Windows validation, 2026-11-29. The NTFS staging probe returned access denied when renaming
+  by directory handle with a child open. The same rename succeeded after the child
+  closed. It also failed with the child sharing delete access.
+- [documented: Microsoft Learn, NtCreateFile and OBJECT_ATTRIBUTES] A handle-relative
+  `NtCreateFile` open uses the supplied directory handle as its root. On success the
+  call returns an open handle and `IoStatusBlock.Information` reports whether it created
+  or opened the object. See [NtCreateFile](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile)
+  and [OBJECT_ATTRIBUTES](https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes).
+- [design] NVForever creates staging relative to the held program directory and retains the
+  handle returned by the creation call. It opens staged children with reparse traversal disabled.
+- Windows validation, 2026-11-30. Windows loaded both official AMD DLLs by full path with
+  `LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SAFE_CURRENT_DIRS`.
+  Replacing the safe-current-directory flag with `LOAD_LIBRARY_REQUIRE_SIGNED_TARGET`
+  returned Windows error 577 for both files despite the valid Authenticode check.
+  See [LoadLibraryExW](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibraryexw).

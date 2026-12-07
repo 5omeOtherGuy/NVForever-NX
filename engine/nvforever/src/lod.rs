@@ -108,8 +108,9 @@ use std::sync::Arc;
 /// Terrain LOD levels in the data, finest first [observed: WastelandNV has 1,024 / 256 /
 /// 64 / 16 chunks; its `.dlodsettings` reads 4 and 32 as the smallest and largest].
 pub const LEVELS: [i32; 4] = [4, 8, 16, 32];
-/// The finest level: object blocks and generated terrain use its squares.
-const LEVEL: i32 = LEVELS[0];
+/// The finest level: object blocks and generated terrain use its squares (so does the
+/// sun heightfield's object-block rasterising, `sun_heightfield.rs`).
+pub(crate) const LEVEL: i32 = LEVELS[0];
 /// Cells in a level-4 square (bit `y * LEVEL + x` of the masks below).
 const CELLS: usize = (LEVEL * LEVEL) as usize;
 
@@ -229,7 +230,7 @@ pub fn block_squares(p: Vec2, s: &LodSettings, origin: Grid) -> Vec<Grid> {
 }
 
 /// The first cell of the level-`l` chunk holding cell `c`, on a grid starting at `o`.
-fn align(c: i32, o: i32, l: i32) -> i32 {
+pub(crate) fn align(c: i32, o: i32, l: i32) -> i32 {
     o + (c - o).div_euclid(l) * l
 }
 
@@ -237,13 +238,29 @@ fn align(c: i32, o: i32, l: i32) -> i32 {
 /// (bytes 12–15, two i16 [observed: WastelandNV -64, -64; FreesideWorld -10, -8;
 /// FreesideNorthWorld -9, -7; world.md §7]); (0, 0) without the file.
 pub fn grid_origin(game: &nvf_assets::GameData, world: &WorldData) -> Grid {
-    // A child with Use LOD Data shows its parent's files (`WorldIndex::lod_world`, #2345).
-    let name = world.index.worldspaces.get(&world.index.lod_world(world.world)).and_then(|w| w.edid.clone()).unwrap_or_default().to_ascii_lowercase();
+    named_grid_origin(game, &lod_world_name(world.index, world.world))
+}
+
+/// The lower-case editor ID of the worldspace whose LOD files `world` shows: a child with
+/// Use LOD Data shows its parent's files (`WorldIndex::lod_world`, #2345). Empty when that
+/// worldspace has no editor ID.
+pub(crate) fn lod_world_name(index: &fnv_world::WorldIndex, world: u32) -> String {
+    index.worldspaces.get(&index.lod_world(world)).and_then(|w| w.edid.clone()).unwrap_or_default().to_ascii_lowercase()
+}
+
+/// [`grid_origin`] for a LOD world named as [`lod_world_name`] gives it.
+pub(crate) fn named_grid_origin(game: &nvf_assets::GameData, name: &str) -> Grid {
     game.read(&format!("lodsettings\\{name}.dlodsettings")).as_deref().and_then(settings_origin).unwrap_or((0, 0))
 }
 
+/// The object LOD block file of the level-4 square whose south-west cell is (`x`, `y`) in
+/// the LOD world `world_name` (module docs).
+pub(crate) fn block_path(world_name: &str, x: i32, y: i32) -> String {
+    format!("meshes\\landscape\\lod\\{world_name}\\blocks\\{world_name}.level{LEVEL}.x{x}.y{y}.nif")
+}
+
 /// The south-west cell a `.dlodsettings` file names.
-fn settings_origin(b: &[u8]) -> Option<Grid> {
+pub(crate) fn settings_origin(b: &[u8]) -> Option<Grid> {
     let i = |k: usize| b.get(k..k + 2).map(|s| i16::from_le_bytes([s[0], s[1]]) as i32);
     Some((i(12)?, i(14)?))
 }
@@ -415,6 +432,19 @@ impl BlockStats {
 }
 
 impl LodState {
+    /// What the distant land holds, for the memory budget's log (#5439): `land of <world>:
+    /// <n> terrain chunks (<m> outgoing), <b> object blocks, meshes of <k> chunks`.
+    pub fn held_text(&self) -> String {
+        format!(
+            "land of {}: {} terrain chunks ({} outgoing), {} object blocks, meshes of {} chunks",
+            if self.world_name.is_empty() { "none" } else { &self.world_name },
+            self.terrain.len(),
+            self.outgoing.len(),
+            self.block_entities.len(),
+            self.meshes.len()
+        )
+    }
+
     /// The terrain chunks' entities (shadow_probe.rs).
     pub fn terrain_entities(&self) -> impl Iterator<Item = Entity> + '_ {
         self.terrain.values().chain(self.outgoing.values()).flat_map(|t| t.entities.iter().copied())
@@ -645,7 +675,7 @@ impl LodState {
     }
 
     fn block_path(&self, x: i32, y: i32) -> String {
-        format!("meshes\\landscape\\lod\\{0}\\blocks\\{0}.level{LEVEL}.x{x}.y{y}.nif", self.world_name)
+        block_path(&self.world_name, x, y)
     }
 }
 
@@ -1155,6 +1185,54 @@ fn spawn_entity(commands: &mut Commands, root: Entity, mesh: Handle<Mesh>, mater
     e
 }
 
+/// Roughness and dielectric reflectance shared by loaded terrain (`terrain.rs`),
+/// distant LOD terrain chunks (both generated and game-shipped), and unflagged distant
+/// LOD object blocks (rocks, cliffs, buildings, and static LOD trees) under Physical
+/// lighting (#6158) [design]. Reflectance 0.2 keeps Bevy's grazing Fresnel `f90` near
+/// 0.32 instead of the ~0.81 produced by the near-object unflagged default (0.32).
+const LOD_TERRAIN_ROUGHNESS: f32 = nvf_assets::nif_surface_blend::LAND_PERCEPTUAL_ROUGHNESS;
+const LOD_TERRAIN_REFLECTANCE: f32 = nvf_assets::nif_surface_blend::LAND_REFLECTANCE;
+
+/// Whether an unflagged distant LOD material (terrain chunk or object block) still needs
+/// its Physical matte roughness floor and reflectance cap (#6158).
+fn lod_surface_needs_matte(mat: &NifMaterial, physical: bool) -> bool {
+    physical
+        && mat.base.specular_texture.is_none()
+        && mat.extension.emissive_rule.w < 0.5
+        && mat.base.metallic == 0.0
+        && (mat.base.perceptual_roughness < LOD_TERRAIN_ROUGHNESS
+            || mat.base.reflectance > LOD_TERRAIN_REFLECTANCE)
+}
+
+/// Apply the Physical matte roughness floor and reflectance cap to an unflagged distant
+/// LOD material without altering its `depth_bias` or normal-map Y orientation (#6158).
+/// Leaves display-value lighting untouched (`physical == false`) and respects
+/// specular-masked, metallic, or authored PBR materials.
+fn apply_lod_matte_surface(mat: &mut NifMaterial, physical: bool) {
+    if lod_surface_needs_matte(mat, physical) {
+        mat.base.perceptual_roughness = mat.base.perceptual_roughness.max(LOD_TERRAIN_ROUGHNESS);
+        mat.base.reflectance = mat.base.reflectance.min(LOD_TERRAIN_REFLECTANCE);
+    }
+}
+
+/// Whether a game-shipped LOD terrain chunk's material still needs its terrain overrides
+/// (`depth_bias`, model-space normal Y orientation, and matte roughness/reflectance under
+/// Physical lighting, #6158).
+fn lod_terrain_material_needs_setup(mat: &NifMaterial, physical: bool) -> bool {
+    mat.base.depth_bias == 0.0
+        || mat.base.flip_normal_map_y
+        || lod_surface_needs_matte(mat, physical)
+}
+
+/// Apply the terrain surface overrides to a game-shipped LOD terrain chunk material (#6158).
+/// Leaves display-value lighting untouched (`physical == false`) and respects specular-masked
+/// or authored PBR materials.
+fn apply_lod_terrain_surface(mat: &mut NifMaterial, physical: bool) {
+    mat.base.depth_bias = -50.0;
+    mat.base.flip_normal_map_y = false;
+    apply_lod_matte_surface(mat, physical);
+}
+
 /// Spawn one terrain chunk: generated when ready (level 4), else the game's.
 fn spawn_terrain(
     commands: &mut Commands,
@@ -1210,11 +1288,13 @@ fn spawn_terrain(
         };
         // Push LOD terrain behind loaded terrain where both exist. Its normal map is
         // in model space (green = north, module docs), so it must not get the
-        // green flip that tangent-space NIF normal maps need.
-        if models.materials.get(&s.material).is_some_and(|m| m.base.depth_bias == 0.0 || m.base.flip_normal_map_y) {
+        // green flip that tangent-space NIF normal maps need. Under Physical lighting,
+        // align unflagged terrain chunks with loaded and generated terrain roughness
+        // and reflectance (#6158).
+        let physical = nvf_assets::authored::physical_pbr();
+        if models.materials.get(&s.material).is_some_and(|m| lod_terrain_material_needs_setup(m, physical)) {
             if let Some(mut mat) = models.materials.get_mut(&s.material) {
-                mat.base.depth_bias = -50.0;
-                mat.base.flip_normal_map_y = false;
+                apply_lod_terrain_surface(&mut mat, physical);
             }
         }
         // A missing diffuse would draw white: the fallback colour instead (#3096). The gate
@@ -1266,6 +1346,17 @@ fn spawn_block(
 ) -> BlockEntities {
     let mut out = BlockEntities { key, steps, ..default() };
     let Some(model) = model else { return out };
+    // Under Physical lighting, align unflagged distant LOD object blocks (rocks, cliffs,
+    // buildings, and static LOD trees) with distant LOD terrain so they do not catch a
+    // grazing sheen next to the hills (#6158). Keep block depth_bias and flip_normal_map_y.
+    let physical = nvf_assets::authored::physical_pbr();
+    for s in &model.shapes {
+        if models.materials.get(&s.material).is_some_and(|m| lod_surface_needs_matte(m, physical)) {
+            if let Some(mut mat) = models.materials.get_mut(&s.material) {
+                apply_lod_matte_surface(&mut mat, physical);
+            }
+        }
+    }
     if key.present == 0 {
         for s in &model.shapes {
             let t = Transform::from_matrix(Mat4::from(model.root * s.transform));
@@ -1474,8 +1565,8 @@ fn poll_generated(lod: &mut LodState, models: &mut ModelCtx) {
             base_color_texture: Some(models.images.add(d)),
             normal_map_texture: Some(models.images.add(n)),
             // As the loaded terrain's materials (terrain.rs).
-            perceptual_roughness: 0.95,
-            reflectance: 0.2,
+            perceptual_roughness: LOD_TERRAIN_ROUGHNESS,
+            reflectance: LOD_TERRAIN_REFLECTANCE,
             ..default()
         }));
         let hs: Vec<Option<&[f32]>> = baked.heights.iter().map(|h| h.as_deref()).collect();
@@ -1683,6 +1774,7 @@ mod tests {
         assert!(chosen.contains(&(4, -2, -4)), "the camera's own square, freesideworld.level4.x-2.y-4");
         assert_eq!((align(-3, -10, 4), align(-6, -8, 4)), (-6, -8));
         assert_eq!((align(-11, -10, 4), align(0, 0, 32)), (-14, 0));
+        assert_eq!(block_path("freesideworld", -2, -4), "meshes\\landscape\\lod\\freesideworld\\blocks\\freesideworld.level4.x-2.y-4.nif");
     }
 
     #[test]
@@ -1977,5 +2069,76 @@ mod tests {
             assert!(n.truncate().dot((mid - centre).truncate()) > 0.0, "outwards {t:?}");
         }
         assert_eq!(skirt_depth(4), 512.0);
+    }
+
+    #[test]
+    fn lod_terrain_surface_matches_loaded_land_under_physical_only() {
+        // Unflagged game LOD terrain chunk under Physical lighting: reflectance 0.32 -> 0.2,
+        // roughness 0.86 -> 0.95 (#6158).
+        let mut phys = nif_material(StandardMaterial {
+            perceptual_roughness: 0.86,
+            reflectance: 0.32,
+            flip_normal_map_y: true,
+            ..default()
+        });
+        assert!(lod_terrain_material_needs_setup(&phys, true));
+        apply_lod_terrain_surface(&mut phys, true);
+        assert_eq!(phys.base.depth_bias, -50.0);
+        assert!(!phys.base.flip_normal_map_y);
+        assert_eq!(phys.base.perceptual_roughness, LOD_TERRAIN_ROUGHNESS);
+        assert_eq!(phys.base.reflectance, LOD_TERRAIN_REFLECTANCE);
+        assert!(!lod_terrain_material_needs_setup(&phys, true));
+
+        // Display-value mode keeps its matte 0.0 reflectance and original roughness.
+        let mut disp = nif_material(StandardMaterial {
+            perceptual_roughness: 0.72,
+            reflectance: 0.0,
+            flip_normal_map_y: true,
+            ..default()
+        });
+        apply_lod_terrain_surface(&mut disp, false);
+        assert_eq!(disp.base.perceptual_roughness, 0.72);
+        assert_eq!(disp.base.reflectance, 0.0);
+        assert!(!lod_terrain_material_needs_setup(&disp, false));
+
+        // Authored PBR or specular-masked materials are left alone.
+        let mut authored = nif_material(StandardMaterial {
+            perceptual_roughness: 0.60,
+            reflectance: 0.5,
+            flip_normal_map_y: true,
+            ..default()
+        });
+        authored.extension.emissive_rule.w = 1.0;
+        apply_lod_terrain_surface(&mut authored, true);
+        assert_eq!(authored.base.perceptual_roughness, 0.60);
+        assert_eq!(authored.base.reflectance, 0.5);
+
+        let mut masked = nif_material(StandardMaterial {
+            perceptual_roughness: 0.65,
+            reflectance: 2.0,
+            specular_texture: Some(Handle::default()),
+            flip_normal_map_y: true,
+            ..default()
+        });
+        apply_lod_terrain_surface(&mut masked, true);
+        assert_eq!(masked.base.perceptual_roughness, 0.65);
+        assert_eq!(masked.base.reflectance, 2.0);
+
+        // Unflagged LOD object blocks clamp roughness/reflectance without touching
+        // depth_bias or flip_normal_map_y (#6158).
+        let mut block = nif_material(StandardMaterial {
+            perceptual_roughness: 0.86,
+            reflectance: 0.32,
+            flip_normal_map_y: true,
+            ..default()
+        });
+        assert!(lod_surface_needs_matte(&block, true));
+        assert!(!lod_surface_needs_matte(&block, false));
+        apply_lod_matte_surface(&mut block, true);
+        assert_eq!(block.base.depth_bias, 0.0);
+        assert!(block.base.flip_normal_map_y);
+        assert_eq!(block.base.perceptual_roughness, LOD_TERRAIN_ROUGHNESS);
+        assert_eq!(block.base.reflectance, LOD_TERRAIN_REFLECTANCE);
+        assert!(!lod_surface_needs_matte(&block, true));
     }
 }

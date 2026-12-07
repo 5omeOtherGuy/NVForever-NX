@@ -291,6 +291,9 @@ PARAM_FIXES = {
     # the same].
     "OnAttachItemMod": _item_mod_handler("runOnReconstruct"),
     "OnDetachItemMod": _item_mod_handler("runOnDeconstruct"),
+    # [design] Source compatibility with the call shape reported in #3580.
+    "GetReticleRange": [{"name": "filter", "type": "int", "kind": "int", "optional": True},
+                        {"name": "maxRange", "type": "float", "kind": "float", "optional": True}],
     # [documented: the casino pages' examples, "GetCasinoChip GomorrahCasinoData",
     # "SetCasinoChip GomorrahCasinoData TheTopsChip", "GetCasinoWinnings TheTopsCasinoData",
     # "SetCasinoWinnings TheTopsCasinoData 5000"; the tables name the casino only or no type].
@@ -310,6 +313,8 @@ PARAM_FIXES = {
     # [documented: DisableAlt's example "TerminalRef.DisableAlt" passes nothing; the table
     # writes the optional mark as "Optional = Optional", which the parser does not read].
     "DisableAlt": [{"name": "FadeOut", "type": "Int", "kind": "int", "optional": True}],
+    # [design] Source compatibility with the call shape reported in #3580.
+    "StopIdle": [{"name": "idleForm", "type": "form", "kind": "form", "optional": True}],
     "AddConditionFormTwo": [{"name": "FormTwoEntity", "type": "ref", "kind": "reference"},
                             {"name": "First", "type": "int", "kind": "int"},
                             {"name": "Condition", "type": "int", "kind": "int",
@@ -561,7 +566,10 @@ PAGELESS += [
     _x("SetMusicTypePath", _JG, "int", [_p("musicType", "form"), _S("path")]),
     _x("SetMediaLocationControllerOverride", _JG, "int", [_p("controller", "form")], aliases=["SetMLCOverride"]),
     _x("ClearMediaLocationControllerOverride", _JG, "int", aliases=["ClearMLCOverride"]),
-    _x("GetPackedPlayerFOV", _JG, "int", list(_ANY)), _x("JGLegacyWorldToScreen", _JG, "int", list(_ANY)),
+    _x("GetPackedPlayerFOV", _JG, "int", list(_ANY)),
+    # The legacy world-to-screen takes the names of three locals, then the point and a
+    # mode; roles from the mods that call it (docs/spec-notes/ext-jg-nif-camera.md §2).
+    _x("JGLegacyWorldToScreen", _JG, "int", [_S("xVar"), _S("yVar"), _S("zVar"), _F("x"), _F("y"), _F("z"), _I("mode")]),
     _x("SetBlockTransform", _JG, "int", list(_ANY)), _x("SetDialogResponseOverrideValues", _JG, "int", list(_ANY)),
     _x("GetWeapAdditionalFloat", _O1, "float", [_p("weapon", "form"), _I("which")]),
     _x("SetWeapAdditionalFloat", _O1, "int", [_p("weapon", "form"), _I("which"), _F("value")]),
@@ -655,13 +663,33 @@ PAGELESS += [
     _x("GetVATSRightAreaFree", "GECK1", "float", ref="reference", cat="VATS Functions"),
 ]
 
-# NVSE degree atan2 inherited from OBSE [documented:
-# https://obse.silverlock.org/obse_command_doc.html (`(atan2:float) datan2 arg1:float arg2:float`,
-# "ATan2 and DATan2 use degrees"); cross-referenced on
-# https://geckwiki.com/index.php?title=Fatan2 ("significantly faster than dATan2")].
+# NVSE degree trig functions inherited from OBSE [documented:
+# https://obse.silverlock.org/obse_command_doc.html (`dsin`, `dcos`, `dtan`, `dasin`,
+# `dacos`, `datan`, and `datan2`: "All of the trig functions now use degrees" / "ATan2
+# and DATan2 use degrees"); cross-referenced on
+# https://geckwiki.com/index.php?title=Fatan2 ("significantly faster than dATan2");
+# hypothesis: xNVSE retains the single-float OBSE signatures for dSin/dCos/dTan/dASin/dACos/dATan].
 PAGELESS += [
+    {"name": "dACos", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "value", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
+    {"name": "dASin", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "value", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
+    {"name": "dATan", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "value", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
     {"name": "dATan2", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
      "params": [{"name": "y", "type": "float", "kind": "float"}, {"name": "x", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
+    {"name": "dCos", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "angle", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
+    {"name": "dSin", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "angle", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
+    {"name": "dTan", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "angle", "type": "float", "kind": "float"}],
      "categories": ["Functions (NVSE)", "Math Functions"]},
 ]
 
@@ -990,6 +1018,23 @@ def resolve_opcodes(scan, canon, xedit):
     return resolved, spellings, extra, conflicts
 
 
+# Drivables 1.0.2 runtime opcode probes and the author guide's CTDA signatures.
+DRIVABLES_ROWS = {}
+for name, opcode, takes_actor in (
+    ("IsDrivable", 0x4300, False),
+    ("CanUseVehicle", 0x430B, True),
+    ("DrvGetVehicleUseFailure", 0x430C, True),
+):
+    params = [dict(_p("actor", "reference", "Actor"), optional=False)] if takes_actor else ()
+    row = _x(name, "Drivables", "int", params,
+             ref="ObjectReference", cat="Condition Functions")
+    row.update(page=name, wiki=f"https://into-the-rough.github.io/new-vegas-drivables/modders.html#{name}",
+               observed_native_opcode=f"0x{opcode:04X}",
+               opcode_evidence="observed: Drivables 1.0.2 GetCommandOpcode; source calls only",
+               condition_index=opcode - 0x1000, xedit_param_types=["ptActor"] if takes_actor else [])
+    DRIVABLES_ROWS[name.lower()] = row
+
+
 def build(wiki, scan, xedit, notes):
     canon = canonical_map(wiki, xedit)
     xedit_by_name = {name.lower(): (idx, params) for idx, (name, params) in xedit.items()}
@@ -998,8 +1043,9 @@ def build(wiki, scan, xedit, notes):
     for op, key in resolved.items():
         observed[key][op] = "observed"
 
-    entries = [dict(rec) for rec in wiki]
-    wiki_keys = {rec["name"].lower() for rec in wiki}
+    entries = [dict(rec) for rec in wiki if rec["name"].lower() not in DRIVABLES_ROWS]
+    entries.extend(dict(row) for row in DRIVABLES_ROWS.values())
+    wiki_keys = {rec["name"].lower() for rec in entries}
     entries += [dict(rec) for rec in PAGELESS if rec["name"].lower() not in wiki_keys]
     wiki_keys |= {rec["name"].lower() for rec in PAGELESS}
     xedit_names = {name.lower(): name for name, _ in xedit.values()}
@@ -1022,13 +1068,13 @@ def build(wiki, scan, xedit, notes):
             e["jip_family"] = jip_family(e)
             e["jip_probe"] = jip_probe(e)
         if e.get("page"):
-            e["wiki"] = WIKI_URL + e["page"].replace(" ", "_")
+            e.setdefault("wiki", WIKI_URL + e["page"].replace(" ", "_"))
         ops = observed.get(key, {})
         xi = xedit_by_name.get(key)
         if xi and xi[0] < 0x1000 and vanilla:
             e["condition_index"] = xi[0]
             e["xedit_param_types"] = xi[1]
-        if ops:
+        if ops and key not in DRIVABLES_ROWS:
             e["opcodes"] = [f"0x{o:04X}" for o in sorted(ops)]
             e["opcode_evidence"] = "observed"
             if len(ops) > 1:

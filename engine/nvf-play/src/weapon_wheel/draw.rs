@@ -693,8 +693,8 @@ mod tests {
         let refs: &'static fnv_sim::RefTable = Box::leak(Box::new(fnv_sim::RefTable::default()));
         let mut sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) };
         let mut hotkeys = Hotkeys::default();
-        hotkeys.0[0] = Some(crate::hotkeys::Slot { item: PISTOL.0, mods: 0 });
-        hotkeys.0[2] = Some(crate::hotkeys::Slot { item: AID.0, mods: 0 });
+        hotkeys.0[0] = Some(crate::hotkeys::Slot::new(PISTOL.0, 0));
+        hotkeys.0[2] = Some(crate::hotkeys::Slot::new(AID.0, 0));
 
         let mut script = crate::script::ScriptState::over_no_plugins();
 

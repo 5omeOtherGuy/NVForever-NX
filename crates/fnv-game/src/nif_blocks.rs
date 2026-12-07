@@ -167,6 +167,11 @@ pub struct SceneMirror {
     trees: HashMap<(FormId, ModelView), Vec<SceneNode>>,
     player_view: ModelView,
     watched: HashSet<FormId>,
+    /// Whether the load order's scripts call a NIF block function
+    /// ([`crate::data::GameData::scripts_use_nif_blocks`], or a unit compiled while the
+    /// game runs did): the engine then tells the player's tree and those of created
+    /// references every frame, before any script asks (#2133, #5247).
+    nif_scripts: bool,
     edits: Vec<TargetedSceneEdit>,
     attachment_changes: Vec<AttachmentChange>,
     attachment_session: std::sync::Arc<()>,
@@ -235,6 +240,27 @@ impl SceneMirror {
     /// Whether `r` is currently watched by scripts (O(1) fast-path check).
     pub fn is_watched(&self, r: FormId) -> bool {
         self.watched.contains(&r)
+    }
+
+    /// A mirror for a load order whose scripts do (`true`) or do not call a NIF block
+    /// function ([`SceneMirror::tells_created_trees`]).
+    pub fn for_load_order(nif_scripts: bool) -> Self {
+        SceneMirror { nif_scripts, ..Default::default() }
+    }
+
+    /// Whether the engine should tell the player's tree and those of the references
+    /// scripts created (actors placed with PlaceAtMe, dropped items) every frame, watched
+    /// or not, so a script's first read finds them: decided from the load order when the
+    /// game is made, before any script runs, not by a script's first call (#2133, #5247;
+    /// docs/design/nif-blocks.md). False, the engine walks only the watched trees.
+    pub fn tells_created_trees(&self) -> bool {
+        self.nif_scripts
+    }
+
+    /// A unit compiled while the game runs calls a NIF block function (a Script Runner
+    /// file, CompileScript, the console): created trees are told from now on.
+    pub fn set_nif_scripts(&mut self) {
+        self.nif_scripts = true;
     }
 
     /// Have the engine tell `r`'s trees from now on, before any script asks (the player:
@@ -819,6 +845,159 @@ pub fn model_of(g: &Game, f: FormId) -> Option<String> {
     }
 }
 
+/// The script functions that read or change a reference's tree in the mirror by node
+/// name, in lower case by their catalogue names (and SynchronizePosition's alias
+/// `syncpos`): this file's, and those of the extenders' other modules that ask the mirror
+/// (`crate::nvse_jip13`, `crate::nvse_jip14`, `crate::nvse_jippp`, `crate::nvse_sup7`,
+/// `crate::nvse_jg_nif`) [design: #5247]. A load order whose scripts call one has the
+/// engine tell the trees of created references from the game's first frame
+/// ([`SceneMirror::tells_created_trees`]). FireWeapon, which asks only about its own
+/// shooter and which shipped scripts call, is left out (docs/design/nif-blocks.md).
+pub const NIF_BLOCK_FUNCTIONS: &[&str] = &[
+    // JIP LN, this file.
+    "getchildblocks",
+    "getnifblockparentnodes",
+    "getnifblocktranslation",
+    "getnifblocktranslationalt",
+    "getnifblockrotation",
+    "getnifblockrotationalt",
+    "setnifblocktranslation",
+    "setnifblockrotation",
+    "getnifblockscale",
+    "setnifblockscale",
+    "getnifblockflag",
+    "setnifblockflag",
+    "renamenifblock",
+    "removenifblock",
+    "insertnode",
+    "attachmodel",
+    "attachlight",
+    "removelight",
+    "getmaterialpropertyvalue",
+    "setmaterialpropertyvalue",
+    "modelhasblock",
+    // JIP LN's references and physics (`crate::nvse_jip13`, `crate::nvse_jip14`).
+    "synchronizeposition",
+    "syncpos",
+    "movetonode",
+    "fireweaponex",
+    "playsound3dnode",
+    // JIP++'s runtime nodes (`crate::nvse_jippp`), added to trees each frame.
+    "attachformmodel",
+    "copyruntimenodes",
+    "clearruntimenodes",
+    // SUP (`crate::nvse_sup7`).
+    "nifblockinterpolatetranslation",
+    "nifblockinterpolaterotation",
+    "nifblockinterpolatescale",
+    "getnifblocknumverticles",
+    "nifblockgetverticles",
+    // JohnnyGuitar (`crate::nvse_jg_nif`).
+    "get3ddistancebetweenninodes",
+    "get3ddistancetoninode",
+    "get3ddistancefromhittoninode",
+    "getnibound",
+    "getnipsysmodifiervalue",
+    "setnipsysmodifiervalue",
+    "getparticleemitterspawnrate",
+    "setparticleemitterspawnrate",
+    "getalphapropertyvalue",
+    "setalphapropertyvalue",
+    "getstencilpropertyvalue",
+    "setstencilpropertyvalue",
+    "setswitchnodeindex",
+];
+
+/// Whether `name` (any case) is one of [`NIF_BLOCK_FUNCTIONS`].
+pub fn is_nif_block_function(name: &str) -> bool {
+    NIF_BLOCK_FUNCTIONS.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// Finds calls of [`NIF_BLOCK_FUNCTIONS`] in compiled programs: by opcode where the
+/// function table numbers the function, else by name, an alias read as the catalogue
+/// name it stands for (`FunctionTable::unnumbered`).
+pub struct NifCallFinder<'t> {
+    table: &'t fnv_script::FunctionTable,
+    opcodes: HashSet<u16>,
+}
+
+impl<'t> NifCallFinder<'t> {
+    pub fn new(table: &'t fnv_script::FunctionTable) -> Self {
+        let opcodes = table
+            .functions
+            .iter()
+            .filter(|(_, f)| std::iter::once(&f.name).chain(&f.aliases).any(|n| is_nif_block_function(n)))
+            .map(|(&op, _)| op)
+            .collect();
+        NifCallFinder { table, opcodes }
+    }
+
+    fn opcode(&self, op: u16) -> bool {
+        self.opcodes.contains(&op)
+    }
+
+    fn name(&self, name: &str) -> bool {
+        if is_nif_block_function(name) {
+            return true;
+        }
+        let low = name.to_ascii_lowercase();
+        self.table.unnumbered.get(&low).is_some_and(|u| is_nif_block_function(&u.name)) || self.table.by_name(&low).is_some_and(|op| self.opcode(op))
+    }
+
+    /// Whether the program calls one anywhere: in its blocks' statements (user-defined
+    /// functions' too) or its top statements (a result script), their conditions and
+    /// extended expressions, the bodies of loops and of lambdas.
+    pub fn program(&self, p: &fnv_script::Program) -> bool {
+        p.blocks.iter().any(|b| self.stmts(&b.body)) || self.stmts(&p.top)
+    }
+
+    fn stmts(&self, body: &[fnv_script::Stmt]) -> bool {
+        body.iter().any(|s| self.stmt(s))
+    }
+
+    fn stmt(&self, s: &fnv_script::Stmt) -> bool {
+        use fnv_script::Stmt;
+        match s {
+            Stmt::Set { expr, .. } => self.expr(expr),
+            Stmt::If { arms, otherwise } => arms.iter().any(|a| self.expr(&a.cond) || self.stmts(&a.body)) || otherwise.as_deref().is_some_and(|o| self.stmts(o)),
+            Stmt::Call { call } => self.opcode(call.opcode),
+            Stmt::Unmatched { cond, .. } => cond.as_ref().is_some_and(|c| self.expr(c)),
+            Stmt::Let { expr } | Stmt::Eval { expr } => self.x(expr),
+            Stmt::While { cond, body } => self.x(cond) || self.stmts(body),
+            Stmt::ForEach { head, body } => self.x(&head.var) || self.x(&head.source) || self.stmts(body),
+            Stmt::Return | Stmt::Label { .. } | Stmt::GoTo { .. } | Stmt::Break | Stmt::Continue | Stmt::Raw { .. } => false,
+        }
+    }
+
+    fn expr(&self, e: &fnv_script::Expr) -> bool {
+        use fnv_script::Token;
+        e.0.iter().any(|t| match t {
+            Token::Call { call } => self.opcode(call.opcode),
+            Token::X { e } => self.x(e),
+            Token::Num { .. } | Token::Var { .. } | Token::Ref { .. } | Token::Op { .. } | Token::Raw { .. } => false,
+        })
+    }
+
+    fn x(&self, e: &fnv_script::ir::XExpr) -> bool {
+        use fnv_script::ir::{FuncId, XExpr};
+        match e {
+            XExpr::Call { call } => {
+                let hit = match &call.func {
+                    FuncId::Opcode(op) => self.opcode(*op),
+                    FuncId::Name(n) => self.name(n),
+                };
+                hit || call.on.as_deref().is_some_and(|o| self.x(o)) || call.args.iter().any(|a| self.x(a))
+            }
+            XExpr::Unary { e, .. } => self.x(e),
+            XExpr::Binary { l, r, .. } => self.x(l) || self.x(r),
+            XExpr::Member { l, .. } => self.x(l),
+            XExpr::Assign { target, value, .. } => self.x(target) || self.x(value),
+            XExpr::Lambda { body, value, .. } => self.stmts(body) || value.as_deref().is_some_and(|v| self.x(v)),
+            XExpr::Num { .. } | XExpr::Str { .. } | XExpr::Var { .. } | XExpr::Ref { .. } | XExpr::Enum { .. } | XExpr::Axis { .. } => false,
+        }
+    }
+}
+
 /// The functions of this file; `None` for any other name.
 pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XVal]) -> Option<Result<XVal, String>> {
     let zero = XVal::Num(0.0);
@@ -1134,3 +1313,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
     };
     Some(Ok(v))
 }
+
+#[cfg(test)]
+#[path = "nif_blocks_gate_tests.rs"]
+mod gate_tests;

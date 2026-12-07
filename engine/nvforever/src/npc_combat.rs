@@ -149,7 +149,8 @@
 //!   again: it fights again or flees on; after fCombatFleeWaitTime there it checks again
 //!   without a boost [hypothesis: what the wait time is for].
 //!   A child (its race's Child flag, `Game::never_fights`) flees at once, unhurt, and
-//!   never turns to fight again [owner decision 2026-11-13, #2438].
+//!   never turns to fight again [owner decision 2026-11-13, #2438], unless a script's
+//!   StartCombat set it on the target it fights [owner decision 2026-12-05, #6084].
 //! - **Hiding at the flee spot** (docs/design/combat-ai.md §12.2.1): a person that has
 //!   reached its flee spot is crouched there by the rules (`Game::sneaks`,
 //!   `Game::at_flee_spot`: the crouched set, and the original's cower idle over it,
@@ -1611,7 +1612,7 @@ pub(crate) fn fight(
 ) {
     let dt = time.delta_secs();
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-    if rt.game.menu.is_some() || rt.game.dialogue.is_some() {
+    if rt.game.time_held() {
         return;
     }
     // Blows blocked since last frame (docs/design/combat-ai.md §14.3).
@@ -1822,8 +1823,9 @@ pub(crate) fn fight(
             let tarm = if target == FormId::PLAYER_REF { player_arm(c) } else { f.fighters.get(&target.0).map(|x| x.arm.clone()).unwrap_or_else(|| arm_of(c, g, weapons.get(&target.0).copied(), target, 1.0, false, rigs.get(&target.0).map(|r| r.skeleton.as_str()))) };
             let target_close = !matches!(tarm, Arm::Gun(_));
             // People only crouch, block and bound (owner 2026-10-16: "only affect human
-            // enemies not creatures").
-            let person = g.world.placed.get(me).is_some_and(|p| &p.sig == b"ACHR");
+            // enemies not creatures"). By the base record, so a PlaceAtMe spawn counts as
+            // well as a placed ACHR (#5541).
+            let person = g.is_human_npc(me);
             if !f.fighters.contains_key(&target.0) || target == FormId::PLAYER_REF {
                 let (th, _) = g.health_now_and_full(target);
                 g.awareness.tactics.strengths.insert(target, Strength { health: th, dps: dps(c, &tarm) as f64 });
@@ -2349,7 +2351,7 @@ pub(crate) fn fight(
                         if t.blocked_by != Some(k) {
                             t.blocked_by = Some(k);
                             battle.held_fire += 1;
-                            info!("npc combat: {name} holds fire: {} stands in its line of fire to {target_name}", tactics::who(g, FormId(k)));
+                            debug!("npc combat: {name} holds fire: {} stands in its line of fire to {target_name}", tactics::who(g, FormId(k)));
                         }
                         // Out of reach it has no shot to clear: it closes in (§16).
                         if want_post.is_none() && range_hold != Some(RangeHold::Far) && !barred(t, PostKind::Sidestep) {

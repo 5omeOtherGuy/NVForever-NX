@@ -25,7 +25,8 @@
 //!   Bevy's own, and the call sites only swap `bevy::audio::AddAudioSource` for
 //!   [`AddAudioSource`] here.
 //! - A watcher thread owns the device. It reopens on: the stream's error callback
-//!   (device gone or the stream invalidated; underruns are ignored), the default output
+//!   (device gone or the stream invalidated; underruns are ignored, and an error about the
+//!   timing information only is logged once while the stream plays on, #5496), the default output
 //!   device's id changing (polled every [`POLL`]: one `GetDefaultAudioEndpoint` call,
 //!   cheaper and simpler than a COM `IMMNotificationClient`, works on any cpal host, and
 //!   1 s is inside the ~2 s the owner allowed), and the test aid. Opening tries the
@@ -96,7 +97,8 @@
 //!
 //! Log lines: `audio output: opened <device> (<rate> Hz, <channels> ch)`, `audio output:
 //! reopening (<why>)`, `audio output: no device (<why>); sound runs silent until one
-//! appears`, and at the end `audio output summary: opened N times, M reopens, X s mixed,
+//! appears`, `audio output: the stream stopped N times in a row, each within 2 s of opening
+//! (last: <why>); audio is off until the default output device changes` (#5496), and at the end `audio output summary: opened N times, M reopens, X s mixed,
 //! Y s since the last open`, then `audio categories: music X s, footstep X s, voice X s,
 //! effects X s, radio X s heard; volumes master N%, music N%, …` (the seconds in which a
 //! category's mixer had sound, before its volume), then `audio categories after volumes:
@@ -137,6 +139,11 @@ const CHANNELS: u16 = 2;
 const BLOCK: usize = 512;
 /// How often the watcher drains the mixer while there is no device.
 const DRAIN_STEP: Duration = Duration::from_millis(10);
+/// A stream that fails this soon after it opened counts toward [`FailStreak`] (#5496).
+const QUICK_FAIL: Duration = Duration::from_secs(2);
+/// After this many quick stream failures in a row the watcher stops reopening until the
+/// default output device changes or a reopen is asked for (#5496) [design].
+const GIVE_UP_AFTER: u32 = 5;
 /// How long a change of volume takes to reach its new level.
 pub const VOLUME_EASE: Duration = Duration::from_millis(20);
 /// A sample louder than this counts as sound for the categories' summary.
@@ -704,6 +711,57 @@ enum Command {
     Reopen(&'static str),
     /// The open stream reported an error (sent from cpal's thread).
     StreamFailed(String),
+    /// The open stream reported an error it plays on after (sent from cpal's thread, the
+    /// first time only).
+    StreamWarned(String),
+}
+
+/// What the watcher does with an error from the open stream (#5496).
+#[derive(Debug, PartialEq, Eq)]
+enum StreamErrorAction {
+    /// Nothing: an underrun, which the device recovers from by itself.
+    Ignore,
+    /// Say so once and keep the stream: the error is about the timing information only.
+    /// cpal's ALSA backend reports a hardware timestamp that reads a hair before the
+    /// stream's trigger timestamp ("get_htstamp ... was earlier than get_trigger_htstamp",
+    /// cpal 0.17 `stream_timestamp_hardware`) and skips that period, but the stream goes
+    /// on [observed: cpal 0.17.3 source, `output_stream_worker` continues]. Reopening
+    /// starts a new trigger time and meets the same check again: the 130 reopens of #5496.
+    Warn,
+    /// Reopen the device: it is gone, the stream was invalidated, or the backend failed.
+    Reopen,
+}
+
+fn stream_error_action(e: &rodio::cpal::StreamError) -> StreamErrorAction {
+    use rodio::cpal::StreamError;
+    match e {
+        StreamError::BufferUnderrun => StreamErrorAction::Ignore,
+        StreamError::BackendSpecific { err } if err.description.contains("get_trigger_htstamp") => StreamErrorAction::Warn,
+        _ => StreamErrorAction::Reopen,
+    }
+}
+
+/// Stream failures soon after opening, in a row: a device whose stream fails every time
+/// it opens is not reopened forever (#5496).
+#[derive(Default)]
+struct FailStreak {
+    count: u32,
+    given_up: bool,
+}
+
+impl FailStreak {
+    /// The open stream failed `open_for` after it opened: whether to reopen. A failure
+    /// later than [`QUICK_FAIL`] starts the count over.
+    fn failed(&mut self, open_for: Duration) -> bool {
+        self.count = if open_for < QUICK_FAIL { self.count + 1 } else { 1 };
+        self.given_up = self.count > GIVE_UP_AFTER;
+        !self.given_up
+    }
+
+    /// The default device changed or a reopen was asked for: try again from nothing.
+    fn reset(&mut self) {
+        *self = FailStreak::default();
+    }
 }
 
 #[derive(Default)]
@@ -1514,9 +1572,16 @@ fn open(shared: &Arc<Mutex<MixBus>>, tx: &Sender<Command>, stats: &Arc<Stats>) -
     for device in candidates {
         let name = device_name(&device);
         let tx = tx.clone();
+        let mut warned = false;
         let opened = DeviceSinkBuilder::from_device(device).and_then(|b| {
-            b.with_error_callback(move |e: rodio::cpal::StreamError| {
-                if !matches!(e, rodio::cpal::StreamError::BufferUnderrun) {
+            b.with_error_callback(move |e: rodio::cpal::StreamError| match stream_error_action(&e) {
+                StreamErrorAction::Ignore => {}
+                StreamErrorAction::Warn if warned => {}
+                StreamErrorAction::Warn => {
+                    warned = true;
+                    let _ = tx.send(Command::StreamWarned(e.to_string()));
+                }
+                StreamErrorAction::Reopen => {
                     let _ = tx.send(Command::StreamFailed(e.to_string()));
                 }
             })
@@ -1548,12 +1613,30 @@ fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx:
     let mut last_drain = Instant::now();
     let mut reported_none = false;
     let mut reason: Option<String> = Some(String::new());
+    let mut opened_at = Instant::now();
+    let mut streak = FailStreak::default();
     loop {
         let wait = if device.is_some() { next_poll.saturating_duration_since(Instant::now()) } else { DRAIN_STEP };
         match rx.recv_timeout(wait) {
-            Ok(Command::Reopen(why)) => reason = Some(why.to_string()),
+            Ok(Command::Reopen(why)) => {
+                streak.reset();
+                reason = Some(why.to_string());
+            }
             // A stale error from a device already dropped would be harmless: reopening is cheap.
-            Ok(Command::StreamFailed(e)) if device.is_some() => reason = Some(format!("the stream stopped: {e}")),
+            Ok(Command::StreamFailed(e)) if device.is_some() => {
+                if streak.failed(opened_at.elapsed()) {
+                    reason = Some(format!("the stream stopped: {e}"));
+                } else {
+                    warn!(
+                        "audio output: the stream stopped {} times in a row, each within {} s of opening (last: {e}); audio is off until the default output device changes",
+                        streak.count,
+                        QUICK_FAIL.as_secs()
+                    );
+                    device = None;
+                    last_drain = Instant::now();
+                }
+            }
+            Ok(Command::StreamWarned(e)) => warn!("audio output: the device reported ({e}); only timing information, the stream plays on"),
             Ok(Command::StreamFailed(_)) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -1570,10 +1653,11 @@ fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx:
             if current != last_default {
                 last_default = current;
                 if last_default.is_some() && reason.is_none() {
+                    streak.reset();
                     reason = Some("the default output device changed".into());
                 }
             }
-            if device.is_none() && reason.is_none() {
+            if device.is_none() && reason.is_none() && !streak.given_up {
                 reason = Some(String::new());
             }
         }
@@ -1588,6 +1672,7 @@ fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx:
         match open(&shared, &tx, &stats) {
             Ok(d) => {
                 device = Some(d);
+                opened_at = Instant::now();
                 reported_none = false;
             }
             Err(e) if !reported_none => {
@@ -1643,6 +1728,41 @@ fn report(mut exit: MessageReader<AppExit>, out: Res<AudioOut>, volumes: Res<Sou
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_timestamp_out_of_order_is_warned_not_reopened() {
+        use super::{stream_error_action, StreamErrorAction};
+        use rodio::cpal::{BackendSpecificError, StreamError};
+        // The player's line, cpal 0.17.3's ALSA backend (#5496).
+        let description = "get_htstamp `43676.678380145` was earlier than get_trigger_htstamp `43676.678544264`".to_string();
+        assert_eq!(stream_error_action(&StreamError::BackendSpecific { err: BackendSpecificError { description } }), StreamErrorAction::Warn);
+        assert_eq!(stream_error_action(&StreamError::BufferUnderrun), StreamErrorAction::Ignore);
+        assert_eq!(stream_error_action(&StreamError::DeviceNotAvailable), StreamErrorAction::Reopen);
+        assert_eq!(stream_error_action(&StreamError::StreamInvalidated), StreamErrorAction::Reopen);
+        let other = BackendSpecificError { description: "snd_pcm_writei failed".into() };
+        assert_eq!(stream_error_action(&StreamError::BackendSpecific { err: other }), StreamErrorAction::Reopen);
+    }
+
+    #[test]
+    fn quick_failures_in_a_row_stop_the_reopening() {
+        use super::{FailStreak, GIVE_UP_AFTER, QUICK_FAIL};
+        use std::time::Duration;
+        let quick = Duration::from_millis(5);
+        let mut streak = FailStreak::default();
+        for _ in 0..GIVE_UP_AFTER {
+            assert!(streak.failed(quick), "reopened");
+        }
+        assert!(!streak.failed(quick), "the sixth quick failure in a row gives up");
+        assert!(streak.given_up);
+        streak.reset();
+        assert!(streak.failed(quick) && !streak.given_up, "a device change tries again");
+        // A stream that played a while before it failed starts the count over.
+        for _ in 0..GIVE_UP_AFTER - 1 {
+            assert!(streak.failed(quick));
+        }
+        assert!(streak.failed(QUICK_FAIL + Duration::from_secs(1)));
+        assert_eq!(streak.count, 1);
+    }
+
     use super::*;
     use rodio::buffer::SamplesBuffer;
 

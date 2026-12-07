@@ -90,6 +90,11 @@ loads. A mod that needs a plugin's engine patches, or a function not built yet, 
 
 Needs [Rust](https://rustup.rs) and Python 3.11+.
 
+On Apple Silicon, use a native Rust toolchain and Xcode Command Line Tools. The command
+below builds the macOS executable; it uses Metal and reads the same `Data` directory as
+the Windows version. You don't need to run `FalloutNV.exe`. Settings, saves and logs on
+macOS go in `~/Library/Application Support/NVForever`.
+
 ```bash
 cd engine
 cargo run --release --bin nvforever -- --data "<path to Fallout New Vegas>/Data"
@@ -111,7 +116,7 @@ More: [docs/development.md](docs/development.md) (build, test, options, tools) Â
 
 ## Community
 
-Chat, questions and playtesting: [Discord](https://discord.gg/3HsVrsXSb).
+Chat, questions and playtesting: [Discord](https://discord.gg/ECAY3KHFq).
 
 ## Bugs
 

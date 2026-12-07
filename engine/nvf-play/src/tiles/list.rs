@@ -477,21 +477,44 @@ pub(super) fn hit<K, T: Copy>(ui: &Ui, tile: TileId, lists: &[(&str, &[RowTile<K
 /// Whether the menu's `template` has the row `row` with `children`, each (kind, name): what an
 /// adapter checks before it makes rows from it.
 pub(super) fn template_has(ui: &Ui, menu: &str, template: &str, row: &str, children: &[(&str, &str)]) -> Tiled {
-    let Some(menu_tile) = ui.find_tile(menu) else { return Tiled::No(format!("{menu} missing")) };
-    let Some(found) = ui.tile(menu_tile).templates.iter().find(|t| t.name.eq_ignore_ascii_case(template)) else {
-        return Tiled::No(format!("{template} missing"));
+    let row_element = match template_row(ui, menu, template, row) {
+        Ok(element) => element,
+        Err(missing) => return missing,
     };
-    let row_element = found.body.iter().find_map(|n| match n {
-        fnv_ui::xml::Node::Element(e) if e.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(row)) => Some(e),
-        _ => None,
-    });
-    let Some(row_element) = row_element else { return Tiled::No(format!("{template}/{row} missing")) };
     for &(kind, name) in children {
         if !row_element.elements().any(|e| e.is(kind) && e.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(name))) {
             return Tiled::No(format!("{template}/{row}/{name} missing"));
         }
     }
     Tiled::Yes
+}
+
+/// ContainerMenu checks the first direct live tile child of each name, matching its writer.
+pub(super) fn template_has_first_kinds(ui: &Ui, menu: &str, template: &str, row: &str, children: &[(&[&str], &str)]) -> Tiled {
+    let row_element = match template_row(ui, menu, template, row) {
+        Ok(element) => element,
+        Err(missing) => return missing,
+    };
+    for &(kinds, name) in children {
+        let child = row_element.elements()
+            .filter(|e| fnv_ui::tree::TILE_KINDS.iter().any(|kind| e.is(kind)))
+            .find(|e| e.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(name)));
+        if !child.is_some_and(|e| kinds.iter().any(|kind| e.is(kind))) {
+            return Tiled::No(format!("{template}/{row}/{name} missing"));
+        }
+    }
+    Tiled::Yes
+}
+
+fn template_row<'a>(ui: &'a Ui, menu: &str, template: &str, row: &str) -> Result<&'a fnv_ui::xml::Element, Tiled> {
+    let Some(menu_tile) = ui.find_tile(menu) else { return Err(Tiled::No(format!("{menu} missing"))) };
+    let Some(found) = ui.tile(menu_tile).templates.iter().find(|t| t.name.eq_ignore_ascii_case(template)) else {
+        return Err(Tiled::No(format!("{template} missing")));
+    };
+    found.body.iter().find_map(|n| match n {
+        fnv_ui::xml::Node::Element(e) if e.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(row)) => Some(e),
+        _ => None,
+    }).ok_or_else(|| Tiled::No(format!("{template}/{row} missing")))
 }
 
 /// Text heights by a list's rows' strings, for a test: as many lines as `|` splits.

@@ -135,7 +135,9 @@ fn air_depth_at(c: f32) -> f32 {
 // x^power x strength for x > 0, else 0.
 fn air_fog_share(d: f32) -> f32 {
     let x = clamp((d - air.fog.x) / max(air.fog.y - air.fog.x, 1.0), 0.0, 1.0);
-    return select(0.0, pow(x, air.fog.z) * air.fog.w, x > 0.0);
+    // Both arguments guarded: select() evaluates both sides, and pow(0, <= 0) is undefined (an
+    // unusable fog in the debug views); the same for every x > 0 and power > 1e-6.
+    return select(0.0, pow(select(1.0, x, x > 0.0), max(air.fog.z, 1.0e-6)) * air.fog.w, x > 0.0);
 }
 
 // The index of the outdoor sun light: the directional light flagged NVF_OUTDOOR_SUN with its

@@ -7,10 +7,9 @@ mod support;
 use support::{Compiled, Compiler};
 
 /// Whether the composed module declares group 0, binding `binding`.
-/// Whether the occlusion goes into Physical lighting's light loop: its hook comes with
-/// #4287 (part 2 of #3828's split), which this branch is not stacked on; until then the game
-/// never sets `NVF_AMBIENT_OCCLUSION` under Physical lighting (nvforever lights.rs).
-const PHYSICAL_OCCLUSION: bool = false;
+/// Whether the occlusion goes into Physical lighting's light loop: its hook came with #4287
+/// (part 2 of #3828's split; nvforever lights.rs installs it on the physical loop).
+const PHYSICAL_OCCLUSION: bool = true;
 
 fn binds(compiled: &Compiled, binding: u32) -> bool {
     compiled

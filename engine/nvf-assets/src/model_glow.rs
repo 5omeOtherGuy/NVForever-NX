@@ -60,6 +60,9 @@ pub struct ShapeTraits {
 
 /// Whether a shape is a light source by its properties (module notes).
 pub fn glow_shape(t: &ShapeTraits) -> bool {
+    if !t.radius.is_finite() || t.radius <= 0.0 {
+        return false;
+    }
     let light = t.emissive.iter().copied().fold(0.0f32, f32::max) * t.mult;
     let small = t.radius <= MAX_GLOW_RADIUS;
     match (t.unlit, t.alpha) {
@@ -402,7 +405,7 @@ pub fn texture_look(bytes: &[u8]) -> Option<TextureLook> {
                 }
             }
         }
-        Format::Bc5U | Format::Bc5S => return None,
+        Format::Bc4U | Format::Bc4S | Format::Bc5U | Format::Bc5S | Format::Bc7 => return None,
         f if small.is_some() => {
             let rgba = to_rgba8(f, level)?;
             for p in rgba.as_chunks::<4>().0 {
@@ -410,8 +413,9 @@ pub fn texture_look(bytes: &[u8]) -> Option<TextureLook> {
             }
         }
         f => {
-            // The sampled texels' bytes gathered once and converted in one call.
-            let bpp = f.level_size(1, 1);
+            // The sampled texels' bytes gathered once and converted in one call; only
+            // uncompressed formats carry a per-pixel byte width.
+            let bpp = f.bytes_per_pixel()?;
             let step = stride(w * h, 1);
             let mut picked = Vec::with_capacity(LOOK_TEXELS * bpp);
             for y in (0..h).step_by(step) {
@@ -453,6 +457,11 @@ pub fn shape_light(look: Option<TextureLook>, blended: bool, unlit: bool, light:
     Some((bright * emission, tex_hue))
 }
 
+/// Largest axis scale of a shape's transform (bounds a sphere under non-uniform scale).
+fn max_axis_scale(t: &Affine3A) -> f32 {
+    t.matrix3.x_axis.length().max(t.matrix3.y_axis.length()).max(t.matrix3.z_axis.length())
+}
+
 fn read_glow(data: &GameData, path: &str) -> Option<ModelGlow> {
     let bytes = data.read(path)?;
     let schema = data.schema.clone();
@@ -490,7 +499,7 @@ fn read_glow(data: &GameData, path: &str) -> Option<ModelGlow> {
         let Ok(shape) = &dec.blocks[o.block] else { continue };
         let Some(sphere) = shape.block_ref("data").and_then(|r| dec.get(r)).and_then(|d| d.strukt("bounding_sphere")) else { continue };
         let centre: [f32; 3] = sphere.floats("center").and_then(|c| c.try_into().ok()).unwrap_or([0.0; 3]);
-        let scale = t.matrix3.x_axis.length();
+        let scale = max_axis_scale(&t);
         let radius = sphere.float("radius").unwrap_or(0.0) * scale;
         let props = shape_props(&file, &dec, o, &by_block);
         if props.is_helper(shaded) {
@@ -766,5 +775,57 @@ mod tests {
         b.extend(&bits.to_le_bytes()[..6]);
         let a = dxt5_alpha(&b);
         assert_eq!((a[0], a[1]), (0.0, 1.0));
+    }
+
+    /// #5048: malformed NIF shapes with negative, zero or non-finite bounding radii never
+    /// count as glowing, and non-uniform node transforms scale the sphere by the largest axis.
+    #[test]
+    fn non_positive_or_non_finite_radius_does_not_glow() {
+        for radius in [-100.0, -0.01, 0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(!glow_shape(&ShapeTraits { radius, ..traits(true, AlphaMode::Add, [1.0; 3], 1.0) }), "add radius {radius}");
+            assert!(!glow_shape(&ShapeTraits { radius, ..traits(true, AlphaMode::Opaque, [1.0; 3], 25.0) }), "unlit radius {radius}");
+            assert!(!glow_shape(&ShapeTraits { radius, ..traits(false, AlphaMode::Opaque, [1.0; 3], 1.0) }), "lit radius {radius}");
+        }
+        let non_uniform = Affine3A::from_scale(Vec3::new(0.5, -3.0, 2.0));
+        assert!((max_axis_scale(&non_uniform) - 3.0).abs() < 1e-6);
+    }
+
+    fn dx10_dds(dxgi_format: u32, w: u32, h: u32, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(148 + payload.len());
+        out.extend_from_slice(b"DDS ");
+        let mut hdr = [0u8; 124];
+        hdr[0..4].copy_from_slice(&124u32.to_le_bytes());
+        hdr[4..8].copy_from_slice(&0x1007u32.to_le_bytes()); // CAPS | HEIGHT | WIDTH | PIXELFORMAT
+        hdr[8..12].copy_from_slice(&h.to_le_bytes());
+        hdr[12..16].copy_from_slice(&w.to_le_bytes());
+        hdr[24..28].copy_from_slice(&1u32.to_le_bytes()); // mip count
+        hdr[72..76].copy_from_slice(&32u32.to_le_bytes()); // ddspf size
+        hdr[76..80].copy_from_slice(&0x4u32.to_le_bytes()); // DDPF_FOURCC
+        hdr[80..84].copy_from_slice(b"DX10");
+        hdr[104..108].copy_from_slice(&0x1000u32.to_le_bytes()); // DDSCAPS_TEXTURE
+        out.extend_from_slice(&hdr);
+        out.extend_from_slice(&dxgi_format.to_le_bytes());
+        out.extend_from_slice(&3u32.to_le_bytes()); // TEXTURE2D
+        out.extend_from_slice(&0u32.to_le_bytes()); // misc
+        out.extend_from_slice(&1u32.to_le_bytes()); // array size
+        out.extend_from_slice(&0u32.to_le_bytes()); // misc2
+        out.extend_from_slice(payload);
+        out
+    }
+
+    /// #5048: BC4 and BC7 textures (both small and large without small mips) return `None`
+    /// instead of falling through into the uncompressed pixel-sampling path.
+    #[test]
+    fn bc4_and_bc7_textures_return_none() {
+        // Large 512x512 BC7 (DXGI 98) and BC7_SRGB (DXGI 99) with 1 mip: 128x128 blocks * 16 bytes.
+        let bc7_large = vec![0u8; 128 * 128 * 16];
+        assert!(texture_look(&dx10_dds(98, 512, 512, &bc7_large)).is_none());
+        assert!(texture_look(&dx10_dds(99, 512, 512, &bc7_large)).is_none());
+        // Small 4x4 BC7.
+        assert!(texture_look(&dx10_dds(98, 4, 4, &[0u8; 16])).is_none());
+        // Legacy BC4U / BC4S (large 512x512 with 1 mip: 128x128 blocks * 8 bytes).
+        let bc4_large = vec![0u8; 128 * 128 * 8];
+        assert!(texture_look(&crate::texture::bc5_tests::dds(b"BC4U", 512, 512, 1, &bc4_large)).is_none());
+        assert!(texture_look(&crate::texture::bc5_tests::dds(b"BC4S", 512, 512, 1, &bc4_large)).is_none());
     }
 }

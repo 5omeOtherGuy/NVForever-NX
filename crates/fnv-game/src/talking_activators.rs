@@ -10,10 +10,16 @@
 //! - **Who speaks.** The actor SetTalkingActivatorActor gave the activator (kept on the
 //!   activator's reference, `RefExtra::talking_actor`) speaks through it: its lines,
 //!   chosen with it as the speaker, in its voice; without one, or when that actor is dead,
-//!   the activator speaks for itself, in its own voice type (TACT VNAM) [documented:
+//!   the activator speaks for itself, in its own voice type (TACT VNAM), except that a
+//!   script's `StartConversation player` (a force greet) finding no line of the activator's own then says
+//!   the dead actor's lines through it, and from then on the player's own talk to it too
+//!   (`RefExtra::dead_voice`, cleared when a script sets another actor or none, kept for the same one) [design: Hoover Dam's control panel, whose lines are
+//!   all Yes Man's, would otherwise never open, and No Gods, No Masters would stay at
+//!   stage 10; whether the original does is
+//!   observer check 5689-dead-talking-actor] [documented:
 //!   catalogue SetTalkingActivatorActor, "makes a talking activator use the dialogue of
 //!   a given actor; with no actor it reverts to normal behaviour"; hypothesis: the dead
-//!   actor's case, which the scripts avoid by testing GetDead first, observed]. The
+//!   actor's case, which some scripts avoid by testing GetDead first, observed]. The
 //!   activator must be there; the actor need not be (Benny talks from his suite).
 //! - **No talking actor set yet.** A talking activator that no SetTalkingActivatorActor
 //!   has reached speaks for the one actor the load order's scripts give it, when they
@@ -83,6 +89,18 @@ impl Game<'_> {
         };
         let actor = actor.filter(|&a| !self.is_dead(a));
         (actor.unwrap_or(r), Some(r))
+    }
+
+    /// The talking actor a script gave the talking activator `r` when it is dead: the one
+    /// [`Game::talker`] passed over for the activator's own voice. `None` when `r` is no
+    /// talking activator, no `SetTalkingActivatorActor` reached it (the actor its scripts
+    /// name is a guess, not a given), or that actor lives.
+    pub fn dead_talking_actor(&self, r: FormId) -> Option<FormId> {
+        if !self.is_talking_activator(r) {
+            return None;
+        }
+        let e = self.extra.get(&r).filter(|e| e.talking_actor_set || e.talking_actor.is_some())?;
+        e.talking_actor.filter(|&a| self.is_dead(a))
     }
 
     /// Who a line's conditions run on the target test when `r` is the listener: a talking

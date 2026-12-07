@@ -105,6 +105,14 @@ list; §5).
 - Siblings (same parent) chain through `previous`: in 357 of 364 sibling groups the links
   form exactly one chain from a first sibling (previous null or outside the group)
   through all of them. `Idles::children` returns siblings in that chain order.
+  Where a group under a parent has several chain starts, the starts of a later plugin
+  (by their FormID's load-order byte) come first, each followed by its chain, then the
+  rest by FormID [hypothesis, #5796: an add-on's group added beside a master's chain,
+  such as The Pitt's DLCPittFurnitureMarkers beside WallLean under Sitting, narrows the
+  master's conditions and is reachable only before it]. Roots stay by FormID: an
+  add-on's own root is a tree for its own creatures (Mothership Zeta's
+  AliensFurnitureIdles asks only GetSitting or GetSleeping and names the aliens' clips),
+  so the master's trees go first.
 - Conditions sit on both levels: 331 of 363 inner nodes and 830 of 1,379 leaves have some.
 - 452 roots name a `.kf` and have no children; 244 of their Editor IDs start with `Loose`.
 
@@ -824,7 +832,9 @@ track) on `Fallout - Meshes.bsa` and `Update.bsa`.
   for where shots are drawn from, §9.9); placed NPCs'
   weapons, which are still drawn as one rigid model (`nvforever::weapons`; NPCs play no
   attack or reload clips yet). The spinning melee weapons (`1hm` and `2hm`
-  `attackspin`) keep combat's swing timing: no spin-up for them.
+  `attackspin`) keep combat's swing timing: no spin-up for them; held, their clip goes
+  round from `Fire` to `Loop` while combat holds the swing (`WeaponAnim::attack_held`,
+  combat-rules.md §10, #5805).
 - NPCs (`nvforever::attack_anims`, since 2026-10-16): a shot from a weapon whose attack
   clip has a `Fire` and a `Loop` key starts the clip at `Fire` (NPCs do not spin up
   [design]); the shots that follow while it plays do not start it again, and it goes
@@ -1090,9 +1100,20 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
   out, keeps its count; a clip new to every slot counts from none); the player's body
   (`anim_blend::Animator`) counts them from a looping layer's time; clamped clips count
   none, which is all the saw blade needs.
-- Not handled [design]: `BSTreadTransfInterpolator` (the Ripper's chain in `1hmidle.kf` and
-  `sneak1hmidle.kf`, Liberty Prime's `1gtequip.kf`), whose formula is not known
-  (nif-engine-gap-audit.md §3.4).
+- **The Ripper's chain** (`BSTreadTransfInterpolator` under a `BSTreadTransfController`
+  on node `Ripper`, in `1hmidle.kf` of both rigs and `sneak1hmidle.kf`; Liberty Prime's
+  `1gtequip.kf` too). The interpolator lists links, each a name and two NiQuatTransforms,
+  and refers to an NiFloatData [documented: nif.xml, schemas/nif/anim.json]. In the
+  first-person `1hmidle.kf` [observed: fnvtool nif decode, Fallout - Meshes.bsa]: 36
+  links `##ripperTooth01`–`36` (nodes of `weaponshandmelee
+ipper.nif`), each link's
+  second transform the first of the link two on (tooth 01's second is tooth 03's first),
+  and the float 0 → 1, linear, over the Idle's 0.333 s, which loops (cycle type 0).
+  NVForever moves each link from its first transform to its second as the float goes
+  [hypothesis: from those places, which make each loop end where the next begins without
+  a seam], translation in a straight line and rotation by slerp: the sequence reader
+  gives one transform track per link (`fnv_nif::anim::tread_tracks`, #5805), played as
+  any other weapon part. Not compared with the original's chain speed.
 
 ### 9.5 The first-person rig [observed unless tagged]
 
@@ -1116,6 +1137,41 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
   `1hpequip.kf` arms and `Camera1st` (55), `Attach` at 0.167 s as in third person;
   `1hpholster.kf` has `Prn: Bip01 Translate`; `2hraimis.kf` the arms at 54. No clip
   drives `Bip01 Looking`.
+- Down the sights the fire clips move the gun against the hold (#4960) [observed: the
+  clips decoded with `fnvtool nif decode` and posed on this skeleton from their own keys;
+  the engine's measure, the `player body summary` of smoke `sights-fire-bbgun`].
+  `2hrattackrightis.kf` (`AttackRight`, the CG02 BB gun's; 1.33 s; `Hit` 0.033 s,
+  `Sound: WPNBBGunPrime` 0.6 s, `Eject` 0.767 s, `BlendIn:1` 1.267 s, `a:R` 1.3 s) works
+  the lever by turning the gun muzzle up. The barrel is 39° off `2hraimis.kf`'s at
+  0.5 s, 78.5° at 0.67 s (nearly straight up) and 69° at 1.0 s, and back at the end,
+  while the right hand goes about 22 units forward and 11 down. `Camera1st` goes to
+  (−3.5, −11.9, 0) at 0.6 s, against its place at (0, −3.74, 0). The clip's first frame
+  has the `Weapon` node 6.2 units right of where `2hraimis.kf` holds it, the arms 17–30°
+  off. Blended in the engine the gun turns up to 82.3° off its hold. `2hrattack5is.kf`
+  (`Attack5`: the Cowboy Repeater's and the lootable BB gun's, which keys `##BBLever` too)
+  keeps the barrel within 3° of the hold (3.5° blended) and `Camera1st` within 0.3 units.
+  Both clips' arm tracks are linear quaternion keys; `Bip01 Translate`, `Bip01 Rotate` and
+  the BB gun's parts have Euler keys, the first two all zero.
+- The BB guns down the sights in the original (#4960) [observed: two recordings of the
+  original by the owner, 2026-11-29, unmodded, near Goodsprings, 800×452; frames read at
+  up to 20 a second against the ammo count]:
+  - The lootable BB gun (`WeapBBGun`, `Attack5`) fires a round every 0.53–0.55 s. It
+    racks the lever with almost no motion of the gun, which stays on the sights, and the
+    view looks over the stock's butt. Its reload (`ReloadE`, both records) stands the gun
+    muzzle up on the right while the left hand brings up a small red BB carton (about
+    1.5–2.0 s in) and pours it in at the top of the barrel (about 2.75 s). Ours matches
+    both.
+  - The CG02 BB gun (`AttackRight`, a shot about every 1.8 s) is broken in the original.
+    From about 0.3 s after each shot, for about half a second, the hand and sleeve fill
+    the view right in front of the camera and the barrel slashes across it, then the
+    view settles back over the stock's butt. Ours with true iron sights since #4960
+    tips the gun muzzle up in front of the eye with the arms clear of the view. That is
+    [design], not parity. Why the original breaks is not known [hypothesis: its hold
+    puts the gun's butt at the eye, so the stroke, which tips the gun up about the
+    hand, swings the gun and the hand through it].
+  - The recordings name no record: the Pip-Boy lists three "BB Gun" entries. Which record
+    each run used is taken from the timing [hypothesis]: `WeapBBGun` fires 1.54 shots a
+    second and `CG02WeapBBGun` 0.75.
 - The walk's bob in the files (#4682; translation ranges in units, the root left out).
   Every `locomotion\1hp*` and `1hm*` movement clip moves `Bip01 Translate` and `Camera1st`
   and no other node (priority 30): forward and back 0.88–0.90 side to side and 0.19 up
@@ -1124,7 +1180,10 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
   moves anything but the root, and there are no `2hr`/`2ha`/`2hh`/`2hl`/`2hm` ones.
   Limping it is the other way: every `hurt\mt*_hurt.kf` moves `Bip01 Translate` (0.86 and
   0.18 forward and back, 0.30 and 0 sideways, 0.54–0.63 and 0.31–0.41 running) and no
-  `hurt\1hp*` or `hurt\1hm*` moves anything. `sneakmt*` and `sneak2hh*` move only
+  `hurt\1hp*` or `hurt\1hm*` moves anything. The hurt clips' footfalls are evenly spaced:
+  `m:L` at 0.300 s and `m:R` at 0.700 s of the first-person `hurt\1hpforward_hurt.kf`'s
+  and `hurt\mtforward_hurt.kf`'s 0.833 s cycle, so they hold no long-short limp rhythm
+  [observed: `fnvtool nif decode`, 2026-11-28, #4940]. `sneakmt*` and `sneak2hh*` move only
   `Camera1st` (0.09 walking, 0.40 running). The weapons' hold clips key these nodes
   lower, at 25 (`2hraim.kf` in `Update.bsa` only `Bip01 NonAccum`), so a movement clip's
   bob shows under them. Cycles: `1hp`/`1hm` forward 1.267 s, `mt` 1.200 s, every run
@@ -1147,7 +1206,12 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
 
   With the leg crippled, no long-short limp rhythm shows on screen. Ours with Weapon
   Inertia off: a rifle, fists and a limping pistol don't bob (#4682, #4940); the pistol
-  bobs from its clips, 1.68 steps a second walking and 2.38 running (#4941).
+  bobs from its clips, 1.68 steps a second walking and 2.38 running (#4941). Weapon
+  Inertia is on by default since 2026-11-30 (the owner's decision on #4682 and #4940:
+  the clips stay as they are, and its bob is the one these show; player-body.md §1.4a.3).
+  Since #5116 [design: owner 2026-11-30] no limping clips play with a weapon drawn, so the
+  crippled row is not ours any more: the pistol's own walk plays at 0.85 of its pace,
+  about 1.65.
 - Readings [hypothesis]: fists and a limping pistol bob although their clips move
   nothing, so the original bobs the first-person arms by code, whatever the clips hold.
   Whether the `1hp`/`1hm` clips' own bob adds to it isn't known. The weapons differ only

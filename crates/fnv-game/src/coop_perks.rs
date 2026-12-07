@@ -289,6 +289,7 @@ pub fn mirror_perk(g: &mut Game, perk: FormId) -> bool {
 
 /// Take back a perk [`mirror_perk`] gave.
 pub fn unmirror_perk(g: &mut Game, perk: FormId) {
+    g.player.perk_order.retain(|&held| held != perk);
     if g.player.perks.remove(&perk).is_some() {
         g.perk_event(perk, false, 0, 0);
         g.sync_perk_abilities_of(FormId::PLAYER_REF);

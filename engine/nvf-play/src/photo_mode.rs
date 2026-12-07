@@ -1857,7 +1857,9 @@ impl PhotoMode {
     /// nothing. A path action runs only at the head of the batch: after an action given back
     /// to be done now, it and every action after it wait for the next frame, so the order
     /// set is kept (the one exception: `path=stop` goes ahead of actions waiting for the loop
-    /// it stops). Also the path actions done, in order (for the tests).
+    /// it stops). The actions `place` reads from its own list (`fly=`, `orbit=`, `lock`,
+    /// `bump=` …) are kept in order by their times only, not by the batch: give them a
+    /// time of their own. Also the path actions done, in order (for the tests).
     fn sort_aid(&mut self, acts: Vec<String>, aid: &mut PhotoAid, path_aid: &mut PathAid, here: Here) -> (Vec<String>, Vec<String>) {
         let (mut now, mut done, mut waiting) = (Vec::new(), Vec::new(), Vec::<String>::new());
         let mut queue: std::collections::VecDeque<String> = acts.into();
@@ -1944,7 +1946,17 @@ fn adjust(
         info!("test aid NVF_PLAY_TEST_PHOTO: screenshot {a}");
         commands.spawn(Screenshot::primary_window()).observe(bevy::render::view::screenshot::save_to_disk(PathBuf::from(a)));
     }
-    if !photo.on || !photo.active {
+    // Closed: the actions taken have nothing to act on, and the log says so (one closed the
+    // same frame, say, by a `close` due with them).
+    if !photo.on {
+        for a in &acts {
+            info!("test aid NVF_PLAY_TEST_PHOTO: {a}: photo mode is closed, not done");
+        }
+        return;
+    }
+    // The console over it (co-op) or a photo being taken: the actions taken wait, in order.
+    if !photo.active {
+        wait(&mut aid, acts);
         return;
     }
     if photo.capturing() {
@@ -1952,6 +1964,7 @@ fn adjust(
             photo.shot = Shot::Capturing;
             commands.spawn(Screenshot::primary_window()).observe(|ev: On<ScreenshotCaptured>, mut room: ResMut<Darkroom>| room.picture = Some(ev.image.clone()));
         }
+        wait(&mut aid, acts);
         return;
     }
     let f = &mut *photo;

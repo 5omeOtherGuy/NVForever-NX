@@ -12182,7 +12182,7 @@ expect = [
   { re = 'photo path: replay 1 at 1\.65 s: camera .* zoom (?P<n>\d+\.\d)', range = [50.5, 74.5], label = "the zoom rides the path between its keys" },
   { re = 'photo path: replay [12] at 1\.05 s: camera', count = 2, label = "the pose is logged at a fixed second on both replays" },
   { re = 'test aid NVF_PLAY_TEST_PHOTO: replay 1 at 0\.\d\d s: the hands press the lock, bump the mouse 30 degrees and fly 200 units', count = 1, label = "the hands act inside the first replay only" },
-  { text = "test aid NVF_PLAY_TEST_PHOTO: the hands during a replay: ignored, the camera stays on the path", label = "the replay ignores them" },
+  { text = "test aid NVF_PLAY_TEST_PHOTO: the hands during a replay: ignored, the camera stays on the path", label = "the hands reached the replay (the poke's own line; the 0.00 move and the missing lock line prove it ignores them)" },
   { re = 'photo path: replay [12]: the camera followed the path \(largest difference 0\.00\d\d units, 0\.00\d\d degrees\)', count = 2, label = "the lock, the eased look and the flight stay out of the move" },
   { text = "photo path: replay 2 matches replay 1 at 3 times", label = "the same pose at the same second on two replays (#6182 done when)" },
   { re = 'photo path: played to the end; the camera stands at key 3 \(0\.000 units from it\)', count = 2, label = "Photo Mode takes the camera back at the last key" },

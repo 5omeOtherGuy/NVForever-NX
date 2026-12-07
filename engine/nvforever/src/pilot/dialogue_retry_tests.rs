@@ -203,6 +203,7 @@ fn verify_caravan_retry(named: bool, nested: bool, through: Option<FormId>) {
         terminal_input: &mut terminal_input,
         travel: &mut travel,
         activated: &mut activated,
+        combat: None,
         object_hits: None,
         dt: 0.0,
     };
@@ -213,7 +214,7 @@ fn verify_caravan_retry(named: bool, nested: bool, through: Option<FormId>) {
         Action::GetQuest { quest: "TestHappyTrails".into(), fields: vec!["stage".into()], label: Some("stage 30".into()) },
         choose("Depart".into()),
     ];
-    pilot.phase = Phase::Aim(Aim { target, height: 0, since: 0.0, had: None });
+    pilot.phase = Phase::Aim(Aim { target, candidate: 0, since: 0.0, had: None });
     assert_eq!(step(&mut pilot, &mut hands), Some(None));
     finish_line(&mut hands);
     if nested {

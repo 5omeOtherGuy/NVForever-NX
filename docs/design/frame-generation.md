@@ -190,6 +190,14 @@ Limits and notes:
   this one, and the real frame is presented once, so the screenshot and the screen both show
   it. The presenter is handed the frame after `render_system`, once that copy is in the
   stand-in.
+- **HDR output** (#5685): Bevy's blit to an HDR (scRGB) window decodes the SDR range with gamma
+  2.2 and scales it so the HUD's white shows at the HUD brightness (vendored bevy_core_pipeline
+  `blit.wesl`). The real frame reaches the window through that blit (into the stand-in), the
+  generated frame does not: it is still in the main texture's terms. So the presenter's copy of
+  the generated frame does the same decode and scale (`frame_gen::WindowHdr`), as does the copy
+  of the real frame with `NVF_FG_PRESENTER=0`, which is set aside from the main texture. Before,
+  both were plain copies, and with HDR on every other frame showed at another brightness: the
+  screen flickered [observed: player report R-RVLNVLHL; cause read from the code].
 - **An outdated or lost window surface** (a resize, alt-tab, a display mode or HDR change): the
   presenter skips its images and marks the surface; Bevy's `create_surfaces` reconfigures it on
   the render thread before the next frame, size changed or not. The presenter never configures

@@ -436,6 +436,16 @@ words, with where ours stands:
   sample at full weight until replaced or stopped. Ordinary finite idles still fade
   away. This keeps glow tracks and attached effects alive; keyed emitter-off values
   suppress new births. This provisional generalization is listed in owner-review.
+- [design; idles.rs::holds_effects] The hold applies only to an idle a script
+  (`PlayIdle`) or a package (begin, end, change) asked for. An idle the actor picks by
+  itself (fidgets, calm and combat idles, gestures, its standing look, marker and
+  package collections, dialogue idles) plays out and fades as any finite idle.
+  [observed: data, Nuclear Sunset's Securitron KFs: `specialidle_fidgeta/b/c`,
+  `fingertwitch`, `greet`, `excited`, `lookaroundleft/right`, `hithead` and the
+  `hitarm*`/`hitlegleft` reactions are CLAMP and key `Screen01:0` or `ScreenStatic:0`;
+  held, a Securitron froze in the gesture's last frame (no hover, antenna or screen
+  motion) until another idle replaced it; hypothesis: the original returns it to its
+  idle.]
 - [hypothesis, #2685] The visible steam/glow envelope and lingering haze follow these
   authored tracks, with no invented fog density or emitter rates. Original-game
   timing, final appearance and reload behavior still need observer check **212**.
@@ -1023,6 +1033,10 @@ searching: it breaks out at once); `StopIdle` / `ForceStopIdle`; another idle as
 (it replaces it); a stagger (the hit reaction plays over it and holds the actor anyway).
 A conversation that does not move holds the actor anyway, and its dialogue idles play.
 
+[design] The script catalogue accepts `ref.StopIdle [idleForm:form]` for the call shape
+reported in #3580. With or without the optional form, NVForever queues an actor-wide
+stop using the existing idle stop path.
+
 **Log**: `idle: <name> plays <idle> (...) (<source>), its legs held`, then `idle hold:
 <name> (<ref>) stands while its idle shows`, `idle hold: <name> (<ref>) breaks out of its
 idle to walk` (or `for combat`) and `idle hold: <name> (<ref>) may walk again: its idle
@@ -1097,3 +1111,22 @@ the original plays one. The tree holds it under a root of its own that nothing a
 - Observer check 131: the idle's length in the original, whether movement and looking
   are held while it plays, and when the healing and the rads apply.
 - NPCs drinking (no package makes them drink from placeable water here).
+
+## First-person gameplay overlays (#5469)
+
+[design] The resolved first-person idle paths under the B42Inspect, B42Inject
+and B42Bash animation folders identify weapon and item overlays. Their camera
+tracks can add to the view while the player's look remains active. This policy
+does not replace explicit script control restrictions or scene camera holds.
+Only the gameplay overlays keep player look when their camera track ends.
+Vanilla camera idles, including non-holding activation idles, still transfer
+their final camera direction to the player's look.
+
+[design] For first-person Inspect, aim, trigger and an accepted player holster
+end the idle before the requested weapon pose is rendered, even if holstering
+switches the view to third person. A scripted fighting lock alone is not a
+holster action. An outgoing scene that still owns the camera continues on its
+own clock when Inspect is interrupted during the blend.
+
+[hypothesis] Original-game Inspect cancellation timing and blending remain
+unprobed and may differ for these three interruptions.

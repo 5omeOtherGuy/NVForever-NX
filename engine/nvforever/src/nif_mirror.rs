@@ -1220,11 +1220,19 @@ fn mirror_game_impl(
             // compatibility branch resolves its name/index once above.
             SceneEdit::Flags { flags, .. } | SceneEdit::ChildFlags { flags, .. } => {
                 if let Some(entity) = entity {
-                    if flags & 1 != 0 {
-                        commands.entity(entity).insert((NifHidden, Visibility::Hidden));
-                    } else {
-                        commands.entity(entity).remove::<NifHidden>().insert(Visibility::Inherited);
-                    }
+                    commands.queue(move |world: &mut World| {
+                        let Ok(mut node) = world.get_entity_mut(entity) else { return };
+                        let visibility = if flags & 1 != 0 {
+                            node.insert(NifHidden);
+                            Visibility::Hidden
+                        } else {
+                            node.remove::<NifHidden>();
+                            Visibility::Inherited
+                        };
+                        if !node.get_mut::<crate::player_body::BipedShape>().is_some_and(|mut shape| shape.remember_visibility(visibility)) {
+                            node.insert(visibility);
+                        }
+                    });
                 }
             }
             SceneEdit::Rename { node, to, .. } => {
@@ -1663,6 +1671,11 @@ fn mirror_game_impl(
     }
 }
 
+
+#[cfg(test)]
+pub(crate) fn install_test_mirror(app: &mut App) {
+    app.add_systems(PostUpdate, mirror.in_set(MirrorSystems));
+}
 
 #[cfg(test)]
 #[path = "nif_mirror/player_models_tests.rs"]

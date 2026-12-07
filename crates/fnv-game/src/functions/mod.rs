@@ -48,6 +48,7 @@ pub use player::refuse_power_armor;
 pub use refs::{list_members, repair_list};
 pub use fighting::cause_code;
 pub(crate) use items::equipped_weapon as equipped_weapon_of;
+pub use items::review_after_trade;
 /// The level (0–3) of fame or infamy against a reputation's scale (the Pip-Boy's STATS page).
 pub use reputation::level as reputation_level;
 
@@ -575,6 +576,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x106E, "GetCurrentAIPackage", Impl(ai_state::get_current_ai_package)),
             (0x108F, "GetCurrentAIProcedure", Impl(ai_state::get_current_ai_procedure)),
             (0x10A1, "GetIsCurrentPackage", Impl(actor::get_is_current_package)),
+            (0x10FE, "GetIsPlayableRace", Impl(actor::get_is_playable_race)),
             (0x10FF, "GetOffersServicesNow", Impl(ai_state::get_offers_services_now)),
             (0x10A2, "IsCurrentFurnitureRef", Impl(furniture::is_current_furniture_ref)),
             (0x1065, "IsWeaponOut", Impl(actor::is_weapon_out)),
@@ -634,6 +636,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x118D, "GetCauseofDeath", Impl(fighting::get_cause_of_death)),
             (0x1259, "GetForceHitReaction", Impl(crate::anim_state::get_force_hit_reaction)),
             (0x1051, "GetArmorRating", Impl(fighting::get_armor_rating)),
+            (0x1112, "GetArmorRatingUpperBody", Impl(fighting::get_armor_rating_upper_body)),
             (0x11AC, "GetPlantedExplosive", Impl(actor::get_planted_explosive)),
             (0x124D, "DetonatePlacedExplosives", Impl(actor::detonate_placed_explosives)),
             (0x11EB, "SetVatsTarget", Impl(crate::vats::set_vats_target)),
@@ -689,6 +692,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x104B, "IsSnowing", Impl(crate::weather::is_snowing)),
             (0x110A, "IsPleasant", Impl(crate::weather::is_pleasant)),
             (0x110B, "IsCloudy", Impl(crate::weather::is_cloudy)),
+            (0x1093, "GetWindSpeed", Impl(crate::weather::get_wind_speed)),
             (0x1094, "GetCurrentWeatherPercent", Impl(crate::weather::get_current_weather_percent)),
             (0x1095, "GetIsCurrentWeather", Impl(crate::weather::get_is_current_weather)),
             (0x11F7, "GetRadiationLevel", Impl(senses::get_radiation_level)),

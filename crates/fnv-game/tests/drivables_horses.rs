@@ -4,7 +4,7 @@ use crate::common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::{
     cond,
-    drivables_horses::{HorseCommand, HorseState},
+    drivables::{HorseCommand, HorseState, VehicleState, VehicleType},
     Game, GameConfig, GameData,
 };
 use fnv_script::{
@@ -200,7 +200,7 @@ fn observed_opcodes_and_zero_baselines_with_documented_invalid_results() {
 #[test]
 fn leveled_horse_state_round_trips_through_source_console_and_conditions() {
     with_game(|game| {
-        game.drivables_horses.stable.insert(
+        game.other.drivables.horses.stable.insert(
             NPC_HORSE,
             HorseState {
                 player_owned: true,
@@ -209,14 +209,14 @@ fn leveled_horse_state_round_trips_through_source_console_and_conditions() {
                 ..Default::default()
             },
         );
-        game.drivables_horses
+        game.other.drivables.horses
             .stable
             .insert(CREATURE_HORSE, HorseState::default());
-        game.drivables_horses
+        game.other.drivables.horses
             .stable
             .insert(PROP, HorseState::default());
-        game.drivables_horses.selected = Some(NPC_HORSE);
-        game.drivables_horses.mounted = Some(NPC_HORSE);
+        game.other.drivables.horses.selected = Some(NPC_HORSE);
+        game.other.drivables.horses.mounted = Some(NPC_HORSE);
 
         query(game, "DrvGetActiveHorse", XVal::Ref(NPC_HORSE.0));
         for (expr, expected) in [
@@ -245,7 +245,7 @@ fn leveled_horse_state_round_trips_through_source_console_and_conditions() {
         assert_eq!(condition(game, 0x3312, NPC_HORSE, Some(2)), 5.0);
         assert_eq!(condition(game, 0x3313, NPC_HORSE, None), 64.0);
 
-        let horse = game.drivables_horses.stable.get_mut(&NPC_HORSE).unwrap();
+        let horse = game.other.drivables.horses.stable.get_mut(&NPC_HORSE).unwrap();
         assert_eq!(horse.command, HorseCommand::Wait);
         assert_eq!(horse.name.as_deref(), Some("Dusty-Rose"));
         assert!(!horse.has_tack);
@@ -256,10 +256,10 @@ fn leveled_horse_state_round_trips_through_source_console_and_conditions() {
         assert_eq!(condition(game, 0x3314, NPC_HORSE, None), 1.0);
         query(game, "StableNPC.DrvGetHorseStamina", XVal::Num(100.0));
         query(game, "DrvHorseCrap StableNPC", XVal::Num(0.0));
-        game.drivables_horses.mounted = None;
+        game.other.drivables.horses.mounted = None;
         query(game, "StableNPC.IsHorsePanicking", XVal::Num(0.0));
         query(game, "StableNPC.DrvSetHorseTack 1", XVal::Num(1.0));
-        assert!(game.drivables_horses.stable[&NPC_HORSE].has_tack);
+        assert!(game.other.drivables.horses.stable[&NPC_HORSE].has_tack);
 
         for (expr, bond) in [
             ("StableNPC.DrvSetHorseBond 125", 100.0),
@@ -293,20 +293,20 @@ End"#;
             XVal::Num(1.0)
         );
         assert_eq!(
-            game.drivables_horses.stable[&NPC_HORSE].name.as_deref(),
+            game.other.drivables.horses.stable[&NPC_HORSE].name.as_deref(),
             Some("Storm")
         );
         query(game, r#"StableNPC.DrvSetHorseName """#, XVal::Num(1.0));
-        assert_eq!(game.drivables_horses.stable[&NPC_HORSE].name, None);
+        assert_eq!(game.other.drivables.horses.stable[&NPC_HORSE].name, None);
     });
 }
 
 #[test]
 fn horse_snapshots_survive_a_fresh_game_session_handoff() {
     with_games(|old, fresh| {
-        old.drivables_horses.selected = Some(NPC_HORSE);
-        old.drivables_horses.mounted = Some(NPC_HORSE);
-        old.drivables_horses.stable.insert(
+        old.other.drivables.horses.selected = Some(NPC_HORSE);
+        old.other.drivables.horses.mounted = Some(NPC_HORSE);
+        old.other.drivables.horses.stable.insert(
             NPC_HORSE,
             HorseState {
                 player_owned: true,
@@ -321,13 +321,13 @@ fn horse_snapshots_survive_a_fresh_game_session_handoff() {
                 ..HorseState::default()
             },
         );
-        old.drivables_horses
+        old.other.drivables.horses
             .stable
             .insert(CREATURE_HORSE, HorseState::default());
-        assert!(fresh.drivables_horses.stable.is_empty());
+        assert!(fresh.other.drivables.horses.stable.is_empty());
         fresh.put_session(old.take_session());
-        assert!(old.drivables_horses.stable.is_empty());
-        assert_eq!(fresh.drivables_horses.mounted, Some(NPC_HORSE));
+        assert!(old.other.drivables.horses.stable.is_empty());
+        assert_eq!(fresh.other.drivables.horses.mounted, Some(NPC_HORSE));
         query(fresh, "DrvGetActiveHorse", XVal::Ref(NPC_HORSE.0));
         query(fresh, "StableCreature.IsStabled", XVal::Num(1.0));
         for (expression, value) in [
@@ -342,7 +342,7 @@ fn horse_snapshots_survive_a_fresh_game_session_handoff() {
         ] {
             query(fresh, expression, XVal::Num(value));
         }
-        let horse = &fresh.drivables_horses.stable[&NPC_HORSE];
+        let horse = &fresh.other.drivables.horses.stable[&NPC_HORSE];
         assert_eq!(horse.name.as_deref(), Some("Dusty"));
         assert!(!horse.has_tack);
         assert!(horse.manure_queued);
@@ -359,7 +359,7 @@ fn dynamic_horse_state_survives_only_when_the_spawn_is_in_the_save() {
         let pre_spawn = old.world.snapshot();
         let horse = spawn(old);
         assert!(horse.is_dynamic());
-        old.drivables_horses.stable.insert(
+        old.other.drivables.horses.stable.insert(
             horse,
             HorseState {
                 name: Some("Dusty".into()),
@@ -367,15 +367,15 @@ fn dynamic_horse_state_survives_only_when_the_spawn_is_in_the_save() {
                 ..Default::default()
             },
         );
-        old.drivables_horses.selected = Some(horse);
-        old.drivables_horses.mounted = Some(horse);
+        old.other.drivables.horses.selected = Some(horse);
+        old.other.drivables.horses.mounted = Some(horse);
 
         let post_spawn = old.world.snapshot();
         fresh.world = World::restore(fresh.world.forms, fresh.world.placed, &post_spawn).unwrap();
         fresh.put_session(old.take_session());
         query(fresh, "DrvGetActiveHorse", XVal::Ref(horse.0));
-        assert_eq!(fresh.drivables_horses.mounted, Some(horse));
-        let state = &fresh.drivables_horses.stable[&horse];
+        assert_eq!(fresh.other.drivables.horses.mounted, Some(horse));
+        let state = &fresh.other.drivables.horses.stable[&horse];
         assert_eq!(state.name.as_deref(), Some("Dusty"));
         assert_eq!(state.bond, 42.5);
 
@@ -383,10 +383,37 @@ fn dynamic_horse_state_survives_only_when_the_spawn_is_in_the_save() {
         old.put_session(fresh.take_session());
         assert!(old.world.peek(horse).is_none());
         assert_eq!(spawn(old), horse);
-        assert!(!old.drivables_horses.stable.contains_key(&horse));
-        assert_eq!(old.drivables_horses.selected, None);
-        assert_eq!(old.drivables_horses.mounted, None);
+        assert!(!old.other.drivables.horses.stable.contains_key(&horse));
+        assert_eq!(old.other.drivables.horses.selected, None);
+        assert_eq!(old.other.drivables.horses.mounted, None);
         query(old, "DrvGetActiveHorse", XVal::Ref(0));
         assert_eq!(condition(old, 0x3311, horse, None), -1.0);
+    });
+}
+
+#[test]
+fn horse_mounts_share_game_other_drivables_with_status_queries() {
+    with_game(|game| {
+        game.other.drivables.horses.stable.insert(
+            NPC_HORSE,
+            HorseState {
+                panicking: true,
+                ..Default::default()
+            },
+        );
+        game.other.drivables.references.insert(
+            NPC_HORSE,
+            VehicleState {
+                vehicle_type: VehicleType::LivingMount,
+                driver: Some(FormId::PLAYER_REF),
+                ..Default::default()
+            },
+        );
+        query(game, "PlayerREF.IsRiding", XVal::Num(1.0));
+        query(game, "DrvGetPlayerVehicle", XVal::Ref(NPC_HORSE.0));
+        query(game, "StableNPC.IsHorsePanicking", XVal::Num(1.0));
+        game.other.drivables.horses.stable.get_mut(&NPC_HORSE).unwrap().panicking = false;
+        query(game, "DrvHorseCrap", XVal::Num(1.0));
+        assert!(game.other.drivables.horses.stable[&NPC_HORSE].manure_queued);
     });
 }

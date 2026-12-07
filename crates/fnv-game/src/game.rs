@@ -2084,8 +2084,6 @@ pub struct Game<'a> {
     /// What scripts asked of the Pip-Boy and the character-creation menus, and to end
     /// the game (`functions::ui`), for the engine to take. Not part of the saved state.
     pub ui: crate::functions::ui::UiRequests,
-    /// Stable and mounted horse snapshots for the running game session [design].
-    pub drivables_horses: crate::drivables_horses::DrivablesHorses,
     /// What console commands asked of the engine (`functions::console`), for it to take.
     pub console_requests: Vec<crate::functions::console::ConsoleRequest>,
     /// The faces `MFG` set, by actor (`functions::console::FaceMfg`), for the engine's
@@ -3145,7 +3143,7 @@ pub struct Session {
     main_loop_registrars: std::collections::HashMap<u64, std::sync::Arc<crate::jip_provenance::Registrar>>,
     jip_seq: u64,
     restarted_seen: BTreeSet<String>,
-    drivables_horses: crate::drivables_horses::DrivablesHorses,
+    drivables_horses: crate::drivables::DrivablesHorses,
     handler_seq: u64,
     /// ppNVSE's instance and item-mod handlers, and the instances to deconstruct.
     pp: crate::nvse_pp::PpSession,
@@ -3494,7 +3492,6 @@ impl<'a> Game<'a> {
             vats: Default::default(),
             weather: crate::weather::WeatherState::cold_start(data),
             ui: Default::default(),
-            drivables_horses: Default::default(),
             console_requests: Vec::new(),
             mfg: Default::default(),
             crimes: Default::default(),
@@ -5362,7 +5359,7 @@ impl<'a> Game<'a> {
             .collect();
         let (main_loop_registrars, jip_seq) = self.jip.take_main_loop_registrars(&main_loop);
         let pp = self.pp_take_session();
-        session.drivables_horses = std::mem::take(&mut self.drivables_horses);
+        session.drivables_horses = std::mem::take(&mut self.other.drivables.horses);
         let sr_registered = self.sr.take_registered();
         let package_overrides: std::collections::HashMap<FormId, crate::package::PackageDef> = self
             .package_overrides
@@ -5407,7 +5404,7 @@ impl<'a> Game<'a> {
         self.restarted_seen = s.restarted_seen;
         self.handler_seq = s.handler_seq;
         self.pp_put_session(s.pp);
-        self.drivables_horses = s.drivables_horses.for_world(&self.world);
+        self.other.drivables.horses = s.drivables_horses.for_world(&self.world);
         self.other.itr.kept = s.itr_kept;
         self.sr.put_registered(s.sr_registered);
         self.jip.kept = s.jip_kept;

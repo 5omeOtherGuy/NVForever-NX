@@ -2695,6 +2695,22 @@ end";
 }
 
 #[test]
+fn multiline_open_paren_before_begin_function_lambda() {
+    let src = "scn TestMultilineLambda
+begin function {}
+\tref rPromptUDF = (
+\t\tbegin function { int iButton }
+\t\t\tif (iButton == 0)
+\t\t\t\treturn
+\t\t\tendif
+\t\tend)
+end
+";
+    let c = fnv_script::compile::compile_mod_runtime(src, &table(), &World);
+    assert_eq!(c.errors().count(), 0, "unexpected compile errors: {:?}", c.diags);
+}
+
+#[test]
 fn pipboy_anim_group_names_compile_with_xedit_codes() {
     // [documented: xEdit wbDefinitionsCommon.pas wbAttackAnimationEnum]
     let t = table();

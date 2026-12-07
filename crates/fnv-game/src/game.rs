@@ -5649,7 +5649,7 @@ impl<'a> Game<'a> {
     /// twice)]. OnDeath and OnActivate are sent where they happen, with their own
     /// arguments.
     /// Whether an extender handler is set for `event` (lower case).
-    pub(crate) fn handled(&self, event: &str) -> bool {
+    pub fn handled(&self, event: &str) -> bool {
         self.handlers.iter().any(|h| h.event == event)
     }
 

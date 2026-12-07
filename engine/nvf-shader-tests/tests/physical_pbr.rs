@@ -431,6 +431,9 @@ fn directional_pcss_compiles_across_temporal_and_array_variants() {
                     );
                 }
             }
+        }
+    }
+}
 
 /// #6075: grass.wesl's backlit-scrub fallback (Physical lighting, subsurface scattering off)
 /// takes the sun as the surface's own light loop does: the contact shadow where the view has

@@ -57,10 +57,15 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     ("fSandboxDurationMultWandering", Setting::Float(0.5)),
     ("iMinSandboxRescanSeconds", Setting::Int(3)),
     ("iMaxSandboxRescanSeconds", Setting::Int(6)),
-    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings;
-    // hypothesis: unprobed in running original]
-    // Terminal hacking word-count bounds omitted from FalloutNV.esm.
+    // Terminal hacking word-count bounds omitted from FalloutNV.esm (0
+    // iHackingMinWords / iHackingMaxWords GMST records [observed: 2026-12-07,
+    // fnvtool esm inventory FalloutNV.esm]). These 2 defaults were not
+    // live-probed in the running original [hypothesis].
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "iHackingMinWords, 5.000000"].
     ("iHackingMinWords", Setting::Int(5)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "iHackingMaxWords, 20.000000"].
     ("iHackingMaxWords", Setting::Int(20)),
 ];
 

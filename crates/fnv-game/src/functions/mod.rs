@@ -41,7 +41,7 @@ pub mod ui;
 
 pub use reputation::{change as reputation_change, crime_infamy, hide as reputation_hide, real as reputation_real, reputations_of, store as reputation_store, tiers as reputation_tiers};
 pub use actor::{actor_value, actor_value_capped, actor_value_parts, temporary as actor_value_temporary, add_damage as add_actor_value_damage, restore as restore_actor_value_damage, av_by_name, av_code, set_current as set_actor_value_current, weapon_anim_code, AV_NAMES};
-pub use actor::{faction_rank, faction_relation, factions_of, factions_relation, mine_spares};
+pub use actor::{essential, faction_rank, faction_relation, factions_of, factions_relation, mine_spares};
 pub use misc::clock_now;
 pub use objects::scale_of;
 pub use player::refuse_power_armor;
@@ -372,6 +372,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x11B1, "GetIsObjectType", Impl(actor::get_is_object_type)),
             (0x1028, "GetVampire", NoOp("a leftover from Oblivion that never returns anything but 0 [documented: GECK wiki GetVampire]")),
             (0x1083, "GetPCIsSex", Impl(actor::get_pc_is_sex)),
+            (0x1084, "GetPCInFaction", Impl(actor::get_pc_in_faction)),
             (0x11E7, "SexChange", Impl(actor::sex_change)),
             (0x1045, "GetIsRace", Impl(actor::get_is_race)),
             (0x1044, "GetIsClass", Impl(actor::get_is_class)),
@@ -574,6 +575,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x10A0, "GetFurnitureMarkerID", Impl(furniture::get_furniture_marker_id)),
             (0x1187, "GetHitLocation", Impl(actor::get_hit_location)),
             (0x106E, "GetCurrentAIPackage", Impl(ai_state::get_current_ai_package)),
+            (0x108E, "GetWalkSpeed", Impl(actor::get_walk_speed)),
             (0x108F, "GetCurrentAIProcedure", Impl(ai_state::get_current_ai_procedure)),
             (0x10A1, "GetIsCurrentPackage", Impl(actor::get_is_current_package)),
             (0x10FE, "GetIsPlayableRace", Impl(actor::get_is_playable_race)),
@@ -636,6 +638,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x118D, "GetCauseofDeath", Impl(fighting::get_cause_of_death)),
             (0x1259, "GetForceHitReaction", Impl(crate::anim_state::get_force_hit_reaction)),
             (0x1051, "GetArmorRating", Impl(fighting::get_armor_rating)),
+            (0x1112, "GetArmorRatingUpperBody", Impl(fighting::get_armor_rating_upper_body)),
             (0x11AC, "GetPlantedExplosive", Impl(actor::get_planted_explosive)),
             (0x124D, "DetonatePlacedExplosives", Impl(actor::detonate_placed_explosives)),
             (0x11EB, "SetVatsTarget", Impl(crate::vats::set_vats_target)),
@@ -691,6 +694,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x104B, "IsSnowing", Impl(crate::weather::is_snowing)),
             (0x110A, "IsPleasant", Impl(crate::weather::is_pleasant)),
             (0x110B, "IsCloudy", Impl(crate::weather::is_cloudy)),
+            (0x1093, "GetWindSpeed", Impl(crate::weather::get_wind_speed)),
             (0x1094, "GetCurrentWeatherPercent", Impl(crate::weather::get_current_weather_percent)),
             (0x1095, "GetIsCurrentWeather", Impl(crate::weather::get_is_current_weather)),
             (0x11F7, "GetRadiationLevel", Impl(senses::get_radiation_level)),

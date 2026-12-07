@@ -798,8 +798,11 @@ pub fn clear_screen_blood(g: &mut Game, _ctx: &ConsoleCtx, _a: &[String]) -> Res
     Ok(vec!["Screen blood cleared".into()])
 }
 
-/// `CloseAllMenus` (`cam`): every open menu closes, the console too.
+/// `CloseAllMenus` (`cam`): every open menu closes, the console too. A menu a script
+/// asked for that the engine has not drawn yet never opens ([`Game::drop_undrawn_menus`],
+/// #6144).
 pub fn close_all_menus(g: &mut Game, _ctx: &ConsoleCtx, _a: &[String]) -> Result<Vec<String>, String> {
+    g.drop_undrawn_menus();
     g.console_requests.push(ConsoleRequest::CloseMenus);
     Ok(Vec::new())
 }
@@ -1096,12 +1099,12 @@ mod tests {
         let (console, other) = unhandled_unused(&j);
         eprintln!("unhandled console functions: {console:?}
 unhandled other vanilla functions: {other:?}");
-        // #5258 lands as two independent registrations. Account for either or both.
-        let implemented = ["GetWindSpeed", "GetIsPlayableRace"]
+        // #5258, #5444, and #6306 land as independent registrations. Account for whichever are present.
+        let implemented = ["GetWindSpeed", "GetIsPlayableRace", "GetArmorRatingUpperBody", "GetWalkSpeed"]
             .into_iter()
             .filter(|name| super::super::lookup_name(name).is_some())
             .count();
-        assert_eq!((console.len(), other.len()), (33, 75 - implemented), "docs/design/console.md, What the console does not handle, sorts them");
+        assert_eq!((console.len(), other.len()), (33, 74 - implemented), "docs/design/console.md, What the console does not handle, sorts them");
         // `killall` reaches KillAllActors by its alias.
         assert_eq!(lookup_word(&t, "killall").map(|r| r.0).as_deref(), Some("KillAllActors"));
         assert_eq!(lookup_word(&t, "cam").map(|r| r.0).as_deref(), Some("CloseAllMenus"));

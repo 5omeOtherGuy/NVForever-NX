@@ -304,9 +304,58 @@ game again. The log
 | The dlss folder holds NVIDIA's updater (nvngx_update.exe): remove it, then restart | Delete `nvngx_update.exe` from the `dlss` folder. This is also shown when the folder could not be read. |
 | A file in the dlss folder is not from the tested NVIDIA release (Streamline 2.14.16) | A DLL in the `dlss` folder did not pass NVForever's checks. Every `sl.*.dll` (and `NvLowLatencyVk.dll`) must be exactly the file of Streamline 2.14.16's `bin\x64`, and `sl.interposer.dll` must also carry NVIDIA's signature; besides those, only NVIDIA's `nvngx_*.dll` files may be there, signed by NVIDIA Corporation. Another version, a changed file, an `nvngx_*.dll` without NVIDIA's signature, a DLL that is a link, or any other DLL is refused. The log names the file, and its SHA-256 or signer. Download release 2.14.16 again from NVIDIA's page, copy its files unchanged, and remove any other DLL from the folder. |
 | DLSS did not start (the log says why) | NVIDIA's Streamline would not load or start. The log's `DLSS:` lines say where it stopped. This is also shown when the `dlss` folder itself is a link (a symbolic link or junction) rather than a real folder, or a DLL in it could not be read. |
-| A graphics card the game may use cannot run DLSS | A graphics card Vulkan can see lacks what DLSS needs. This is typical on laptops whose built-in graphics also show up in Vulkan beside the NVIDIA card: the game checks every card Vulkan shows, since it could end up starting on any of them. DLSS stays off rather than risk a crash at start. The log names the card. |
+| A graphics card the game may use cannot run DLSS | A graphics card Vulkan can see lacks what DLSS needs. This is typical on laptops whose built-in graphics also show up in Vulkan beside the NVIDIA card: the game checks every card Vulkan shows, since it could end up starting on any of them. DLSS stays off rather than risk a crash at start. The log names the card. When the other card is another maker's (a CPU's graphics, an AMD card), the game looks again with only NVIDIA's Vulkan driver and runs with that; Windows' Vulkan loader does not allow that for a program started as administrator, see [Started as administrator](#started-as-administrator). |
 | Not on this GPU or driver (DLSS needs an NVIDIA RTX card) | DLSS does not run on this graphics card or driver. It needs an NVIDIA RTX card; updating the driver may help. |
 | DLSS stopped working this session; it is tried again at the next start | DLSS gave no picture for a while in this session. For the rest of the session a DLSS choice draws without upscaling; FSR 3.1 and Off can still be chosen and take effect at once. DLSS is tried again at the next start. |
+
+### Started as administrator
+
+[documented: Vulkan-Loader `docs/LoaderInterfaceArchitecture.md`, "Elevated Privilege
+Caveats"] Vulkan's loader reads its environment variables only through its secure lookup in a
+program that runs elevated, so NVForever's second look with only NVIDIA's driver
+(`VK_LOADER_DRIVERS_SELECT`) shows every card again, and DLSS stays greyed out on a PC with an
+NVIDIA card beside another maker's [observed 2026-12-04: Windows 11 with UAC off, loader
+1.4.363, RTX 5060 Ti beside a Radeon RX 9060 XT and Microsoft's Direct3D 12 mapping layers;
+`vulkaninfo --summary` with `VK_LOADER_DRIVERS_SELECT=*nv-vk64.json` still listed all five
+devices]. A program runs elevated when it is started with **Run as administrator**, from an
+administrator console, or always when User Account Control is turned off
+(`EnableLUA=0`). The log's `DLSS:` line about NVIDIA's driver alone then says the process
+runs elevated.
+
+Either start NVForever without elevation (on a PC with UAC off: turn UAC back on and restart
+Windows), or give the loader the same filter through a loader settings file, which it reads
+even when elevated [documented: Vulkan-Loader `loader/settings.c`, `settings_array` and
+`app_keys`; observed 2026-12-04 on the PC above: DLSS and DLSS Frame Generation then passed the
+device check]. As administrator:
+
+1. Find NVIDIA's driver manifest: `nv-vk64.json` in the
+   `C:\Windows\System32\DriverStore\FileRepository\nv_dispi.inf_amd64_…` folder of the
+   installed driver.
+2. Save this as `vk_loader_settings.json` (the file must have exactly that name) in a folder
+   of your own, for example `C:\ProgramData\NVForever-vk`, with the two paths changed to yours.
+   `app_keys` must be `nvforever.exe`'s full path exactly as it is started, letter case
+   included; other programs, and the AMD card's Vulkan for them, are not affected:
+
+   ```json
+   {
+     "file_format_version": "1.0.1",
+     "settings_array": [
+       {
+         "app_keys": ["D:\\NVForever\\nvforever.exe"],
+         "additional_drivers": [
+           { "path": "C:\\WINDOWS\\System32\\DriverStore\\FileRepository\\nv_dispi.inf_amd64_<id>\\nv-vk64.json" }
+         ],
+         "additional_drivers_use_exclusively": true
+       }
+     ]
+   }
+   ```
+
+3. Register it: `reg add "HKLM\SOFTWARE\Khronos\Vulkan\LoaderSettings" /v
+   "C:\ProgramData\NVForever-vk\vk_loader_settings.json" /t REG_DWORD /d 0 /f`.
+
+NVIDIA's driver folder changes name with each driver update; update the path then, or
+NVForever sees no graphics card at all. To undo it, delete the registry value and the file.
 
 ## NVIDIA's attribution
 

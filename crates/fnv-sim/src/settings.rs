@@ -61,7 +61,13 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
 
 /// Look up a built-in engine-default GMST by Editor ID (ASCII case-insensitive).
 pub fn builtin_default(edid: &str) -> Option<&'static Setting> {
+    // English Pip-Boy level label. The English masters omit its GMST
+    // [observed: docs/spec-notes/pipboy.md].
+    static LEVEL_ABBREV: std::sync::LazyLock<Setting> =
+        std::sync::LazyLock::new(|| Setting::Str("Level".into()));
+
     BUILTIN_DEFAULTS.iter().find(|(name, _)| name.eq_ignore_ascii_case(edid)).map(|(_, value)| value)
+        .or_else(|| edid.eq_ignore_ascii_case("sLevelAbbrev").then(|| &*LEVEL_ABBREV))
 }
 
 impl Setting {

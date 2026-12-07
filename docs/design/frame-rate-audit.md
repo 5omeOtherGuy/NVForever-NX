@@ -1721,8 +1721,14 @@ transmission texture) is copied before they are drawn; the scope's picture is it
 The drop sits after every screen derivative and implicit-level texture read the fragment's
 quad needs.
 
-Measured [observed, #6502, on the prototype with the draft thresholds, base a90f309df; Intel
-N150, Vulkan, 1920×1080, no MSAA, Low]: the Strip at 22:00, `main_transparent_pass_3d`
-54.2 → 35.6-38.8 ms; Goodsprings at 12:00, -4.1 ms; the opaque pass unchanged once the drop
-was its own variant. The exact rules drop fewer fragments than the thresholds did: to be
-measured again on the N150 and on a desktop GPU.
+Measured with the exact rules [observed, #6502, base 1766e394f against head 2e8fccd7f, three
+alternated runs a side]:
+- Intel N150 (24-EU Xe-LP, Vulkan, 1920×1080 borderless, `--msaa 1`, Low preset, 15–30 s steady
+  state): the Strip at 22:00, `main_transparent_pass_3d` 55.94 → 38.97 ms (-16.97 ms, -30.3 %),
+  total GPU 94.18 → 77.74 ms (-17.5 %), frame time 94.94 → 79.98 ms (-15.8 %); Goodsprings at
+  12:00, `main_transparent_pass_3d` 12.59 → 9.19 ms (-3.40 ms, -27.0 %), total GPU 62.82 →
+  59.22 ms (-5.7 %), frame time 65.79 → 61.86 ms (-6.0 %); `main_opaque_pass_3d` unchanged
+  (+0.01 / -0.07 ms).
+- RTX 4080 SUPER (VM, Vulkan, default rows, 75 s medians): `main_transparent_pass_3d` moves
+  0.08 → 0.07 ms at 1920×1080 and 0.11 → 0.10 ms at 3840×2160 on the Strip, and 0.11 → 0.10 ms in
+  Goodsprings; `main_opaque_pass_3d` unchanged.

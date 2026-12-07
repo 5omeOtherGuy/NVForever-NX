@@ -516,6 +516,7 @@ fn close_container(g: &mut Game) {
 
 /// [`Action::SaveLoad`]: the save's size in bytes.
 fn save_and_load(g: &mut Game) -> Result<usize, String> {
+    g.code_mod_before_save();
     let snap = g.checked_snapshot()?;
     let body = serde_json::to_vec(&snap).map_err(|e| e.to_string())?;
     let bytes = fnv_save::encode(&fnv_save::SaveHeader::new(fnv_save::SaveKind::Quick), &[], &body);
@@ -525,11 +526,13 @@ fn save_and_load(g: &mut Game) -> Result<usize, String> {
     let mut n = Game::restore(g.data, world, g.cfg, &back)?;
     n.world.put_session(g.world.take_session());
     n.put_session(g.take_session());
+    n.set_code_mod_runtime(g.code_mod_runtime.take());
     n.voice = g.voice.take();
     n.coverage = g.coverage.take();
     n.events = std::mem::take(&mut g.events);
     n.unhandled = std::mem::take(&mut g.unhandled);
     n.stubbed = std::mem::take(&mut g.stubbed);
+    n.code_mod_game_loaded();
     *g = n;
     Ok(bytes.len())
 }

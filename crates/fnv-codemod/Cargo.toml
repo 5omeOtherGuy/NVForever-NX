@@ -4,6 +4,7 @@ description = "Headless NVForever WebAssembly code-mod host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 anyhow = "1"

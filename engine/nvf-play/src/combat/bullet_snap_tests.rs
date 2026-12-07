@@ -92,6 +92,7 @@ fn combat_snap_app(snap: BulletSnap) -> App {
         equipped: None,
         mods: 0,
         silenced_logged: None,
+        interior_sound_logged: None,
         fists: None,
         ammo: None,
         self_ammo: false,

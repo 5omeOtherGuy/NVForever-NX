@@ -1150,6 +1150,8 @@ pub(crate) mod gpu {
         /// The trace per entry, without a view and its view variant (`view_variant`), each queued the
         /// first time it is the one to draw with.
         trace: Vec<(&'static str, bool, CachedRenderPipelineId)>,
+        /// Same trace variants with `@group(1)` physical aerial perspective LUT (`NVF_AERIAL_LUT`).
+        trace_aerial: Vec<(&'static str, bool, CachedRenderPipelineId)>,
     }
 
     impl LvPipelines {
@@ -1170,8 +1172,18 @@ pub(crate) mod gpu {
             }
         }
 
+        pub(crate) fn want_trace_aerial(&mut self, entry: &'static str, views: bool, queue: impl FnOnce() -> CachedRenderPipelineId) {
+            if self.trace_aerial(entry, views).is_none() {
+                self.trace_aerial.push((entry, views, queue()));
+            }
+        }
+
         fn trace(&self, entry: &'static str, views: bool) -> Option<CachedRenderPipelineId> {
             self.trace.iter().find(|(e, v, _)| (*e, *v) == (entry, views)).map(|t| t.2)
+        }
+
+        fn trace_aerial(&self, entry: &'static str, views: bool) -> Option<CachedRenderPipelineId> {
+            self.trace_aerial.iter().find(|(e, v, _)| (*e, *v) == (entry, views)).map(|t| t.2)
         }
     }
 
@@ -1338,6 +1350,10 @@ pub(crate) mod gpu {
         /// Whether the trace pass has what a sweep reads this frame: the clouds' noise textures on
         /// the GPU (medium.rs `MediumPass::noise`). Without it the frame is held, not planned.
         pub noise: bool,
+        /// The archetype march draws the clouds (cloud_archetypes.rs `CloudMarch`, #6078): the
+        /// light volume holds the refined march's density, so it is dropped (fronts and all) and
+        /// not swept, and the cloud shadows take the archetype's ground map.
+        pub archetype: bool,
     }
 
     /// The producer's bindings 0-6 (volumetric_clouds_lightvol.wesl): the slice (dynamic offset),
@@ -1404,14 +1420,15 @@ pub(crate) mod gpu {
         b
     }
 
-    /// The frame's light volume, from the medium's prepare step: off (or no light) drops
+    /// The frame's light volume, from the medium's prepare step: off (or no light, or the archetype
+    /// march drawing, [`LvPrepare::archetype`]) drops
     /// everything and returns the uniform as it came (the trace's legacy variant, today's
     /// picture); on, the state made or kept, the pipelines asked for, the frame's plan made (the
     /// snapshot of a sweep that starts uploaded) and the trace's uniform with its light-volume
     /// block from the fronts.
     pub(crate) fn lv_prepare(gpu: &mut LvGpu, clouds: &CloudVolumeUniform, cx: &LvPrepare) -> CloudVolumeUniform {
         let cfg: LvConfig = lv_config();
-        if !lv_active(clouds, &cfg) {
+        if cx.archetype || !lv_active(clouds, &cfg) {
             gpu.clear();
             return *clouds;
         }
@@ -1473,6 +1490,18 @@ pub(crate) mod gpu {
             }
             cx.cache.queue_render_pipeline(desc)
         });
+        if nvf_assets::authored::physical_pbr() {
+            let aerial_layout = crate::physical_aerial::cloud_aerial_layout();
+            let (label, entry) = cx.entry;
+            pipelines.want_trace_aerial(entry, views, || {
+                let mut desc = crate::medium::trace_pipeline(&state.trace_layout, cx.assets.load("embedded://nvforever/medium_trace.wesl"), label, entry, cx.fullscreen, views);
+                desc.label = Some(format!("{label}_light_volume{}", variant_suffix(views)).into());
+                if let Some(f) = desc.fragment.as_mut() {
+                    f.shader_defs.push(LV_DEF.into());
+                }
+                cx.cache.queue_render_pipeline(crate::medium::with_aerial_trace(desc, &aerial_layout))
+            });
+        }
         let taps = lv_near_taps(clouds, cfg.taps);
         if state.told_taps != taps {
             state.told_taps = taps;
@@ -1575,7 +1604,14 @@ pub(crate) mod gpu {
     /// legacy variant meanwhile (a plan that could not be encoded resets the sets next frame).
     /// The layers need the producer and the bind groups alone, not the trace's own pipeline
     /// (#5078): a light-volume variant of the trace still compiling does not undo the plan.
-    pub(crate) fn lv_encode(gpu: &mut LvGpu, ctx: &mut RenderContext, (cache, device): (&PipelineCache, &RenderDevice), inputs: LvInputs, diagnostics: Option<&DiagnosticsRecorder>) -> Option<(RenderPipeline, BindGroup)> {
+    pub(crate) fn lv_encode(
+        gpu: &mut LvGpu,
+        ctx: &mut RenderContext,
+        (cache, device): (&PipelineCache, &RenderDevice),
+        inputs: LvInputs,
+        diagnostics: Option<&DiagnosticsRecorder>,
+        want_aerial: bool,
+    ) -> Option<(RenderPipeline, BindGroup, bool)> {
         let LvGpu(state, _, pipelines) = gpu;
         let state = state.as_mut()?;
         // The producer for each level with layers this frame (`lv_prepare` planned only with it
@@ -1616,9 +1652,12 @@ pub(crate) mod gpu {
         if near.is_none() && far.is_none() {
             return None;
         }
-        // The trace by this frame's uniform.
-        let trace = cache.get_render_pipeline(pipelines.trace(state.key.entry, state.views)?)?.clone();
-        Some((trace, groups.trace[near.unwrap_or(0) & 1][far.unwrap_or(0) & 1].clone()))
+        // The trace by this frame's uniform (preferring the aerial LUT variant when active).
+        let (trace, used_aerial) = match want_aerial.then(|| pipelines.trace_aerial(state.key.entry, state.views).and_then(|id| cache.get_render_pipeline(id))).flatten() {
+            Some(p) => (p.clone(), true),
+            None => (cache.get_render_pipeline(pipelines.trace(state.key.entry, state.views)?)?.clone(), false),
+        };
+        Some((trace, groups.trace[near.unwrap_or(0) & 1][far.unwrap_or(0) & 1].clone(), used_aerial))
     }
 }
 

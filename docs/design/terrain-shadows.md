@@ -241,6 +241,17 @@ caster's horizontal distance, B = the ground's relief around the texel (below), 
 southernmost; `uv = P.xz · uv_scale + uv_offset`, texel (i, j) spans uv `[i, i+1]/side`.
 Where nothing casts, and on texels with no terrain, R = −1e30 and B = 0.
 
+**A, the ground's height** [design, #6079]. Since #6079 the producer also writes the texel's
+own ground height (Bevy y, world units, the height input's R) into A, and −1e30
+(`NO_SHADOW`) on texels with no terrain; before, A was always 0. It is written whether or not
+there is a light to march towards (steps 0 included), so the map keeps the ground's height at
+night. The shadow filter above does not read A. Its one reader is the local-light and ground
+haze pass of the volumetric medium (`medium_air_local.wesl` `sample_terrain_haze`, under
+Physical lighting only), which mixes the four texels' A bilinearly, leaving out those below
+−1e18, to place the ground dust and the valley mist above the ground (graphics-enhanced.md,
+Volumetric light). The CPU mirror `produce_output` writes the same value (test
+`relief_is_the_slope_not_the_cliff` checks A against the input heights).
+
 **The filter.** The texel-space position `x = uv · side` is taken half a texel back
 (`c = x − 0.5`); the four texels around it (`floor(c)` and `+1`, indices clamped to the map,
 since the shared sampler repeats and the format is not filterable) are read with

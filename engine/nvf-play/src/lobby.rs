@@ -38,7 +38,8 @@
 //! Test aid `NVF_PLAY_TEST_LOBBY="<seconds>:<action>,..."` (real seconds from the start):
 //! `code=<code>` types a code, `join`, `open` (the lobby as the pause menu opens it),
 //! `create`, `close`, `leave`, `back`, `shot=<file>` (a screenshot), `coop=on` /
-//! `coop=off` (the switch, for this run only: not kept); for a guest's quest sync,
+//! `coop=off` (the switch, for this run only: not kept), `extra-games=on` / `extra-games=off`
+//! (the host's Extra Co-op Games row set to that, kept as the row keeps it); for a guest's quest sync,
 //! `quest-sync` (the toggle), `questlines` (the menu), `line=<key>` (a line of
 //! `fnv_game::coop_questlines::LINES`, by key), `confirm`, `cancel`; for the lobby browser,
 //! `public` (the host's lobby listed), `title=<text>`, `password=<text>` (the host's, or the
@@ -907,6 +908,15 @@ fn input(
             switch.on = CoopSwitch::read_line(v);
             screen.coop = switch.on;
             info!("test aid NVF_PLAY_TEST_LOBBY: co-op {} (not kept)", on_off(switch.on).to_ascii_lowercase());
+        } else if let Some(v) = a.strip_prefix("extra-games=") {
+            // The host's extra-games row set to a state, whatever the settings file held.
+            let want = CoopSwitch::read_line(v);
+            commands.queue(move |world: &mut World| {
+                let now = world.get_resource::<crate::extra_games::ExtraGames>().map(|g| g.own());
+                if now.is_some_and(|n| n != want) {
+                    toggle_extra_games(world);
+                }
+            });
         } else if let Some(t) = a.strip_prefix("title=") {
             screen.host.title = t.to_string();
         } else if let Some(t) = a.strip_prefix("password=") {

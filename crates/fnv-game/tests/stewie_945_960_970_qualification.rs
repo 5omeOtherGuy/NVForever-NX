@@ -1026,3 +1026,169 @@ fn gate_970_barter_categories_icons_contract_end_to_end() {
     g.tick();
     g.close_menu();
 }
+
+#[test]
+fn click_menu_button_updates_container_and_barter_item_filters_synchronously() {
+    use fnv_game::game::menus;
+    use fnv_game::nvse_jip12::{ItemMenuView, MenuList, PendingItemFilterStep};
+    use fnv_game::ui_input;
+    use fnv_ui::input::{no_measure, Input};
+    use fnv_ui::MemSource;
+
+    let f = fixture();
+    let mut g = new_game(&f);
+    g.tweaks.sync_categories = true;
+    let src = MemSource::default()
+        .with(
+            "menus/barter_menu.xml",
+            r#"<menu name="BarterMenu">
+                <class>&BarterMenu;</class>
+                <_ActiveCategoryID>100</_ActiveCategoryID>
+                <_TitleClicks>0</_TitleClicks>
+                <rect name="NOGLOW_BRANCH">
+                    <rect name="BM_ItemsRect">
+                        <x>0</x><y>0</y><width>320</width><height>80</height>
+                        <image name="BM_Items_LeftFilterArrow"><id>2</id><target>1</target><x>0</x><y>0</y><width>16</width><height>16</height></image>
+                        <text name="BM_ItemsTitle"><id>3</id><target>1</target><visible>0</visible><x>20</x><y>0</y><width>120</width><height>20</height></text>
+                        <image name="BM_Items_RightFilterArrow"><id>4</id><target>1</target><x>150</x><y>0</y><width>16</width><height>16</height></image>
+                        <rect name="BarterCategories">
+                            <x>0</x><y>24</y><width>200</width><height>40</height>
+                            <hotrect name="BC_CategoryAid"><id>103</id><target>1</target><x>90</x><y>0</y><width>30</width><height>30</height></hotrect>
+                            <hotrect name="BC_CategoryWeapons"><id>101</id><target>1</target><x>30</x><y>0</y><width>30</width><height>30</height></hotrect>
+                        </rect>
+                    </rect>
+                    <rect name="BM_ContainerRect">
+                        <x>400</x><y>0</y><width>320</width><height>80</height>
+                        <text name="BM_ContainerTitle"><id>8</id><target>1</target><x>20</x><y>0</y><width>120</width><height>20</height></text>
+                    </rect>
+                </rect>
+            </menu>"#,
+        )
+        .with(
+            "menus/container_menu.xml",
+            r#"<menu name="ContainerMenu">
+                <class>&ContainerMenu;</class>
+                <_ActiveCategoryID>100</_ActiveCategoryID>
+                <_TitleClicks>0</_TitleClicks>
+                <rect name="NOGLOW_BRANCH">
+                    <rect name="CM_ItemsRect">
+                        <x>0</x><y>0</y><width>320</width><height>80</height>
+                        <image name="CM_Items_LeftFilterArrow"><id>0</id><target>1</target><x>0</x><y>0</y><width>16</width><height>16</height></image>
+                        <text name="CM_ItemsTitle"><id>1</id><target>1</target><visible>0</visible><x>20</x><y>0</y><width>120</width><height>20</height></text>
+                        <image name="CM_Items_RightFilterArrow"><id>2</id><target>1</target><x>150</x><y>0</y><width>16</width><height>16</height></image>
+                        <rect name="BarterCategories">
+                            <x>0</x><y>24</y><width>200</width><height>40</height>
+                            <hotrect name="BC_CategoryAid"><id>103</id><target>1</target><x>90</x><y>0</y><width>30</width><height>30</height></hotrect>
+                            <hotrect name="BC_CategoryWeapons"><id>101</id><target>1</target><x>30</x><y>0</y><width>30</width><height>30</height></hotrect>
+                        </rect>
+                    </rect>
+                    <rect name="CM_ContainerRect">
+                        <x>400</x><y>0</y><width>320</width><height>80</height>
+                        <text name="CM_ContainerTitle"><id>6</id><target>1</target><x>20</x><y>0</y><width>120</width><height>20</height></text>
+                    </rect>
+                </rect>
+            </menu>"#,
+        );
+    let barter = g.ui_tree.load_menu(&src, "menus\\barter_menu.xml").expect("BarterMenu loaded");
+    let container = g.ui_tree.load_menu(&src, "menus\\container_menu.xml").expect("ContainerMenu loaded");
+    g.ui_tree.update();
+
+    // Mirror a menu-click handler that calls ClickMenuButton on a hidden *_ItemsTitle and
+    // immediately queries GetActiveMenuMode + GetMenuItemFilter in the same handler.
+    run(
+        &mut g,
+        r#"
+        let ref fnUpdate := (Begin Function {}
+            let int mm := GetActiveMenuMode
+            if mm == 1053
+                let int f := GetMenuItemFilter mm
+                SetUIFloatAlt "BarterMenu/_ActiveCategoryID" (f + 100)
+            elseif mm == 1008
+                let int f := GetMenuItemFilter mm
+                SetUIFloatAlt "ContainerMenu/_ActiveCategoryID" (f + 100)
+            endif
+        End)
+        let ref fnClick := (Begin Function {int iMenu, int iTile, string_var sName}
+            let int cur := GetMenuItemFilter iMenu 0
+            let int steps := 6 - cur + iTile - 100
+            if iMenu == 1053
+                ClickMenuButton "BarterMenu/NOGLOW_BRANCH/BM_ItemsRect/BM_ItemsTitle" steps
+            elseif iMenu == 1008
+                ClickMenuButton "ContainerMenu/NOGLOW_BRANCH/CM_ItemsRect/CM_ItemsTitle" steps
+            endif
+            call fnUpdate
+        End)
+        SetOnMenuClickEventHandler (Begin Function {int iMenu, int iTile, string_var sName}
+            ModUIFloat "BarterMenu/_TitleClicks" 1
+        End) 1 "BarterMenu/NOGLOW_BRANCH/BM_ItemsRect/BM_ItemsTitle"
+        SetOnMenuClickEventHandler (Begin Function {int iMenu, int iTile, string_var sName}
+            ModUIFloat "ContainerMenu/_TitleClicks" 1
+        End) 1 "ContainerMenu/NOGLOW_BRANCH/CM_ItemsRect/CM_ItemsTitle"
+        SetOnMenuClickEventHandler fnClick 1 "BarterMenu/NOGLOW_BRANCH/BM_ItemsRect/BarterCategories/BC_CategoryAid"
+        SetOnMenuClickEventHandler fnClick 1 "BarterMenu/NOGLOW_BRANCH/BM_ItemsRect/BarterCategories/BC_CategoryWeapons"
+        SetOnMenuClickEventHandler fnClick 1 "ContainerMenu/NOGLOW_BRANCH/CM_ItemsRect/BarterCategories/BC_CategoryAid"
+        SetOnMenuClickEventHandler fnClick 1 "ContainerMenu/NOGLOW_BRANCH/CM_ItemsRect/BarterCategories/BC_CategoryWeapons"
+        "#,
+    );
+
+    // 1. ContainerMenu (1008): clicking Aid (103) from All (0) queues 9 clicks on CM_ItemsTitle,
+    //    synchronously advances both synced filters to 3, and the same handler writes 103 immediately.
+    g.open_menu(1008);
+    g.set_item_menu_view(1008, Some(ItemMenuView { filter: [0, 0], lists: [MenuList::default(), MenuList::default()] }));
+    ui_input::step(&mut g, &[container], &Input { at: Some((105.0, 35.0)), press: true, ..Default::default() }, &no_measure);
+    assert_eq!(g.ui_tree.get_float("ContainerMenu/_ActiveCategoryID"), Some(103.0), "GetMenuItemFilter must read 3 immediately after ClickMenuButton");
+    assert_eq!(num(&mut g, "GetMenuItemFilter 1008 0"), 3.0);
+    assert_eq!(num(&mut g, "GetMenuItemFilter 1008 1"), 3.0, "sync_categories updates both panes");
+    assert_eq!(g.take_pending_item_filter_steps(), vec![PendingItemFilterStep { menu: 1008, side: 0, delta: 9 }]);
+    // Draining the next step still fires all 9 title click events.
+    ui_input::step(&mut g, &[container], &Input::default(), &no_measure);
+    assert_eq!(g.ui_tree.get_float("ContainerMenu/_TitleClicks"), Some(9.0));
+
+    // Clicking Weapons (101) from Aid (3) computes 6 - 3 + 1 = 4 steps -> 1 immediately.
+    ui_input::step(&mut g, &[container], &Input { at: Some((45.0, 35.0)), press: true, ..Default::default() }, &no_measure);
+    assert_eq!(g.ui_tree.get_float("ContainerMenu/_ActiveCategoryID"), Some(101.0));
+    assert_eq!(num(&mut g, "GetMenuItemFilter 1008 0"), 1.0);
+    assert_eq!(g.take_pending_item_filter_steps(), vec![PendingItemFilterStep { menu: 1008, side: 0, delta: 4 }]);
+    ui_input::step(&mut g, &[container], &Input::default(), &no_measure);
+    assert_eq!(g.ui_tree.get_float("ContainerMenu/_TitleClicks"), Some(13.0));
+
+    // When QuantityMenu (1016) is on top, ClickMenuButton must not mutate the occluded ContainerMenu filter.
+    g.open_menu(menus::QUANTITY);
+    assert_eq!(num(&mut g, r#"ClickMenuButton "ContainerMenu#1" 2"#), 1.0);
+    assert_eq!(num(&mut g, "GetMenuItemFilter 1008 0"), 1.0);
+    assert!(g.take_pending_item_filter_steps().is_empty());
+    g.close_menu(); // close QuantityMenu
+    ui_input::idle(&mut g);
+    g.set_item_menu_view(1008, None);
+    g.close_menu(); // close ContainerMenu
+
+    // 2. BarterMenu (1053): identical same-handler read flow from All (0) -> Aid (3) -> Weapons (1).
+    g.open_menu(menus::BARTER);
+    g.set_item_menu_view(menus::BARTER, Some(ItemMenuView { filter: [0, 0], lists: [MenuList::default(), MenuList::default()] }));
+    ui_input::step(&mut g, &[barter], &Input { at: Some((105.0, 35.0)), press: true, ..Default::default() }, &no_measure);
+    assert_eq!(g.ui_tree.get_float("BarterMenu/_ActiveCategoryID"), Some(103.0));
+    assert_eq!(num(&mut g, "GetMenuItemFilter 1053 0"), 3.0);
+    assert_eq!(num(&mut g, "GetMenuItemFilter 1053 1"), 3.0);
+    assert_eq!(g.take_pending_item_filter_steps(), vec![PendingItemFilterStep { menu: menus::BARTER, side: 0, delta: 9 }]);
+    ui_input::step(&mut g, &[barter], &Input::default(), &no_measure);
+    assert_eq!(g.ui_tree.get_float("BarterMenu/_TitleClicks"), Some(9.0));
+
+    // 3. Stock vanilla (sync_categories = false): left/right arrows and Menu#id step only their own side.
+    g.tweaks.sync_categories = false;
+    assert_eq!(num(&mut g, r#"ClickMenuButton "BarterMenu/NOGLOW_BRANCH/BM_ItemsRect/BM_Items_LeftFilterArrow" 1"#), 1.0);
+    assert_eq!(num(&mut g, "GetMenuItemFilter 1053 0"), 2.0, "left arrow steps player side backward (3 -> 2)");
+    assert_eq!(num(&mut g, "GetMenuItemFilter 1053 1"), 3.0, "merchant side stays untouched when sync_categories is off");
+    assert_eq!(num(&mut g, r#"ClickMenuButton "BarterMenu#8" 2"#), 1.0);
+    assert_eq!(num(&mut g, "GetMenuItemFilter 1053 0"), 2.0);
+    assert_eq!(num(&mut g, "GetMenuItemFilter 1053 1"), 5.0, "BM_ContainerTitle (#8) steps merchant side (3 -> 5)");
+    assert_eq!(
+        g.take_pending_item_filter_steps(),
+        vec![
+            PendingItemFilterStep { menu: menus::BARTER, side: 0, delta: -1 },
+            PendingItemFilterStep { menu: menus::BARTER, side: 1, delta: 2 },
+        ]
+    );
+    ui_input::idle(&mut g);
+    g.set_item_menu_view(menus::BARTER, None);
+    g.close_menu();
+}

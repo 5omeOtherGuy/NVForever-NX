@@ -372,9 +372,10 @@ fn occlusion(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // (NVF_AO_BEFORE_FSR=0) a display pixel's centre with its texel's depth lies off the
     // surface and occluded itself; without upscaling it is the pixel's centre.
     let centre = view_pos(texel_centre(drawn_texel(c)), d);
-    let open = 1.0 - ao.params.y * (1.0 - gtao_visibility(half, c, centre, n, on_screen));
-    // Never NaN nor outside 0..1 (comparisons with NaN are false).
-    let safe = select(1.0, clamp(open, 0.0, 1.0), open >= 0.0);
+    let vis = gtao_visibility(half, c, centre, n, on_screen);
+    let open = 1.0 - ao.params.y * (1.0 - vis);
+    // Never NaN nor outside 0..1 (comparisons with NaN are false; negative open clamps to 0).
+    let safe = select(1.0, clamp(open, 0.0, 1.0), vis >= 0.0);
     let local_ao = mix(1.0, safe, fade);
     if ao.up_view.w <= 0.001 && ao.sun_view.w <= 0.001 {
         return texel(local_ao, dist);

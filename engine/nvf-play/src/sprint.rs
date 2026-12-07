@@ -27,7 +27,9 @@
 //!   for [`StanceMotion::sprinting`]). At 0 the sprint ends and does not start again
 //!   until the control is let go and AP has come back. None is spent in god mode.
 //! - **What stops it** ([`Blocked`]): the control let go, aiming or blocking, the trigger
-//!   (an attack), a reload (`crate::combat::Combat::player_reloading`) [design, #3000], sneaking or crouching, over-encumbered (`crate::player::OVERENCUMBERED`), swimming or deeper in water than
+//!   (an attack), a reload (`crate::combat::Combat::player_reloading`) [design, #3000], a
+//!   hotkey swap waiting on the holster [design, #5419], sneaking or crouching,
+//!   over-encumbered (`crate::player::OVERENCUMBERED`), swimming or deeper in water than
 //!   [`WATER_DEPTH`], the keys not going ahead, a script's movement lock (it strikes
 //!   `PlayerControl::sprint_held`), no AP. A jump does not: the sprint's speed carries
 //!   into it as the air control takes it. Each ends the sprint eased, never at once
@@ -263,6 +265,7 @@ pub enum Blocked {
     Aiming,
     Attacking,
     Reloading,
+    SwappingWeapon,
     Sneaking,
     Encumbered,
     InWater,
@@ -279,6 +282,7 @@ impl Blocked {
             Blocked::Aiming => "aiming",
             Blocked::Attacking => "attacking",
             Blocked::Reloading => "reloading",
+            Blocked::SwappingWeapon => "swapping weapons",
             Blocked::Sneaking => "sneaking",
             Blocked::Encumbered => "over-encumbered",
             Blocked::InWater => "in water",
@@ -305,6 +309,8 @@ pub struct SprintInput {
     pub attacking: bool,
     /// A reload (or a jam's clearing) plays or was just asked for.
     pub reloading: bool,
+    /// A hotkey swap is waiting for the previous weapon to be holstered.
+    pub swapping_weapon: bool,
     pub encumbered: bool,
     pub in_water: bool,
     /// `SetPCToddler 1` is active: toddlers walk rather than sprint.
@@ -316,7 +322,7 @@ pub struct SprintInput {
 
 impl Default for SprintInput {
     fn default() -> Self {
-        SprintInput { dt: 0.0, on: true, held: false, forward: 0.0, right: 0.0, sneaking: false, aiming: false, attacking: false, reloading: false, encumbered: false, in_water: false, toddler: false, ap: None, ap_per_second: SPRINT_AP_PER_SECOND }
+        SprintInput { dt: 0.0, on: true, held: false, forward: 0.0, right: 0.0, sneaking: false, aiming: false, attacking: false, reloading: false, swapping_weapon: false, encumbered: false, in_water: false, toddler: false, ap: None, ap_per_second: SPRINT_AP_PER_SECOND }
     }
 }
 
@@ -367,6 +373,8 @@ impl Sprint {
             Blocked::Attacking
         } else if i.reloading {
             Blocked::Reloading
+        } else if i.swapping_weapon {
+            Blocked::SwappingWeapon
         } else if i.sneaking {
             Blocked::Sneaking
         } else if i.encumbered {
@@ -499,6 +507,7 @@ pub fn update(
     control: Res<PlayerControl>,
     intent: Res<MoveIntent>,
     (phys, combat): (Option<Res<crate::phys::PhysState>>, Option<Res<crate::combat::Combat>>),
+    weapon_wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
     toddler: Option<Res<crate::player::PlayerToddler>>,
     (mut sprint, mut stance, tuning): (ResMut<Sprint>, ResMut<StanceMotion>, Res<SprintTuning>),
     mut script: Option<ResMut<crate::script::ScriptState>>,
@@ -527,6 +536,7 @@ pub fn update(
         aiming: control.aiming && control.weapon_out,
         attacking: control.trigger,
         reloading: control.reload || combat.as_deref().is_some_and(crate::combat::Combat::player_reloading),
+        swapping_weapon: weapon_wheel.as_deref().is_some_and(crate::weapon_wheel::WeaponWheel::swap_pending),
         encumbered: crate::player::OVERENCUMBERED.load(std::sync::atomic::Ordering::Relaxed),
         in_water,
         toddler: toddler.as_deref().is_some_and(|t| t.active),

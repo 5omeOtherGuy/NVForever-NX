@@ -460,6 +460,15 @@ impl FullDetailRing {
         self.radius == 0 || (self.spawning.is_empty() && !self.ahead.busy() && ring_cells(centre, loaded, self.radius).iter().all(|c| self.cells.contains_key(c)))
     }
 
+    /// Nothing of the ring is loading, fading or unloading: [`Self::idle`] around `centre`
+    /// (none indoors), every ring cell fully drawn and staying, none being spawned or
+    /// despawned, nothing read ahead. The benchmark's settings sweep waits for it before it
+    /// measures (#5229); the distant objects take the same cells' fades as movement
+    /// (distant_objects.rs `ring_moving`).
+    pub fn at_rest(&self, centre: Option<Grid>, loaded: i32) -> bool {
+        self.spawning.is_empty() && self.dying.is_empty() && !self.ahead.busy() && self.cells.values().all(RingCellState::full) && centre.is_none_or(|c| self.idle(c, loaded))
+    }
+
     /// Hide a ring cell and despawn it over the next frames; its idle rigs are stilled
     /// ([`fade_ring`]).
     fn retire(&mut self, commands: &mut Commands, e: Entity) {

@@ -14,6 +14,10 @@ The rules for the Mods page and for a start without `--mo2` are in
 [mod-manager.md](../spec-notes/mod-manager.md).
 This note does not add facts about the original game.
 
+While the manager is being built, the page opens with a notice saying so (#5644): it stays over
+the page until OK is clicked, and the launcher version it was clicked in is kept as
+`[Launcher] ModsNoticeSeen` in NVForever.ini, so a new version shows it once more.
+
 No settings row is added. If one is added later it follows
 [settings-page.md](https://github.com/LootJunkieAzza/NVForever/blob/main/docs/design/settings-page.md) §0.
 

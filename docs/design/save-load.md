@@ -467,6 +467,22 @@ Not built: renaming saves from the menu, in-place loading
 without a new run (by design, see above), AI agent progress, corpse poses beyond their position, the sitting or
 lying pose (the player and every NPC stand up, #1573, #2797), playback positions of music and radio.
 
+### 6.1.1 Repairs on load (2026-12-05)
+
+A save an earlier NVForever left in a state the original's rules cannot reach, where the
+game's own scripts would then keep the player stuck, is put right once as it loads
+(`crates/fnv-game/src/save_repairs.rs`, run by `restore_save` after the game state is
+back; each repair writes a `save repair:` line in the run log and its changed references
+are drawn again). A save the original could have made is never touched [design].
+
+- **The Lucky 38's outer door** (#6059). Before v0.7.0 the door did not block (#1541), so
+  a player could go in past Victor without his lines opening `Lucky38EntranceDoorActor`
+  and setting `VDialogueLucky38Entrance.L38EntranceOpen`; once House is neutralized his
+  scripts disable him without opening it, and nothing else does [observed: FalloutNV.esm
+  scripts, `fnvtool script decompile`]. A save with `VStoryEventVisitsLucky38` ≥ 1 and
+  the variable not 1 gets both set, as Victor's lines set them. Smoke
+  `lucky38-door-repair-write` / `-load`.
+
 ### 6.2 Import original game saves
 
 [design, #4974] Load Game is available from the main and pause menus, including an empty

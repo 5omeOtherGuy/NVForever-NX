@@ -51,7 +51,7 @@
 //! Solo: every system returns at once without a lobby (R1).
 
 use super::*;
-use nvf_coop::repl::{self, comp, ActorPose, Change, Digest, Effect, Loose, PoseBone, Shadow, Value};
+use nvf_coop::repl::{self, comp, ActorPose, Blast, Change, Digest, Effect, Loose, PoseBone, Shadow, Value};
 use std::collections::BTreeSet;
 use std::time::Instant;
 use bevy::text::FontSize;
@@ -60,6 +60,9 @@ use bevy::text::FontSize;
 /// within this many seconds) takes no guest again.
 const SUMMON_SAME: f32 = 2.0;
 const SUMMON_NEAR: f32 = 64.0;
+/// How long a guest that was summoned counts as being at the summon's place, though it
+/// still reports the old one while it loads (`settled_guests`) [design].
+const SUMMON_SETTLE: f32 = 15.0;
 
 /// Whether two summons go to the same place.
 fn same_summon(a: &Effect, b: &Effect) -> bool {
@@ -124,6 +127,8 @@ pub(super) struct Repl {
     pub summon: Option<(u32, u32, [f32; 3], f32)>,
     /// The host's: the friendly-fire rule as last sent to the guests (`None`: send it).
     rules_sent: Option<bool>,
+    /// The extra games choice last sent to the guests (`games`).
+    games_sent: Option<bool>,
     /// The host's: guests whose stream started again, to be told the animation group
     /// each reference was last asked to play (a rocket bay a script opened before they
     /// joined stays open for them).
@@ -138,11 +143,19 @@ pub(super) struct Repl {
     /// The host's: body parts gone here, for the guests ([`dismember_out`]); a guest's:
     /// those the host sent, to take off here ([`dismember_in`]).
     dismembered: Vec<Effect>,
+    /// The host's: explosions to send on, with the guest each came from (None: this
+    /// game's own) so it is not sent back; a guest's: none ([`blasts_out`] sends at once).
+    blasts: Vec<(Option<u8>, Option<u8>, Blast)>,
+    /// Explosions the other players' games sent, to show and sound here ([`blasts_in`]).
+    blasts_in: Vec<Blast>,
     /// The host's: guests that asked for the syncing screen's answer (`Effect::Sync`),
     /// with their serial: their whole area goes again at the next sweep, then the answer.
     sync_asked: Vec<(u8, u32)>,
     /// The host's: the last summon each guest was sent, and when ([`same_summon`]).
     summoned: HashMap<u8, (f32, Effect)>,
+    /// The host's: guests seen at the place of their last summon; they report their own
+    /// place from then on ([`settled_guests`]).
+    summon_arrived: BTreeSet<u8>,
     /// A guest's: the serial of the host's last answer to its `Effect::Sync`.
     pub sync_done: Option<u32>,
     /// A guest's: when the stream last set each reference's enabled flag. The host's
@@ -501,7 +514,7 @@ pub(super) fn replicate(
     loc: Option<Res<Location>>,
     player: Option<Res<Player>>,
     (grab, mut phys, mut repose, mut changed): (Option<Res<nvf_play::grab::GrabState>>, Option<ResMut<nvf_play::phys::PhysState>>, MessageWriter<nvf_play::RefRepose>, MessageWriter<nvf_play::RefChanged>),
-    solo: Option<Res<nvf_play::save::SoloBase>>,
+    (solo, nav): (Option<Res<nvf_play::save::SoloBase>>, Option<Res<crate::nav::NavState>>),
 ) {
     let started = Instant::now();
     let now = time.elapsed_secs();
@@ -530,7 +543,7 @@ pub(super) fn replicate(
     // the host's to every guest.
     send_carry(coop, grab.as_deref(), phys.as_deref(), now);
     let moved = if host {
-        host_side(coop, sim, script.as_deref_mut(), actor_world.as_deref(), phys.as_deref(), now)
+        host_side(coop, sim, script.as_deref_mut(), (actor_world.as_deref(), nav.as_deref().map(|n| &n.graph)), phys.as_deref(), now)
     } else if solo.is_none() {
         // Not before this game is kept as the guest's own (`nvf_play::save::SoloBase`,
         // coop.rs module notes): what the host's stream changes here (an NPC dressed as the
@@ -627,16 +640,25 @@ fn send_carry(coop: &mut Coop, grab: Option<&nvf_play::grab::GrabState>, phys: O
 }
 
 /// The host's side; the references a guest's carry moved (their collision follows).
-fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, aw: Option<&ActorWorld>, phys: Option<&nvf_play::phys::PhysState>, now: f32) -> Vec<u32> {
+fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, (aw, nav): (Option<&ActorWorld>, Option<&fnv_nav::NavGraph>), phys: Option<&nvf_play::phys::PhysState>, now: f32) -> Vec<u32> {
     let mut moved = Vec::new();
     let Some(link) = coop.link.as_ref() else { return moved };
     let r = &mut coop.repl;
     let host_checks = &mut coop.checks;
     let guests: Vec<(u8, Place, [f32; 3], f32)> = coop.peers.iter().filter(|(_, p)| !p.lost).filter_map(|(&id, p)| p.samples.back().map(|(_, s)| (id, s.place, s.feet, s.yaw))).collect();
+    // For a script's move of the host: where each guest is, or is going.
+    for g in &guests {
+        if r.summoned.get(&g.0).is_some_and(|(_, summon)| has_arrived(summon, g.1, g.2)) {
+            r.summon_arrived.insert(g.0);
+        }
+    }
+    let settled = settled_guests(&guests, &r.summoned, &r.summon_arrived, now);
     let game = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game);
     if guests.is_empty() {
         sim.world.set_tracking(false);
         r.dirty.clear();
+        r.blasts.clear();
+        r.blasts_in.clear();
         if let Some(g) = game {
             g.coop_effects = None;
         }
@@ -672,15 +694,36 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                         return None;
                     }
                     // Only the guests within sight of where the host stood go along
-                    // [design: a cutscene pulls in the players within sight].
-                    let (near, far) = near_guests(r.host_was, &guests);
+                    // [design: a cutscene pulls in the players within sight], and those
+                    // out of sight with no walkable way to where the host went (#5364:
+                    // Ramos's MoveTo into Hidden Valley's inner bunker, whose only door
+                    // needs a key no player can get, left a guest outside for good).
+                    let (mut near, far) = near_guests(r.host_was, &settled);
+                    let to = fnv_nav::Place {
+                        space: match sim.world.placed.world_of(cell) {
+                            Some(w) => fnv_nav::Space::World(w.0),
+                            None => fnv_nav::Space::Interior(cell.0),
+                        },
+                        pos: s.pos,
+                    };
+                    // Only a guest the host left behind in its own place can be stranded by
+                    // this move: one elsewhere in the world was never with the host, and a
+                    // locked door on the way to the new spot is no reason to pull it.
+                    let (with_host, mut elsewhere) = left_with_host(r.host_was, far, &settled);
+                    let (stranded, far): (Vec<u8>, Vec<u8>) = with_host.into_iter().partition(|id| {
+                        nav.zip(settled.iter().find(|g| g.0 == *id)).is_some_and(|(graph, g)| no_way(graph, &sim.world, nav_place(g.1, g.2), to))
+                    });
                     let names = |ids: &[u8]| ids.iter().map(|i| format!("player {}", i + 1)).collect::<Vec<_>>().join(", ");
                     info!(
-                        "replication: a script moved the host to {cell} {:?}: {} go with it{}",
+                        "replication: a script moved the host to {cell} {:?}: {} go with it{}{}",
                         s.pos,
                         if near.is_empty() { "no guest within sight".to_string() } else { names(&near) },
+                        if stranded.is_empty() { String::new() } else { format!("; {} out of sight with no walkable way there, taken along too", names(&stranded)) },
                         if far.is_empty() { String::new() } else { format!("; {} too far, left where they are", names(&far)) }
                     );
+                    let mut far = far;
+                    far.append(&mut elsewhere);
+                    near.extend(stranded);
                     r.left_behind = near.is_empty().then(|| (now, summon.clone()));
                     if !near.is_empty() {
                         summons.push((summon, near));
@@ -694,6 +737,11 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             r.rules_sent = Some(coop.friendly_fire);
             info!("replication: the rules go to the guests: friendly fire {}", if coop.friendly_fire { "on" } else { "off" });
             effects.push(Effect::Rules { friendly_fire: coop.friendly_fire });
+        }
+        if r.games_sent != Some(coop.extra_games) {
+            r.games_sent = Some(coop.extra_games);
+            info!("replication: the extra games go to the guests: {}", if coop.extra_games { "on" } else { "off" });
+            effects.push(Effect::Games { extra: coop.extra_games });
         }
         // The body parts gone on the host.
         effects.append(&mut r.dismembered);
@@ -727,6 +775,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             r.effects_sent += 1;
             for &id in &to {
                 r.summoned.insert(id, (now, summon.clone()));
+                r.summon_arrived.remove(&id);
             }
             for id in to {
                 for item in repl::pack_effects(std::slice::from_ref(&summon), ITEM) {
@@ -748,6 +797,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         match e {
             Event::RelReset { id } => {
                 r.rules_sent = None;
+                r.games_sent = None;
                 if !r.anims_for.contains(&id) {
                     r.anims_for.push(id);
                 }
@@ -795,6 +845,14 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     }
                 } else if let Some(l) = repl::unpack_loose(&item) {
                     host_loose(link, r, (host_checks, guest.as_ref(), phys), sim, id, l, now);
+                } else if let Some(b) = repl::unpack_blast(&item) {
+                    // A guest's explosion: it goes to the other guests in sight of it and
+                    // shows here when the host is (its damage came as hits).
+                    let from = guests.iter().find(|g| g.0 == id).map(|g| g.1);
+                    if from.zip(r.host_was).is_some_and(|(at, (here, feet))| at == here && near_blast(&b, feet)) {
+                        r.blasts_in.push(b);
+                    }
+                    r.blasts.push((Some(id), None, b));
                 } else if let Some(effects) = repl::unpack_effects(&item) {
                     // A guest behind its syncing screen: its whole area again,
                     // at a sweep now, and then the answer.
@@ -814,6 +872,21 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 }
             }
             _ => {}
+        }
+    }
+    // The explosions of this game and of the guests, to the other guests in sight of them.
+    for (from, by, b) in std::mem::take(&mut r.blasts) {
+        let at = blast_place(from, by, r.host_was.map(|(p, _)| p), &guests);
+        let to = blast_audience(&b, from, at, &guests);
+        if to.is_empty() {
+            continue;
+        }
+        info!("replication: an explosion {:#010X} {} goes to {} guest(s)", b.explosion, from.map_or("here".to_string(), |f| format!("of player {}", f + 1)), to.len());
+        let item = repl::pack_blast(&b);
+        r.effects_sent += to.len() as u64;
+        for id in to {
+            // A full stream refuses it; the guest misses a flash, not the world.
+            let _ = link.send_reliable(Some(id), item.clone());
         }
     }
     if now - r.last_tick < TICK {
@@ -1016,6 +1089,8 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                     }
                 } else if let Some(l) = repl::unpack_loose(&item) {
                     guest_loose(link, r, sim, l, &mut moved);
+                } else if let Some(b) = repl::unpack_blast(&item) {
+                    r.blasts_in.push(b);
                 } else if let Some(effects) = repl::unpack_effects(&item) {
                     // Played as this game's own scripts' would be (the sound at the
                     // reference, which this game has too).
@@ -1050,6 +1125,12 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                         info!("replication: the host's answer {serial}: this game holds the host's world here");
                                         r.sync_done = Some(serial);
                                     }
+                                }
+                                Effect::Games { extra } => {
+                                    if coop.host_extra != Some(extra) {
+                                        info!("replication: the host's extra games: {}", if extra { "on" } else { "off" });
+                                    }
+                                    coop.host_extra = Some(extra);
                                 }
                                 Effect::Rules { friendly_fire } => {
                                     if coop.friendly_fire != friendly_fire {
@@ -1513,6 +1594,90 @@ pub(super) fn dismember_in(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf
     }
 }
 
+/// A projectile's, throw's or charge's blast (`shared`: it has a cause and no destructible
+/// emitted it) is shown and heard in the other players' games too. A projectile exists
+/// only in its shooter's game (the others see the muzzle flash alone), so each such blast
+/// has one source and nothing is shown twice [design]: the host sends its own (its
+/// player's and its NPCs') to the guests ([`Repl::blasts`]); a guest sends those its own
+/// player caused to the host, which shows them and passes them on to the other guests,
+/// never back to the sender. Their damage already reaches the host as hits, so only the
+/// look and the sound go. What each game sets off by itself as before (a mine nobody
+/// placed, a script's, a destructible's stage blast, gas) does not go, and neither does a
+/// body part's own blast (`gore`: it goes as its part does, `Effect::Dismember`) or one
+/// [`blasts_in`] showed (`remote`).
+pub(super) fn blasts_out(mut coop: ResMut<Coop>, mut booms: MessageReader<nvf_play::combat::ExplosionFx>) {
+    let Some(link) = coop.link.as_ref() else {
+        booms.clear();
+        return;
+    };
+    let host = link.is_host();
+    // With the guest whose stand-in caused it, if one did (a guest's Meltdown): the blast
+    // follows that guest's place, and goes to it too.
+    let sent: Vec<(Option<u8>, Blast)> = booms
+        .read()
+        .filter(|b| blast_goes(host, b.gore, b.remote, b.shared, b.own))
+        .map(|b| (b.cause.and_then(|c| coop.peers.iter().find(|(_, p)| p.actor == Some(c)).map(|(&id, _)| id)), Blast { explosion: b.explosion.0, pos: b.point, look: wire_look(b.look) }))
+        .collect();
+    if sent.is_empty() {
+        return;
+    }
+    if host {
+        if coop.peers.values().any(|p| !p.lost) {
+            coop.repl.blasts.extend(sent.into_iter().map(|(by, b)| (None, by, b)));
+        }
+    } else if let Some(link) = coop.link.as_ref() {
+        for (_, b) in sent {
+            let _ = link.send_reliable(None, repl::pack_blast(&b));
+        }
+    }
+}
+
+/// Whether this game sends a blast on (see [`blasts_out`]): `host`, and its
+/// [`ExplosionFx`](nvf_play::combat::ExplosionFx) `gore`, `remote`, `shared`, `own`.
+/// A guest sends only those its own player caused (its water splash too: it carries its
+/// blast's `own`).
+fn blast_goes(host: bool, gore: bool, remote: bool, shared: bool, own: bool) -> bool {
+    shared && !gore && !remote && (host || own)
+}
+
+/// How an explosion is drawn, as the item carries it (every look goes, the water's thrown-up
+/// surface as any other).
+fn wire_look(look: nvf_play::combat::ExplosionLook) -> u8 {
+    use nvf_play::combat::ExplosionLook;
+    match look {
+        ExplosionLook::Own => Blast::OWN,
+        ExplosionLook::Hidden => Blast::HIDDEN,
+        ExplosionLook::WaterSurface => Blast::SURFACE,
+    }
+}
+
+/// The explosions the other players' games sent: shown as this game's own are (the model,
+/// the light, the screen effect, the shake) and heard at the place, without a blast's
+/// damage (that is the host's world's, and came as hits).
+pub(super) fn blasts_in(
+    mut coop: ResMut<Coop>,
+    sfx: Option<Res<nvf_play::sfx::Sfx>>,
+    mut booms: MessageWriter<nvf_play::combat::ExplosionFx>,
+    mut sounds: MessageWriter<nvf_play::sfx::PlaySound>,
+) {
+    use nvf_play::combat::ExplosionLook;
+    for b in std::mem::take(&mut coop.repl.blasts_in) {
+        let look = match b.look {
+            Blast::HIDDEN => ExplosionLook::Hidden,
+            Blast::SURFACE => ExplosionLook::WaterSurface,
+            _ => ExplosionLook::Own,
+        };
+        let id = FormId(b.explosion);
+        debug!("replication: an explosion {id} went off at {:?} in another game: shown and heard here", b.pos);
+        booms.write(nvf_play::combat::ExplosionFx { explosion: id, point: b.pos, cause: None, normal: None, look, gore: false, shared: false, own: false, remote: true });
+        if let Some(e) = sfx.as_deref().and_then(|s| s.forms.explosions.get(&id)) {
+            for sound in e.sound_1.into_iter().chain(e.sound_2) {
+                sounds.write(nvf_play::sfx::PlaySound { sound, at: Some(b.pos) });
+            }
+        }
+    }
+}
+
 /// The host's: each body at rest here (`crate::ragdoll::Ragdolls::rest`, not one still
 /// falling) as a [`Value::Pose`], for the guests ([`corpses_in`]). Sent with the actors the
 /// host draws or simulates (`host_side`), so a guest that comes by later gets it too.
@@ -1627,6 +1792,34 @@ fn comp_name(c: u8) -> &'static str {
     }
 }
 
+/// A blast is shown to the players within this many units of it (like a guest's area).
+const BLAST_SIGHT: f32 = REACH;
+
+/// Whether `b` went off within [`BLAST_SIGHT`] of `feet`.
+fn near_blast(b: &Blast, feet: [f32; 3]) -> bool {
+    (0..3).map(|i| (b.pos[i] - feet[i]).powi(2)).sum::<f32>() <= BLAST_SIGHT * BLAST_SIGHT
+}
+
+/// The place a blast went off in, for [`blast_audience`]: its sender's (`from`, a guest),
+/// else that of the guest whose stand-in caused it (`by`: a guest's Meltdown goes off at
+/// the guest's kill, wherever the host is), else the host's (`host_at`).
+fn blast_place(from: Option<u8>, by: Option<u8>, host_at: Option<Place>, guests: &[GuestAt]) -> Option<Place> {
+    match from.or(by) {
+        Some(g) => guests.iter().find(|x| x.0 == g).map(|x| x.1),
+        None => host_at,
+    }
+}
+
+/// The guests an explosion `b` that went off in `at` (the sender's place; None: not
+/// known, so to nobody: a flash missed beats one in the wrong cell) is sent to: not the
+/// one it came from (`from`), in that place and within sight of it. The place is the
+/// sender's, not the blast's own cell: a blast far from the host's player in another cell
+/// is taken to be in the host's [design].
+fn blast_audience(b: &Blast, from: Option<u8>, at: Option<Place>, guests: &[GuestAt]) -> Vec<u8> {
+    let Some(at) = at else { return Vec::new() };
+    guests.iter().filter(|g| Some(g.0) != from && g.1 == at && near_blast(b, g.2)).map(|g| g.0).collect()
+}
+
 /// A guest, where it is: its id, place, feet and yaw.
 type GuestAt = (u8, Place, [f32; 3], f32);
 
@@ -1640,9 +1833,126 @@ fn near_guests(host: Option<(Place, [f32; 3])>, guests: &[(u8, Place, [f32; 3], 
     (n.iter().map(|g| g.0).collect(), f.iter().map(|g| g.0).collect())
 }
 
+/// Of the guests out of sight of the host's old spot (`far`), those in the place the host
+/// stood in (the ones it can have left behind, the only ones a move can strand) and those
+/// in another place (never with it). No place known for the host: all are with it.
+fn left_with_host(host: Option<(Place, [f32; 3])>, far: Vec<u8>, guests: &[GuestAt]) -> (Vec<u8>, Vec<u8>) {
+    far.into_iter().partition(|id| host.is_none_or(|(hp, _)| guests.iter().find(|g| g.0 == *id).is_some_and(|g| g.1 == hp)))
+}
+
+/// Whether a guest reporting `place` and `feet` is at the summon's spot: in its place and
+/// within [`fnv_game::coop::STORY_NEAR`] units of it. The place alone is not enough: a
+/// worldspace is the whole outdoors, so a guest summoned within it still reports its old
+/// feet on the next frame.
+fn has_arrived(summon: &Effect, place: Place, feet: [f32; 3]) -> bool {
+    match summon {
+        Effect::Summon { interior, world, pos, .. } => {
+            place == summon_place(*interior, *world) && (0..3).map(|i| (feet[i] - pos[i]).powi(2)).sum::<f32>() <= fnv_game::coop::STORY_NEAR * fnv_game::coop::STORY_NEAR
+        }
+        _ => false,
+    }
+}
+
+/// The place a summon names.
+fn summon_place(interior: u32, world: u32) -> Place {
+    if interior != 0 { Place::Interior(interior) } else { Place::Exterior(world) }
+}
+
+/// The guests as the host should place them: one summoned within [`SUMMON_SETTLE`] seconds
+/// that has not yet been seen at the summon's place (`arrived`) is at the summon's place,
+/// not the place it still reports while it loads (once there, it reports its own), so a second
+/// scripted move in that time takes it along from where it is going, not leaves it behind
+/// (the host at C, the guest alone at B).
+fn settled_guests(guests: &[GuestAt], summoned: &HashMap<u8, (f32, Effect)>, arrived: &BTreeSet<u8>, now: f32) -> Vec<GuestAt> {
+    guests
+        .iter()
+        .map(|&(id, place, feet, yaw)| match summoned.get(&id) {
+            Some((at, Effect::Summon { interior, world, pos, yaw })) if now - at < SUMMON_SETTLE && !arrived.contains(&id) => {
+                (id, summon_place(*interior, *world), *pos, *yaw)
+            }
+            _ => (id, place, feet, yaw),
+        })
+        .collect()
+}
+
+/// A player's place as the nav graph names it.
+fn nav_place(place: Place, feet: [f32; 3]) -> fnv_nav::Place {
+    let space = match place {
+        Place::Interior(c) => fnv_nav::Space::Interior(c),
+        Place::Exterior(w) => fnv_nav::Space::World(w),
+    };
+    fnv_nav::Place { space, pos: feet }
+}
+
+/// Whether a player at `from` has no walkable way to `to` (#5364): the nav graph's door
+/// search with its ledges, through the doors standing open and those out of the world, and
+/// not through a locked door (a guest's keys are not known here: with one it carries, it
+/// is taken along where it could have walked) [design]. Only a search that looked
+/// everywhere it could go counts (`Unreachable`); no navmesh near either end, or a search
+/// cut short, says nothing, and that guest stays where it is.
+fn no_way(graph: &fnv_nav::NavGraph, world: &fnv_sim::World, from: fnv_nav::Place, to: fnv_nav::Place) -> bool {
+    let mut params = fnv_nav::PathParams { opens_doors: true, ledges: true, ..Default::default() };
+    params.open_doors = world.changed().filter(|(_, s)| s.open).map(|(id, _)| id.0).collect();
+    // A locked door out of the world stands in no one's way (the pilot's rule, pilot.rs).
+    let gone: Vec<u32> = graph.door_locks.keys().copied().filter(|&d| world.peek(FormId(d)).is_some_and(|s| !s.enabled())).collect();
+    params.owned_doors.extend(gone.iter().copied());
+    params.open_doors.extend(gone);
+    matches!(graph.find_path(from, to, &params), Err(fnv_nav::PathError::Unreachable { .. }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blast_goes_to_the_guests_in_its_place_and_in_sight_not_back_to_its_sender() {
+        let b = Blast { explosion: 0x0001_540D, pos: [0.0, 0.0, 0.0], look: Blast::OWN };
+        let here = Place::Exterior(0xDA726);
+        let guests: Vec<GuestAt> = vec![
+            (0, here, [100.0, 0.0, 0.0], 0.0),
+            (1, here, [REACH + 1.0, 0.0, 0.0], 0.0),
+            (2, Place::Interior(0x1555FD), [100.0, 0.0, 0.0], 0.0),
+            (3, here, [0.0, -2000.0, 0.0], 0.0),
+        ];
+        assert_eq!(blast_audience(&b, None, Some(here), &guests), vec![0, 3], "the host's: in place and in sight");
+        assert_eq!(blast_audience(&b, Some(0), Some(here), &guests), vec![3], "a guest's: not itself");
+        assert!(blast_audience(&b, None, None, &guests).is_empty(), "no place known: nobody");
+    }
+
+    #[test]
+    fn a_guests_meltdown_follows_the_guests_place_and_reaches_the_guest_itself() {
+        let b = Blast { explosion: 0x0001_540D, pos: [0.0, 0.0, 0.0], look: Blast::OWN };
+        let (hosts, elsewhere) = (Place::Exterior(0xDA726), Place::Interior(0x1555FD));
+        let guests: Vec<GuestAt> = vec![
+            (0, elsewhere, [100.0, 0.0, 0.0], 0.0), // the killer, away from the host
+            (1, hosts, [100.0, 0.0, 0.0], 0.0),     // in the host's cell: not in sight of the kill
+            (2, elsewhere, [200.0, 0.0, 0.0], 0.0), // with the killer
+        ];
+        let at = blast_place(None, Some(0), Some(hosts), &guests);
+        assert_eq!(at, Some(elsewhere), "the guest's place, not the host's");
+        assert_eq!(blast_audience(&b, None, at, &guests), vec![0, 2], "the killer gets it from the host, and the guest beside it; not the one in the host's cell");
+        assert_eq!(blast_place(None, None, Some(hosts), &guests), Some(hosts), "the host's own: the host's place");
+        assert_eq!(blast_place(Some(2), None, Some(hosts), &guests), Some(elsewhere), "a guest's own: its place");
+        assert_eq!(blast_place(None, Some(9), Some(hosts), &guests), None, "a guest gone: nobody");
+    }
+
+    #[test]
+    fn a_blast_goes_on_when_a_shot_of_its_own_game_caused_it() {
+        assert!(blast_goes(true, false, false, true, true) && blast_goes(true, false, false, true, false), "the host sends its player's and its NPCs'");
+        assert!(blast_goes(false, false, false, true, true), "a guest sends its own player's, its water splash too (it carries its blast's own)");
+        assert!(!blast_goes(false, false, false, true, false), "...and not another actor's");
+        assert!(!blast_goes(true, false, false, false, true), "a destructible's, a script's or a mine stays in its game");
+        assert!(!blast_goes(true, true, false, true, true), "gore goes as its part does");
+        assert!(!blast_goes(true, false, true, true, true), "one shown for another game goes no further");
+    }
+
+    #[test]
+    fn every_look_goes_the_waters_splash_too() {
+        use nvf_play::combat::ExplosionLook;
+        assert_eq!(wire_look(ExplosionLook::WaterSurface), Blast::SURFACE);
+        assert_eq!(wire_look(ExplosionLook::Hidden), Blast::HIDDEN);
+        assert_eq!(wire_look(ExplosionLook::Own), Blast::OWN);
+    }
 
     /// A host's object moving (#5002, the tumbleweeds) is followed, not corrected: a new
     /// place counts as a correction only when this game's copy is not where the host last
@@ -1724,6 +2034,60 @@ mod tests {
         let guests = [(0u8, here, [500.0, 0.0, 0.0], 0.0), (1, here, [3000.0, 0.0, 0.0], 0.0), (2, Place::Exterior(0xDA726), [0.0; 3], 0.0)];
         assert_eq!(near_guests(Some((here, [0.0; 3])), &guests), (vec![0], vec![1, 2]));
         assert_eq!(near_guests(None, &guests).0, vec![0, 1, 2]);
+    }
+
+    /// A host's scripted move into a locked interior (the Lucky 38 elevators to the
+    /// penthouse) strands only a guest the host left in its own place; a far guest in
+    /// another worldspace or cell (5000+ units off) was never with it and is left alone.
+    #[test]
+    fn a_scripted_move_strands_only_guests_left_in_the_hosts_place() {
+        let (outside, far_world, building) = (Place::Exterior(0x0000_0A11), Place::Exterior(0x0000_0B2D), Place::Interior(0x0001_2345));
+        let guests: Vec<GuestAt> = vec![(0, outside, [4000.0, 0.0, 0.0], 0.0), (1, far_world, [9000.0, 0.0, 0.0], 0.0), (2, building, [6000.0, 0.0, 0.0], 0.0)];
+        let host = Some((outside, [0.0; 3]));
+        let (near, far) = near_guests(host, &guests);
+        assert!(near.is_empty());
+        assert_eq!(left_with_host(host, far, &guests), (vec![0], vec![1, 2]), "only the one left in the host's own place can be stranded (#5364 kept)");
+        assert_eq!(left_with_host(None, vec![0, 1, 2], &guests).0, vec![0, 1, 2], "no place known: as before");
+    }
+
+    /// A second scripted move while a summoned guest still loads (it reports its old
+    /// place): the guest counts as at the first summon's place, so it is not left alone at
+    /// B while the host is at C.
+    #[test]
+    fn a_second_move_while_a_guest_loads_takes_it_along() {
+        let (old, b) = (Place::Exterior(0x0000_0B2D), Place::Interior(0x0001_2345));
+        let guests: Vec<GuestAt> = vec![(0, old, [9000.0, 0.0, 0.0], 0.0)];
+        let mut summoned = HashMap::new();
+        summoned.insert(0u8, (10.0f32, Effect::Summon { interior: 0x0001_2345, world: 0, pos: [100.0, 0.0, 0.0], yaw: 0.0 }));
+        let host_at_b = Some((b, [100.0, 0.0, 0.0]));
+        let now = settled_guests(&guests, &summoned, &BTreeSet::new(), 12.0);
+        assert_eq!(now[0].1, b, "loading: at the summon's place");
+        assert_eq!(near_guests(host_at_b, &now).0, vec![0], "so near the host at B, and taken along");
+        let late = settled_guests(&guests, &summoned, &BTreeSet::new(), 10.0 + SUMMON_SETTLE + 1.0);
+        assert_eq!(late[0].1, old, "after the settle time: as it reports");
+        assert_eq!(settled_guests(&guests, &HashMap::new(), &BTreeSet::new(), 12.0), guests, "never summoned: as reported");
+        // Arrived at B at 13 s and walked on into another cell: it reports where it is.
+        let walked_on: Vec<GuestAt> = vec![(0, Place::Interior(0x0001_9999), [5.0, 0.0, 0.0], 0.0)];
+        let arrived: BTreeSet<u8> = [0u8].into();
+        assert_eq!(settled_guests(&walked_on, &summoned, &arrived, 14.0), walked_on, "arrived: its own place, not the summon's");
+        assert_eq!(settled_guests(&walked_on, &summoned, &BTreeSet::new(), 14.0)[0].1, b, "not yet seen there: still the summon's");
+    }
+
+    /// Within one worldspace the place is the same before and after a summon, so only the
+    /// feet say the guest has arrived: a guest summoned across the Mojave still reports
+    /// its old spot on the next frame and must not count as arrived.
+    #[test]
+    fn a_guest_summoned_within_a_worldspace_has_arrived_only_at_the_spot() {
+        let world = Place::Exterior(0x0000_0B2D);
+        let summon = Effect::Summon { interior: 0, world: 0x0000_0B2D, pos: [50000.0, 0.0, 0.0], yaw: 0.0 };
+        assert!(!has_arrived(&summon, world, [0.0, 0.0, 0.0]), "same worldspace, still at the old spot");
+        assert!(has_arrived(&summon, world, [50100.0, 50.0, 0.0]), "beside the spot");
+        assert!(!has_arrived(&summon, Place::Interior(0x0001_2345), [50000.0, 0.0, 0.0]), "another place");
+        let guests: Vec<GuestAt> = vec![(0, world, [0.0; 3], 0.0)];
+        let mut summoned = HashMap::new();
+        summoned.insert(0u8, (10.0f32, summon));
+        let now = settled_guests(&guests, &summoned, &BTreeSet::new(), 11.0);
+        assert_eq!(now[0].2, [50000.0, 0.0, 0.0], "not arrived: placed at the spot, so a second move finds it there");
     }
 
     fn open_values(_: FormId) -> Option<Vec<Value>> {

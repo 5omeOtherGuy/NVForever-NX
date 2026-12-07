@@ -2,8 +2,9 @@
 //! 1 to 8, the second of them Ammo Swap.
 //!
 //! - **What a slot holds**: one carried item the ITEMS page can equip or use (a weapon,
-//!   apparel, an aid item, a book that teaches), with the mod flags of the unit it came
-//!   from, so a modded gun comes back as the modded one [documented: menus\prefabs\
+//!   apparel, an aid item, a book that teaches), with the mod flags and condition of the
+//!   unit it came from, so a modded gun comes back as the modded one and of two copies
+//!   the one hotkeyed comes back, not the other (#6173) [documented: menus\prefabs\
 //!   hotkeys.xml, eight boxes; hypothesis: which kinds can be hotkeyed]. Slot 2 is Ammo
 //!   Swap and holds nothing [documented: the same file puts `IM_AmmoSwap` in its place].
 //!   An item is in one slot at most: putting it in another moves it [hypothesis].
@@ -13,8 +14,10 @@
 //!   its panel with a Hotkey button (`IM_HotkeyButton`) instead].
 //! - **Using a slot** ([`use_slot`]): as Enter on the ITEMS page, except that the weapon in
 //!   hand stays in hand [design: no unequip by accident]: equip a weapon, put on or take
-//!   off apparel, use one aid item. A slot whose item is no longer carried stays, drawn at
-//!   half strength on the wheel, and does nothing [design until a capture says].
+//!   off apparel, use one aid item. Of the units with the slot's mods the one whose
+//!   condition is closest to the slot's is equipped (the hotkeyed one, worn a little
+//!   since); with another copy of the same weapon in hand it is swapped for that one
+//!   [design, #6173]. A slot whose item is no longer carried stays, drawn at half strength on the wheel, and does nothing [design until a capture says].
 //!   A weapon equipped from a slot (a key or the wheel) comes in holstered: one in hand
 //!   is put away first, and the player draws the new one with Ready Item [design, the
 //!   owner 2026-10-31, #1106; it may not match the original]. With a weapon drawn the
@@ -40,13 +43,30 @@ pub const AMMO_SWAP: usize = 1;
 pub const CONTROLS: [Control; SLOTS] = [Control::Hotkey1, Control::AmmoSwap, Control::Hotkey3, Control::Hotkey4, Control::Hotkey5, Control::Hotkey6, Control::Hotkey7, Control::Hotkey8];
 
 /// What a slot holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Slot {
     /// The item's base form.
     pub item: u32,
     /// The mod flags of the unit it was assigned from (`Extra::mods`).
     #[serde(default)]
     pub mods: u8,
+    /// The condition (0 to 1) of the unit it was assigned from, when it has one (weapons
+    /// and armour): of several units with the slot's mods, the one closest to it is used
+    /// (#6173). `None` in older saves: any of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<f32>,
+}
+
+impl Slot {
+    /// A slot for `item` with no condition (any unit with `mods`).
+    pub fn new(item: u32, mods: u8) -> Slot {
+        Slot { item, mods, condition: None }
+    }
+
+    /// The text the assignment log line adds for the slot's condition.
+    pub fn condition_note(&self) -> String {
+        self.condition.map_or_else(String::new, |c| format!(", condition {:.0}%", c * 100.0))
+    }
 }
 
 /// The eight slots, slot 0 being key 1.
@@ -162,16 +182,28 @@ impl Used {
 const PLAYER: FormId = FormId::PLAYER_REF;
 
 /// How many of a slot's item the player carries: of its units with the slot's mods, else
-/// of any.
+/// of any; and the units using the slot takes: with the slot's mods and, when the slot
+/// has a condition, at the condition closest to it among them (#6173).
 pub fn carried(world: &mut World<'_>, slot: Slot) -> (i32, Pick) {
     let item = FormId(slot.item);
     let Ok(inv) = world.inventory_mut(PLAYER) else { return (0, Pick::ANY) };
     let exact: i32 = inv.groups().filter(|g| g.0 == item && g.1.mods == slot.mods).map(|g| g.2).sum();
-    if exact > 0 {
-        (exact, Pick::row(None, slot.mods))
-    } else {
-        (inv.count(item), Pick::ANY)
+    if exact <= 0 {
+        return (inv.count(item), Pick::ANY);
     }
+    let mods = Pick::row(None, slot.mods);
+    let near = slot.condition.and_then(|want| {
+        inv.groups()
+            .filter(|g| g.0 == item && g.1.picked(mods))
+            .map(|g| g.1.condition_or_whole())
+            .min_by(|a, b| (a - want).abs().total_cmp(&(b - want).abs()))
+    });
+    (exact, Pick::row(near, slot.mods))
+}
+
+/// Whether the unit of `item` in the player's hand (or on the body) is one `pick` names.
+fn worn_is(world: &mut World<'_>, item: FormId, pick: Pick) -> bool {
+    world.inventory_mut(PLAYER).is_ok_and(|inv| inv.groups().any(|g| g.0 == item && g.1.equipped && g.1.is_at(pick.condition) && pick.mods.is_none_or(|m| g.1.mods == m)))
 }
 
 /// Whether using the slot would put a new weapon in the player's hand: a carried weapon
@@ -179,10 +211,12 @@ pub fn carried(world: &mut World<'_>, slot: Slot) -> (i32, Pick) {
 pub fn takes_hand(world: &mut World<'_>, slot: Option<Slot>) -> bool {
     let Some(slot) = slot else { return false };
     let item = FormId(slot.item);
-    if world.forms.item(item).map(|i| i.kind) != Some(ItemKind::Weapon) || carried(world, slot).0 <= 0 {
+    if world.forms.item(item).map(|i| i.kind) != Some(ItemKind::Weapon) {
         return false;
     }
-    !world.inventory_mut(PLAYER).is_ok_and(|i| i.is_equipped(item))
+    let (count, pick) = carried(world, slot);
+    // Another copy of the same weapon in hand is swapped for the slot's (#6173).
+    count > 0 && !worn_is(world, item, pick)
 }
 
 /// Use the item in a slot (module notes).
@@ -197,13 +231,17 @@ pub fn use_slot(world: &mut World<'_>, slot: Option<Slot>) -> Used {
     }
     let worn = world.inventory_mut(PLAYER).is_ok_and(|i| i.is_equipped(item));
     if worn {
-        return match kind {
-            ItemKind::Armor => match world.unequip(PLAYER, item) {
-                Ok(_) => Used::TookOff,
-                Err(e) => Used::Refused(refusal(&e)),
-            },
-            _ => Used::InHand,
-        };
+        match kind {
+            ItemKind::Armor => {
+                return match world.unequip(PLAYER, item) {
+                    Ok(_) => Used::TookOff,
+                    Err(e) => Used::Refused(refusal(&e)),
+                };
+            }
+            // Another copy of the same weapon in hand is swapped for the slot's (#6173).
+            _ if worn_is(world, item, pick) => return Used::InHand,
+            _ => {}
+        }
     }
     match world.equip_at(PLAYER, item, pick) {
         Ok(e) if e.consumed => Used::UsedUp(item),
@@ -252,7 +290,7 @@ mod tests {
     use super::*;
 
     fn slot(item: u32) -> Slot {
-        Slot { item, mods: 0 }
+        Slot::new(item, 0)
     }
 
     #[test]
@@ -275,8 +313,56 @@ mod tests {
         // Again in the same slot: nothing moves.
         assert_eq!(h.assign(4, slot(10), Some(ItemKind::Weapon)), Ok(None));
         // The same gun with mods is another unit: both may be hotkeyed.
-        assert_eq!(h.assign(5, Slot { item: 10, mods: 1 }, Some(ItemKind::Weapon)), Ok(None));
+        assert_eq!(h.assign(5, Slot::new(10, 1), Some(ItemKind::Weapon)), Ok(None));
         assert!(h.0[4].is_some() && h.0[5].is_some());
+    }
+
+    /// Of two copies of one weapon at different conditions, the key equips the one it was
+    /// assigned from, and swaps to it from the other in hand (#6173).
+    #[test]
+    fn a_hotkey_equips_the_copy_it_was_assigned_from() {
+        use crate::sim::test_world;
+        use fnv_sim::forms::BaseData;
+        use fnv_sim::inventory::Extra;
+        let gun = FormId(0x100);
+        let mut base = test_world::item_base(gun.0);
+        let BaseData::Item(item) = &mut base.data else { unreachable!() };
+        item.kind = ItemKind::Weapon;
+        item.health = Some(100);
+        let mut sim = test_world::sim(vec![base], Vec::new());
+        let w = &mut sim.world;
+        w.add_item_extra(PLAYER, gun, 1, Extra { condition: Some(0.3), ..Extra::default() }).unwrap();
+        w.add_item_extra(PLAYER, gun, 1, Extra { condition: Some(0.9), ..Extra::default() }).unwrap();
+        let in_hand = |w: &mut World<'_>| w.inventory_mut(PLAYER).unwrap().groups().find(|g| g.1.equipped).and_then(|g| g.1.condition);
+        let hotkeyed = Slot { item: gun.0, mods: 0, condition: Some(0.9) };
+        assert!(takes_hand(w, Some(hotkeyed)));
+        assert_eq!(use_slot(w, Some(hotkeyed)), Used::Equipped);
+        assert_eq!(in_hand(w), Some(0.9), "the hotkeyed copy, not the older one");
+        assert!(!takes_hand(w, Some(hotkeyed)));
+        assert_eq!(use_slot(w, Some(hotkeyed)), Used::InHand);
+        // The other copy in hand: the key swaps to the hotkeyed one.
+        w.equip_at(PLAYER, gun, Pick::at(Some(0.3))).unwrap();
+        assert_eq!(in_hand(w), Some(0.3));
+        assert!(takes_hand(w, Some(hotkeyed)));
+        assert_eq!(use_slot(w, Some(hotkeyed)), Used::Equipped);
+        assert_eq!(in_hand(w), Some(0.9));
+        // Hotkeyed at 95 % and worn to 90 % since: still the closest.
+        w.equip_at(PLAYER, gun, Pick::at(Some(0.3))).unwrap();
+        assert_eq!(use_slot(w, Some(Slot { condition: Some(0.95), ..hotkeyed })), Used::Equipped);
+        assert_eq!(in_hand(w), Some(0.9));
+        // A slot from an older save (no condition): any copy will do, the one in hand stays.
+        assert_eq!(use_slot(w, Some(Slot::new(gun.0, 0))), Used::InHand);
+        assert_eq!(w.item_count(PLAYER, gun).unwrap(), 2);
+    }
+
+    #[test]
+    fn a_slots_condition_is_saved_and_old_slots_read_without_one() {
+        let s = Slot { item: 7, mods: 1, condition: Some(0.5) };
+        let back: Slot = serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap();
+        assert_eq!(back, s);
+        let old: Slot = serde_json::from_str(r#"{"item":7,"mods":1}"#).unwrap();
+        assert_eq!(old, Slot::new(7, 1));
+        assert!(!serde_json::to_string(&Slot::new(7, 1)).unwrap().contains("condition"));
     }
 
     #[test]
@@ -296,7 +382,7 @@ mod tests {
         let mut w = bevy::ecs::world::World::new();
         let mut h = Hotkeys::default();
         h.0[0] = Some(slot(0x0000_1234));
-        h.0[6] = Some(Slot { item: 0x0500_0001, mods: 3 });
+        h.0[6] = Some(Slot::new(0x0500_0001, 3));
         w.insert_resource(h.clone());
         let v = (SAVE_HOOK.save)(&w).expect("slots saved");
         let mut back = bevy::ecs::world::World::new();

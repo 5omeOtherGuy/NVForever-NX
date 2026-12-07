@@ -105,6 +105,33 @@ fn string(g: &Game, path: &str) -> String {
     g.ui_tree.get_string(path).unwrap_or_default()
 }
 
+#[test]
+fn xml_strings_expand_live_player_codes_and_preserve_script_writes() {
+    let f = fixture();
+    let mut g = game(&f);
+    let src = MemSource::default().with("codes.xml", r#"
+        <menu name="Codes">
+            <text name="Name">
+                <visible>&true;</visible><justify>&right;</justify>
+                <string>&PCName;</string>
+            </text>
+            <text name="Profile"><string><copy> &amp;PCName;: &pcname; (&PCSex;) &PCSexPronoun;/&PCSexPossessive; </copy></string></text>
+        </menu>
+    "#);
+    g.ui_tree.load_menu(&src, "codes.xml").unwrap();
+    let read = |g: &mut Game, path| fnv_game::ui_functions::call(g, "GetUIString", &[s(path)]).unwrap().unwrap();
+    g.player.name = Some("Courier Six".into());
+    assert_eq!(read(&mut g, "Codes/Name/string"), s("Courier Six"));
+    assert_eq!(read(&mut g, "Codes/Profile/string"), s("&PCName;: Courier Six (male) he/his"));
+    assert_eq!(g.ui_tree.get_float("Codes/Name/visible"), Some(1.0));
+    assert_eq!(g.ui_tree.get("Codes/Name/justify"), Some(&Value::Sym("right".into())));
+    g.player.name = Some("New Name".into());
+    assert_eq!(read(&mut g, "Codes/Name/string"), s("New Name"));
+    assert_eq!(fnv_game::ui_functions::call(&mut g, "SetUIStringAlt", &[s("Codes/Name/string"), s("&PCName;")]).unwrap().unwrap(), x(1.0));
+    g.player.name = Some("Another Name".into());
+    assert_eq!(read(&mut g, "Codes/Name/string"), s("&PCName;"));
+}
+
 /// The engine's frame as `tiles::update` has it: the gradients stepped, the tree worked
 /// out, the attachments pruned.
 fn frame(g: &mut Game, dt: f64) {
@@ -155,6 +182,15 @@ fn gradual_changes_step_on_real_time_and_the_readers_see_them() {
     // A trait not there starts nothing.
     assert_eq!(n(run(&mut g, "SetUIFloatGradual", &[s("TestMenu/Box/nope"), x(0.0), x(1.0), x(1.0)])), 0.0);
     assert!(g.ui_gradients.is_empty());
+    // A user trait not there is made on a tile that is, and the change runs on it (MCM
+    // Extender's `_MCMExt+Pulse`, #5900); on a tile not there nothing is made.
+    let pulse = "TestMenu/_Pulse";
+    assert_eq!(n(run(&mut g, "SetUIFloatGradual", &[s(pulse), x(1.0)])), 1.0);
+    assert_eq!(float(&g, pulse), 1.0);
+    run(&mut g, "SetUIFloatGradual", &[s(pulse), x(1.0), x(2.5), x(1.0), x(2.0)]);
+    frame(&mut g, 0.25);
+    assert_eq!(float(&g, pulse), 1.75);
+    assert_eq!(n(run(&mut g, "SetUIFloatGradual", &[s("TestMenu/Gone/_Pulse"), x(1.0)])), 0.0);
 }
 
 #[test]
@@ -1259,4 +1295,27 @@ fn corrected_projection_catalogue_metadata_drives_the_real_source_vm() {
     assert_eq!(withdrawn, x(0.));
     assert_eq!(g.ui_extra.projections.source_requests(&g.ui_tree).count(), 0);
     assert_eq!(g.ui_tree.trait_write_counts(), before);
+}
+
+
+#[test]
+fn get_ui_string_keeps_unknown_xml_entity_spelling_and_stock_symbols_typed() {
+    let f = fixture();
+    let mut g = game(&f);
+    let src = MemSource::default().with("entities.xml", r#"
+        <menu name="Entities">
+            <text name="Unknown"><string>&NoSuchCode;</string></text>
+            <text name="Copy"><string><copy>&AnExtraCode;</copy></string></text>
+            <text name="Button"><string>&XButtonA;</string></text>
+            <text name="Scale"><string>&scale;</string></text>
+        </menu>
+    "#);
+    g.ui_tree.load_menu(&src, "entities.xml").unwrap();
+    let read = |g: &mut Game, name| fnv_game::ui_functions::call(g, "GetUIString", &[s(name)]).unwrap().unwrap();
+    assert_eq!(read(&mut g, "Entities/Unknown/string"), s("&NoSuchCode;"));
+    assert_eq!(read(&mut g, "Entities/Copy/string"), s("&AnExtraCode;"));
+    for (path, symbol) in [("Entities/Button/string", "xbuttona"), ("Entities/Scale/string", "scale")] {
+        assert_eq!(read(&mut g, path), s(""));
+        assert_eq!(g.ui_tree.get(path), Some(&Value::Sym(symbol.into())));
+    }
 }

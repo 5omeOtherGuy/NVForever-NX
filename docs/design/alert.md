@@ -87,6 +87,8 @@ settings (seconds of `Game::time`):
 |---|---|---|
 | `lost` | `fCombatDetectionLostTime` | 15 s |
 | `forget_target` (outside an active Lost search; a Lost actor out of the loaded area has none) | `fCombatTargetLostRemoveTime` | 30 s |
+| `search_hidden_remove` (never-detected Alert quick-drop duration) | `fCombatSearchTargetHiddenRemoveTime` | 10 s |
+| `search_hidden_max` (initial Alert window during which the quick-drop applies) | `fCombatSearchTargetHiddenMaxTime` | 20 s |
 
 `fDetectionEventExpireTime` (10 in the #2010 capture [observed]) is not read: by its name it is how
 long an event itself can be heard [hypothesis: the setting's name], and our events are
@@ -96,13 +98,21 @@ camp's first shares, and the party searched without him [observed: smoke
 `group-search`, NVForever on the #2010 branch, 2026-11-13]; heard-event alarms keep the
 `alarm` length [design, #2010].
 
-[observed: issue #2010 capture; npc-behaviour-compare.md sections 15.6, 16.1] These names
-exist in the running original; the later captures identify the first two as built-in
-values, not FalloutNV.esm overrides. The setting-to-timer mapping above is our design,
-not a claim of matching the original's timing. Noticed, hurt, ally and heard-event alarms
-retain our existing 20 s expiry [design: `Awareness::alarm`]. The never-detected 10-in-20 s
-exception documented by Combat Search is separate from Lost searches; this change
-adds no new never-detected policy [documented: GECK wiki Combat Search; design, #2010].
+[observed: issue #2010 capture; npc-behaviour-compare.md sections 15.6, 16.1] All four
+settings exist as built-in values in the running original (`15 / 30 / 10 / 20`, not
+FalloutNV.esm overrides). `Timers::read` caches them once from the load order for the
+session (`Awarenesses::timers`). The `lost` / `forget_target` mapping is our design, not a
+claim of matching the original's Lost timing. Noticed, hurt, ally and heard-event alarms
+otherwise retain our existing 20 s expiry [design: `Awareness::alarm`]. For a never-detected
+target noticed directly (`Band::Noticed` via `Awareness::observe`) in Alert, if it becomes
+unnoticed (`Band::Hidden`, or unmeasured `[design]`) and stays unnoticed for
+`search_hidden_remove` (`fCombatSearchTargetHiddenRemoveTime`, default 10 s) completing
+within `search_hidden_max` (`fCombatSearchTargetHiddenMaxTime`, default 20 s) of Alert
+starting (`Awareness::since`), that `Cause::Noticed` alarm is dropped early; re-noticing
+resets its hidden clock, and post-Combat `Lost` searches as well as heard-event, hurt,
+ally, and unmeasured bystander danger-assist alarms stay unaffected [documented: GECK wiki
+Combat Search; observed: #5581, `alert_quick_drop_10` (10.36 s) vs `alert_quick_drop_3`
+(4.20 s)].
 Saves keep the actors in a fight, with their lists, and StartCombat's pairs (#971); the
 engine measures again after loading [design: `Awarenesses`].
 
@@ -130,15 +140,17 @@ it; 192 of FalloutNV.esm's 4,163 packages set it, observed 2026-10-11].
 `Game::would_attack(actor, other)`: "Enemy actors are attacked on sight by Aggressive and
 Very Aggressive actors", "Neutrals will be attacked by Very Aggressive actors", allies and
 friends are not [documented: GECK wiki GetFactionCombatReaction], the factions combined as
-`GetFactionRelation` does (docs/spec-notes/factions.md §4); Frenzied attacks anyone
-[hypothesis] (in the original a settler set to Aggression 3 attacked its own faction at
-once [observed: npc-behaviour-compare.md §16.7]). Neither may be dead, disabled, unconscious or restrained; the player's
-teammates do not attack the player. Two actors with a faction in common, or placed from
-the same base form, never attack each other [engineering choice: without it the Very
-Aggressive creatures of one kind, neutral to each other, would fight]; since 2026-10-12
-not when either's factions name the other's an enemy, and a shared faction that names no
-reactions (GeneralIdleFaction) only counts when one of them has no faction that does
-(`Game::kin`, combat-ai.md §12.4).
+`GetFactionRelation` does (docs/spec-notes/factions.md §4); Frenzied (`Aggression >= 3`)
+attacks anyone else, including members of its own faction, loses Friend/Ally relations
+(`hostility` and `reaction_to`), and never forms combat groups or sends/takes ally alarms
+[observed: npc-behaviour-compare.md §16.7; documented: GECK wiki AI Data Tab]. Neither
+may be dead, disabled, unconscious or restrained; the player's teammates still do not
+attack the player (or other teammates) even if Frenzied [design]. Two non-Frenzied actors
+with a faction in common, or placed from the same base form, never attack each other
+[engineering choice: without it the Very Aggressive creatures of one kind, neutral to each
+other, would fight]; since 2026-10-12 not when either's factions name the other's an
+enemy, and a shared faction that names no reactions (GeneralIdleFaction) only counts when
+one of them has no faction that does (`Game::kin`, combat-ai.md §12.4).
 
 Only hostiles count: a non-hostile actor noticing the player stays Normal. Being hit by
 the player (assault, friendly fire) and an ally's fight (Assistance) make an actor

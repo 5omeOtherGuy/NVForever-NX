@@ -8,7 +8,7 @@
 //!   picked one's slice lit and its "on" icon, the others' "off" icons; a button's
 //!   alternative icons while the companion is in its other state ([`fnv_game::companion_wheel::State::alt`]);
 //!   "Companion Commands" at the top, the picked button's words under it in a filled
-//!   bar ("Exit" there over the hub), its context lines at the bottom (Heal: the
+//!   bar ("Exit" there over the hub), its context lines at the bottom (Use Stimpak: the
 //!   companion's HP and the stimpaks carried; Open Inventory: its carry weight), Exit in the hub [observed: the owner's
 //!   screenshots of 2026-10-19 for the bar and the lines], and the companion's reply under the wheel
 //!   (`crate::script_hud`'s subtitle of the companion's line, `ScriptHud::wheel_line`).
@@ -427,6 +427,7 @@ fn apply(
                     Ok(Outcome::Stimpak { item, line }) => format!("{} used on {}{}", g.data.name(*item), g.data.name(c), line.map_or_else(String::new, |l| format!(": {}", said(l)))),
                     Ok(Outcome::BackUp) => format!("{} is told to back up", g.data.name(c)),
                     Ok(Outcome::Refused) => "the button cannot be used now".to_string(),
+                    Ok(Outcome::Asked) => "asked the host (a guest's companion)".to_string(),
                     Err(e) => format!("failed: {e}"),
                 };
                 info!("companion wheel: {} ({label}): {line}", command.name());

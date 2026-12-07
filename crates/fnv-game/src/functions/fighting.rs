@@ -7,7 +7,7 @@ use super::{none, yes, Args, Ctx};
 use crate::awareness::State;
 use crate::game::Game;
 use fnv_script::vm::Value;
-use fnv_sim::forms::ItemKind;
+use fnv_sim::forms::{ArmorClass, ItemKind};
 use fnv_sim::FormId;
 use std::collections::BTreeSet;
 
@@ -105,6 +105,11 @@ pub fn force_flee(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
         .unwrap_or(FormId::PLAYER_REF);
     let at = position(g, from).unwrap_or_default();
     g.start_flight(r, from, at);
+    // Marked as a function's flight, so `RemoveScriptPackage` can end it (and only it)
+    // [documented: schemas/script/notes.json, RemoveScriptPackage].
+    if let Some(f) = g.awareness.tactics.flights.get_mut(&r) {
+        f.forced = true;
+    }
     if let Some(spot) = a.opt_form(1).and_then(|d| position(g, d)) {
         if let Some(f) = g.awareness.tactics.flights.get_mut(&r) {
             f.spot = Some((spot, crate::combat_group::FleeBy::Away));
@@ -251,6 +256,24 @@ pub fn get_armor_rating(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, Str
         .filter_map(|i| g.world.effective_armor_dr(i))
         .sum();
     Ok(Value::Num(dr.floor() as f64))
+}
+
+/// `actor.GetArmorRatingUpperBody` returns 0, 1, or 2 for no torso armour, light,
+/// or medium/heavy [documented: schemas/script/functions.json, entry for
+/// <https://geckwiki.com/index.php?title=GetArmorRatingUpperBody>]. Torso slot selection follows `Game::body_armor`
+/// [hypothesis: docs/spec-notes/armor-rating-upper-body.md].
+pub(super) fn get_armor_rating_upper_body(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let Some(actor) = ctx.subject().ok().filter(|&r| {
+        r == FormId::PLAYER_REF || (r.0 != 0 && g.def_following(r, |_| false).is_some())
+    }) else {
+        return Ok(Value::ZERO);
+    };
+    let rating = match g.body_armor(actor) {
+        None => 0.0,
+        Some((_, ArmorClass::Light)) => 1.0,
+        Some((_, ArmorClass::Medium | ArmorClass::Heavy)) => 2.0,
+    };
+    Ok(Value::Num(rating))
 }
 
 /// `ref.FireWeapon weapon`: the reference fires one shot of the weapon straight ahead;

@@ -845,11 +845,11 @@ fn reset_quest_keeps_the_set_quest_delay() {
     assert!(s.stages_done.is_empty());
 }
 
-/// External ResetQuest keeps running Start Game Enabled quests running and stops the
-/// manual-start control (observed, scripts.md §5). The stopped case follows NVForever's
-/// reset rule. Self-reset keeping an already running quest alive remains a hypothesis.
+/// External ResetQuest leaves Start Game Enabled quests running, a stopped one too, and
+/// stops the manual-start control (observed, scripts.md §5, #3916). Self-reset keeping an
+/// already running quest alive, and a self-reset of a stopped one, remain hypotheses.
 #[test]
-fn reset_quest_preserves_existing_running_state_for_start_enabled_or_self_reset() {
+fn reset_quest_runs_start_enabled_quests_and_keeps_a_self_reset_running() {
     const RESET_QUEST: u16 = 0x11DB;
     let f = fixture();
     let mut g = game(&f);
@@ -875,9 +875,10 @@ fn reset_quest_preserves_existing_running_state_for_start_enabled_or_self_reset(
 
     g.quest(q()).running = false;
     reset(&mut g, QUEST, None);
-    assert!(!g.quest(q()).running, "a reset from another script leaves a stopped start-enabled quest stopped");
+    assert!(g.quest(q()).running, "a reset from another script restarts a stopped start-enabled quest (#3916)");
+    g.quest(q()).running = false;
     reset(&mut g, QUEST, Some(q()));
-    assert!(!g.quest(q()).running, "a self-reset leaves a stopped start-enabled quest stopped");
+    assert!(g.quest(q()).running, "a self-reset runs a start-enabled quest as well [hypothesis]");
 }
 
 #[test]
@@ -3487,6 +3488,31 @@ let TestGlobal := 9"), 9.0);
 }
 
 #[test]
+fn con_setgamesetting_resolves_gmst_form_ref_edid() {
+    let gmst = record(
+        b"GMST",
+        0,
+        0x0003_3BC2,
+        &[sub(b"EDID", z("fSneakBaseValue")), sub(b"DATA", (-25.0f32).to_le_bytes().to_vec())],
+    );
+    let plugin = [tes4(), top(b"GMST", &gmst)].concat();
+    let plugins = vec![Plugin::parse(&plugin, "Gmst.esm".into()).unwrap()];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let schema = schema();
+    let (table, j) = catalogue();
+    let forms = FormStore::build(&lo, &schema);
+    let refs = RefTable::build(&lo, &schema);
+    let data = GameData::build(&lo, &schema, table, &j, &refs);
+    let f = Fixture { data, forms, refs };
+    let mut g = game(&f);
+    g.cfg.strict = false;
+    g.run_source("con_SetGameSetting fSneakBaseValue -10", Default::default()).expect("compiles");
+    assert_eq!(g.world.setting_f32("fSneakBaseValue"), Some(-10.0));
+    let errs: Vec<_> = g.events.iter().filter(|e| matches!(e.kind, EventKind::ScriptError { .. })).collect();
+    assert!(errs.is_empty(), "expected zero script errors, got: {errs:?}");
+}
+
+#[test]
 fn deeper_than_thirty_calls_is_refused() {
     let f = udf_fixture();
     let mut g = game(&f);
@@ -4348,7 +4374,7 @@ fn message_ex_box_ex_and_debug_print() {
         _ => None,
     }).collect();
     assert_eq!(shown, vec![(Some("n 3".into()), vec![]), (Some("Pick".into()), vec!["Ok".into(), "Cancel".into()])]);
-    assert_eq!(g.message_box.as_ref().map(|m| m.buttons), Some(2));
+    assert_eq!(g.front_box_state().map(|m| m.buttons), Some(2));
     let printed: Vec<&str> = g.events.iter().filter_map(|e| match &e.kind {
         EventKind::ScriptPrint { text, .. } => Some(text.as_str()),
         _ => None,
@@ -4881,6 +4907,41 @@ fn main_loop_callbacks_of_function_scripts_outlive_a_load_unless_flag_8() {
     }
 }
 
+/// #5900: the pause menu's Mods page stands in for the original's start menu, a menu, so
+/// its frames (`Game::page_tick`) run JIP's main-loop callbacks of menu mode (flag 2) and
+/// the extender's delayed calls that run in menus, and not those of game mode only
+/// [documented: SetGameMainLoopCallback, 1 game mode, 2 menu mode; CallAfterFrames
+/// runWhen 1 "always"]. MCM Extender drives its JSON menus from such a callback
+/// (`SGMLC … 1 1 10`, its OnPauseMenuOpen.gek); none ran and its pages stayed empty.
+#[test]
+fn a_page_tick_runs_menu_mode_main_loop_callbacks_and_delayed_calls() {
+    use fnv_game::game::menus;
+    let f = udf_fixture();
+    let glob = |g: &Game| g.world.global(FormId(0x0000_0800)).unwrap();
+    let start = |source: &str| {
+        let mut g = game(&f);
+        g.run_source("set TestGlobal to 5", Default::default()).unwrap();
+        g.run_source(source, Default::default()).unwrap();
+        g
+    };
+    // TestSet sets TestGlobal to its parameter, 0 when called with none.
+    let mut g = start("SetGameMainLoopCallback TestSet 1 1 2");
+    g.tick();
+    assert_eq!(glob(&g), 5.0, "a menu-mode callback does not run in play");
+    g.page_tick(menus::START);
+    assert_eq!(glob(&g), 0.0, "it runs on the page");
+
+    let mut g = start("SetGameMainLoopCallback TestSet 1 1 1");
+    g.page_tick(menus::START);
+    assert_eq!(glob(&g), 5.0, "a game-mode callback does not run on the page");
+    g.tick();
+    assert_eq!(glob(&g), 0.0, "it runs in play");
+
+    let mut g = start("CallAfterFrames 1 TestSet 1");
+    g.page_tick(menus::START);
+    assert_eq!(glob(&g), 0.0, "a delayed call that runs always has its frame on the page");
+}
+
 #[test]
 fn console_functions_run_their_commands() {
     // #913 [documented: the Con_ pages, "Runs the console command … via a script"].
@@ -4911,6 +4972,33 @@ fn console_functions_run_their_commands() {
     assert_eq!(g.console_out, ["fDefaultFOV:Display = 80"]);
     q(&mut g, "con_RefreshINI\ncon_SaveINI").unwrap();
     assert_eq!(num(&mut g), Ok(XVal::Num(75.0)), "the files' value again");
+}
+
+/// #6144: a script that shows a menu and closes every menu in the same frame (the Pip-Boy
+/// 2500 mod's `ShowRepairMenu`, `EquipItem`, `con_CloseAllMenus`) leaves no menu for the
+/// engine to draw.
+#[test]
+fn a_menu_shown_and_closed_in_the_same_script_is_never_drawn() {
+    use fnv_game::functions::console::ConsoleRequest;
+    let f = fixture();
+    let mut g = game(&f);
+    let run = |g: &mut fnv_game::Game, body: &str| g.run_query(&format!("Begin Function {{ }}
+{body}
+End
+"), Default::default());
+    run(&mut g, "player.ShowRepairMenu
+con_CloseAllMenus").unwrap();
+    assert!(g.repair_requests.is_empty(), "no repair menu left to draw");
+    assert_eq!(g.menu, None, "MenuMode 0");
+    assert_eq!(g.console_requests, [ConsoleRequest::CloseMenus]);
+    // Shown alone, the request waits for the engine as before.
+    run(&mut g, "player.ShowRepairMenu").unwrap();
+    assert_eq!(g.repair_requests.len(), 1);
+    assert_eq!(g.menu, Some(fnv_game::repair::REPAIR_SERVICES_MENU));
+    // JIP's CloseActiveMenu closes it the same way.
+    run(&mut g, "CloseActiveMenu").unwrap();
+    assert!(g.repair_requests.is_empty());
+    assert_eq!(g.menu, None);
 }
 
 #[test]

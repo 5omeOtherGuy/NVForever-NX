@@ -82,7 +82,10 @@ fn lambda_open(low: &str) -> Option<(usize, usize)> {
 
 /// Where a line starts with `begin function` (no leading `(` on the same line), used
 /// when a script writes `ref r = (\n\tbegin function { ... }` across two lines: returns
-/// the byte offset right after `function`.
+/// the byte offset right after `function` [observed: Alternative Repairing (Nexus mod
+/// 52510), Alternative Repairing.esp scripts `altrepBreakdownArmorPromptUDF` and
+/// `altrepBreakdownWeapPromptUDF` write multiline block lambdas with `(` at the end of a
+/// line followed by `begin function { ... }` on the next line].
 fn bare_lambda_open(low: &str) -> Option<usize> {
     let trimmed = low.trim_start();
     let r = trimmed.strip_prefix("begin")?;

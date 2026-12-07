@@ -18,11 +18,13 @@
 //!   owner 2026-10-25): off, the arrows stay together whatever is drawn.
 //! - **Gun cross**: with the switch on and such a weapon drawn, the plain crosshair is
 //!   four thin solid bars put together as a cross, each bar's inner end on the cone's
-//!   edge, no nearer the middle than [`CROSS_REST`] [owner 2026-10-27]. The engine draws
-//!   them itself, [`BAR_WIDE`] across and [`BAR_LONG`] long, in the crosshair's colour, so
-//!   the cross needs no picture from the game [owner 2026-12-07, #5369: the HUD's
-//!   `target_*.dds` bars were too big and thick]. The settings page's Crosshair style
-//!   ([`CrosshairStyle`]; owner 2026-10-30) picks the cross or the parting arrows.
+//!   edge, no nearer the middle than the chosen gap [owner 2026-10-27]. The engine draws
+//!   them itself in the crosshair's colour, so the cross needs no picture from the game
+//!   [owner 2026-12-07, #5369: the HUD's `target_*.dds` bars were too big and thick]. The
+//!   settings page's Crosshair style ([`CrosshairStyle`]; owner 2026-10-30, #6663) picks
+//!   the cross, a dot, the cross with a dot, or the parting arrows; the rows under it
+//!   (size, thickness, gap, colour, outline) are [`look`]'s, with a preview beside their
+//!   note on the page.
 //! - **Hostile**: over an actor hostile to the player the crosshair is red, the crime
 //!   colour (`crate::hud_target::AimHostile`) [owner's playtest list 5, item 58;
 //!   documented: GECK wiki IsCrimeOrEnemy, "the red color of the crosshair"].
@@ -39,6 +41,8 @@ use crate::sim::SimState;
 use crate::tiles::vanilla::{DrawnByTiles, PromptTexts as Texts};
 use crate::{PlaySet, PlayState};
 use bevy::image::CompressedImageFormatSupport;
+
+pub mod look;
 use bevy::prelude::*;
 use fnv_font::{Font, Line};
 use fnv_sim::forms::BaseData;
@@ -54,18 +58,9 @@ const RETICLE: f32 = 64.0;
 /// The arrows' tips stand this far either side of the middle in the picture [observed:
 /// `glow_crosshair.dds`, the left arrow's tip at texel 30, the right's at 34].
 const TIP: f32 = 2.0;
-/// The gun cross's four bars, top, bottom, left and right [owner 2026-10-27].
-const BARS: [Vec2; 4] = [Vec2::new(0.0, -1.0), Vec2::new(0.0, 1.0), Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0)];
-/// A bar's length and width in the interface's units (960 to the view's height), drawn
-/// solid and centred on the cross's middle line [design: owner 2026-12-07, #5369, thinner
-/// than the 5-texel bars of the HUD's `target_*.dds` drawn before].
-const BAR_LONG: f32 = 14.0;
-const BAR_WIDE: f32 = 2.0;
-/// The bars' inner ends stand at least this far from the middle [design].
-pub const CROSS_REST: f32 = 4.0;
-/// [documented: hud_main_menu.xml `_SpreadChangeSpeed`].
-const SPREAD_SPEED: f32 = 0.125;
-/// The arrows go no further apart than this from the middle [design].
+/// The arrows go no further apart than this from the middle by default [design]; the
+/// Widest spread row (`look::SPREAD_LIMITS`) sets it, and the Spread speed row the pace
+/// (Normal: hud_main_menu.xml `_SpreadChangeSpeed`, 0.125) [documented].
 const MAX_SPREAD: f32 = 240.0;
 /// Font 7 [documented: the prompt's text box with the glow set and no font of its own;
 /// Fallout_default.ini `sFontFile_7`].
@@ -395,16 +390,25 @@ pub enum CrosshairStyle {
     /// The four bars of §7.
     #[default]
     Cross,
+    /// A dot in the middle (§8).
+    Dot,
+    /// The four bars with a dot in the middle (§8).
+    CrossAndDot,
+    /// A circle of four arcs that opens with the spread (§8).
+    Circle,
     /// The plain crosshair's two arrows, parting with the spread (§6).
     Arrows,
 }
 
 impl CrosshairStyle {
-    pub const ALL: [CrosshairStyle; 2] = [CrosshairStyle::Cross, CrosshairStyle::Arrows];
+    pub const ALL: [CrosshairStyle; 5] = [CrosshairStyle::Cross, CrosshairStyle::Dot, CrosshairStyle::CrossAndDot, CrosshairStyle::Circle, CrosshairStyle::Arrows];
 
     pub fn name(self) -> &'static str {
         match self {
             CrosshairStyle::Cross => "Cross",
+            CrosshairStyle::Dot => "Dot",
+            CrosshairStyle::CrossAndDot => "Cross and dot",
+            CrosshairStyle::Circle => "Circle",
             CrosshairStyle::Arrows => "Arrows",
         }
     }
@@ -437,7 +441,10 @@ pub struct ReticlePlugin;
 
 impl Plugin for ReticlePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<DynamicCrosshair>().init_resource::<CrosshairStyle>().add_systems(Update, draw.in_set(PlaySet::Ui).in_set(crate::test_aid::activation_sweep::Draw));
+        app.init_resource::<DynamicCrosshair>()
+            .init_resource::<CrosshairStyle>()
+            .init_resource::<look::ArrowPicture>()
+            .add_systems(Update, (draw.in_set(PlaySet::Ui).in_set(crate::test_aid::activation_sweep::Draw), look::update_preview));
         crate::settings::add_setting(
             app,
             crate::settings::Setting {
@@ -457,7 +464,7 @@ impl Plugin for ReticlePlugin {
                 key: "crosshair-style",
                 group: crate::pause::GROUP_MENUS,
                 label: "Crosshair style",
-                note: "With Dynamic crosshair on and a gun or thrown weapon drawn; otherwise the arrows show. Cross: four bars that part with the spread. Arrows: the plain crosshair's two arrows part instead.",
+                note: "With a gun or thrown weapon drawn; otherwise the arrows show. Cross: four bars that part with the spread. Dot, Cross and dot, Circle. Arrows: the original's.",
                 switches: "",
                 get: |_| false,
                 set: |_, _| {},
@@ -472,6 +479,7 @@ impl Plugin for ReticlePlugin {
                 ask_keep: false,
             },
         );
+        look::add_rows(app);
     }
 }
 
@@ -506,42 +514,24 @@ struct Cross {
     side: f32,
 }
 
-/// One of the gun cross's bars, pointing in from `dir` (module notes).
+/// One of the drawn crosshair's pieces (module notes, [`look::Piece`]).
 #[derive(Component)]
-struct Bar {
-    dir: Vec2,
-}
-
-/// A bar's top left corner and size from the view's middle, its inner end `gap` from the
-/// middle and centred on the cross's middle line.
-pub fn bar_rect(dir: Vec2, gap: f32) -> Rect {
-    let half = BAR_WIDE / 2.0;
-    let (min, size) = match (dir.x as i32, dir.y as i32) {
-        (0, -1) => (Vec2::new(-half, -gap - BAR_LONG), Vec2::new(BAR_WIDE, BAR_LONG)),
-        (0, _) => (Vec2::new(-half, gap), Vec2::new(BAR_WIDE, BAR_LONG)),
-        (-1, _) => (Vec2::new(-gap - BAR_LONG, -half), Vec2::new(BAR_LONG, BAR_WIDE)),
-        _ => (Vec2::new(gap, -half), Vec2::new(BAR_LONG, BAR_WIDE)),
-    };
-    Rect::from_corners(min, min + size)
-}
-
-fn place(node: &mut Node, r: Rect) {
-    let (left, top) = (crate::interface::u(r.min.x), crate::interface::u(r.min.y));
-    if node.left != left || node.top != top {
-        node.left = left;
-        node.top = top;
-    }
-}
+struct Drawn(look::Piece);
 
 /// How far an arrow's tip stands from the view's middle for a cone of `cone` degrees
 /// (half-angle) in a view `fov` radians high, in the interface's units (960 to the view's
 /// height): where the cone's edge meets the screen.
 pub fn spread_units(cone: f32, fov: f32) -> f32 {
+    spread_raw(cone, fov).clamp(0.0, MAX_SPREAD)
+}
+
+/// As [`spread_units`] without the limit (the look's scale and limit apply after).
+pub fn spread_raw(cone: f32, fov: f32) -> f32 {
     let half = (fov / 2.0).tan();
     if half <= 0.0 {
         return 0.0;
     }
-    (cone.to_radians().tan() / half * 480.0).clamp(0.0, MAX_SPREAD)
+    cone.to_radians().tan() / half * 480.0
 }
 
 /// The half of a picture: its left or right half.
@@ -588,9 +578,8 @@ fn spawn(commands: &mut Commands, kit: &Kit) {
             Some(p) => r.spawn((Cross { filled: true, side: 0.0 }, at(-half, -half, RETICLE, RETICLE), picture_node(p, color), Visibility::Hidden, DrawnByTiles)),
             None => r.spawn((Cross { filled: true, side: 0.0 }, at(-3.0, -3.0, 6.0, 6.0), BackgroundColor(color), Visibility::Hidden, DrawnByTiles)),
         };
-        for dir in BARS {
-            let rect = bar_rect(dir, CROSS_REST);
-            r.spawn((Bar { dir }, at(rect.min.x, rect.min.y, rect.width(), rect.height()), BackgroundColor(color), Visibility::Hidden, DrawnByTiles));
+        for piece in look::PIECES {
+            look::spawn_piece(r, piece, (Drawn(piece), DrawnByTiles));
         }
         r.spawn((Texts, Node { position_type: PositionType::Absolute, ..default() }));
     });
@@ -617,12 +606,12 @@ fn spawn_texts(p: &mut ChildSpawnerCommands, kit: &Kit, prompt: &Prompt) {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw(
     mut commands: Commands,
-    (state, wheel, style): (Res<State<PlayState>>, Option<Res<crate::weapon_wheel::WeaponWheel>>, Option<Res<CrosshairStyle>>),
+    (state, wheel, style, chosen, mut arrow_picture, aim_zoom): (Res<State<PlayState>>, Option<Res<crate::weapon_wheel::WeaponWheel>>, Option<Res<CrosshairStyle>>, Option<Res<look::CrosshairLook>>, Option<ResMut<look::ArrowPicture>>, Option<Res<crate::aim_zoom::AimZoom>>),
     target: Res<Target>,
     sim: Res<SimState>,
     (combat, hostile, bar, camera, time, dynamic, control): (Option<Res<crate::combat::Combat>>, Option<Res<crate::hud_target::AimHostile>>, Option<Res<crate::hud_target::HudTarget>>, Query<&Projection, With<crate::PlayerCamera>>, Res<Time>, Option<Res<DynamicCrosshair>>, Option<Res<crate::control::PlayerControl>>),
     mut spread: Local<f32>,
-    mut logged: Local<(bool, i32, bool, Option<String>, Option<bool>, Option<bool>, Option<CrosshairStyle>, Option<bool>)>,
+    mut logged: Local<(bool, i32, bool, Option<String>, Option<bool>, Option<String>, Option<CrosshairStyle>, Option<bool>)>,
     (locks, bindings, creator, sights, scope, driven, kill_cam, tweaks, vats): (
         Option<Res<ControlLocks>>,
         Option<Res<crate::bindings::Bindings>>,
@@ -640,9 +629,10 @@ fn draw(
     mut kit: Local<Option<Kit>>,
     (mut shown, mut sweep, campfires): (Local<Option<Prompt>>, Option<ResMut<crate::test_aid::activation_sweep::ActivationSweep>>, Option<Res<crate::campfire::Campfires>>),
     mut root: Query<&mut Visibility, With<Root>>,
-    (mut crosses, mut bars): (
-        Query<(&Cross, &mut Visibility, &mut Node, Option<&mut ImageNode>), Without<Root>>,
-        Query<(&Bar, &mut Visibility, &mut Node, &mut BackgroundColor), (Without<Root>, Without<Cross>)>,
+    (mut crosses, mut bars, mut rings): (
+        Query<(&Cross, &mut Visibility, &mut Node, Option<&mut ImageNode>), (Without<Root>, Without<look::Ring>)>,
+        Query<(&Drawn, &mut Visibility, &mut Node, &mut BackgroundColor, &mut Outline, Option<&Children>), (Without<Root>, Without<Cross>, Without<look::Ring>)>,
+        look::Rings,
     ),
     (texts, (roots, mut rebuild), glance): (Query<Entity, With<Texts>>, (Query<Entity, With<Root>>, crate::interface::HudRebuild), Option<Res<crate::pipboy::glance::Glance>>),
 ) {
@@ -689,13 +679,17 @@ fn draw(
         if playing {
             let loaded = Kit::load(data.as_deref(), &mut images, bc_supported(formats.as_deref()));
             spawn(&mut commands, &loaded);
+            if let Some(a) = arrow_picture.as_deref_mut() {
+                a.0 = loaded.plain.clone();
+            }
             *kit = Some(loaded);
         }
         return;
     };
     let show = |on: bool| if on { Visibility::Inherited } else { Visibility::Hidden };
     // Down a gun's true iron sights the sights are the aim, through a scope its reticle
-    // (docs/spec-notes/weapon-scopes.md §2): no crosshair.
+    // (docs/spec-notes/weapon-scopes.md §2): no crosshair, unless the crosshair's aiming
+    // or scope row puts a dot there (`look::shown`, #6663).
     let scoped = scope.is_some_and(|s| s.on);
     // The player's tweak hides it while reloading too [design: docs/design/tweaks.md].
     // Reloading now (a reload or a jam's clearing), not `WeaponAnim::reload`, which names the
@@ -704,7 +698,22 @@ fn draw(
     let reloading = tweaks.as_ref().is_some_and(|t| t.hide_crosshair_reloading) && combat.as_deref().is_some_and(crate::combat::Combat::player_reloading);
     // The player's tweak keeps it down the iron sights (a scope still hides it) [design: docs/design/tweaks.md].
     let keep = tweaks.as_ref().is_some_and(|t| t.crosshair_when_aiming);
-    let sights = (sights.is_some_and(|s| s.0) && !keep) || scoped || reloading;
+    let look = chosen.as_deref().copied().unwrap_or_default();
+    let style = style.map_or_else(CrosshairStyle::default, |s| *s);
+    let dynamic = dynamic.is_none_or(|d| d.0);
+    let third = control.as_ref().is_some_and(|c| c.third_person_view());
+    let situation = look::Situation {
+        gun: combat.as_ref().is_some_and(|c| c.crosshair_cone.is_some()),
+        shotgun: combat.as_ref().is_some_and(|c| c.crosshair_aim_cone.is_some()),
+        third_person: third,
+        sights: sights.is_some_and(|s| s.0),
+        aiming: aim_zoom.is_some_and(|a| a.aimed),
+        scoped,
+        keep_down_sights: keep,
+    };
+    let plain = look::shown(dynamic, style, &look, situation);
+    // Hidden down the sights or by a scope: the crosshair and its prompt go, as before.
+    let sights = (plain == look::Shown::Hidden && ((situation.sights && !keep) || scoped)) || reloading;
     if sights != logged.2 {
         logged.2 = sights;
         info!("crosshair: {}", if !sights { "shown again" } else if scoped { "hidden by the scope" } else if reloading { "hidden while reloading" } else { "hidden down the true iron sights" });
@@ -729,22 +738,24 @@ fn draw(
     locks.movement |= pip_up;
     let aimed = target.0.as_ref().is_some_and(Targeted::prompted);
     let foe = hostile.is_some_and(|h| h.0);
-    let colour = if foe || target.0.as_ref().is_some_and(|t| t.crime) { crime_colour() } else { amber(255.0) };
+    // The chosen colour, red over a hostile, at the crosshair's opacity.
+    let colour = look.faded(if foe || target.0.as_ref().is_some_and(|t| t.crime) { crime_colour() } else { look.colour() });
     // The arrows' tips on the cone's edge, moving there a share of the way each frame.
     let fov = camera.iter().find_map(|p| match p {
         Projection::Perspective(p) => Some(p.fov),
         _ => None,
     });
-    let dynamic = dynamic.is_none_or(|d| d.0);
     if logged.4 != Some(dynamic) {
         info!("reticle: dynamic crosshair {}", if dynamic { "on" } else { "off: the arrows stay together" });
         logged.4 = Some(dynamic);
     }
-    let want = match (combat.as_ref().and_then(|c| c.crosshair_cone).filter(|_| dynamic), fov) {
-        (Some(cone), Some(fov)) => spread_units(cone, fov),
+    // A shotgun's aim alone with the Shotguns row on Aim (`Combat::crosshair_aim_cone`).
+    let cone = combat.as_ref().and_then(|c| if look.shotgun_aim() { c.crosshair_aim_cone.or(c.crosshair_cone) } else { c.crosshair_cone });
+    let want = match (cone.filter(|_| plain.spreads()), fov) {
+        (Some(cone), Some(fov)) => look.spread_on_screen(spread_raw(cone, fov)),
         _ => 0.0,
     };
-    let share = (SPREAD_SPEED * time.delta_secs() * 60.0).min(1.0);
+    let share = (look.spread_speed() * time.delta_secs() * 60.0).min(1.0);
     *spread += (want - *spread) * share;
     if (want - *spread).abs() < 0.05 {
         *spread = want;
@@ -752,36 +763,30 @@ fn draw(
     // One line when the colour changes or the spread settles somewhere new.
     let now = (foe, spread.round() as i32);
     if now.0 != logged.0 || (*spread == want && (now.1 - logged.1).abs() >= 2) {
-        info!("reticle: {} spread {:.1} (cone {:.2} deg)", if foe { "hostile" } else { "plain" }, *spread, combat.as_ref().and_then(|c| c.crosshair_cone).unwrap_or(0.0));
+        info!("reticle: {} spread {:.1} (cone {:.2} deg)", if foe { "hostile" } else { "plain" }, *spread, cone.unwrap_or(0.0));
         (logged.0, logged.1) = now;
     }
-    let style = style.map_or_else(CrosshairStyle::default, |s| *s);
     if logged.6 != Some(style) {
         info!("reticle: crosshair style {}", style.name());
         logged.6 = Some(style);
     }
-    // A gun or thrown weapon drawn, with the switch on and the Cross style: the four bars
-    // in place of the arrows (module notes).
-    let cross = dynamic && style == CrosshairStyle::Cross && combat.as_ref().is_some_and(|c| c.crosshair_cone.is_some());
-    if logged.5 != Some(cross) {
-        info!("reticle: {}", if cross { "gun cross (four bars)" } else { "arrows" });
-        logged.5 = Some(cross);
+    // What the crosshair is now (module notes, `look::shown`): one line when it changes.
+    let words = look::words(plain, style, situation.gun);
+    if logged.5.as_deref() != Some(words.as_str()) {
+        info!("reticle: {words}");
+        logged.5 = Some(words);
     }
     // The player's tweaks: no crosshair in first or in third person (the prompt stays)
     // [design: docs/design/tweaks.md].
-    let third = control.as_ref().is_some_and(|c| c.third_person_view());
     let view_hidden = tweaks.as_ref().is_some_and(|t| if third { t.hide_crosshair_third } else { t.hide_crosshair_first });
-    let gap = spread.max(CROSS_REST);
-    for (b, mut v, mut node, mut fill) in &mut bars {
-        v.set_if_neq(show(!view_hidden && !locks.movement && !aimed && cross));
-        fill.set_if_neq(BackgroundColor(colour));
-        if cross {
-            place(&mut node, bar_rect(b.dir, gap));
-        }
+    for (d, mut v, mut node, mut fill, mut edge, children) in &mut bars {
+        let on = look::apply(d.0, plain, &look, *spread, colour, (&mut node, &mut fill, &mut edge), children, &mut rings);
+        v.set_if_neq(show(!view_hidden && !locks.movement && !aimed && on));
     }
-    let shift = (*spread - TIP).max(0.0);
+    let arrows = matches!(plain, look::Shown::Arrows { .. });
+    let shift = if plain.spreads() { (*spread - TIP).max(0.0) } else { 0.0 };
     for (c, mut v, mut node, image) in &mut crosses {
-        v.set_if_neq(show(!view_hidden && !locks.movement && c.filled == aimed && (c.filled || !cross)));
+        v.set_if_neq(show(!view_hidden && !locks.movement && c.filled == aimed && (c.filled || arrows)));
         if let Some(mut image) = image.filter(|i| i.color != colour) {
             image.color = colour;
         }
@@ -891,7 +896,8 @@ mod tests {
             assert_eq!(CrosshairStyle::by_name(s.name()), Some(s));
         }
         assert_eq!(CrosshairStyle::by_name(" arrows "), Some(CrosshairStyle::Arrows));
-        assert_eq!(CrosshairStyle::by_name("Dot"), None);
+        assert_eq!(CrosshairStyle::by_name("cross AND dot"), Some(CrosshairStyle::CrossAndDot));
+        assert_eq!(CrosshairStyle::by_name("Ring"), None);
     }
 
     #[test]
@@ -968,17 +974,6 @@ mod tests {
         assert_eq!(spread_units(45.0, fov), MAX_SPREAD);
         assert_eq!(half_rect(None, -1.0), Rect::new(0.0, 0.0, 32.0, 64.0));
         assert_eq!(half_rect(Some(Rect::new(10.0, 0.0, 30.0, 20.0)), 1.0), Rect::new(20.0, 0.0, 30.0, 20.0));
-    }
-
-    #[test]
-    fn the_bars_inner_ends_stand_the_gap_from_the_middle_on_one_line() {
-        let gap = 10.0;
-        let [top, bottom, left, right] = BARS.map(|d| bar_rect(d, gap));
-        assert_eq!((top.max.y, bottom.min.y, left.max.x, right.min.x), (-gap, gap, -gap, gap));
-        // Each bar centred on the cross's middle line.
-        assert_eq!((top.center().x, bottom.center().x), (0.0, 0.0));
-        assert_eq!((left.center().y, right.center().y), (0.0, 0.0));
-        assert_eq!((top.size(), left.size()), (Vec2::new(BAR_WIDE, BAR_LONG), Vec2::new(BAR_LONG, BAR_WIDE)));
     }
 
     #[test]

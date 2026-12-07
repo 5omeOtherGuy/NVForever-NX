@@ -134,6 +134,7 @@ fn combat_snap_app(snap: BulletSnap) -> App {
         load_ammo: None,
         chosen_ammo: std::collections::BTreeMap::new(),
         crosshair_cone: None,
+        crosshair_aim_cone: None,
         player_spread: None,
         grenade_hold: 0.0,
         grenade_held: false,

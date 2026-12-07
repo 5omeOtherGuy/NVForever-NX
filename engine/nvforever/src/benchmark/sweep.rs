@@ -116,6 +116,7 @@ pub(crate) const DISPLAY_HEADINGS: &[(&str, Option<&str>)] = &[
         Some("every benchmark draws without generated frames, and latency reduction changes when input shows, which a sweep does not measure"),
     ),
     ("Interface", Some("the game's interface, which a benchmark does not draw")),
+    ("Crosshair", Some("the game's interface, which a benchmark does not draw")),
     ("Colours", Some("the game's interface, which a benchmark does not draw")),
     (
         "Performance Overlay",

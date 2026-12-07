@@ -4856,7 +4856,9 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     a curl field). The detail volume is 64^3 RGBA8 repeating every 16,384 units: R and G two wisp values
     (`|gradient noise|`, so a thin sheet survives), B and A two billow values (one minus a Worley sum).
     Both store what is removed. They bake on a thread of their own after the start (cloud_noise.rs
-    `bake_volumes`); until they arrive this path draws nothing. Their means as the shader mixes them
+    `bake_volumes`); until they arrive this path draws nothing. A bake whose thread does not start or
+    fails is started again, up to three bakes a run (`BAKE_ATTEMPTS`), since without it the clouds keep
+    the refined march, and that without the aerial perspective LUT. Their means as the shader mixes them
     (wisp 0.45 G, billow 0.40 A) are measured from the baked bytes and stand in for taps that skip the
     detail lookup.
   - *The thin-medium density* [design] (`arch_density_cells`, `arch_density_deck`): no surface. In the

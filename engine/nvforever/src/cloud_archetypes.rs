@@ -1398,23 +1398,32 @@ impl CloudArchetypeCpuMaps {
     }
 }
 
+/// Bakes started in a run at most: a bake whose thread did not start or failed is started again
+/// (the next frame the rows want it), so one failure does not cost the archetype march, and with it
+/// the clouds' aerial perspective, for the whole run [design, #6078].
+const BAKE_ATTEMPTS: u8 = 3;
+
 /// Start baking the 2D archetype maps and 3D shape/detail volumes lazily on a worker thread
 /// the first time either Volumetric clouds or Cloud shadows is enabled under Physical lighting
-/// (avoids synchronous startup CPU cost and map/volume allocation when both rows are disabled).
+/// (avoids synchronous startup CPU cost and map/volume allocation when both rows are disabled);
+/// again after a failure, up to [`BAKE_ATTEMPTS`] in all.
 fn ensure_cloud_archetypes(
     mut commands: Commands,
     graphics: Option<Res<crate::graphics::Graphics>>,
     pending: Option<Res<PendingCloudVolumes>>,
-    mut attempted: Local<bool>,
+    mut attempts: Local<u8>,
 ) {
-    if *attempted || pending.is_some() {
+    if *attempts >= BAKE_ATTEMPTS || pending.is_some() {
         return;
     }
     let needed = graphics.as_deref().is_some_and(|g| g.volumetric_clouds || g.cloud_shadows);
     if !needed {
         return;
     }
-    *attempted = true;
+    *attempts += 1;
+    if *attempts > 1 {
+        info!("cloud archetypes: baking again (attempt {} of {BAKE_ATTEMPTS})", *attempts);
+    }
     let task = std::thread::Builder::new().name("nvf-cloud-bake".into()).spawn(|| {
         let t0 = std::time::Instant::now();
         let maps = bake_all();
@@ -1433,7 +1442,7 @@ fn ensure_cloud_archetypes(
     });
     match task {
         Ok(handle) => commands.insert_resource(PendingCloudVolumes(Some(handle))),
-        Err(e) => warn!("cloud archetypes: the bake thread did not start ({e}); no archetype clouds"),
+        Err(e) => warn!("cloud archetypes: the bake thread did not start ({e}; attempt {} of {BAKE_ATTEMPTS}); no archetype clouds until a bake finishes", *attempts),
     }
 }
 
@@ -1469,7 +1478,7 @@ fn adopt_cloud_volumes(
     let done = pending.0.take().and_then(|h| h.join().ok());
     commands.remove_resource::<PendingCloudVolumes>();
     let Some(done) = done else {
-        warn!("cloud archetypes: the bake thread failed; no archetype clouds");
+        warn!("cloud archetypes: the bake thread failed; no archetype clouds until a bake finishes (started again up to {BAKE_ATTEMPTS} times a run)");
         return;
     };
     let cpu_maps = CloudArchetypeCpuMaps::from_baked(&done.maps);

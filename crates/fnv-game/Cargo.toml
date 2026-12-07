@@ -42,6 +42,10 @@ tracing-subscriber = "0.3"
 name = "integration"
 path = "tests/main.rs"
 
+[[test]]
+name = "anim_sound_visibility"
+path = "tests/anim_sound_visibility.rs"
+
 # Change process-wide state (mod_files' roots, nvse_jg7's combat-music flag,
 # source_compile's mode).
 [[test]]
@@ -116,6 +120,11 @@ path = "tests/jip_handler_context.rs"
 [[test]]
 name = "jip_registration_provenance"
 path = "tests/jip_registration_provenance.rs"
+
+# Drivables pack fixtures own the process-wide Data read roots.
+[[test]]
+name = "drivables_registry"
+path = "tests/drivables_registry.rs"
 
 # File enumeration controls own and restore the process-wide Data read roots.
 [[test]]

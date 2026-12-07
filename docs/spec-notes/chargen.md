@@ -404,6 +404,16 @@ unscrolled drawing. The scrolling described in §3.1 and §4.1 belongs only to t
   Tester]. The Vigor Tester stays for Doc Mitchell's first visit
   (`ShowLoveTesterMenuParams`). The tag-skill menu starts with the old three tagged (the
   SetTagSkills rule of §1). Each kept call is logged `revision: keeps …`.
+- A trait's RemovePerk by the revision also takes back what its abilities' script
+  effects added with ModActorValue (#6142). Old World Blues' Skilled (its ability
+  NVDLC03TraitSkilledAE, script 0x01012EBB) adds +5 to each skill in
+  ScriptEffectStart and has no ScriptEffectFinish [observed: `fnvtool script
+  decompile`]. The original's SetActorValue of each skill clears it [hypothesis]. Here
+  those calls keep the skills, so a re-taken Skilled gave +10 and a dropped one left +5.
+  The amounts are recorded per ability as its effect script adds them
+  (`ActorExtra::ability_mods`, saved). A re-taken trait therefore adds its bonus once,
+  and a dropped one leaves none. Value Modifier abilities (Good Natured) end with
+  their effects and need nothing [design].
 - The script is known by its record (SCPT 001164A4) whichever plugin edited it last:
   OldWorldBlues.esm overrides it with the same calls [observed: `fnvtool script
   decompile` of the base game and add-ons; the owner's game ran

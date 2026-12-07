@@ -15,7 +15,7 @@ default = ["desktop"]
 desktop = [
     "dep:nvf-dlss-files", "dep:uuid", "dep:eframe", "dep:egui_extras", "dep:image",
     "dep:egui_commonmark", "dep:ureq", "dep:sha2", "dep:zip", "dep:tar", "dep:flate2",
-    "dep:rfd", "dep:windows-sys", "dep:winresource",
+    "dep:rfd", "dep:windows-sys", "dep:winresource", "dep:trash",
 ]
 mobile = []
 
@@ -63,14 +63,21 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 tar = { version = "0.4", default-features = false, optional = true }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"], optional = true }
 
+# Remove mod (right-click on the Mods page): the folder goes to the system's bin, the Recycle
+# Bin on Windows and the freedesktop Trash on Linux (files only, no `portal`: that brings zbus;
+# `jiff` writes the DeletionDate file managers show and restore by).
+# MIT.
+trash = { version = "5.4", default-features = false, features = ["freedesktop", "coinit_apartmentthreaded", "jiff"], optional = true }
+
 # The game-folder and program pickers, as the game's first start has them. MIT. Windows only:
 # on Linux rfd's portal backend brings zbus/zvariant (unmaintained, RustSec), so the folder
 # is typed there, as the game's own setup asks for it on Linux (`--data` or `[Game] Path`).
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.15", default-features = false, features = ["common-controls-v6"], optional = true }
 # The displays and their modes for the Resolution and Monitor lists (src/display.rs):
-# EnumDisplayDevicesW / EnumDisplaySettingsW. The version winit already brings. MIT/Apache-2.0.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi"], optional = true }
+# EnumDisplayDevicesW / EnumDisplaySettingsW; OpenProcess for the leftover temporary folders
+# (src/fomod.rs `process_alive`, #5395). The version winit already brings. MIT/Apache-2.0.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Threading"], optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = { version = "0.1", optional = true }

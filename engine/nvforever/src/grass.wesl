@@ -45,6 +45,14 @@ import bevy_render::globals::Globals;
 @if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS) import bevy_pbr::render::mesh_view_bindings::lights;
 @if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS) import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT;
 @if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS) import bevy_pbr::render::shadows::fetch_directional_shadow;
+// The scrub translucency's sun takes what the surface's own sun takes in the lighting loop
+// (pbr_functions.wesl): the contact shadow S, then the sun visibility V = K * min(C, T)
+// (sun_visibility.wesl) [design, #6075].
+@if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS && CONTACT_SHADOWS && DEPTH_PREPASS) import bevy_pbr::render::pbr_functions::calculate_contact_shadow;
+@if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS && CONTACT_SHADOWS && DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::contact_shadows_settings;
+@if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS && CONTACT_SHADOWS && DEPTH_PREPASS) import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT;
+@if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS && NVF_SUN_VISIBILITY) import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT;
+@if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS && NVF_SUN_VISIBILITY) import nvforever::sun_visibility::nvf_sun_visibility;
 @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
 // The prepass view bind group holds the globals at binding 1 (the main pass at 11).
@@ -226,7 +234,9 @@ fn fragment(
     var lit = nvf_apply_pbr_lighting(pbr_input, grass_weights).rgb;
     // Backlit desert scrub translucency fallback under Physical lighting when SSS is off
     // (when SSS is on, GrassSway::specialize enables NVF_FOLIAGE_SSS for full multi-light
-    // foliage transmission inside nvf_apply_pbr_lighting).
+    // foliage transmission inside nvf_apply_pbr_lighting). Its sun is shaded as the light
+    // loop shades the surface's own: the cascade shadow C (read past the blade, toward the
+    // light), the contact shadow S, then V = K * min(C, T) for the outdoor sun [design, #6075].
     @if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS) {
         let view_z = dot(vec4<f32>(view.view_from_world[0].z, view.view_from_world[1].z, view.view_from_world[2].z, view.view_from_world[3].z), in.world_position);
         let albedo = pbr_input.material.base_color.rgb;
@@ -244,6 +254,15 @@ fn fragment(
                 let back_pos = in.world_position + vec4<f32>(L * 6.0, 0.0);
                 let back_n = select(pbr_input.world_normal, -pbr_input.world_normal, dot(pbr_input.N, L) < 0.0);
                 sh = fetch_directional_shadow(i, back_pos, back_n, view_z, in.position.xy);
+            }
+            @if(CONTACT_SHADOWS && DEPTH_PREPASS)
+            if contact_shadows_settings.linear_steps > 0u && sh > 0.0
+                    && (light.flags & DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT) != 0u {
+                sh *= calculate_contact_shadow(in.world_position.xyz, in.position.xy, L, contact_shadows_settings.linear_steps);
+            }
+            @if(NVF_SUN_VISIBILITY)
+            if (light.flags & DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT) != 0u {
+                sh = nvf_sun_visibility(in.world_position.xyz, L, sh, view_z);
             }
             if sh <= 0.001 {
                 continue;

@@ -365,25 +365,14 @@ pub(crate) fn physical_directional_gain(interior: bool, sun_up: bool) -> f32 {
     }
 }
 
-/// Earth atmosphere constants (Hillaire EGSR 2020 / Nishita, km) tuned for Mojave elevation (~1.1 km).
-const ATMO_RE: f32 = 6360.0;
-const ATMO_RA: f32 = 6460.0;
-const ATMO_H0: f32 = 1.1;
-const ATMO_HR: f32 = 8.0;
-const ATMO_HM: f32 = 1.0;
-const BETA_R: Vec3 = Vec3::new(4.60e-3, 13.00e-3, 35.50e-3);
-const BETA_O: Vec3 = Vec3::new(1.10e-3, 2.35e-3, 0.06e-3);
-const ATMO_SUN_IRRADIANCE: f32 = 8.2;
-
-fn ray_sphere_exit(r: f32, mu: f32, rad: f32) -> f32 {
-    let disc = (r * r * (mu * mu - 1.0) + rad * rad).max(0.0);
-    (-r * mu + disc.sqrt()).max(0.0)
-}
+/// Earth atmosphere constants (Hillaire EGSR 2020, km) shared with `atmo_luts.rs`.
+const ATMO_RE: f32 = crate::atmo_luts::ATMO_RE;
+const ATMO_RA: f32 = crate::atmo_luts::ATMO_RA;
+const ATMO_H0: f32 = crate::atmo_luts::ATMO_H0;
 
 /// Mojave aerosol Mie scattering coefficient (`/km`) modulated by weather clearness `[0, 1]`.
 pub(crate) fn physical_mie_coeff(clearness: f32) -> f32 {
-    let c = clearness.clamp(0.0, 1.0);
-    14.0e-3 + (1.0e-3 - 14.0e-3) * c
+    crate::atmo_luts::mie_scattering(clearness)
 }
 
 /// Spherical Rayleigh + Mie + Chappuis ozone transmittance from radial altitude `r` (km) toward sun cosine `mu_s`.
@@ -396,82 +385,31 @@ pub(crate) fn physical_sun_transmittance(r: f32, mu_s: f32, beta_m_ext: f32) -> 
             return Vec3::ZERO;
         }
     }
-    let t_max = ray_sphere_exit(r, mu_s, ATMO_RA);
-    let (mut od_r, mut od_m, mut od_o, mut prev_t) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-    for j in 0..4 {
-        let u = (j + 1) as f32 / 4.0;
-        let cur_t = t_max * u * u;
-        let dt = cur_t - prev_t;
-        let mid_t = 0.5 * (prev_t + cur_t);
-        prev_t = cur_t;
+    let t_max = crate::atmo_luts::ray_sphere_exit(r, mu_s, ATMO_RA);
+    let steps = 16usize;
+    let dt = t_max / steps as f32;
+    let (mut od_r, mut od_m, mut od_o) = (0.0f32, 0.0f32, 0.0f32);
+    for j in 0..steps {
+        let mid_t = (j as f32 + 0.5) * dt;
         let h = ((r * r + mid_t * mid_t + 2.0 * r * mid_t * mu_s).max(0.0).sqrt() - ATMO_RE).max(0.0);
-        od_r += (-h / ATMO_HR).exp() * dt;
-        od_m += (-h / ATMO_HM).exp() * dt;
-        od_o += (1.0 - (h - 25.0).abs() / 15.0).max(0.0) * dt;
+        let (rho_r, rho_m, rho_o) = crate::atmo_luts::medium_densities(h);
+        od_r += rho_r * dt;
+        od_m += rho_m * dt;
+        od_o += rho_o * dt;
     }
-    let tau = BETA_R * od_r + Vec3::splat(beta_m_ext * od_m) + BETA_O * od_o;
+    let tau = crate::atmo_luts::BETA_R * od_r + Vec3::splat(beta_m_ext * od_m) + crate::atmo_luts::BETA_O * od_o;
     Vec3::new((-tau.x).exp(), (-tau.y).exp(), (-tau.z).exp()) * earth_vis
 }
 
-/// 8-step quadratic spherical Rayleigh/Mie/Ozone sky radiance matching `sky.wesl` `eval_physical_sky`.
+/// 16-step Hillaire 2020 multi-scattering spherical sky radiance matching `sky.wesl` `eval_physical_sky`.
 pub(crate) fn eval_physical_sky(dir: Vec3, sun_dir: Vec3, clearness: f32) -> Vec3 {
-    let d = dir.normalize_or(Vec3::Y);
-    let s = sun_dir.normalize_or(Vec3::Y);
-    let c_clamped = clearness.clamp(0.0, 1.0);
-    let d_sky = if d.y < 0.004 {
-        let h2 = d.x * d.x + d.z * d.z;
-        let h_dir = if h2 > 1e-8 { Vec3::new(d.x, 0.0, d.z) / h2.sqrt() } else { Vec3::X };
-        (h_dir + Vec3::new(0.0, 0.004, 0.0)).normalize()
-    } else {
-        d
-    };
-    let mu_v = d_sky.y.max(0.004);
-    let cos_t = d_sky.dot(s).clamp(-1.0, 1.0);
+    crate::atmo_luts::eval_physical_sky(dir, sun_dir, clearness)
+}
 
-    let beta_m_s = physical_mie_coeff(c_clamped);
-    let beta_m_e = beta_m_s * 1.11;
-    let phase_r = (3.0 / (16.0 * PI)) * (1.0 + cos_t * cos_t);
-    let g = 0.68 + 0.14 * c_clamped;
-    let hg_d = (1.0 + g * g - 2.0 * g * cos_t).max(0.025);
-    let phase_m = (3.0 / (8.0 * PI)) * ((1.0 - g * g) * (1.0 + cos_t * cos_t)) / ((2.0 + g * g) * hg_d * hg_d.sqrt());
-
-    let r0 = ATMO_RE + ATMO_H0;
-    let t_max = ray_sphere_exit(r0, mu_v, ATMO_RA);
-    let mut accum = Vec3::ZERO;
-    let mut trans_v = Vec3::ONE;
-    let mut prev_t = 0.0f32;
-    for i in 0..8 {
-        let u = (i + 1) as f32 / 8.0;
-        let cur_t = t_max * u * u;
-        let dt = cur_t - prev_t;
-        let mid_t = 0.5 * (prev_t + cur_t);
-        prev_t = cur_t;
-        let p = Vec3::new(d_sky.x * mid_t, r0 + d_sky.y * mid_t, d_sky.z * mid_t);
-        let r = p.length();
-        let h = (r - ATMO_RE).max(0.0);
-        let rho_r = (-h / ATMO_HR).exp();
-        let rho_m = (-h / ATMO_HM).exp();
-        let rho_o = (1.0 - (h - 25.0).abs() / 15.0).max(0.0);
-        let mu_s = (p.dot(s) / r.max(1.0)).clamp(-1.0, 1.0);
-        let t_sun = physical_sun_transmittance(r, mu_s, beta_m_e);
-        let ext = BETA_R * rho_r + Vec3::splat(beta_m_e * rho_m) + BETA_O * rho_o;
-        let step_t = Vec3::new((-ext.x * dt).exp(), (-ext.y * dt).exp(), (-ext.z * dt).exp());
-        let ms_sun = smoothstep(-0.10, 0.20, mu_s);
-        let scat = BETA_R * (rho_r * phase_r) + Vec3::splat(beta_m_s * rho_m * phase_m);
-        let ms = (BETA_R * rho_r + Vec3::splat(beta_m_s * rho_m)) * (0.022 / (4.0 * PI) * ms_sun);
-        let s_tot = t_sun * scat + ms;
-        let integ = (s_tot - s_tot * step_t) / ext.max(Vec3::splat(1e-6));
-        accum += trans_v * integ;
-        trans_v *= step_t;
-    }
-
-    let night = Vec3::new(0.0007, 0.0016, 0.0040) * (0.6 + 0.5 * (1.0 - mu_v).powi(2));
-    let mut sky = accum * ATMO_SUN_IRRADIANCE + night;
-    if d.y < 0.0 {
-        let ground_tint = smoothstep(0.0, 0.15, -d.y);
-        sky = sky.lerp(sky * Vec3::new(0.30, 0.24, 0.17), ground_tint);
-    }
-    sky
+/// The physical sky's twilight glow in the weather's colours (`atmo_luts::twilight_glow`,
+/// sky.wesl `twilight_glow`), added to [`eval_physical_sky`].
+pub(crate) fn twilight_glow(dir: Vec3, sun_dir: Vec3, clearness: f32, colours: crate::atmo_luts::TwilightColours) -> Vec3 {
+    crate::atmo_luts::twilight_glow(dir, sun_dir, clearness, colours)
 }
 
 /// Light level that makes a colour of 1.0 light a white surface to 1.0 on screen: the
@@ -498,6 +436,10 @@ pub struct SkyDisplay {
     #[texture(103)]
     #[sampler(104)]
     pub glare_texture: Option<Handle<Image>>,
+    /// Packed 256×96 Rgba16Float Hillaire 2020 transmittance + multi-scattering LUT (atmo_luts.rs).
+    #[texture(105)]
+    #[sampler(106)]
+    pub atmo_lut: Option<Handle<Image>>,
 }
 
 /// What the sky's parts take besides their own colour (sky.wesl): the sky level, linear
@@ -541,6 +483,12 @@ pub struct SkyLight {
     /// The sun's disc enlarged (the fair sun aid): x the magnification of the sun texture's
     /// middle (0: none), y that middle's radius in the texture (uv), z the factor on the rest.
     pub disc: Vec4,
+    /// Physical lighting only (zero otherwise): rgb the twilight glow's horizon band colour
+    /// ([`SkyState::twilight_colours`] `horizon`, sky.wesl `twilight_glow`); w unused.
+    pub twilight: Vec4,
+    /// Physical lighting only (zero otherwise): rgb the twilight glow's arch colour
+    /// ([`SkyState::twilight_colours`] `upper`); w unused.
+    pub twilight_upper: Vec4,
     /// Visual preset sky overrides (`tone_presets.rs`): x sky brightness scale (1 unchanged),
     /// y sky saturation multiplier (1 unchanged).
     pub preset: Vec4,
@@ -557,6 +505,8 @@ impl Default for SkyLight {
             moon: Vec4::ZERO,
             night: Vec4::ZERO,
             disc: Vec4::ZERO,
+            twilight: Vec4::ZERO,
+            twilight_upper: Vec4::ZERO,
             preset: Vec4::new(1.0, 1.0, 0.0, 0.0),
         }
     }
@@ -1297,16 +1247,25 @@ impl SkyState {
         self.changed = true;
     }
 
-    /// ReleaseWeatherOverride: the weather "resumes normal dynamic operation" [documented:
-    /// GECK wiki ReleaseWeatherOverride]: the script's weather, held or not, ends, and the
-    /// climate's (or region's) pick shows again, fading in. Before, a release left the
-    /// script's weather up until the next roll, which under the Mojave's volatility of 0
-    /// may never come (#6097: Lonesome Road's finale forces NVDLC04WastelandClear, without
-    /// the flag, then releases it; the Mojave stayed dark) [hypothesis: the original
-    /// changes back at once; observer check 6097-weather-release].
+    /// ReleaseWeatherOverride: a weather a script holds (the override flag) ends, and the
+    /// climate's (or region's) pick shows again, fading in [documented: GECK wiki
+    /// ReleaseWeatherOverride, "resume normal dynamic operation"; observed: the original
+    /// changed back within 30 loops, capture o36f_weather2_6097]. A script's weather that
+    /// was never held is left as it is: the original kept NVHooverDamWeather, forced
+    /// without the flag, 2.3 game hours after a release; it gives way at the weather
+    /// system's next roll (a MoveTo into another region ended it) [observed: same capture,
+    /// world.md §6 "Choosing a weather", #6097].
     pub fn release_script_weather(&mut self) {
-        if let Some(sw) = self.script.take() {
-            info!("weather: a script releases its weather{}", if sw.hold { "" } else { " (not held)" });
+        match self.script {
+            Some(sw) if !sw.hold => {
+                info!("weather: a script releases the weather, which is not held: it stays until the next roll");
+                return;
+            }
+            Some(_) => {
+                self.script = None;
+                info!("weather: a script releases its weather");
+            }
+            None => {}
         }
         self.follow_climate(false);
     }
@@ -1415,7 +1374,13 @@ impl SkyState {
     /// A weather colour at the current hour, blended across a weather fade, with any
     /// live session `SetWeatherRGBColor` overrides applied.
     pub fn color(&self, ty: ColorType) -> [f32; 3] {
-        let of = |w: &Weather| w.color_with(&self.climate, ty, self.hour, self.weather_visual_overrides.colors.get(&w.form_id));
+        self.color_at(ty, self.hour)
+    }
+
+    /// [`Self::color`] at `hour` instead of the hour now (the same weathers, fade and session
+    /// overrides).
+    pub fn color_at(&self, ty: ColorType, hour: f32) -> [f32; 3] {
+        let of = |w: &Weather| w.color_with(&self.climate, ty, hour, self.weather_visual_overrides.colors.get(&w.form_id));
         let cur = of(&self.weather);
         match &self.prev {
             Some(p) => {
@@ -1672,7 +1637,35 @@ impl SkyState {
         let scale = self.sky_scale().max(1e-6);
         let level = 0.45 + (1.35 - 0.45) * day_vis;
         let weather = Vec3::from_array(weather) * level;
-        weather.lerp(eval_physical_sky(dir, sun_dir, clearness) / scale, phys_weight).to_array()
+        let phys = eval_physical_sky(dir, sun_dir, clearness) + twilight_glow(dir, sun_dir, clearness, self.twilight_colours());
+        weather.lerp(phys / scale, phys_weight).to_array()
+    }
+
+    /// The colours of the physical sky's twilight glow (atmo_luts.rs `twilight_glow`; sky.wesl
+    /// through [`SkyLight::twilight`] and [`SkyLight::twilight_upper`]; the IBL), each times
+    /// the sky's display scale ([`Self::sky_scale`]) as the dome shows the weather's colours:
+    /// the weather's own colours at its sunset key (mid-sunset) after noon, at its sunrise key
+    /// (mid-sunrise) before, blended across a weather fade; `horizon` its Horizon colour,
+    /// `upper` its Fog colour [design].
+    ///
+    /// Why the keys and not the colours now: the glow's gate peaks with the sun within a
+    /// degree of the horizon (19:56-20:01 in the Mojave), when the weather's colours are
+    /// already more than half way to their night key (20:40), so the glow took a pink-grey
+    /// instead of the weather's sunset colours. Why Fog for the arch: NVWastelandClear's
+    /// sunset colours (FalloutNV.esm WTHR NAM0, read 2026-12-04) are SkyUpper (73, 73, 122),
+    /// SkyLower (94, 112, 174), Horizon (219, 192, 174), Fog (175, 163, 184); in a CPU
+    /// simulation (AgX, preset sky 1.7, saturation 1.32) SkyUpper or SkyLower in the arch
+    /// gives a blue upper sky (hue 226-242, saturation 0.26-0.39) and Fog a pale lilac one
+    /// (hue 262-272, saturation 0.09-0.13) [hypothesis: worked from that simulation of our
+    /// own shader].
+    pub(crate) fn twilight_colours(&self) -> crate::atmo_luts::TwilightColours {
+        let c = &self.climate;
+        let key = if self.hour.rem_euclid(24.0) < 12.0 { (c.sunrise.0 + c.sunrise.1) * 0.5 } else { (c.sunset.0 + c.sunset.1) * 0.5 };
+        let scale = self.sky_scale();
+        crate::atmo_luts::TwilightColours {
+            horizon: Vec3::from_array(self.color_at(ColorType::Horizon, key)) * scale,
+            upper: Vec3::from_array(self.color_at(ColorType::Fog, key)) * scale,
+        }
     }
 
     /// The level direction at right angles to the sun's azimuth (Bevy axes; `sun_dir` the
@@ -1700,7 +1693,7 @@ impl SkyState {
         let phys_weight = smoothstep(0.10, 0.85, clearness);
         let perp = Vec3::new(-sun_dir.z, 0.0, sun_dir.x).normalize_or(Vec3::X);
         let horizon_ray = (perp * 0.9975 + Vec3::Y * 0.07).normalize();
-        let phys_horizon = eval_physical_sky(horizon_ray, sun_dir, clearness);
+        let phys_horizon = eval_physical_sky(horizon_ray, sun_dir, clearness) + twilight_glow(horizon_ray, sun_dir, clearness, self.twilight_colours());
         let weather_fog = Vec3::from_array(self.color(ColorType::Fog));
         let mut col = weather_fog.lerp(phys_horizon, phys_weight);
         if sun_dir.y < -0.05 {
@@ -1728,6 +1721,7 @@ impl SkyState {
         } else {
             0.0
         };
+        let twilight = self.twilight_colours();
         SkyLight {
             params: Vec4::new(self.sky_scale(), 0.0, 1.0, 0.0),
             // w: the main view's tonemapper curve (lights.rs `ToneCurve::code`, 1 display
@@ -1741,6 +1735,9 @@ impl SkyState {
             // Written by night_sky.rs alone (update_sky keeps them).
             moon: Vec4::ZERO,
             night: Vec4::ZERO,
+            // The twilight glow's colours, only where the physical sky is drawn.
+            twilight: if clearness > 0.0 { twilight.horizon.extend(0.0) } else { Vec4::ZERO },
+            twilight_upper: if clearness > 0.0 { twilight.upper.extend(0.0) } else { Vec4::ZERO },
             preset: Vec4::new(1.0, 1.0, 0.0, 0.0),
         }
     }
@@ -2380,7 +2377,7 @@ pub fn reach_toward_sun(mut suns: Query<&mut bevy::light::Cascades, With<Sun>>) 
 pub fn sun_casters_over_slice(
     mut suns: Query<(&mut bevy::camera::visibility::CascadesVisibleEntities, &bevy::light::Cascades, &CascadeShadowConfig, &GlobalTransform), With<Sun>>,
     views: Query<(&GlobalTransform, &Projection)>,
-    casters: Query<(&bevy::camera::primitives::Aabb, &GlobalTransform)>,
+    casters: Query<(&bevy::camera::primitives::Aabb, &GlobalTransform, Has<crate::grass::GrassChunk>)>,
     share: Option<Res<crate::shadow_rate::MirrorShadowShare>>,
     hold: Option<Res<bevy::pbr::HoldDirectionalShadowMaps>>,
 ) {
@@ -2412,7 +2409,12 @@ pub fn sun_casters_over_slice(
                 let edges = outline_edges(&outline);
                 let margin = SLICE_MARGIN_TEXELS * c.texel_size;
                 list.entities.retain(|e| {
-                    let Ok((aabb, at)) = casters.get(*e) else { return true };
+                    let Ok((aabb, at, is_grass)) = casters.get(*e) else { return true };
+                    // Grass casts shadows only into near-field Cascade 0 (bounded shadow cost,
+                    // crisp foreground tuft grounding under Physical lighting) [design, #6075].
+                    if is_grass && cascade_idx > 0 {
+                        return false;
+                    }
                     let place = at.affine();
                     let world_c = Vec3::from(place.transform_point3a(aabb.center));
                     let centre = Vec2::new(lx.dot(world_c), ly.dot(world_c));
@@ -3203,7 +3205,7 @@ pub fn update_sky(
                 a.abs_diff_eq(b, 1e-3)
             }
         };
-        if same(old.params, new.params) && same(old.glow, new.glow) && same(old.sun_dir, new.sun_dir) && same(old.sun, new.sun) && same(old.glare, new.glare) && same(old.disc, new.disc) && same_preset(old.preset, new.preset) {
+        if same(old.params, new.params) && same(old.glow, new.glow) && same(old.sun_dir, new.sun_dir) && same(old.sun, new.sun) && same(old.glare, new.glare) && same(old.disc, new.disc) && same(old.twilight, new.twilight) && same(old.twilight_upper, new.twilight_upper) && same_preset(old.preset, new.preset) {
             continue;
         }
         if let Some(mut m) = materials.get_mut(id) {
@@ -4087,10 +4089,11 @@ mod tests {
         assert!(same.script.is_some_and(|sw| !sw.hold));
     }
 
-    /// #6097: a release ends a script's weather that was never held, too (the finale's
-    /// ForceWeather has no flag, then ReleaseWeatherOverride), where no roll would come.
+    /// #6097: a release leaves a script's weather that was never held (the original kept
+    /// it 2.3 game hours after the release, capture o36f_weather2_6097); the next roll,
+    /// entering another region, ends it.
     #[test]
-    fn a_release_ends_a_script_weather_not_held() {
+    fn a_release_leaves_a_script_weather_not_held_until_the_next_roll() {
         let mut sky = sky_started_on_held();
         sky.place(Some(None), false);
         assert_eq!(sky.weather.form_id, LISTED);
@@ -4099,8 +4102,11 @@ mod tests {
         sky.follow_game_clock(14.0, 25.0);
         assert_eq!(sky.weather.form_id, HELD, "no volatility: nothing rolls it away");
         sky.release_script_weather();
-        assert!(sky.script.is_none());
-        assert_eq!(sky.weather.form_id, LISTED);
+        assert!(sky.script.is_some_and(|sw| !sw.hold));
+        assert_eq!(sky.weather.form_id, HELD, "the release leaves it");
+        sky.set_live_global(GATE, 1.0);
+        assert!(sky.script.is_none(), "a roll ends it");
+        assert_eq!(sky.weather.form_id, GATED);
     }
 
     /// #6097: a game saved with another climate's forced weather on screen (not held)

@@ -3233,6 +3233,7 @@ dependencies = [
  "fnv-inflate",
  "fnv-util",
  "rayon",
+ "same-file",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -3297,6 +3298,7 @@ version = "0.9.2"
 dependencies = [
  "fnv-esm",
  "fnv-install",
+ "fnv-nav",
  "fnv-save",
  "fnv-script",
  "fnv-sim",
@@ -4646,6 +4648,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libmimalloc-sys"
+version = "0.1.49"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "libredox"
 version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4804,6 +4815,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d1219ed1b7f229ee7104d281dd01d6802fe28bb6e95d292942c4daacdeb798c0"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "mimalloc"
+version = "0.1.52"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+dependencies = [
+ "libmimalloc-sys",
 ]
 
 [[package]]
@@ -5276,6 +5296,7 @@ dependencies = [
  "serde_json",
  "swash",
  "tempfile",
+ "toml",
  "windows-sys 0.61.2",
 ]
 
@@ -5352,6 +5373,7 @@ dependencies = [
  "ash",
  "bevy",
  "clap",
+ "core-foundation-sys",
  "flate2",
  "fnv-actor",
  "fnv-ai",
@@ -5377,6 +5399,7 @@ dependencies = [
  "jni 0.21.1",
  "libc",
  "libloading",
+ "mimalloc",
  "nvf-assets",
  "nvf-coop",
  "nvf-dlss-files",
@@ -6850,10 +6873,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
  "indexmap",
  "itoa",
  "memchr",

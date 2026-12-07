@@ -867,7 +867,7 @@ pub(crate) fn input(
             rt.activate_as_player(r).map(|done| (r, done))
         });
         let error = match r {
-            Ok((r, ByHand::Talk)) => {
+            Ok((r, ByHand::Talk(_))) => {
                 info!("test aid NVF_PLAY_TEST_TALK: the player activated {who} ({r}); {} steps answer the conversation", s.steps.len());
                 sc.aid.driver = rt.game.dialogue_actor().map(|actor| Driver { actor, steps: s.steps.into() });
                 None

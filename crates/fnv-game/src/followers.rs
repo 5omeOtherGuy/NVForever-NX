@@ -312,6 +312,7 @@ impl Game<'_> {
                 a.state.in_combat()
                     && (a.targets.contains_key(&FormId::PLAYER_REF)
                         || self.coop_actors.keys().any(|p| a.targets.contains_key(p)))
+                    && self.present(**id)
                     && !self.is_teammate(**id)
             })
             .filter_map(|(id, _)| {

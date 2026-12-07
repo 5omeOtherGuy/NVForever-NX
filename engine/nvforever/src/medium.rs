@@ -1600,12 +1600,15 @@ pub(crate) struct MediumPipelines(Option<Pipelines>);
 
 pub(crate) struct Pipelines {
     trace_layout: BindGroupLayoutDescriptor,
+    aerial_layout: BindGroupLayoutDescriptor,
     resolve_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     /// The trace without a view and its view variant (volumetric_clouds.rs `view_variant`), each queued the
     /// first time it is the one to draw with.
     reference: [Option<CachedRenderPipelineId>; 2],
+    reference_aerial: [Option<CachedRenderPipelineId>; 2],
     tiles: [Option<CachedRenderPipelineId>; 2],
+    tiles_aerial: [Option<CachedRenderPipelineId>; 2],
     resolve: Option<CachedRenderPipelineId>,
 }
 
@@ -2145,12 +2148,21 @@ fn prepare_medium(
         // both ids are kept).
         let (label, entry) = trace_entry(mode);
         let views = view_variant(&trace.clouds);
+        let use_aerial = nvf_assets::authored::physical_pbr();
         match mode {
             MediumMode::Reference => {
                 pl.reference[usize::from(views)].get_or_insert_with(|| cache.queue_render_pipeline(trace_pipeline(&pl.trace_layout, shader(), label, entry, &fullscreen, views)));
+                if use_aerial {
+                    let (tl, al) = (&pl.trace_layout, &pl.aerial_layout);
+                    pl.reference_aerial[usize::from(views)].get_or_insert_with(|| cache.queue_render_pipeline(aerial_trace_pipeline(tl, al, shader(), label, entry, &fullscreen, views)));
+                }
             }
             MediumMode::Default => {
                 pl.tiles[usize::from(views)].get_or_insert_with(|| cache.queue_render_pipeline(trace_pipeline(&pl.trace_layout, shader(), label, entry, &fullscreen, views)));
+                if use_aerial {
+                    let (tl, al) = (&pl.trace_layout, &pl.aerial_layout);
+                    pl.tiles_aerial[usize::from(views)].get_or_insert_with(|| cache.queue_render_pipeline(aerial_trace_pipeline(tl, al, shader(), label, entry, &fullscreen, views)));
+                }
                 pl.resolve.get_or_insert_with(|| cache.queue_render_pipeline(resolve_pipeline(&pl.resolve_layout, assets.load("embedded://nvforever/medium_resolve.wesl"), &fullscreen)));
             }
         }
@@ -2354,7 +2366,7 @@ fn make_pipelines(device: &RenderDevice) -> Pipelines {
         address_mode_v: AddressMode::ClampToEdge,
         ..default()
     });
-    Pipelines { trace_layout, resolve_layout, sampler, reference: [None; 2], tiles: [None; 2], resolve: None }
+    Pipelines { trace_layout, aerial_layout: crate::physical_aerial::cloud_aerial_layout(), resolve_layout, sampler, reference: [None; 2], reference_aerial: [None; 2], tiles: [None; 2], tiles_aerial: [None; 2], resolve: None }
 }
 
 /// The noise textures' sampler: repeating on all three axes, linear within and between levels
@@ -2423,9 +2435,42 @@ fn resolve_pipeline(layout: &BindGroupLayoutDescriptor, shader: Handle<Shader>, 
     }
 }
 
+/// Add `@group(1)` physical aerial LUT layout and `NVF_AERIAL_LUT` shader def to a trace pipeline.
+pub(crate) fn with_aerial_trace(mut desc: RenderPipelineDescriptor, aerial_layout: &BindGroupLayoutDescriptor) -> RenderPipelineDescriptor {
+    desc.layout.push(aerial_layout.clone());
+    if let Some(label) = desc.label.as_deref() {
+        desc.label = Some(format!("{label}_aerial").into());
+    }
+    if let Some(f) = desc.fragment.as_mut() {
+        f.shader_defs.push("NVF_AERIAL_LUT".into());
+    }
+    desc
+}
+
+fn aerial_trace_pipeline(
+    trace_layout: &BindGroupLayoutDescriptor,
+    aerial_layout: &BindGroupLayoutDescriptor,
+    shader: Handle<Shader>,
+    label: &'static str,
+    entry: &'static str,
+    fullscreen: &FullscreenShader,
+    views: bool,
+) -> RenderPipelineDescriptor {
+    with_aerial_trace(trace_pipeline(trace_layout, shader, label, entry, fullscreen, views), aerial_layout)
+}
+
 /// A full-screen pass into up to three `targets` (each cleared to its colour), kept in a fixed
 /// array (no allocation per pass).
 fn fullscreen_pass(ctx: &mut RenderContext, label: &'static str, targets: &[(&TextureView, wgpu::Color)], draw: Option<(&RenderPipeline, &BindGroup)>) {
+    fullscreen_pass_with_group1(ctx, label, targets, draw.map(|(p, g)| (p, g, None)));
+}
+
+fn fullscreen_pass_with_group1(
+    ctx: &mut RenderContext,
+    label: &'static str,
+    targets: &[(&TextureView, wgpu::Color)],
+    draw: Option<(&RenderPipeline, &BindGroup, Option<&BindGroup>)>,
+) {
     let mut attachments: [Option<RenderPassColorAttachment>; 3] = [None, None, None];
     for (slot, (view, clear)) in attachments.iter_mut().zip(targets) {
         *slot = Some(RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: Operations { load: LoadOp::Clear(*clear), store: StoreOp::Store } });
@@ -2438,9 +2483,12 @@ fn fullscreen_pass(ctx: &mut RenderContext, label: &'static str, targets: &[(&Te
         occlusion_query_set: None,
         multiview_mask: None,
     });
-    if let Some((pipeline, bind_group)) = draw {
+    if let Some((pipeline, bind_group, group1)) = draw {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, bind_group, &[]);
+        if let Some(g1) = group1 {
+            pass.set_bind_group(1, g1, &[]);
+        }
         pass.draw(0..3, 0..1);
     }
 }
@@ -2448,8 +2496,30 @@ fn fullscreen_pass(ctx: &mut RenderContext, label: &'static str, targets: &[(&Te
 /// What draws the trace: the light volume's variant with its group when it drew (it needs nothing of the
 /// legacy one, which a live change of the view may have left compiling), else the legacy one
 /// when ready.
+#[cfg(test)]
 fn trace_draw<'a, P, G>(volume: Option<&'a (P, G)>, legacy: Option<&'a P>, group: &'a G) -> Option<(&'a P, &'a G)> {
     volume.map(|(p, g)| (p, g)).or_else(|| legacy.map(|p| (p, group)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pick_trace_draw<'a>(
+    lv_draw: Option<&'a (RenderPipeline, BindGroup, bool)>,
+    legacy: Option<&'a RenderPipeline>,
+    ids_aerial: &[Option<CachedRenderPipelineId>; 2],
+    views: bool,
+    group: &'a BindGroup,
+    aerial_bg: Option<&'a BindGroup>,
+    cache: &'a PipelineCache,
+) -> Option<(&'a RenderPipeline, &'a BindGroup, Option<&'a BindGroup>)> {
+    if let Some((p, g, used_aerial)) = lv_draw {
+        return Some((p, g, if *used_aerial { aerial_bg } else { None }));
+    }
+    if let Some(bg) = aerial_bg {
+        if let Some(pipe) = ids_aerial[usize::from(views)].and_then(|id| cache.get_render_pipeline(id)) {
+            return Some((pipe, group, Some(bg)));
+        }
+    }
+    legacy.map(|pipe| (pipe, group, None))
 }
 
 /// Between the depth prepass and the main pass. The image's extent is checked first: at a size
@@ -2469,6 +2539,7 @@ pub(crate) fn medium_trace_pass(
     gpu: Res<MediumGpu>,
     mut history: ResMut<MediumHistory>,
     mut lv: ResMut<crate::volumetric_clouds_lightvol::gpu::LvGpu>,
+    aerial_gpu: Option<Res<crate::physical_aerial::PhysicalAerialGpu>>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
@@ -2488,6 +2559,7 @@ pub(crate) fn medium_trace_pass(
         _ => None,
     };
     let inputs = sweep_inputs.filter(|_| p.size == p.wanted);
+    let aerial_bg = aerial_gpu.as_deref().and_then(|g| g.cloud_trace_bind_group());
     // The trace's bind group, kept while its buffers, the noise textures' views and their sampler
     // stay the same (the sampler lives as long as the activation).
     let trace_group = inputs.and_then(|(t, c, [nb, ne], ns)| {
@@ -2502,12 +2574,14 @@ pub(crate) fn medium_trace_pass(
     // The light volume's producer on this encoder before the trace (#3032 stage 2g): its trace
     // variant and group when it drew, else the legacy ones (a pipeline compiling, the volume off).
     // It sweeps whether or not the trace draws this frame.
-    let lv_draw = sweep_inputs.and_then(|(t, c, [nb, ne], ns)| crate::volumetric_clouds_lightvol::gpu::lv_encode(&mut lv, &mut ctx, (&cache, &device), (t, c, nb, ns, ne), diagnostics));
+    let lv_draw = sweep_inputs.and_then(|(t, c, [nb, ne], ns)| {
+        crate::volumetric_clouds_lightvol::gpu::lv_encode(&mut lv, &mut ctx, (&cache, &device), (t, c, nb, ns, ne), diagnostics, aerial_bg.is_some())
+    });
     let drawn = match (p.mode, trace_group) {
-        (MediumMode::Reference, Some(group)) => match trace_draw(lv_draw.as_ref(), pl.reference[usize::from(p.views)].and_then(|id| cache.get_render_pipeline(id)), &group) {
+        (MediumMode::Reference, Some(group)) => match pick_trace_draw(lv_draw.as_ref(), pl.reference[usize::from(p.views)].and_then(|id| cache.get_render_pipeline(id)), &pl.reference_aerial, p.views, &group, aerial_bg, &cache) {
             Some(draw) => {
                 let span = diagnostics.time_span(ctx.command_encoder(), "nvf_medium_trace");
-                fullscreen_pass(&mut ctx, "medium_trace_pass", &[(&p.far, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_DISTANCE)], Some(draw));
+                fullscreen_pass_with_group1(&mut ctx, "medium_trace_pass", &[(&p.far, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_DISTANCE)], Some(draw));
                 span.end(ctx.command_encoder());
                 true
             }
@@ -2515,7 +2589,7 @@ pub(crate) fn medium_trace_pass(
         },
         (MediumMode::Default, Some(group)) => {
             let ready = (
-                trace_draw(lv_draw.as_ref(), pl.tiles[usize::from(p.views)].and_then(|id| cache.get_render_pipeline(id)), &group),
+                pick_trace_draw(lv_draw.as_ref(), pl.tiles[usize::from(p.views)].and_then(|id| cache.get_render_pipeline(id)), &pl.tiles_aerial, p.views, &group, aerial_bg, &cache),
                 pl.resolve.and_then(|id| cache.get_render_pipeline(id)),
                 gpu.resolve.as_ref(),
                 p.trace_light.as_ref(),
@@ -2543,7 +2617,7 @@ pub(crate) fn medium_trace_pass(
                     match (resolve_found, history.set.as_ref()) {
                         (Some(resolve_group), Some(set)) => {
                             let span = diagnostics.time_span(ctx.command_encoder(), "nvf_medium_trace");
-                            fullscreen_pass(&mut ctx, "medium_trace_tiles_pass", &[(&trace_light.default_view, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_DISTANCE)], Some(draw));
+                            fullscreen_pass_with_group1(&mut ctx, "medium_trace_tiles_pass", &[(&trace_light.default_view, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_DISTANCE)], Some(draw));
                             span.end(ctx.command_encoder());
                             let span = diagnostics.time_span(ctx.command_encoder(), "nvf_medium_reconstruct");
                             let aux_clear = wgpu::Color { r: EMPTY_DISTANCE as f64, g: 0.0, b: 0.0, a: 0.0 };
@@ -3139,14 +3213,38 @@ mod tests {
     /// The trace shader with its WESL imports resolved: the fullscreen vertex output declared
     /// in place of the import and the march module pasted in, as plain WGSL.
     /// `views`: the view variant (volumetric_clouds.rs `VIEWS_DEF`).
-    fn plain_trace_wgsl(views: bool) -> String {
+    /// `aerial`: whether `NVF_AERIAL_LUT` (`@group(1)`) is enabled.
+    fn plain_trace_wgsl_variant(views: bool, aerial: bool) -> String {
         let shader = include_str!("medium_trace.wesl").replace("\r\n", "\n");
         let mut out = String::from("struct FullscreenVertexOutput {\n    @builtin(position) position: vec4<f32>,\n    @location(0) uv: vec2<f32>,\n};\n");
         // The march with its one import (the light's leaf, #3032 stage 2e) resolved.
         out.push_str(&crate::volumetric_clouds_lightvol::lv_resolve_variant(&crate::volumetric_clouds_light::plain_march_wgsl(), false, views));
         out.push('\n');
-        for line in shader.lines() {
+        let mut lines = shader.lines().peekable();
+        while let Some(line) = lines.next() {
             if line.starts_with("import ") {
+                continue;
+            }
+            if line.trim() == "@if(NVF_AERIAL_LUT)" {
+                // Skip or include the single annotated declaration/statement or brace block.
+                if let Some(next_line) = lines.next() {
+                    let mut depth = next_line.matches('{').count() as i32 - next_line.matches('}').count() as i32;
+                    if aerial {
+                        out.push_str(next_line);
+                        out.push('\n');
+                    }
+                    while depth > 0 {
+                        if let Some(body) = lines.next() {
+                            depth += body.matches('{').count() as i32 - body.matches('}').count() as i32;
+                            if aerial {
+                                out.push_str(body);
+                                out.push('\n');
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                }
                 continue;
             }
             assert!(!line.contains("@if"), "a WESL condition this test does not resolve: {line}");
@@ -3192,15 +3290,17 @@ mod tests {
     fn the_trace_shader_is_valid_wgsl() {
         use wgpu::naga;
         for views in [false, true] {
-            let source = plain_trace_wgsl(views);
-            let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
-            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
-                .validate(&module)
-                .unwrap_or_else(|e| panic!("{e:?}"));
-            assert_eq!(module.entry_points.len(), 2);
-            for name in ["medium_trace_refined", "medium_trace_tiles_refined"] {
-                let entry = module.entry_points.iter().find(|e| e.name == name).expect("the entry points the pipelines name");
-                assert_eq!(entry.stage, naga::ShaderStage::Fragment);
+            for aerial in [false, true] {
+                let source = plain_trace_wgsl_variant(views, aerial);
+                let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{e:?}"));
+                assert_eq!(module.entry_points.len(), 2);
+                for name in ["medium_trace_refined", "medium_trace_tiles_refined"] {
+                    let entry = module.entry_points.iter().find(|e| e.name == name).expect("the entry points the pipelines name");
+                    assert_eq!(entry.stage, naga::ShaderStage::Fragment);
+                }
             }
         }
     }

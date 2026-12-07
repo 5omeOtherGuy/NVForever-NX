@@ -339,6 +339,18 @@ impl<C> IdleSlot<C> {
         self.playing().is_some_and(|c| self.prev.is_some() || c.play.weight() >= 1.0)
     }
 
+    /// A package's idle stops now (fading out from where it is) when `package` asked for
+    /// it: RemoveScriptPackage took that package off (#6148: TTW's birth scene removes
+    /// the wheel-out package and moves the player to the playroom; finishing the 20 s
+    /// clip held the view past the "One Year Later" film) [hypothesis: the original ends
+    /// the idle with the package; design: a package that gives way to another still
+    /// finishes its pass, [`IdleSlot::check_owner`]].
+    fn stop_package(&mut self, package: FormId) {
+        if let Some(c) = self.cur.as_mut().filter(|c| c.source.of_package() && c.owner == Some(package)) {
+            c.play.stop();
+        }
+    }
+
     /// A package's or marker's idle that loops for ever leaves its loop once `owner`
     /// (the actor's package now, or the marker it stands at) is not what asked for it.
     fn check_owner(&mut self, owner_now: impl Fn(IdleSource) -> Option<FormId>) {
@@ -1108,6 +1120,10 @@ pub fn drive(
     let talk_parts = game.talk_parts();
     // Scripts' StopIdle and ForceStopIdle (`fnv_game::nvse_plugins`).
     let stops = std::mem::take(&mut game.gaps.idle_stops);
+    let package_stops = std::mem::take(&mut game.package_idle_stops);
+    for &(actor, package) in &package_stops {
+        info!("idle: {} lost its script package {}: the idle it asked for stops", game.data.name(actor), game.data.name(package));
+    }
     let pov_stops = std::mem::take(&mut game.gaps.idle_stop_pov);
     // The actors whose fidgets with the weapon away end now (`away_fidget_ends`): the
     // one playing, and one still waiting for its clip.
@@ -1136,6 +1152,9 @@ pub fn drive(
     for (_, v, _, idle, lo, _) in &mut actors {
         let Some(mut idle) = idle else { continue };
         idle.0.check_owner(|s| owner_now(game, v.0, s));
+        for &(_, package) in package_stops.iter().filter(|(a, _)| a.0 == v.0) {
+            idle.0.stop_package(package);
+        }
         if stops.contains(&FormId(v.0)) || pov_stops.iter().any(|(a, _)| a.0 == v.0) {
             if let Some(c) = idle.0.cur.as_mut() {
                 c.play.stop();
@@ -1236,6 +1255,10 @@ pub fn drive(
     let player_seated = on_furniture(game, player_ref) && control.as_deref().is_some_and(|c| c.third_person_view()) && package_of(game, player_ref).is_none();
     if let Some(c) = pi.third.cur.as_mut().filter(|c| c.source == IdleSource::FurnitureFidget && !player_seated) {
         c.play.stop();
+    }
+    for &(_, package) in package_stops.iter().filter(|(a, _)| a.0 == player_ref) {
+        pi.first.stop_package(package);
+        pi.third.stop_package(package);
     }
     if stops.contains(&FormId(player_ref)) {
         for slot in [&mut pi.first.cur, &mut pi.third.cur].into_iter().flatten() {
@@ -2438,6 +2461,26 @@ mod tests {
         s.start(1, IdleSource::Script, None, 1, play(1.0, 0.0, None));
         s.check_owner(|_| q);
         assert!(s.playing().unwrap().play.endless());
+    }
+
+    /// #6148: RemoveScriptPackage ends the idle its package asked for at once, partway
+    /// through a long clip, and leaves the idles of other packages and scripts alone.
+    #[test]
+    fn a_removed_script_package_stops_its_idle_at_once() {
+        let (p, q) = (FormId(1), FormId(2));
+        let mut s: IdleSlot<u8> = IdleSlot::default();
+        s.start(1, IdleSource::PackageBegin, Some(p), 1, play(20.0, 0.0, None));
+        s.advance(5.0);
+        s.stop_package(q);
+        assert!(s.playing().is_some(), "another package's removal leaves it");
+        s.stop_package(p);
+        assert!(s.playing().is_none(), "ended, not playing the rest of its 20 s");
+        s.advance(0.25);
+        assert!(s.is_empty());
+        let mut s: IdleSlot<u8> = IdleSlot::default();
+        s.start(1, IdleSource::Script, None, 1, play(20.0, 0.0, None));
+        s.stop_package(p);
+        assert!(s.playing().is_some(), "a script's idle is nobody's package's");
     }
 
     #[test]

@@ -156,7 +156,7 @@ pub(crate) fn notice(mut script: Option<ResMut<crate::script::ScriptState>>, mut
     let Some(c) = corner.as_deref_mut() else { return };
     let Some(text) = rt.opening_notice.take() else { return };
     info!("new game notice: {text}");
-    c.push(crate::script_events::Note { text, icon: None, seconds: Some(8.0) });
+    c.push(crate::script_events::Note { text, seconds: Some(8.0), ..Default::default() });
 }
 
 /// A value without the quotes around it.

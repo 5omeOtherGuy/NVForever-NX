@@ -493,8 +493,9 @@ fn batch_four_answers() {
     ] {
         assert_eq!(n(&mut g, call), want, "{call}");
     }
-    assert_eq!(n(&mut g, "ar_Size (PlayerREF.GetEligiblePerksEx PlayerREF)"), 0.0);
-    assert_eq!(n(&mut g, "ar_Size (NpcRef.GetActorCoverInfo)"), 0.0);
+    // The fixture has no PERK records, so the eligible perk list is empty.
+    assert_eq!(n(&mut g, "ar_Size (PlayerREF.GetEligiblePerksEx 0)"), 0.0);
+    assert_eq!(n(&mut g, "ar_Size (NpcRef.GetActorCoverInfo)"), 5.0);
 }
 
 // ---- #2326, batch 5: JIP ----

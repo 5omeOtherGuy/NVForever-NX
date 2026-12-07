@@ -59,9 +59,9 @@ const LAYOUT_BIT: MeshPipelineViewLayoutKey = MeshPipelineViewLayoutKey::NVF_RTG
 #[test]
 fn the_bit_is_the_last_flag_and_the_packed_fields_hold() {
     assert_eq!((BIT.bits(), LAYOUT_BIT.bits()), (1 << 30, 1 << 20));
-    // The skin's colour (sss/screen.rs) takes the next bit, the last flag.
-    assert_eq!(MeshPipelineKey::LAST_FLAG.bits(), BIT.bits() << 1);
-    assert_eq!(MeshPipelineKey::LAST_FLAG, MeshPipelineKey::NVF_SKIN_ALBEDO);
+    // The skin's colour (sss/screen.rs) takes bit 31 and physical aerial LUT takes bit 32, the last flag.
+    assert_eq!(MeshPipelineKey::LAST_FLAG.bits(), BIT.bits() << 2);
+    assert_eq!(MeshPipelineKey::LAST_FLAG, MeshPipelineKey::NVF_AERIAL_LUT);
     assert_eq!(((MeshPipelineKey::LAST_FLAG.bits() << 1) - 1) & MeshPipelineKey::ALL_RESERVED_BITS.bits(), 0, "flags below the fields");
     assert_eq!((BIT | MeshPipelineKey::ALL_RESERVED_BITS).bits() & BaseMeshPipelineKey::all().bits(), 0, "the mesh's own bits");
     assert_eq!(MeshPipelineKey::all().bits() & BaseMeshPipelineKey::all().bits(), MeshPipelineKey::MORPH_TARGETS.bits());

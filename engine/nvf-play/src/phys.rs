@@ -413,6 +413,8 @@ pub enum NpcSpotRefused {
 /// the border is not known until that square is in].
 const NPC_SPOT_MARGIN: f32 = 256.0;
 
+pub(crate) mod itr_contacts;
+
 /// Shared actor slope limit [design, #2511; physics.md §6.4.1/§6.9]: below the cone
 /// face's angle so thin walls higher than the step height block actors too.
 pub use fnv_phys::character::ACTOR_MAX_SLOPE_DEG as NPC_MAX_SLOPE_DEG;

@@ -245,6 +245,19 @@ fn for_target(conds: &[Condition], target: FormId) -> std::borrow::Cow<'_, [Cond
     )
 }
 
+/// The ITR event for a kill-camera playback edge.
+pub fn itr_killcam_event(before: Option<FormId>, after: Option<FormId>) -> Option<(&'static str, &'static str)> {
+    match (before, after) {
+        (None, Some(_)) => Some(("itr:onkillcamstart", "ITR:OnKillCamStart")),
+        (Some(_), None) => Some(("itr:onkillcamend", "ITR:OnKillCamEnd")),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "camera_paths/itr_killcam_tests.rs"]
+mod itr_killcam_tests;
+
 impl Game<'_> {
     /// How a shot that killed `target` came out, as far as the game knows (a kill
     /// camera's choice): fatal; critical when the killing hit was; a part exploded or

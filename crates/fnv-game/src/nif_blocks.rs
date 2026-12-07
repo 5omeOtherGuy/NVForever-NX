@@ -962,7 +962,7 @@ impl<'t> NifCallFinder<'t> {
             Stmt::If { arms, otherwise } => arms.iter().any(|a| self.expr(&a.cond) || self.stmts(&a.body)) || otherwise.as_deref().is_some_and(|o| self.stmts(o)),
             Stmt::Call { call } => self.opcode(call.opcode),
             Stmt::Unmatched { cond, .. } => cond.as_ref().is_some_and(|c| self.expr(c)),
-            Stmt::Let { expr } | Stmt::Eval { expr } => self.x(expr),
+            Stmt::Let { expr } | Stmt::Eval { expr } | Stmt::GoToExpr { expr } => self.x(expr),
             Stmt::While { cond, body } => self.x(cond) || self.stmts(body),
             Stmt::ForEach { head, body } => self.x(&head.var) || self.x(&head.source) || self.stmts(body),
             Stmt::Return | Stmt::Label { .. } | Stmt::GoTo { .. } | Stmt::Break | Stmt::Continue | Stmt::Raw { .. } => false,
@@ -1214,13 +1214,20 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                 // drawn later gets it from the runtime node list
                 // (`Game::insert_runtime_nodes`) [hypothesis: B42 True Leaning inserts
                 // under Camera1st, a node of the first-person skeleton only, with no model
-                // named; observed: mods_reference ln_B42Leaning.txt].
+                // named; observed: mods_reference ln_B42Leaning.txt]. When called on the
+                // base form of the player's currently equipped weapon, also apply at once
+                // to the player's drawn weapon hierarchy [design].
                 let (as_parent, nm) = match what.strip_prefix('^') {
                     Some(n) => (true, n),
                     None => (false, what),
                 };
                 g.scene.asked_again(target_ref, nm);
-                return Some(Ok(XVal::Num(f64::from(u8::from(g.scene.insert_node(target_ref, target, nm, as_parent))))));
+                let mut ok = g.scene.insert_node(target_ref, target, nm, as_parent);
+                if target_ref != FormId::PLAYER_REF && crate::functions::items::equipped_weapon(g, FormId::PLAYER_REF) == Some(target_ref) {
+                    g.scene.asked_again(FormId::PLAYER_REF, nm);
+                    ok |= g.scene.insert_node(FormId::PLAYER_REF, target, nm, as_parent);
+                }
+                return Some(Ok(XVal::Num(f64::from(u8::from(ok)))));
             }
             if player_both {
                 let mut any = false;
@@ -1293,20 +1300,26 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             let a = if which >= 2 { extrinsic_angles(&m) } else { extrinsic_angles(&transpose(&m)) };
             outputs(g, 1.0, &a.map(f64::from))
         }
-        // `form block`: the form's model has a node of that exact name [observed:
+        // `form block` (formatted by the VM): the form's model has a node of that exact name [observed:
         // "projectilenode" 0 where "ProjectileNode" is 1].
         "modelhasblock" => {
             let (Some(f), want) = (form(args, 0), text(args, 1)) else { return Some(Ok(zero)) };
             // A published reference tree includes instance-only nodes absent from
             // MODL. Its exact-name answer, even for an empty tree, is authoritative
-            // (nif-player-model-selection.md, ModelHasBlock). Keep file fallback for
-            // base forms and references awaiting their first publication.
+            // (nif-player-model-selection.md, ModelHasBlock). Keep file fallback (plus
+            // base-form InsertNode entries) for base forms and references awaiting their
+            // first publication.
             let reference = f == FormId::PLAYER_REF
                 || crate::nvse_jg_nif::is_camera_overlay_ref(f)
                 || g.world.placed.get(f).is_some()
                 || g.world.peek(f).is_some();
             let published = if reference { g.scene.tree(f).map(|nodes| !want.is_empty() && nodes.iter().any(|node| node.name == want)) } else { None };
-            let found = published.unwrap_or_else(|| model_of(g, f).and_then(|m| crate::mod_files::read_data(&format!("meshes\\{m}"))).is_some_and(|bytes| crate::mod_files::nif_has_name(&bytes, &want)));
+            let found = published.unwrap_or_else(|| {
+                (!want.is_empty() && g.jippp.has_inserted_node(f, &want))
+                    || model_of(g, f)
+                        .and_then(|m| crate::mod_files::read_data(&format!("meshes\\{m}")))
+                        .is_some_and(|bytes| crate::mod_files::nif_has_name(&bytes, &want))
+            });
             XVal::Num(f64::from(u8::from(found)))
         }
         _ => return None,

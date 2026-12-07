@@ -319,7 +319,7 @@ const XOPS: [&str; 33] = [
 ];
 
 /// Tokens of a line in the extender's grammar. Words and numbers as in [`tokens`]; `!`,
-/// `$` and `#` are operators too.
+/// `$`, `#` and `~` are operators too.
 pub fn xtokens(line: &str) -> Vec<XTok> {
     let cs: Vec<char> = line.chars().collect();
     let mut out = Vec::new();
@@ -371,7 +371,7 @@ pub fn xtokens(line: &str) -> Vec<XTok> {
             '{' => XKind::LBrace,
             '}' => XKind::RBrace,
             ',' => XKind::Comma,
-            '!' | '$' | '#' => XKind::Op,
+            '!' | '$' | '#' | '~' => XKind::Op,
             _ => XKind::Other,
         };
         out.push(XTok { kind, text: c.to_string(), sign: false });

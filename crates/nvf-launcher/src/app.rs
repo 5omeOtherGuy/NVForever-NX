@@ -359,6 +359,9 @@ pub struct App {
     // Starting the game.
     newest: Option<NewestSave>,
     exe: Option<PathBuf>,
+    /// The INI's `[Launcher] Exe` is inside the game folder and so not used
+    /// ([`launch::find_game`]).
+    exe_in_game_folder: bool,
     child: Option<Child>,
     // The Benchmark page (#5085, src/bench.rs).
     /// A press of Run while its runs go; `None` when no benchmark runs.
@@ -654,6 +657,7 @@ impl App {
             upd_auto: auto_update(std::env::var("NVF_LAUNCHER_UPDATE").ok().as_deref(), update::test_aids(), std::env::args().skip(1)),
             newest: None,
             exe: None,
+            exe_in_game_folder: false,
             child: None,
             bench: None,
             bench_mine: false,
@@ -810,7 +814,9 @@ impl App {
             }
         }
         let configured = ini_get(&self.ini_text, LAUNCHER, "Exe").filter(|s| !s.is_empty()).map(PathBuf::from);
-        self.exe = launch::find_game(configured.as_deref());
+        let game = self.game();
+        self.exe_in_game_folder = configured.as_deref().is_some_and(|p| launch::in_game_folder(p, game.as_ref()));
+        self.exe = launch::find_game(configured.as_deref(), game.as_ref());
         // The game folder may have changed: the Benchmark page looks for its quality presets again.
         self.bench_tiers = None;
         // The DLSS folder is beside the game this INI starts (crate::dlss::folder_for).
@@ -2207,6 +2213,9 @@ impl App {
                 }
             }
         });
+        if self.exe_in_game_folder {
+            ui.label(RichText::new("This program is inside the game folder: it is the original game's, which Steam refuses to start this way. The program beside the launcher starts instead; empty the box and Save.").small().color(BAD));
+        }
     }
 
     /// The Game folder page's NVForever.ini card: the new game's start (#4313), the `[Launcher]`

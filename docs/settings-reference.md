@@ -252,7 +252,12 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 ### `dialogue-look`: Turn to Each Other
 
 - On the page: On: at the start of a conversation the actor turns to the player and the view
-  turns to the actor.
+  turns to the actor. Off: the actor does not turn; the close-up still aims at the speaker.
+- In full: On: at the start of a conversation the actor turns its head (and, standing, its
+  body) to the player, and the view turns to the actor's face. Off: the actor does not
+  turn, and without "Close In on the Speaker" neither does the view. With the close-up on
+  the view always turns onto the speaker's face and stays on it, whatever this setting
+  says (since 2026-11-30; before, the view narrowed wherever you happened to look).
 - Command-line switches: `--no-dialogue-look`
 - Registered in `engine/nvf-play/src/dialogue_look.rs`
 
@@ -1141,9 +1146,8 @@ below cover them all.
 
 ### `quality`: Quality preset
 
-- On the page: Sets the rows the quality presets cover to the game folder's low.ini to
-  VeryHigh.ini, and Smooth terrain (Off at Low and Medium). Steam Deck: High, no sun shadows
-  or smoothing. Custom: none match.
+- On the page: Uses the game folder's low.ini to VeryHigh.ini, plus Smooth terrain (Off at
+  Low, Medium, Deck). Steam Deck: High, no sun shadows. Custom: none match.
 - In full: Sets the rows the original's quality presets cover to the values of the game
   folder's low.ini, medium.ini, high.ini or VeryHigh.ini: Sun shadows, Shadow filtering,
   Light glow, Mirrored reflections and the object, actor, item, shadow and grass

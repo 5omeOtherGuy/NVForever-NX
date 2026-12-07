@@ -163,6 +163,8 @@ fn context(
 struct Imported {
     pub path: PathBuf,
     pub limited: bool,
+    /// The player's inventory (and the perks after it) could not be read (#6235).
+    pub lost_inventory: bool,
     pub missing_plugins: usize,
     pub ignored_cosave: bool,
 }
@@ -211,9 +213,16 @@ fn convert(source: &Path, dir: &Path, context: Context) -> Result<Imported, Box<
     Ok(Imported {
         path,
         limited: !report.skipped.is_empty() || !report.warnings.is_empty(),
+        lost_inventory: lost_inventory(&report.skipped),
         missing_plugins: report.missing_plugins.len(),
         ignored_cosave: report.cosave_ignored,
     })
+}
+
+/// Whether the conversion report skipped the player's whole inventory: the import screen
+/// says so plainly, since the player would otherwise start with nothing (#6235).
+fn lost_inventory<V>(skipped: &std::collections::BTreeMap<String, V>) -> bool {
+    skipped.keys().any(|k| k.starts_with("player_inventory: not read"))
 }
 
 fn publish(dir: &Path, source: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
@@ -274,6 +283,7 @@ pub(super) enum Status {
     Failed,
     Done {
         limited: bool,
+        lost_inventory: bool,
         missing_plugins: usize,
         ignored_cosave: bool,
     },
@@ -294,10 +304,14 @@ impl Status {
         let mut lines = vec![line.to_string()];
         if let Self::Done {
             limited,
+            lost_inventory,
             missing_plugins,
             ignored_cosave,
         } = self
         {
+            if *lost_inventory {
+                lines.push(tr("Your items and perks could not be read and were not carried over.").to_string());
+            }
             if *limited {
                 lines.push(tr("Some original data may be missing. See the log for details.").to_string());
             }
@@ -479,6 +493,7 @@ fn finish(
                 .unwrap_or(0);
             list.import.status = Some(Status::Done {
                 limited: result.limited,
+                lost_inventory: result.lost_inventory,
                 missing_plugins: result.missing_plugins,
                 ignored_cosave: result.ignored_cosave,
             });
@@ -837,6 +852,22 @@ mod tests {
         let err = convert(&source, &source_dir.join("uncreated"), test_context()).unwrap_err();
         assert!(err.to_string().contains("inside a source"));
         assert!(!source_dir.join("uncreated").exists());
+    }
+
+    #[test]
+    fn an_unread_inventory_is_named_on_the_import_screen() {
+        let mut skipped = std::collections::BTreeMap::new();
+        skipped.insert("player_perk: form of a plugin not loaded".to_string(), 3usize);
+        assert!(!lost_inventory(&skipped));
+        skipped.insert(
+            "player_inventory: not read, inventory and perks not carried over: unknown item extra type 0x99".to_string(),
+            1,
+        );
+        assert!(lost_inventory(&skipped));
+        let done = |lost_inventory| Status::Done { limited: true, lost_inventory, missing_plugins: 0, ignored_cosave: false };
+        let said = "Your items and perks could not be read and were not carried over.";
+        assert!(done(true).lines().iter().any(|l| l == said));
+        assert!(!done(false).lines().iter().any(|l| l == said));
     }
 
     #[test]

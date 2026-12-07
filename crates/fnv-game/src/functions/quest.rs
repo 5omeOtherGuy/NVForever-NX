@@ -178,17 +178,19 @@ pub fn complete_all_objectives(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Val
 /// VMQ03aTimer at SetQuestDelay 2 ran every 2.0 s after the reset, not at its DATA 0.5 s;
 /// observer check 41, issue #1109]. Called from another script, a non-start-enabled quest
 /// stops [observed: o41, VMQ03aTimer had GetQuestRunning 0 and no GameMode run until
-/// StartQuest, from a job script; layer5-captures.md §5.7, issue #1232]. A running Start
-/// Game Enabled quest stays running [observed: VDeadSea and VFreeformGoodsprings,
-/// 2026-11-30, scripts.md §5]. Applying this rule to the flag generally, including MCM,
-/// is [hypothesis]. A reset from the quest's own script or stage result leaves it running
-/// [hypothesis, not observed: the Emergency Radio resets itself in its MenuMode and goes on
-/// to the supply drop].
+/// StartQuest, from a job script; layer5-captures.md §5.7, issue #1232]. A Start Game
+/// Enabled quest is running after it, stopped before or not [observed: VDeadSea and
+/// VFreeformGoodsprings, running 2026-11-30 and stopped with StopQuest 2026-12-06
+/// (capture o36e_reset_stopped_3916), from a job script; scripts.md §5, #3916]. Applying
+/// this rule to the flag generally, including MCM, and to a reset from the quest's own
+/// script, is [hypothesis]. A reset from the quest's own script or stage result leaves a
+/// running quest running [hypothesis, not observed: the Emergency Radio resets itself in
+/// its MenuMode and goes on to the supply drop].
 pub fn reset_quest(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let q = quest(g, a, 0)?;
     let (running, delay) = g.quests.get(&q).map_or((false, None), |s| (s.running, s.delay));
     let start_enabled = g.data.quests.get(&q).is_some_and(crate::quest::QuestDef::start_enabled);
-    let running = (start_enabled && running) || (running && ctx.quest == Some(q));
+    let running = start_enabled || (running && ctx.quest == Some(q));
     g.quests.insert(q, crate::quest::QuestState { running, delay, ..Default::default() });
     g.instances.remove(&InstKey::Quest { quest: q });
     none()

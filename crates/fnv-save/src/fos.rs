@@ -1,6 +1,5 @@
-//! A reader of the original game's save files (`.fos`), for the extender lab and
-//! offline `fnvtool save` conversion/inspection (issue #1023, docs/spec-notes/save-files.md).
-//! The game runtime itself never loads or writes a `.fos`.
+//! A read-only reader of the original game's save files (`.fos`), for the extender lab,
+//! `fnvtool save` and the in-game importer (docs/spec-notes/save-files.md).
 //!
 //! The layout is in docs/spec-notes/save-files.md; every part read here is tagged there.
 //! Decoded sections: header (including screenshot RGB bytes and play time), plugin list,
@@ -24,6 +23,8 @@
 //! and said-once dialogue lines (`INFO`). Anything else is kept as raw bytes per changed form.
 
 use std::fmt;
+use std::io::Read;
+use std::path::Path;
 
 /// A parse failure: where and what.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -409,6 +410,9 @@ pub struct FosPlayer {
     pub teammates: Vec<Option<u32>>,
     /// The inventory changes, `None` when the record's layout was not understood.
     pub inventory: Option<Vec<FosItem>>,
+    /// Why [`FosPlayer::inventory`] is `None` though the actor values were read: the
+    /// reader's error (an extra-data type of unknown size, #6235), for the import's report.
+    pub inventory_error: Option<String>,
     /// Active equipped weapon magazine round count from `ACHR 0x14` process-block `tok[76]`
     /// (`u32 |`) when `tok[70] != u32::MAX` (weapon equipped) [observed: vanilla 1.4.0.525 A/B
     /// save pairs].
@@ -431,6 +435,11 @@ pub struct FosPlayer {
     /// Active magic effects from the self-framing list before teammate perks in the
     /// player `ACHR` tail (§6.4) [observed: vanilla 1.4.0.525 A/B save pairs].
     pub active_effects: Vec<FosActiveEffect>,
+    /// Player Power Armor Training flag (`SetPCCanUsePowerArmor`) from the `ACHR 0x14`
+    /// post-inventory tail (`u8 |` at offset `-46` before the 11-slot `ref3 |` array,
+    /// the 5th of 6 `u8 |` bytes following `f32 |` and preceding `7 × (u32 |) + u8 | +
+    /// u32 |`; §6.4) [observed: 2026-11-30 A/B/A captures].
+    pub power_armor_training: Option<bool>,
 }
 
 /// Global table 1 type 10: Pip-Boy radio playback state (§5.1, §6.3) [observed: vanilla 1.4.0.525
@@ -824,6 +833,62 @@ const AV_COUNT: usize = 77;
 /// [`AV_COUNT`] and one more [observed: 232 in every save looked at].
 const AV_ENTRIES: usize = 232;
 
+fn parse_header(bytes: &[u8]) -> Result<FosHeader, FosError> {
+    let mut c = Cur::new(bytes, 0);
+    let mut h = FosHeader::default();
+    c.u32()?;
+    c.bar()?;
+    c.take(64)?;
+    c.bar()?;
+    h.screenshot_width = c.u32()?;
+    c.bar()?;
+    h.screenshot_height = c.u32()?;
+    c.bar()?;
+    h.save_number = c.u32()?;
+    c.bar()?;
+    h.player_name = c.string_field(true)?;
+    h.karma_title = c.string_field(true)?;
+    h.level = c.u32()?;
+    c.bar()?;
+    h.location = c.string_field(true)?;
+    h.play_time = c.string_field(false)?;
+    Ok(h)
+}
+
+fn screenshot_end(header: &FosHeader, start: u64) -> Result<u64, FosError> {
+    u64::from(header.screenshot_width)
+        .checked_mul(u64::from(header.screenshot_height))
+        .and_then(|pixels| pixels.checked_mul(3))
+        .and_then(|size| start.checked_add(size))
+        .ok_or_else(|| FosError("a screenshot size past any file".into()))
+}
+
+/// Read only the original save's header. File length checks reject a truncated
+/// header or screenshot without reading the screenshot or any changed forms.
+pub fn read_header(path: &Path) -> Result<FosHeader, FosError> {
+    // Fixed fields plus four strings whose lengths are each a u16 (§3.1).
+    const MAX_HEADER_FIELDS: usize = 112 + 4 * u16::MAX as usize;
+    let io = |e: std::io::Error| FosError(e.to_string());
+    let mut file = std::fs::File::open(path).map_err(io)?;
+    let mut prefix = [0; MAGIC.len() + 4];
+    file.read_exact(&mut prefix).map_err(io)?;
+    if !prefix.starts_with(MAGIC) {
+        return err("not a FO3SAVEGAME file");
+    }
+    let size = Cur::new(&prefix, MAGIC.len()).u32()? as usize;
+    let mut bytes = vec![0; size.min(MAX_HEADER_FIELDS)];
+    file.read_exact(&mut bytes).map_err(io)?;
+    let header = parse_header(&bytes)?;
+    let end = screenshot_end(&header, prefix.len() as u64 + size as u64)?;
+    // A complete header and screenshot must leave room for the form version,
+    // plugin size, plugin count/marker and eight file location fields (§§3.3–4).
+    let tail = file.metadata().map_err(io)?.len().saturating_sub(end);
+    if tail < 1 + 4 + 2 + 8 * 4 {
+        return err("a header or screenshot size past any file");
+    }
+    Ok(header)
+}
+
 impl Fos {
     pub fn parse(b: &[u8]) -> Result<Fos, FosError> {
         if !b.starts_with(MAGIC) {
@@ -832,36 +897,11 @@ impl Fos {
         let mut c = Cur::new(b, MAGIC.len());
         let header_size = c.u32()? as usize;
         let header_start = c.p;
-        let mut h = FosHeader::default();
-        c.u32()?;
-        c.bar()?;
-        c.take(64)?;
-        c.bar()?;
-        let width = c.u32()? as usize;
-        c.bar()?;
-        let height = c.u32()? as usize;
-        c.bar()?;
-        h.screenshot_width = width as u32;
-        h.screenshot_height = height as u32;
-        h.save_number = c.u32()?;
-        c.bar()?;
-        h.player_name = c.string_field(true)?;
-        h.karma_title = c.string_field(true)?;
-        h.level = c.u32()?;
-        c.bar()?;
-        h.location = c.string_field(true)?;
-        h.play_time = c.string_field(false)?;
-        // The screenshot follows the header (§3.2).
-        let shot_start = header_start
-            .checked_add(header_size)
-            .ok_or_else(|| FosError("a header size past any file".into()))?;
-        let shot_len = width
-            .checked_mul(height)
-            .and_then(|n| n.checked_mul(3))
-            .ok_or_else(|| FosError("a screenshot size past any file".into()))?;
-        let shot_end = shot_start
-            .checked_add(shot_len)
-            .filter(|&end| end <= b.len())
+        let header = c.take(header_size)?;
+        let h = parse_header(header)?;
+        let shot_start = header_start + header_size;
+        let shot_end = screenshot_end(&h, shot_start as u64)?;
+        let shot_end = usize::try_from(shot_end).ok().filter(|&end| end <= b.len())
             .ok_or_else(|| FosError("a header or screenshot size past any file".into()))?;
         let screenshot_rgb = b[shot_start..shot_end].to_vec();
         c.p = shot_end;
@@ -1725,7 +1765,7 @@ impl Fos {
     }
 
     /// Parse an extra-data `0x0D` script-variable instance (`ref3 | vsval nv | nv * (u32 |
-    /// ref3/f64 |) | vsval 0 | u8 init_flag |`) [observed: vanilla 1.4.0.525 A/B save pairs
+    /// ref3/f64 |) | u8 n | n * (8 bytes |) | u8 init_flag |`, `n` 0 in vanilla saves) [observed: vanilla 1.4.0.525 A/B save pairs
     /// across non-created `REFR`, `ACHR`, and inventory items].
     fn parse_script_extra(&self, c: &mut Cur<'_>) -> Result<FosScriptVars, FosError> {
         let script = self.reference(c.ref3()?).ok().flatten();
@@ -1744,10 +1784,24 @@ impl Fos {
             c.bar()?;
             vars.push((idx & 0x7FFF_FFFF, value));
         }
-        if c.vsval()? != 0 {
-            return err("non-empty trailing ref list in script extra");
+        // After the variables: a count byte, then that many 8-byte values each followed by
+        // `|` [observed: framing in six of the owner's original saves (nvNCR.fos,
+        // quicksave.fos, nvfLanius.fos, nvfSlides.fos, "systemsave Courier.fos", "Save 485
+        // ... Lucky 38 Floor 22 Suite"): a player inventory item's 0x0D extra with 0
+        // variables reads `01 | 00 00 00 00 00 00 00 00 | 00 |` and the next extra (`24 |`
+        // stack count) follows aligned; what the 8 bytes hold is [hypothesis]]. Vanilla
+        // writes `00 |` here (save-files.md §6.4); read as a vsval, `01` was a broken
+        // two-byte value, and the whole player inventory and the perks after it were lost
+        // (#6235).
+        let trailing = c.u8()?;
+        if trailing > 0x10 {
+            return err(format!("script extra trailing count {trailing:#04x} out of the observed range (script {script:?}, {nv} vars)"));
         }
         c.bar()?;
+        for _ in 0..trailing {
+            c.take(8)?;
+            c.bar()?;
+        }
         let init_flag = c.u8()?;
         if init_flag > 1 {
             return err(format!("unexpected script extra init flag {init_flag:#04x}"));
@@ -2852,9 +2906,11 @@ impl Fos {
             p.av_base = base;
             p.av_damage = dmg;
             p.health_damage = health_damage;
-            if let Ok((items, scale, factions, teammates, post_inv)) =
-                self.player_inventory_and_extras(av_cur, r.flags)
-            {
+            let read = self.player_inventory_and_extras(av_cur, r.flags);
+            if let Err(e) = &read {
+                p.inventory_error = Some(e.0.clone());
+            }
+            if let Ok((items, scale, factions, teammates, post_inv)) = read {
                 p.inventory = Some(items);
                 p.scale = scale;
                 p.factions = factions;
@@ -2871,12 +2927,19 @@ impl Fos {
                         .collect();
                 }
                 p.notes = self.parse_player_notes(tail);
-                p.perks = self.parse_player_perks(tail);
+                p.power_armor_training = self.parse_player_power_armor_training(tail);
+                p.perks = match self.walk_player_notes_and_perks(tail) {
+                    Some((_, perks)) if !perks.is_empty() => perks,
+                    _ => self.parse_player_perks(tail),
+                };
                 if let Some((ae_end, tm_perks)) = self.parse_player_teammate_perks_and_anchor(tail) {
                     p.teammate_perks = tm_perks;
                     p.active_effects = self.parse_player_active_effects(tail, ae_end);
                 }
             }
+        }
+        if p.power_armor_training.is_none() {
+            p.power_armor_training = self.parse_player_power_armor_training(&r.data);
         }
         Ok(p)
     }
@@ -3083,13 +3146,24 @@ impl Fos {
     /// known-actors / perks / 5-zero-`u32` section (§6.4) [observed: vanilla 1.4.0.525 A/B
     /// save pairs]. Fails closed if any structural separator or count does not match.
     fn parse_player_notes(&self, buf: &[u8]) -> Vec<u32> {
+        self.walk_player_notes_and_perks(buf).map(|(notes, _)| notes).unwrap_or_default()
+    }
+
+    /// The walk behind [`Self::parse_player_notes`], which also yields the perk list it passes
+    /// (`vsval kp | kp × (ref3 | u8 rank |)`). The walk is accepted when the fields after the
+    /// perks match the vanilla boundary, or, when they do not, when every perk entry names a
+    /// form and has a rank of 1 to 20 [observed: mid-game original saves with DLC (nvNCR.fos,
+    /// nvfLanius.fos, quicksave.fos) carry more lists after the perks, `00 | 00 | 30 | 12 ×
+    /// (ref3 |) ...`, where a starting save has `4 × (u8 |) 5 × (u32 |)`; the 61-entry perk
+    /// list before it reads cleanly; the list before the notes is not empty there either,
+    /// #6235].
+    #[allow(clippy::type_complexity)]
+    fn walk_player_notes_and_perks(&self, buf: &[u8]) -> Option<(Vec<u32>, Vec<(Option<u32>, u8)>)> {
         const DEAD_MARK: &[u8] = b"\xAD\xDE\xAD\xDE\x7C";
-        let Some(dead) = buf.windows(DEAD_MARK.len()).rposition(|w| w == DEAD_MARK) else {
-            return Vec::new();
-        };
+        let dead = buf.windows(DEAD_MARK.len()).rposition(|w| w == DEAD_MARK)?;
         let start = dead + DEAD_MARK.len();
         if buf.len() < start + 28 + 44 + 35 {
-            return Vec::new();
+            return None;
         }
         // Scan for the 11-slot `ref3 |` array preceded by `4*(u32 |) + u8 | + u32 |`
         // (27 bytes + leading `|`) and followed by `vsval(0) |`, `vsval(n_notes) | n_notes*(ref3 |)`,
@@ -3110,7 +3184,11 @@ impl Fos {
                 continue;
             }
             let mut c = Cur::new(buf, i + 44);
-            if c.vsval().ok() != Some(0) || c.bar().is_err() {
+            // A `vsval n | n × (ref3 |)` list, empty in the vanilla A/B pairs and 215 entries
+            // long in mid-game original saves [observed: nvNCR.fos, #6235; what it lists is
+            // [hypothesis]].
+            let Ok(n_pre) = c.vsval() else { continue };
+            if n_pre > 4096 || c.bar().is_err() || (0..n_pre).any(|_| c.ref3().is_err() || c.bar().is_err()) {
                 continue;
             }
             let Ok(n_notes) = c.vsval() else { continue };
@@ -3169,10 +3247,16 @@ impl Fos {
             if kp > 512 || c.bar().is_err() {
                 continue;
             }
+            let mut perks = Vec::with_capacity(kp as usize);
+            let mut perks_resolve = true;
             for _ in 0..kp {
-                if c.ref3().is_err() || c.bar().is_err() || c.u8().is_err() || c.bar().is_err() {
+                let (Ok(r3), Ok(()), Ok(rank), Ok(())) = (c.ref3(), c.bar(), c.u8(), c.bar()) else {
                     ok = false;
                     break;
+                };
+                match self.reference(r3) {
+                    Ok(Some(fid)) if (1..=20).contains(&rank) => perks.push((Some(fid), rank)),
+                    _ => perks_resolve = false,
                 }
             }
             if !ok {
@@ -3209,11 +3293,61 @@ impl Fos {
                     }
                 }
             }
-            if tail_ok {
-                return notes;
+            if tail_ok || (kp > 0 && perks_resolve && c.u8().is_ok() && c.bar().is_ok()) {
+                if !perks_resolve {
+                    perks.clear();
+                }
+                return Some((notes, perks));
             }
         }
-        Vec::new()
+        None
+    }
+
+    /// Extract the player's Power Armor Training flag (`SetPCCanUsePowerArmor`) from the
+    /// `ACHR 0x14` tail before the 11-slot `ref3 |` array [observed: 2026-11-30, §6.4].
+    ///
+    /// Anchors on the last `AD DE AD DE |` marker and validates the 16 prefix fields
+    /// bounded by 17 delimiters (`f32 | 6 × (u8 |) 7 × (u32 |) u8 | u32 |`) immediately before the
+    /// 11-slot `ref3 |` array, checking that every slot resolves cleanly and that the flag
+    /// byte at `i - 46` (5th of the 6 `u8 |` bytes) is strictly boolean (`0` or `1`).
+    /// Fails closed (`None`) if zero or multiple anchors match or any byte fails validation.
+    fn parse_player_power_armor_training(&self, buf: &[u8]) -> Option<bool> {
+        const DEAD_MARK: &[u8] = b"\xAD\xDE\xAD\xDE\x7C";
+        // Bar offsets backwards from `i` (start of the 11-slot `ref3 |` array):
+        //   [-1] u32| (i-1), [-2] u8| (i-6), [-3..-9] 7×u32| (i-8,-13,-18,-23,-28,-33,-38),
+        //   [-10..-15] 6×u8| (i-43,-45,-47,-49,-51,-53), [-16] f32| (i-55) preceded by | (i-60).
+        const PRE_BARS: [usize; 17] =
+            [1, 6, 8, 13, 18, 23, 28, 33, 38, 43, 45, 47, 49, 51, 53, 55, 60];
+        let dead = buf.windows(DEAD_MARK.len()).rposition(|w| w == DEAD_MARK)?;
+        let start = dead + DEAD_MARK.len();
+        if buf.len() < start + 60 + 44 {
+            return None;
+        }
+        let mut found: Option<bool> = None;
+        for i in (start + 60)..=buf.len() - 44 {
+            if !PRE_BARS.iter().all(|&b| buf[i - b] == BAR) {
+                continue;
+            }
+            if !(0..11).all(|j| buf[i + j * 4 + 3] == BAR) {
+                continue;
+            }
+            let refs_ok = (0..11).all(|j| {
+                let off = i + j * 4;
+                self.reference([buf[off], buf[off + 1], buf[off + 2]]).is_ok()
+            });
+            if !refs_ok {
+                continue;
+            }
+            let flag = buf[i - 46];
+            if flag > 1 {
+                return None;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(flag != 0);
+        }
+        found
     }
 
     /// Extract the player's perks (`vsval n | n * (ref3 | u8 rank |)`) from the post-inventory
@@ -3294,7 +3428,7 @@ impl Fos {
         Vec::new()
     }
 
-    /// Locate the 54-byte end trailer (`00 | 01 | 01 | 8*(u32 |) | 4*(u8 |)`) and extract the
+    /// Locate the 54-byte end trailer (`00 | 0/1 | 0/1 | 8*(u32 |) | 4*(u8 |)`) and extract the
     /// teammate-perks list (`vsval n | n * (ref3 | u8 rank |)`) plus the exact byte offset of
     /// the preceding 3×`u32(0) |` anchor (which immediately follows the active-effects list)
     /// (§6.4) [observed: vanilla 1.4.0.525 A/B save pairs].
@@ -3307,7 +3441,11 @@ impl Fos {
             return None;
         }
         let end54 = tail.len() - 54;
-        if &tail[end54..end54 + 6] != b"\x00\x7C\x01\x7C\x01\x7C" {
+        // `00 | f | f |` with each `f` 0 or 1: `00 | 01 | 01 |` in the vanilla A/B pairs, `00 |
+        // 00 | 01 |` in nvfstrip.fos and `00 | 00 | 00 |` in nvNCR.fos [observed: owner's saves,
+        // #6235]; what the two flags mean is not known.
+        let t = &tail[end54..end54 + 6];
+        if t[0] != 0 || t[1] != BAR || t[2] > 1 || t[3] != BAR || t[4] > 1 || t[5] != BAR {
             return None;
         }
         // Verify all 8 u32 | + 4 u8 | bar markers in the trailer.
@@ -4896,6 +5034,88 @@ mod tests {
         assert_eq!(f.notes(), [0x0017_5AB0, 0x000E_88A0, 0x0017_7875]);
     }
 
+    /// #6235: a mid-game original save's player tail, laid out as in nvNCR.fos: a non-empty
+    /// `ref3 |` list before the notes, more lists after the perks where a starting save has
+    /// `4 × (u8 |) 5 × (u32 |)`, and an end trailer starting `00 | 00 | 00 |`.
+    #[test]
+    fn reads_perks_and_teammate_perks_from_a_mid_game_player_tail() {
+        let mut f = Fos::parse(&save()).unwrap();
+        // 9 = NOTE, 10/11 = PERK, 12 = teammate PERK
+        f.form_ids.extend([0x0017_5AB0u32, 0x5500, 0x5501, 0x5600]);
+
+        let mut p = Build { b: Vec::new() };
+        p.r(3).f32(1.0).f32(2.0).f32(3.0).f32(0.0).f32(0.0).f32(0.0).bar();
+        for _ in 0..AV_ENTRIES {
+            p.f32(0.0).bar();
+        }
+        p.u8(0).bar();
+        p.vs(0).bar(); // 0 actor extras
+        p.vs(0).bar(); // 0 inventory items
+        p.b.extend_from_slice(b"\xAD\xDE\xAD\xDE\x7C");
+        p.u8(0).bar();
+        for _ in 0..4 {
+            p.u32(0).bar();
+        }
+        p.u8(1).bar().u32(200).bar();
+        for slot in 0..11 {
+            p.r(if slot == 4 { 8 } else { 0 }).bar();
+        }
+        // The list before the notes, not empty here.
+        p.vs(3).bar().r(8).bar().r(7).bar().r(6).bar();
+        p.vs(1).bar().r(9).bar(); // notes
+        p.vs(0).bar();
+        p.vs(1).bar().r(8).bar().u8(0).bar().u8(0).bar(); // known actors
+        p.vs(2).bar().r(10).bar().u8(1).bar().r(11).bar().u8(2).bar(); // perks
+        // More lists after the perks: `00 | 00 | vsval 2 | 2 × (ref3 |)`.
+        p.u8(0).bar().u8(0).bar().vs(2).bar().r(8).bar().r(7).bar();
+        p.u32(0).bar().u32(0x3F80_0000).bar().u32(0x3F33_F7D1).bar();
+        p.vs(1).bar().r(12).bar().u8(1).bar(); // teammate perks
+        p.u8(0).bar().u8(0).bar().u8(0).bar(); // end trailer, flags 0 and 0
+        for _ in 0..8 {
+            p.u32(0).bar();
+        }
+        for _ in 0..4 {
+            p.u8(0).bar();
+        }
+
+        let pl_cf = f.changed.iter_mut().find(|c| c.form == PLAYER_REF).unwrap();
+        pl_cf.flags = (1 << 1) | (1 << 5) | (1 << 28) | (1 << 31);
+        pl_cf.data = p.b;
+
+        let pl = f.player().unwrap();
+        assert_eq!(pl.inventory_error, None);
+        assert_eq!(pl.notes, [0x0017_5AB0]);
+        assert_eq!(pl.perks, [(Some(0x5500), 1), (Some(0x5501), 2)]);
+        assert_eq!(pl.teammate_perks, [(Some(0x5600), 1)]);
+    }
+
+    /// #6235: an inventory item's `0x0D` script extra ending `01 | <8 bytes> | 00 |` (count,
+    /// one 8-byte value, init flag) instead of vanilla's `00 | 00 |`.
+    #[test]
+    fn a_script_extra_with_a_trailing_value_leaves_the_next_extra_aligned() {
+        let f = Fos::parse(&save()).unwrap();
+        let mut b = Build { b: Vec::new() };
+        b.r(1).bar().vs(0).bar().u8(1).bar();
+        b.b.extend([0u8; 8]);
+        b.bar().u8(0).bar();
+        let next = b.b.len();
+        b.u8(0x24).bar().u16(21).bar();
+        let mut c = Cur::new(&b.b, 0);
+        let sv = f.parse_script_extra(&mut c).unwrap();
+        assert!(sv.vars.is_empty());
+        assert_eq!(c.p, next);
+
+        let mut v = Build { b: Vec::new() };
+        v.r(1).bar().vs(1).bar().u32(1).bar().f64(2.0).bar().vs(0).bar().u8(1).bar();
+        let mut c = Cur::new(&v.b, 0);
+        assert_eq!(f.parse_script_extra(&mut c).unwrap().vars.len(), 1);
+        assert_eq!(c.p, v.b.len());
+
+        let mut bad = Build { b: Vec::new() };
+        bad.r(1).bar().vs(0).bar().u8(0x40).bar();
+        assert!(f.parse_script_extra(&mut Cur::new(&bad.b, 0)).is_err());
+    }
+
     #[test]
     fn regression_round3_bugs_11_12_13_bit10_0x3e_0x39_and_tok76() {
         let mut f = Fos::parse(&save()).unwrap();
@@ -5916,5 +6136,83 @@ mod tests {
         assert_eq!(bases.len(), 1);
         assert_eq!(bases[0].form, 0x0010_4C0C);
         assert_eq!(bases[0].female, Some(true));
+    }
+
+    #[test]
+    fn player_power_armor_training_tail_flag_parsing_and_fail_closed() {
+        let build_tail_with_flag = |flag_byte: u8, break_bar: bool, trailing_list_len: u32, dup: bool| {
+            let mut p = Build { b: Vec::new() };
+            p.r(3).f32(1.0).f32(2.0).f32(3.0).f32(0.0).f32(0.0).f32(0.0).bar();
+            for _ in 0..AV_ENTRIES {
+                p.f32(0.0).bar();
+            }
+            p.u8(0).bar(); // process_level
+            p.vs(0).bar(); // 0 actor extras
+            p.vs(0).bar(); // 0 inventory items
+            p.b.extend_from_slice(b"\xAD\xDE\xAD\xDE\x7C");
+            let push_block = |p: &mut Build| {
+                // Preceding bar before [-16] f32 |
+                p.u8(0).bar();
+                // [-16] f32 (-1.0) |
+                p.f32(-1.0).bar();
+                // [-15..-10] 6 × (u8 |); index 4 (offset -46 from slot11) is power_armor_training
+                p.u8(0).bar().u8(0).bar().u8(0).bar().u8(0).bar().u8(flag_byte).bar().u8(0).bar();
+                // [-9..-3] 7 × (u32 |)
+                for _ in 0..7 {
+                    p.u32(0).bar();
+                }
+                // [-2] u8 | + [-1] u32 |
+                if break_bar {
+                    p.u8(0).u8(0x00).u32(200).bar();
+                } else {
+                    p.u8(0).bar().u32(200).bar();
+                }
+                // 11-slot ref3 | array (with a non-zero resolved ref in slot 4)
+                for slot in 0..11 {
+                    p.r(if slot == 4 { 8 } else { 0 }).bar();
+                }
+                // Non-empty list immediately after slot11 (must not prevent decoding the flag)
+                p.vs(trailing_list_len).bar();
+                for _ in 0..trailing_list_len {
+                    p.r(8).bar();
+                }
+            };
+            push_block(&mut p);
+            if dup {
+                push_block(&mut p);
+            }
+            p.b
+        };
+
+        let parse_with = |data: Vec<u8>| {
+            let mut f = Fos::parse(&save()).unwrap();
+            let pl_cf = f.changed.iter_mut().find(|c| c.form == PLAYER_REF).unwrap();
+            pl_cf.flags = (1 << 1) | (1 << 5) | (1 << 28) | (1 << 31);
+            pl_cf.data = data;
+            f.player().unwrap().power_armor_training
+        };
+
+        // 0 => Some(false), 1 => Some(true), even with non-empty trailing list after slot11.
+        assert_eq!(parse_with(build_tail_with_flag(0, false, 0, false)), Some(false));
+        assert_eq!(parse_with(build_tail_with_flag(1, false, 3, false)), Some(true));
+        // Non-boolean byte, broken separator, or duplicate anchor all fail closed (`None`).
+        assert_eq!(parse_with(build_tail_with_flag(2, false, 0, false)), None);
+        assert_eq!(parse_with(build_tail_with_flag(1, true, 0, false)), None);
+        assert_eq!(parse_with(build_tail_with_flag(1, false, 0, true)), None);
+
+        // Unmapped pre-AV layout (av_parsed = false) still recovers power_armor_training from r.data.
+        let mut unmapped = Build { b: Vec::new() };
+        unmapped.r(3).f32(1.0).f32(2.0).f32(3.0).f32(0.0).f32(0.0).f32(0.0).bar();
+        unmapped.u8(0xAA).u8(0xBB); // breaks AV bar check
+        let full = build_tail_with_flag(1, false, 2, false);
+        let dead_pos = full.windows(5).position(|w| w == b"\xAD\xDE\xAD\xDE\x7C").unwrap();
+        unmapped.b.extend_from_slice(&full[dead_pos..]);
+        let mut f = Fos::parse(&save()).unwrap();
+        let pl_cf = f.changed.iter_mut().find(|c| c.form == PLAYER_REF).unwrap();
+        pl_cf.flags = (1 << 1) | (1 << 2) | (1 << 5);
+        pl_cf.data = unmapped.b;
+        let pl = f.player().unwrap();
+        assert!(!pl.av_parsed);
+        assert_eq!(pl.power_armor_training, Some(true));
     }
 }

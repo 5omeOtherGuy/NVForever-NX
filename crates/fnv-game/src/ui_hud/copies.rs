@@ -117,7 +117,7 @@ fn find(ui: &Ui, path: &str) -> Option<TileId> {
 }
 
 #[inline]
-fn find_under(ui: &Ui, parent: TileId, path: &str) -> Option<TileId> {
+pub(super) fn find_under(ui: &Ui, parent: TileId, path: &str) -> Option<TileId> {
     ui.find_child_path(parent, path).filter(|id| ui.tile(*id).get("_NVFHudTemplate").is_some())
 }
 

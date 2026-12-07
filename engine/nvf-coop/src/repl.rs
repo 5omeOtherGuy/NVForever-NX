@@ -29,6 +29,8 @@ pub mod kind {
     pub const CARRY: u8 = 0x11;
     /// Both ways: a player's dropped items ([`super::Loose`]).
     pub const LOOSE: u8 = 0x12;
+    /// Both ways: an explosion that went off in the sender's world ([`super::Blast`]).
+    pub const BLAST: u8 = 0x13;
 }
 
 /// The components of a reference.
@@ -473,6 +475,50 @@ pub fn unpack_loose(item: &[u8]) -> Option<Loose> {
     r.0.is_empty().then_some(l)
 }
 
+/// An explosion that went off in the sender's game: the other players see and hear it
+/// where it went off. Each game runs its own blasts (a guest's grenade and rocket as much
+/// as the host's), and their damage already reaches the host's world as hits
+/// ([`Msg::Hit`](crate::net::Msg)), so this carries the look and the sound only.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Blast {
+    /// The EXPL's form id.
+    pub explosion: u32,
+    pub pos: [f32; 3],
+    /// How it is drawn: [`Blast::OWN`], [`Blast::HIDDEN`] or [`Blast::SURFACE`].
+    pub look: u8,
+}
+
+impl Blast {
+    /// The EXPL's own model and light.
+    pub const OWN: u8 = 0;
+    /// Nothing of its own: it went off in or by water (its sound and screen effect still
+    /// play).
+    pub const HIDDEN: u8 = 1;
+    /// The water's surface thrown up.
+    pub const SURFACE: u8 = 2;
+}
+
+pub fn pack_blast(b: &Blast) -> Vec<u8> {
+    let mut out = vec![kind::BLAST];
+    out.extend_from_slice(&b.explosion.to_le_bytes());
+    for v in b.pos {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.push(b.look);
+    out
+}
+
+/// A [`kind::BLAST`] item (None: it does not parse, or a float is not finite).
+pub fn unpack_blast(item: &[u8]) -> Option<Blast> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::BLAST {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let b = Blast { explosion: r.u32()?, pos: r.finite3()?, look: r.u8().filter(|l| *l <= Blast::SURFACE)? };
+    r.0.is_empty().then_some(b)
+}
+
 /// A visible side effect of a host script, played by each guest; and, the other way,
 /// the syncing screen's ask ([`Effect::Sync`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -508,6 +554,13 @@ pub enum Effect {
     /// guest its whole area again and then answers (`done` true) with the same
     /// `serial`, after those changes on the same ordered stream.
     Sync { serial: u32, done: bool },
+    /// The host's "Extra co-op games" choice for the whole party (the Lobby menu): whether
+    /// the games NVForever adds are on. No game reads it yet [design]. Sent when it changes and when a guest's stream starts.
+    Games { extra: bool },
+    /// The host's lobby settings (`nvf_play::lobby_settings`), every row by key with its
+    /// kept text (a switch's 1 or 0, a choice's name): sent when one changes and when a
+    /// guest's stream starts, shown to a guest read-only. A new row needs no new message.
+    Lobby { rows: Vec<(String, String)> },
 }
 
 pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
@@ -574,6 +627,22 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                 rec.extend_from_slice(&serial.to_le_bytes());
                 rec.push(u8::from(*done));
             }
+            Effect::Games { extra } => {
+                rec.push(12);
+                rec.push(u8::from(*extra));
+            }
+            Effect::Lobby { rows } => {
+                rec.push(11);
+                // At most 255 rows of at most 255 bytes a key and a value.
+                let rows: Vec<&(String, String)> = rows.iter().filter(|(k, v)| k.len() <= 255 && v.len() <= 255).take(255).collect();
+                rec.push(rows.len() as u8);
+                for (k, v) in rows {
+                    rec.push(k.len() as u8);
+                    rec.extend_from_slice(k.as_bytes());
+                    rec.push(v.len() as u8);
+                    rec.extend_from_slice(v.as_bytes());
+                }
+            }
         }
         if cur.len() + rec.len() > max && cur.len() > 1 {
             out.push(std::mem::replace(&mut cur, vec![kind::EFFECTS]));
@@ -588,7 +657,7 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
 
 /// The effects of a [`kind::EFFECTS`] item (None: it does not parse, or a float is not
 /// finite). Codes 9 and 10 are kept for the grass fire's effects, which this build does
-/// not read.
+/// not read. Code 11 is the lobby settings and code 12 the extra-games choice.
 pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
     let (&k, rest) = item.split_first()?;
     if k != kind::EFFECTS {
@@ -607,6 +676,17 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
             6 => Effect::Checkpoint { container: r.u32()?, code: r.i32()?, except: r.u32()?, back: r.u8()? != 0 },
             7 => Effect::Dismember { actor: r.u32()?, data: r.u32()?, part: r.u16()?, location: r.i32()?, exploded: r.u8()? != 0, point: r.finite3()?, dir: r.finite3()? },
             8 => Effect::Sync { serial: r.u32()?, done: r.u8()? != 0 },
+            12 => Effect::Games { extra: r.u8()? != 0 },
+            11 => {
+                let n = r.u8()?;
+                let mut rows = Vec::with_capacity(n as usize);
+                for _ in 0..n {
+                    let k = r.string()?;
+                    let v = r.string()?;
+                    rows.push((k, v));
+                }
+                Effect::Lobby { rows }
+            }
             _ => return None,
         });
     }
@@ -771,6 +851,12 @@ impl<'a> Reader<'a> {
         self.take(1).map(|b| b[0])
     }
 
+    /// A string of at most 255 bytes: its length, then its UTF-8 (None unless valid).
+    pub fn string(&mut self) -> Option<String> {
+        let n = self.u8()? as usize;
+        String::from_utf8(self.take(n)?.to_vec()).ok()
+    }
+
     pub fn u16(&mut self) -> Option<u16> {
         self.take(2).map(|b| u16::from_le_bytes([b[0], b[1]]))
     }
@@ -815,12 +901,25 @@ mod tests {
     /// guard lets through, and none shares a number.
     #[test]
     fn the_kinds_are_ones_the_guard_lets_through() {
-        let all = [kind::CHANGES, kind::DIGEST, kind::EFFECTS, kind::CARRY, kind::LOOSE];
+        let all = [kind::CHANGES, kind::DIGEST, kind::EFFECTS, kind::CARRY, kind::LOOSE, kind::BLAST];
         for k in all {
             assert!(k <= crate::guard::ITEM_KIND_MAX);
         }
         assert!(all.iter().enumerate().all(|(i, a)| all[i + 1..].iter().all(|b| a != b)));
         assert!(all[..2].iter().all(|k| *k <= 0x0F) && all[2..].iter().all(|k| (0x10..=0x2F).contains(k)));
+    }
+
+    #[test]
+    fn a_blast_round_trips_and_refuses_what_is_not_one() {
+        let b = Blast { explosion: 0x0001_540D, pos: [-12000.5, 300.0, 64.25], look: Blast::SURFACE };
+        assert_eq!(unpack_blast(&pack_blast(&b)), Some(b));
+        let mut bad = pack_blast(&b);
+        bad.push(0);
+        assert_eq!(unpack_blast(&bad), None, "trailing bytes");
+        assert_eq!(unpack_blast(&pack_blast(&b)[..8]), None, "short");
+        assert_eq!(unpack_blast(&pack_blast(&Blast { pos: [f32::NAN, 0.0, 0.0], ..b })), None, "not finite");
+        assert_eq!(unpack_blast(&[kind::LOOSE, 0, 0, 0, 0]), None, "another kind");
+        assert_eq!(unpack_blast(&pack_blast(&Blast { look: 3, ..b })), None, "a look there is not");
     }
 
     fn every_kind() -> Vec<Change> {
@@ -966,6 +1065,8 @@ mod tests {
             Effect::Summon { interior: 0x1234, world: 0, pos: [0.0; 3], yaw: 0.0 },
             Effect::Rules { friendly_fire: true },
             Effect::Rules { friendly_fire: false },
+            Effect::Lobby { rows: vec![("friendly-fire".into(), "1".into()), ("level".into(), "Normal".into())] },
+            Effect::Lobby { rows: Vec::new() },
             Effect::Anim { on: 0x00AB_C002, group: 0x10, flag: 1, settled: false },
             Effect::Anim { on: 0xFF00_0001, group: 0x2A, flag: 0, settled: true },
             Effect::AnimReset { on: 0x0010_4C16 },
@@ -974,6 +1075,8 @@ mod tests {
             Effect::Dismember { actor: 0x0008_D74C, data: 0x0001_3F0B, part: 1, location: 1, exploded: true, point: [26574.0, -33489.0, 7043.0], dir: [0.0, -1.0, 0.0] },
             Effect::Sync { serial: 7, done: false },
             Effect::Sync { serial: 7, done: true },
+            Effect::Games { extra: true },
+            Effect::Games { extra: false },
         ];
         let items = pack_effects(&e, 1100);
         assert_eq!(unpack_effects(&items[0]).unwrap(), e);
@@ -981,7 +1084,9 @@ mod tests {
         // fire's codes), does not parse.
         let bad = pack_effects(&[Effect::Summon { interior: 0, world: 1, pos: [0.0; 3], yaw: f32::NAN }], 1100).remove(0);
         assert!(unpack_effects(&bad).is_none());
+        assert!(unpack_effects(&[kind::EFFECTS, 9, 0, 0, 0, 0]).is_none());
         assert!(unpack_effects(&[kind::EFFECTS, 10, 0, 0, 0, 0]).is_none());
+        assert!(unpack_effects(&[kind::EFFECTS, 13, 0, 0, 0, 0]).is_none());
     }
 
     #[test]

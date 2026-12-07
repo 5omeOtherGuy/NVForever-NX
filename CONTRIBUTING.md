@@ -49,10 +49,13 @@ These come from [LEGAL.md](LEGAL.md), which has the full reasoning.
      debug symbols and translated decompiled code.
    - **niftools `nif.xml`** and **xEdit's definitions**: read them as documentation. Don't
      generate code from them.
-5. **Don't transcribe the original's text.** Words the game shows that are not in its
-   data files (built-in labels, a terminal's header) are not copied from the screen or
-   the program. Read them from the load order when it has them; otherwise write
-   NVForever's own wording.
+5. **Take the original's text from the screen, never from the program.** Words the game
+   shows that are not in its data files (built-in labels, a terminal's header) are read
+   from the load order when it has them. Otherwise a word seen on the original's screen
+   in the running game may be used, tagged `[observed: …]` with where it was seen and
+   checked in game; or write NVForever's own wording. Never pull text out of
+   `FalloutNV.exe` or another game binary (strings tools, hex editors, disassemblers,
+   memory dumps) or dump the built-in game-setting values in bulk (LEGAL.md).
 6. **Commit no game data.** That means no `.esm`/`.esp`/`.bsa`, meshes, textures, audio,
    saves or executables, and no screenshots or frames rendered from game data. Goldens,
    dumps and captures made from your copy stay in a private folder outside the
@@ -62,6 +65,23 @@ These come from [LEGAL.md](LEGAL.md), which has the full reasoning.
 7. **Don't write into the game.** The NVForever program never writes into the game folder
    or `Documents\My Games\FalloutNV`. See
    [docs/design/install-layout.md](docs/design/install-layout.md).
+8. **Refer to the game's data; don't copy its content** (owner decision 2026-12-07,
+   #6538). Naming a record by FormID or EditorID, and code that acts on a vanilla record
+   the way the original engine does, are fine. Copying what a record holds is not, in
+   code, tests, docs, smoke expectations or commit messages: script source (whole or
+   shortened), dialogue, message, book, note and quest-objective text, or a record's
+   field values. Describe the behaviour in your own words and cite the record; one short
+   citation that says *which* record (its id, or a few words of its text to find it) is
+   fine. Tests use synthetic scripts, strings and values with made-up names.
+9. **The engine adds no game content** (#6538). Ask: *would the original engine do this
+   with this data?* If yes, it belongs in the engine, and so do options that change how
+   the engine runs (the Stewie's Tweaks-style settings). If it adds something the game
+   doesn't have, such as a new perk, item, minigame or quest, it is content: it goes in a
+   code mod, which registers its own records and carries its logic
+   ([docs/design/code-mods.md](docs/design/code-mods.md); NVForever's own content is a
+   first-party code mod, #6540), never hard-coded in the engine.
+10. **Say how an `[observed: FalloutNV.esm …]` fact was read**: the tool (`fnvtool`, the
+   G.E.C.K., xEdit) and the record, so a reviewer can check it on their own copy.
 
 ### The parity lab
 
@@ -139,7 +159,10 @@ people building the same thing:
    all six items are in its description and ticked. Tick only what is true. Where a
    constant or behaviour has no cited source or observation in the original game, tag it
    `[hypothesis]` or `[design]` in the notes and list it in the description; item 4 then
-   holds and is ticked (owner decision 2026-11-22, #3491).
+   holds and is ticked (owner decision 2026-11-22, #3491). Items 1 and 4 also cover rules 8-10:
+   a pull request that copies game content or adds content to the engine is not merged
+   until it is moved out, and once it is, it is squash-merged so the copy is not in
+   `main`'s history (#6538).
 
 ### What a good pull request looks like
 

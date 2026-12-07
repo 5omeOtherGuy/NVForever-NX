@@ -58,7 +58,19 @@
 //!   is copied from the index), the scan for cells to judge again and the cells planned
 //!   and spawned are each stopped at the deadline between items; a single item is never
 //!   split, so a frame can pass the budget by one cell's plan (its entries judged) or one
-//!   reference's spawn (all the shapes of its model). Taking finished lists in is bounded
+//!   reference's spawn (all the shapes of its model). Starting lists, planning and
+//!   spawning each take at least one item a frame, even past the deadline: the deadline
+//!   counts from the system's start, and on a slow processor the frame's earlier work (the
+//!   cells' fades with a few hundred cells drawn) can use the whole budget, and a check
+//!   before the first item then started no list and spawned nothing, frame after frame
+//!   [observed: 2026-12-04, a benchmark settings sweep on a Ryzen 7 5700X virtual machine,
+//!   three runs alike: from 8 cells at rest to 12, three cells more in 60 s, no new model
+//!   prepared, about 1.2 ms of this module's time a frame; after the change the step came
+//!   to rest in three runs alike]. This is play's behaviour as much as the sweep's: on a
+//!   slow machine a frame can now pass the budget by one list started, one cell planned and
+//!   one reference spawned, where before it did none and the cells beyond the first reach
+//!   never came (docs/design/graphics-enhanced.md §3.21) [hypothesis: the same starvation
+//!   in play at 12 cells on a slow processor; not measured in play]. Taking finished lists in is bounded
 //!   by [`MAX_LISTING`]; the override check is one pass over the overrides. A settled frame
 //!   (nothing under way, every wanted cell at rest and judged for now, the inputs the
 //!   same: centre, radii, the loaded cells' and the ring's counts and fades, the blocks'
@@ -796,6 +808,8 @@ pub struct DistantState {
     /// returns at once ([`stream`]); `fade_dirty`: the ranges may need giving again.
     quiet: bool,
     settled: Settle,
+    /// Why the last full pass was not `quiet` ([`DistantState::busy_reason`]).
+    why_busy: &'static str,
     fade_dirty: bool,
     /// Some cell's range depends on the eye's distance (fading or covered), and the eye at
     /// [`fade_distant`]'s last pass: while one does, a moved eye is a reason for a pass.
@@ -813,6 +827,27 @@ pub struct DistantState {
 impl DistantState {
     fn idle(&self) -> bool {
         self.reach == 0 && self.cells.is_empty() && self.spawning.is_empty() && self.dying.is_empty() && self.listing.is_empty() && self.listed.is_empty()
+    }
+
+    /// Nothing of the distant objects is loading, fading or unloading: off with every cell
+    /// gone (faded out and despawned, the lists dropped), or on with every wanted cell drawn
+    /// at rest and nothing under way (`quiet`, the state in which [`stream`] returns at
+    /// once). The benchmark's settings sweep waits for it before it measures (#5229). The
+    /// frame a change of the row reaches [`stream`] is the first that can say otherwise, so a
+    /// reader waits a frame or two after a change before trusting it.
+    pub fn at_rest(&self) -> bool {
+        self.idle() || (self.reach > 0 && self.quiet)
+    }
+
+    /// What keeps the distant objects from [`Self::at_rest`], in a few words; `None` at rest.
+    pub fn busy_reason(&self) -> Option<&'static str> {
+        if self.at_rest() {
+            None
+        } else if self.reach == 0 {
+            Some("fading out or despawning")
+        } else {
+            Some(if self.why_busy.is_empty() { "starting" } else { self.why_busy })
+        }
     }
 
     /// Drop every cell, spawn and reading: `at_once` (a travel, another worldspace: behind
@@ -1172,10 +1207,14 @@ pub fn stream(
     let ctx = SpawnCtx { world: &world, streamer: &streamer, simulated: sim.is_some() };
     let mut under_way: Vec<Grid> = st.spawning.keys().copied().collect();
     under_way.sort_by_key(|&c| order_key(c, centre));
+    // Planning and spawning take at least one item a frame, past the deadline too (module
+    // notes): `progressed` once one has.
+    let mut progressed = false;
     for c in under_way {
-        if Instant::now() >= deadline {
+        if progressed && Instant::now() >= deadline {
             break;
         }
+        progressed = true;
         let Some(mut sp) = st.spawning.remove(&c) else { continue };
         spawn_refs(&mut commands, &ctx, st, &mut sp, &mut budget, deadline, &mut models, &mut emittance);
         if sp.done() {
@@ -1197,10 +1236,11 @@ pub fn stream(
     let mut waiting = 0usize;
     let mut stopped = false;
     for (c, replaces) in todo {
-        if Instant::now() >= deadline || waiting >= PREFETCH_CELLS {
+        if (progressed && Instant::now() >= deadline) || waiting >= PREFETCH_CELLS {
             stopped = true;
             break;
         }
+        progressed = true;
         // Nearest first: a cell waits for its list.
         let Some(list) = st.listed.get(&c).cloned() else {
             if replaces {
@@ -1270,6 +1310,9 @@ pub fn stream(
     // now, so the next frames with the same inputs need do nothing.
     let busy = stopped || settle.ring_moving || settle.loaded_fading || waiting > 0;
     st.quiet = layer_quiet(st, busy, &want, now, &blocks);
+    if !st.quiet {
+        st.why_busy = busy_reason(st, (stopped, settle.ring_moving, settle.loaded_fading, waiting), &want, now, &blocks);
+    }
     st.want = want;
     st.stats.ms += started.elapsed().as_secs_f64() * 1000.0;
 }
@@ -1417,6 +1460,34 @@ fn layer_quiet(st: &DistantState, busy: bool, want: &[Grid], now: Stamp, blocks:
         && st.cells.iter().all(|(c, s)| cell_settled(s, now, blocks.segment(*c)))
 }
 
+/// The first part of [`layer_quiet`] that does not hold, in a few words; `busy` is the
+/// frame's own (stopped at the budget or the prefetch, a cover fading, cells waiting for
+/// models).
+fn busy_reason(st: &DistantState, (stopped, ring_moving, loaded_fading, waiting): (bool, bool, bool, usize), want: &[Grid], now: Stamp, blocks: &BlockContents) -> &'static str {
+    let scan_key = ScanKey { blocks: blocks.rev(), now, reach: st.reach, cells: st.cells_rev };
+    if ring_moving || loaded_fading {
+        "a loaded or ring cell fading"
+    } else if waiting > 0 {
+        "cells waiting for their models"
+    } else if !st.listing.is_empty() || want.iter().any(|c| !st.listed.contains_key(c)) {
+        "cells being listed"
+    } else if stopped {
+        "planning stopped at the frame's budget"
+    } else if !st.spawning.is_empty() || !st.rebuild.is_empty() {
+        "cells being spawned or rebuilt"
+    } else if st.fitting.is_some() || st.fit_wanted || st.lists_changed {
+        "the triangle budget being fitted"
+    } else if !st.dying.is_empty() {
+        "cells being despawned"
+    } else if !want.iter().all(|c| st.cells.contains_key(c)) {
+        "wanted cells not drawn yet"
+    } else if !scan_complete(st, scan_key) {
+        "the re-judge scan under way"
+    } else {
+        "cells fading or judged for another centre"
+    }
+}
+
 /// Start listing the wanted cells not listed (nearest first, [`MAX_LISTING`] at a time,
 /// only when `start`); take in the lists done; forget those far beyond the reach or read
 /// for a larger inner radius than now.
@@ -1426,6 +1497,7 @@ fn list_cells(world: &WorldData, st: &mut DistantState, want: &[Grid], centre: G
     st.listing.retain(|c, _| steps(*c, centre) <= keep);
     st.listed.retain(|c, l| steps(*c, centre) <= keep && l.inner <= inner);
     let mut done = Vec::new();
+    let mut begun = 0usize;
     st.listing.retain(|c, task| match check_ready(task) {
         Some(l) => {
             done.push((*c, l));
@@ -1444,12 +1516,14 @@ fn list_cells(world: &WorldData, st: &mut DistantState, want: &[Grid], centre: G
         return;
     }
     for &c in want {
-        if st.listing.len() >= MAX_LISTING || Instant::now() >= deadline {
+        // At least one a frame, past the deadline too (module notes).
+        if st.listing.len() >= MAX_LISTING || (begun > 0 && Instant::now() >= deadline) {
             break;
         }
         if st.listing.contains_key(&c) || st.listed.contains_key(&c) {
             continue;
         }
+        begun += 1;
         let mut refs: Vec<u32> = world.grid_cell(c).map(|cell| cell.refs.clone()).unwrap_or_default();
         refs.extend(world.persistent_by_grid.get(&c).into_iter().flatten());
         if refs.is_empty() {
@@ -1692,9 +1766,9 @@ struct SpawnCtx<'a> {
     simulated: bool,
 }
 
-/// Spawn a distant cell's references until all are in or the deadline has passed; those
-/// whose model was released since go to `later`, tried again once the rest are in. Never
-/// prepares a model on this thread.
+/// Spawn a distant cell's references until all are in or the deadline has passed (at least
+/// one, past the deadline too: module notes); those whose model was released since go to
+/// `later`, tried again once the rest are in. Never prepares a model on this thread.
 #[allow(clippy::too_many_arguments)]
 fn spawn_refs(commands: &mut Commands, ctx: &SpawnCtx, st: &mut DistantState, sp: &mut CellSpawn, budget: &mut Budget, deadline: Instant, models: &mut ModelCtx, emittance: &mut EmittanceState) {
     // A rebuilt cell's predecessor goes once it rests ([`admits`]): one replacement at a
@@ -1708,7 +1782,9 @@ fn spawn_refs(commands: &mut Commands, ctx: &SpawnCtx, st: &mut DistantState, sp
     } else {
         0
     };
-    while sp.next < sp.plan.len() && Instant::now() < deadline {
+    let mut first = true;
+    while sp.next < sp.plan.len() && (first || Instant::now() < deadline) {
+        first = false;
         let (i, ch) = sp.plan[sp.next];
         sp.next += 1;
         if !spawn_one(commands, ctx, st, sp, (budget, predecessor), i, ch, models, emittance) {

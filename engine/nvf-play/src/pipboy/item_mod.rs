@@ -301,7 +301,7 @@ pub fn effect_text(effect: Option<&str>, a: f32) -> Option<String> {
 #[allow(clippy::too_many_arguments)]
 pub fn keys(
     pip: Res<PipBoy>,
-    keys: crate::pad::ActionButtons<KeyCode>,
+    keys: crate::pad::PageKeys,
     mut aid: MessageReader<ModInput>,
     mut menu: ResMut<PipItemMod>,
     repair: Res<super::repair::PipRepair>,

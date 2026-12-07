@@ -167,11 +167,10 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         // creatures read their template's list, one with none of its own].
         "getbasespelllistspells" => {
             let b = item(g, 0);
-            let src = g.data.actors.get(&g.data.base_template_source(b, |d| d.template_spells));
             // GenericAddForm's and the others' changes first (`crate::nvse_lists`).
             let items = match g.other.generic.get(&(6, b)) {
                 Some(l) => l.iter().map(|s| XVal::Ref(s.0)).collect(),
-                None => src.map(|d| d.spells.iter().map(|s| XVal::Ref(s.0)).collect()).unwrap_or_default(),
+                None => g.base_spell_list(b).into_iter().map(|s| XVal::Ref(s.0)).collect(),
             };
             list(g, items)
         }

@@ -99,6 +99,18 @@ reputation.md.
   player and starts fighting sends the assault alarm for all NCR; that, not any
   sight of the disguise from afar, is how the whole dam turns on the player.
 
+- **A seen crime ends it** [design: owner 2026-12-02, after a tester killed Vulpes Inculta
+  at Nipton in Legion armour and no legionary turned]: a crime against a member of a
+  faction that is the player's ally or friend (the disguise faction, ArmorNCRFactionNV,
+  ArmorVCaesarsLegionFaction, …) that another member of that faction sees makes the
+  player its enemy, as SetPCEnemyOfFaction would; the flag on the friendly faction
+  itself outranks its friendship (above), so the disguise no longer shields its people.
+  The crimes: a kill that is not self-defence (whatever the victim's alignment: a
+  legionary's is Evil, so it is no murder), an assault (the victim counts as a witness,
+  it saw who hit it), a seen theft or forced lock of their goods, and a caught
+  pickpocket. Unseen, the disguise holds. `Game::crime_blows_disguise` (crime.rs). The
+  original not probed.
+
 ## 4. Alarms and the disguise [design]
 
 Ours passes an alarm to an actor's allies when it starts fighting and (NVForever's own

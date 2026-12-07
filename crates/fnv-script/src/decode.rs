@@ -37,9 +37,10 @@ pub mod op {
     pub const X_CONTINUE: u16 = 0x00F5;
     /// NVForever's own expression statement (body: the expression as JSON).
     pub const X_EVAL: u16 = 0x00F6;
-    /// NVForever's own `Label n` / `GoTo n` (body: n as i32).
+    /// NVForever's own `Label n` / `GoTo n` / `GoTo <expr>` (body: n as i32, or JSON XExpr).
     pub const X_LABEL: u16 = 0x00F7;
     pub const X_GOTO: u16 = 0x00F8;
+    pub const X_GOTO_EXPR: u16 = 0x00F9;
 }
 
 /// Something the decoder noticed that is not an unknown encoding: a skip count or block
@@ -219,6 +220,7 @@ impl LoopFrame {
 
 struct Ctx<'t> {
     table: &'t FunctionTable,
+    from_source: bool,
     report: Report,
     stmt: usize,
 }
@@ -399,8 +401,14 @@ fn params(c: &mut Ctx<'_>, blob: &[u8], opcode: Option<u16>) -> Option<Vec<Arg>>
 
 fn call(c: &mut Ctx<'_>, on: Option<RefIndex>, opcode: u16, blob: &[u8]) -> Call {
     c.report.calls += 1;
-    if c.table.get(opcode).is_none() {
-        c.issue("unknown_opcode", format!("0x{opcode:04X}"));
+    match c.table.get(opcode) {
+        Some(function) if !c.from_source && function.native_decode_deferred => {
+            c.issue("native_decode_deferred", format!("{} (0x{opcode:04X})", function.name));
+            c.report.raw_args += 1;
+            return Call { on, opcode, has_params: true, args: vec![Arg::Raw(blob.to_vec())] };
+        }
+        None => c.issue("unknown_opcode", format!("0x{opcode:04X}")),
+        _ => {}
     }
     let args = params(c, blob, Some(opcode));
     Call { on, opcode, has_params: args.is_some(), args: args.unwrap_or_default() }
@@ -556,6 +564,10 @@ fn piece(c: &mut Ctx<'_>, f: &Flat<'_>) -> Piece {
             let n = i32::from_le_bytes([f.body[0], f.body[1], f.body[2], f.body[3]]);
             Piece::Stmt(if f.opcode == op::X_LABEL { Stmt::Label { n } } else { Stmt::GoTo { n } })
         }
+        op::X_GOTO_EXPR => match serde_json::from_slice(f.body) {
+            Ok(expr) => Piece::Stmt(Stmt::GoToExpr { expr }),
+            Err(_) => raw(c, "unreadable extended statement"),
+        },
         op::X_LOOP if empty => Piece::Loop,
         op::X_BREAK if empty => Piece::Stmt(Stmt::Break),
         op::X_CONTINUE if empty => Piece::Stmt(Stmt::Continue),
@@ -609,8 +621,16 @@ impl Frame {
 
 /// Decode compiled script bytes.
 pub fn decode(bytes: &[u8], table: &FunctionTable) -> Decoded {
+    decode_bytes(bytes, table, false)
+}
+
+pub(crate) fn decode_source(bytes: &[u8], table: &FunctionTable) -> Decoded {
+    decode_bytes(bytes, table, true)
+}
+
+fn decode_bytes(bytes: &[u8], table: &FunctionTable, from_source: bool) -> Decoded {
     let flats = split(bytes);
-    let mut c = Ctx { table, report: Report::default(), stmt: 0 };
+    let mut c = Ctx { table, from_source, report: Report::default(), stmt: 0 };
     let mut prog = Program::default();
     let mut block: Option<(Block, usize, u32, usize)> = None; // block, start stmt, stored len, byte offset after Begin
     let mut stack: Vec<Frame> = Vec::new();

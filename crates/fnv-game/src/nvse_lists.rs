@@ -82,7 +82,7 @@ impl Game<'_> {
                 Some(l) => l.clone(),
                 None => self.data.actors.get(&self.data.base_template_source(target, |d| d.template_packages)).map(|d| d.packages.clone()).unwrap_or_default(),
             },
-            6 => self.data.actors.get(&self.data.base_template_source(target, |d| d.template_spells)).map(|d| d.spells.clone()).unwrap_or_default(),
+            6 => self.base_spell_list(target),
             7 => Vec::new(),
             // In GetHeadParts' order [observed: nvse-fourth, the record's order reversed].
             10 => {

@@ -37,6 +37,23 @@ pub struct PlayerSeat {
     /// now, so the other screens' puppet starts its own getting-off clip with this one
     /// (nvforever `coop.rs`). Set by nvforever's furniture; read only by co-op.
     pub getting_off: bool,
+    /// The game moved the player somewhere else while held (a travel: a script's MoveTo
+    /// from the seat, as Operation Anchorage's simulation pod does): the hold is gone,
+    /// and whoever holds the player drops its use without the getting-off clip and
+    /// without putting the player back beside the furniture (#5325). Set by the travel
+    /// (`crate::phys`), taken by the holder.
+    pub moved_away: bool,
+}
+
+impl PlayerSeat {
+    /// A travel put the player elsewhere: let go now, so the next physics step does not
+    /// put the character back at the furniture's position in the place just left.
+    pub fn travelled(&mut self) {
+        if self.hold.is_some() || self.on.is_some() {
+            self.hold = None;
+            self.moved_away = true;
+        }
+    }
 }
 
 /// Tell the script runtime which furniture `actor` uses, so GetSitting and the other

@@ -365,8 +365,14 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             } else {
                 let before = g.player.perks.get(&p).copied().unwrap_or(0);
                 if rank > before {
-                    while g.player.perks.get(&p).copied().unwrap_or(0) < rank {
+                    let mut held = before;
+                    while held < rank {
                         crate::perks::gain_rank(g, p);
+                        let next = g.player.perks.get(&p).copied().unwrap_or(0);
+                        if next <= held {
+                            break;
+                        }
+                        held = next;
                     }
                 } else if rank < before {
                     g.player.perks.insert(p, rank);

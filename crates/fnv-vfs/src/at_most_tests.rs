@@ -36,6 +36,28 @@ impl Drop for Folder {
     }
 }
 
+#[test]
+fn prefixes_follow_the_same_lookup_and_loose_overrides_as_full_reads() {
+    let dir = Folder::new("prefix");
+    std::fs::write(dir.0.join("meshes/Shadow.NIF"), b"loose").unwrap();
+    std::fs::write(dir.0.join("meshes/Long.NIF"), vec![42; 256 * 1024]).unwrap();
+    let vfs = dir.archive(true, vec![
+        ("shadow.nif", 0, encode_block(b"archive", false, Some(b"meshes\\shadow.nif"))),
+        ("packed.nif", SIZE_COMPRESSION_TOGGLE, encode_block(b"packed", true, Some(b"meshes\\packed.nif"))),
+        ("flat.nif", 0, encode_block(b"flat", false, Some(b"meshes\\flat.nif"))),
+    ]);
+    for (path, source) in [("Shadow.NIF", "loose"), ("Long.NIF", "loose"), ("Packed.NIF", "A.bsa"), ("Flat.NIF", "A.bsa")] {
+        let path = format!("Meshes/{path}");
+        assert_eq!(vfs.source_of(&path), Some(source));
+        let full = vfs.read(&path).unwrap().unwrap();
+        for limit in [0, 1, 148] {
+            assert_eq!(vfs.read_prefix(&path, limit).unwrap(), full[..limit.min(full.len())]);
+        }
+    }
+    assert_eq!(vfs.read_prefix("Meshes/Shadow.NIF", 148).unwrap(), b"loose");
+    assert!(matches!(vfs.read_prefix("Meshes/Missing.NIF", 148), Err(super::VfsError::Io(_, e)) if e.kind() == ErrorKind::NotFound));
+}
+
 fn error(vfs: &Vfs, path: &str, stored: usize, contents: usize) -> (ErrorKind, String) {
     let e = vfs.read_at_most(path, stored, contents).unwrap().unwrap_err();
     (e.kind(), e.to_string())

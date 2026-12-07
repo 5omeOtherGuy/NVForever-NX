@@ -941,7 +941,49 @@ about 0.1 ms.
    `NVF_PLAY_TEST_UPDATE_EXECUTOR=multi` for the default). With frames held by the CPU:
    Goodsprings at 720p 5.67 → 5.36 ms, the Strip 5.93 → 5.68, a 25-a-side battle
    10.72 → 10.62 (two runs each), the Prospector Saloon unchanged. `PreUpdate`,
-   `PostUpdate`, `First` and `Last` measured no different and keep the default.
+   `PostUpdate`, `First` and `Last` measured no different then and kept the default.
+
+   **Since 2026-12-01 every schedule does, in the main app and in the render sub-app**
+   (#5237; main.rs, `SingleThreadedSchedulesPlugin`). Most schedules hold chains of small systems or run
+   once per view (`Core3d`); the multi-threaded executor spends more time waking and
+   parking the task pool's workers than the systems gain from running side by side
+   [hypothesis: it fits the measurement below; no profile of the executor is given here].
+   Systems that spread their own work over the pool (`propagate_parent_transforms`,
+   `check_visibility_cpu_culling`) still do; the pool keeps its size. `ExtractSchedule` keeps its
+   `apply_final_deferred(false)`, which replacing an executor resets. On macOS and iOS the
+   sub-app's `Render` schedule keeps Bevy's default, because `create_surfaces` has to run
+   on the main thread there [design: not run on either].
+
+   One build, the mode chosen by the test aid `NVF_PLAY_TEST_UPDATE_EXECUTOR`:
+   `update-only` (the state before, `Update` alone), `all` (the default; also when the
+   variable is not set) and `multi` (Bevy's default everywhere). A set variable is logged,
+   an unknown value warned about. Not this section's machine or settings: a Windows 11
+   virtual machine with 12 of a Ryzen 7 5700X's 16 processors and an RTX 4080 SUPER passed
+   through to it (Vulkan), the enhanced preset at 1920 × 1080, vsync off, frames held by
+   the CPU; three runs a mode, alternated; a run's figure is the median of its 5 s means
+   after the first 30 s, and the mode's the median of its three runs [observed 2026-12-01].
+   `multi` was not run. The two modes differ in every schedule but `Update` at once, so
+   the table does not say how much of the gain is the main app's and how much the render
+   sub-app's, nor whether November's finding for `PreUpdate`, `PostUpdate`, `First` and
+   `Last` still holds on its own.
+
+   | Scene | `update-only` | `all` | |
+   |---|---|---|---|
+   | Goodsprings, 12:00, standing | 11.46 ms | 9.16 ms | −2.30 ms (−20 %) |
+   | The Strip, 22:00, standing | 11.48 ms | 9.29 ms | −2.19 ms (−19 %) |
+   | REPCONN (`RocketLabMid`), standing | 11.87 ms | 9.24 ms | −2.63 ms (−22 %) |
+   | Prospector Saloon, 20:00, ALC shadows Quality | 8.98 ms | 6.52 ms | −2.46 ms (−27 %) |
+   | Running east from Goodsprings, 120 s (cells streaming) | 12.00 ms | 9.66 ms | −2.34 ms (−20 %) |
+
+   A mode's three runs lie within 0.5 ms of each other. The slowest frame of a run is no
+   different between the modes (15-40 ms at Goodsprings, 160-200 ms in the saloon, in
+   both). The start: the `Startup` schedules take 0.5-0.7 s longer in a row (0.46 → 0.98 s
+   at Goodsprings, 0.44 → 1.06 s in the saloon), and frame 1 0.5-0.8 s longer, except at
+   REPCONN, where it is 0.6 s shorter; from the first log line to the loading screen
+   coming down it is 11.89 → 11.55 s at Goodsprings, 10.89 → 10.06 s on the Strip,
+   7.41 → 7.32 s at REPCONN, 7.63 → 7.36 s in the saloon and 11.76 → 11.86 s for the run
+   east (medians of three; single runs differ by up to 1.2 s). Leaving the `Startup`
+   schedules on Bevy's default was not tried.
 
 Tried and dropped: making Bevy's copy of the frame only when an additive shape needs it
 (7.78 against 7.75 ms without the transmission anchor: nothing); the arms' shade light
@@ -1063,7 +1105,8 @@ missing; the pieces, largest first:
   once to one sample would serve it, soft intersections and the water, and replace the
   0.23 ms copy of the multisampled depth. That changes Bevy's prepass textures.
   2026-11-19 (graphics-enhanced.md §3.1.2): the occlusion's passes now read a depth it resolves
-  once itself (sample 0, bit for bit; `NVF_AO_RESOLVE_DEPTH=0` for the old way), not yet
+  once itself (sample 0, bit for bit; `NVF_AO_RESOLVE_DEPTH=0` for the old way, since #5170
+  a developer aid read only in builds with the aids, `crate::dev_aids::var`), not yet
   measured. The copy stays: it is in `bevy_core_pipeline` (not vendored), and the water's edge
   test reads every sample of it.
 - **The main thread** is at 5.4 ms outdoors once the GPU is out of the way.
@@ -1642,3 +1685,50 @@ access violation before the first frame (#4951); with it all 29 ran. Frames a se
   on Low at 720p without MSAA, and a loading screen that waits for the world's own pipelines
   longer than 15 s on a slow GPU, would decide whether the game looks broken there.
 - **The GPU device lost above** (once in two launches).
+
+## 15. Blended fragments that draw nothing (#6502, 2026-12-07)
+
+The transparent pass lit, fogged and blended every fragment of a particle, mist, smoke or
+fire quad, its empty corners too (the Strip's fountain spray `ul_fountainnewfx.nif`,
+Gomorrah's roof fires `nvfiregomorrah01.nif`): full lighting, the post-lighting step twice
+for an added shape, a read of the frame behind and the display sum's `pow`s, for nothing.
+Two changes, each the same picture [design, #6502; nvf-assets nif_material.rs, "Blended
+fragments that draw nothing"]:
+
+- **The drop.** The main pass of a blended, added or multiplied shape that writes nothing but
+  its colour (no depth: hair, which writes it, is left out; no alpha to coverage, no stencil)
+  gets the shader def `NVF_BLENDED`, told by the key's blend bits and the pipeline as built
+  (no key bit, no view binding). Only that pipeline variant can drop a fragment: a runtime
+  test in every variant had cost the opaque pass 0.4-0.9 ms on an Intel N150 (its early depth
+  test) [observed, #6502]. The rules are exactly nothing under each blend equation, not
+  thresholds: alpha blend and multiply at alpha exactly 0; an added shape where the alpha it
+  adds by is 0 or below, or an unlit one exactly black outside a holes edge band; again after
+  the lighting, an added fragment whose lit colour came out exactly black. The issue's draft
+  thresholds (alpha 0.001, colour 0.0001) were not exact: a neon colour of 25 at alpha 0.001
+  adds 0.025 of linear light to an HDR frame, and the display-value add turns a colour of
+  0.0001 into about 0.015 of display value, some 4 levels over a mid-grey wall. Texture alpha
+  and colour are 8-bit, so the empty texels of a quad's corners are exactly 0, and so are the
+  falloff and the soft fade where they reach their ends; the fringe where filtering or vertex
+  colours leave a tiny non-zero value is still drawn.
+- **One post-lighting run.** An added shape ran the post-lighting step on its colour and on
+  black and added the difference (nif.md §6 "Fog on added light"). Where black through the
+  step stays exactly black (the shape's fog flag clear, no tonemapping in the shader, no
+  occlusion debug view) the run on black is skipped.
+
+What does not change: blended shapes write no depth and are in no prepass, so no motion
+vector, ambient occlusion or soft intersection reads them; the frame behind (the view
+transmission texture) is copied before they are drawn; the scope's picture is its own view.
+The drop sits after every screen derivative and implicit-level texture read the fragment's
+quad needs.
+
+Measured with the exact rules [observed, #6502, base 1766e394f against head 2e8fccd7f, three
+alternated runs a side]:
+- Intel N150 (24-EU Xe-LP, Vulkan, 1920×1080 borderless, `--msaa 1`, Low preset, 15–30 s steady
+  state): the Strip at 22:00, `main_transparent_pass_3d` 55.94 → 38.97 ms (-16.97 ms, -30.3 %),
+  total GPU 94.18 → 77.74 ms (-17.5 %), frame time 94.94 → 79.98 ms (-15.8 %); Goodsprings at
+  12:00, `main_transparent_pass_3d` 12.59 → 9.19 ms (-3.40 ms, -27.0 %), total GPU 62.82 →
+  59.22 ms (-5.7 %), frame time 65.79 → 61.86 ms (-6.0 %); `main_opaque_pass_3d` unchanged
+  (+0.01 / -0.07 ms).
+- RTX 4080 SUPER (VM, Vulkan, default rows, 75 s medians): `main_transparent_pass_3d` moves
+  0.08 → 0.07 ms at 1920×1080 and 0.11 → 0.10 ms at 3840×2160 on the Strip, and 0.11 → 0.10 ms in
+  Goodsprings; `main_opaque_pass_3d` unchanged.

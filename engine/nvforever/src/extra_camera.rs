@@ -140,6 +140,8 @@ type DrawnMaterials<'w, 's> = Query<
         Option<&'static MeshMaterial3d<NifMaterial>>,
         Option<&'static crate::mesh_terrain_blend::BlendShape>,
         Option<&'static nvf_assets::nif_material::MaterialOverride>,
+        Option<&'static nvf_assets::nif_material::HoledCopy>,
+        Option<&'static nvf_assets::nif_material::ProjectedCopy>,
     ),
 >;
 
@@ -207,8 +209,9 @@ fn walk_read(root: Entity, nodes: &NodesRead, rig: &RigNames) -> Vec<Entity> {
     out
 }
 
-fn find_node_read(root: Entity, target: &str, nodes: &NodesRead, rig: &RigNames) -> Option<Entity> {
-    let all = walk_read(root, nodes, rig);
+fn find_node_read(root: Entity, target: &str, nodes: &NodesRead, rig: &RigNames, eligible: impl Fn(Entity) -> bool) -> Option<Entity> {
+    let mut all = walk_read(root, nodes, rig);
+    all.retain(|&entity| eligible(entity));
     let exact = all.iter().copied().find(|&e| node_label(e, nodes, rig) == target);
     if exact.is_some() {
         return exact;
@@ -244,14 +247,16 @@ fn resolve_node(
     visuals: &Visuals,
     cache: Option<&VisualRootCache>,
     nodes: &NodesRead,
+    eligible: impl Fn(Entity) -> bool,
 ) -> Option<Entity> {
     for &view in view_order(r, rigs) {
         let Some(root) = root_of_cached(r, view, rigs, visuals, cache) else { continue };
         match node {
-            None => return Some(root),
+            None if eligible(root) => return Some(root),
+            None => {}
             Some(name) => {
                 let rig = rig_names(r, view, rigs);
-                if let Some(found) = find_node_read(root, name, nodes, &rig) {
+                if let Some(found) = find_node_read(root, name, nodes, &rig, &eligible) {
                     return Some(found);
                 }
             }
@@ -260,10 +265,29 @@ fn resolve_node(
     None
 }
 
+/// Put `material` on the screen in place of what it wears (`worn`, beneath a cloak): beneath
+/// an effect shader's holed copy as its source when one is worn, which the play copies again,
+/// so no frame shows it bare (#5134); else worn.
+fn wear(commands: &mut Commands, e: Entity, material: Handle<NifMaterial>, worn: &Handle<NifMaterial>, holed: Option<&nvf_assets::nif_material::HoledCopy>) {
+    match holed.filter(|h| h.copy == *worn) {
+        Some(h) => commands.entity(e).try_insert(nvf_assets::nif_material::HoledCopy { source: material, copy: h.copy.clone() }),
+        None => commands.entity(e).try_insert(MeshMaterial3d(material)),
+    };
+}
+
 fn restore_target_material(entity: Entity, owner: TargetMaterialOwner, commands: &mut Commands, drawn: &DrawnMaterials) {
-    if let Ok((Some(current), _, _)) = drawn.get(entity) {
-        if current.0.id() == owner.projected_material.id() {
-            commands.entity(entity).try_insert(MeshMaterial3d(owner.original_material));
+    if let Ok((handle, blend, drawing, holed, projected)) = drawn.get(entity) {
+        // Blend-aware as the bind is: a mesh-terrain blend shape's own material.
+        let Some(current) = nvf_assets::nif_surface_blend::source_material(handle, blend) else { return };
+        let worn = nvf_assets::nif_material::plain_material(current, drawing);
+        let mark = projected.filter(|p| p.copy == owner.projected_material);
+        if nvf_assets::nif_material::unholed(worn, holed).id() == owner.projected_material.id() {
+            // A swap or an edit since the last bind left its material as the mark's source.
+            let original = mark.map_or(owner.original_material, |p| p.source.clone());
+            wear(commands, entity, original, worn, holed);
+        }
+        if mark.is_some() {
+            commands.entity(entity).try_remove::<nvf_assets::nif_material::ProjectedCopy>();
         }
     }
 }
@@ -282,6 +306,19 @@ fn teardown_all(
     }
 }
 
+/// The projected screen's material: a copy of the shape's own showing the camera's picture,
+/// unlit and out of the fog, with every authored map cleared as other unlit copies are
+/// (`authored::clear_for_unlit_copy`): Bevy runs the depth-map parallax before its unlit
+/// test, so a height-mapped screen would otherwise shift the feed.
+fn projected_copy(source: &NifMaterial, image: &Handle<Image>) -> NifMaterial {
+    let mut copy = source.clone();
+    copy.base.base_color_texture = Some(image.clone());
+    copy.base.unlit = true;
+    copy.base.fog_enabled = false;
+    nvf_assets::authored::clear_for_unlit_copy(&mut copy);
+    copy
+}
+
 fn bind_target_material(
     target_entity: Entity,
     image: &Handle<Image>,
@@ -290,38 +327,37 @@ fn bind_target_material(
     drawn: &DrawnMaterials,
     materials: &mut Assets<NifMaterial>,
 ) {
-    let Ok((handle, blend, drawing)) = drawn.get(target_entity) else { return };
+    let Ok((handle, blend, drawing, holed, projected)) = drawn.get(target_entity) else { return };
     let Some(handle) = nvf_assets::nif_surface_blend::source_material(handle, blend) else { return };
-    let current_plain = nvf_assets::nif_material::plain_material(handle, drawing).clone();
+    // The screen's material as worn, beneath a cloak and an effect shader's holed copy (#5134).
+    let worn = nvf_assets::nif_material::plain_material(handle, drawing);
+    let current_plain = nvf_assets::nif_material::unholed(worn, holed).clone();
 
-    if let Some(entry) = bound_targets.get_mut(&target_entity) {
-        if current_plain.id() == entry.projected_material.id() {
-            if let Some(mut mat) = materials.get_mut(&entry.projected_material) {
-                if mat.base.base_color_texture.as_ref().map(Handle::id) != Some(image.id()) {
-                    mat.base.base_color_texture = Some(image.clone());
+    let source = match bound_targets.get(&target_entity) {
+        Some(entry) if current_plain.id() == entry.projected_material.id() => {
+            // A swap or a script's edit put a new own material beneath the projection (the
+            // mark's source, #5134): project that one.
+            match projected.filter(|p| p.copy == entry.projected_material && p.source != entry.original_material) {
+                Some(p) => p.source.clone(),
+                None => {
+                    if let Some(mut mat) = materials.get_mut(&entry.projected_material) {
+                        if mat.base.base_color_texture.as_ref().map(Handle::id) != Some(image.id()) {
+                            mat.base.base_color_texture = Some(image.clone());
+                        }
+                    }
+                    return;
                 }
             }
-            return;
         }
-        // An external system replaced the entity's material while projected: adopt the
-        // new external handle as the true original and rebuild the projected clone.
-        let Some(mut cloned) = materials.get(&current_plain).cloned() else { return };
-        cloned.base.base_color_texture = Some(image.clone());
-        cloned.base.unlit = true;
-        cloned.base.fog_enabled = false;
-        let projected_material = materials.add(cloned);
-        commands.entity(target_entity).try_insert(MeshMaterial3d(projected_material.clone()));
-        entry.original_material = current_plain;
-        entry.projected_material = projected_material;
-        return;
-    }
-
-    let Some(mut cloned) = materials.get(&current_plain).cloned() else { return };
-    cloned.base.base_color_texture = Some(image.clone());
-    cloned.base.unlit = true;
-    cloned.base.fog_enabled = false;
-    let projected_material = materials.add(cloned);
-    commands.entity(target_entity).try_insert(MeshMaterial3d(projected_material.clone()));
+        // First bound, or an external system replaced the entity's material while projected:
+        // adopt the new external handle as the true original and rebuild the projected clone.
+        _ => current_plain,
+    };
+    let Some(copy) = materials.get(&source).map(|m| projected_copy(m, image)) else { return };
+    let projected_material = materials.add(copy);
+    wear(commands, target_entity, projected_material.clone(), worn, holed);
+    commands.entity(target_entity).try_insert(nvf_assets::nif_material::ProjectedCopy { source: source.clone(), copy: projected_material.clone() });
+    let current_plain = source;
     bound_targets.insert(
         target_entity,
         TargetMaterialOwner {
@@ -462,8 +498,12 @@ fn sync_game_with_cache(
             continue;
         };
         let order = EXTRA_CAMERA_BASE_ORDER - idx as isize;
-        let anchor_entity = resolve_node(cam.reference.0, cam.parent_node.as_deref(), rigs, visuals, visual_cache, nodes);
-        let target_entity = resolve_node(target_ref.0, Some(target_node.as_str()), rigs, visuals, visual_cache, nodes);
+        let anchor_entity = resolve_node(cam.reference.0, cam.parent_node.as_deref(), rigs, visuals, visual_cache, nodes, |_| true);
+        // A named transform can anchor a camera. Geometry projection needs the same
+        // material source used by binding, including terrain-blended surfaces.
+        let target_entity = resolve_node(target_ref.0, Some(target_node.as_str()), rigs, visuals, visual_cache, nodes, |e| {
+            drawn.get(e).is_ok_and(|(handle, blend, ..)| nvf_assets::nif_surface_blend::source_material(handle, blend).is_some())
+        });
         let cam_tf = anchor_entity.and_then(|e| globals.get(e).ok()).and_then(safe_camera_transform);
 
         let (Some(cam_tf), Some(target_entity)) = (cam_tf, target_entity) else {
@@ -733,7 +773,7 @@ mod tests {
             let kept = shapes.map(|e| (w.entity(e).archetype().id(), w.get::<Children>(e).map(|c| c.to_vec())));
             let found = w
                 .run_system_once(|rigs: Rigs, visuals: Visuals, nodes: NodesRead| {
-                    [None, Some("Tank"), Some("Lens")].map(|n| resolve_node(STAT_REF, n, &rigs, &visuals, None, &nodes))
+                    [None, Some("Tank"), Some("Lens")].map(|n| resolve_node(STAT_REF, n, &rigs, &visuals, None, &nodes, |_| true))
                 })
                 .unwrap();
             (kept, found)
@@ -766,6 +806,41 @@ mod tests {
                 },
             )
             .expect("run sync_game");
+    }
+
+    #[test]
+    fn projection_binds_a_mesh_below_a_same_named_transform_anchor() {
+        let tw = TestWorld::build();
+        for (mesh_name, shape_name) in [
+            ("ScopeLens", "ScopeLens"),
+            ("scopelens", "scopelens"),
+            ("Drawn shape", "##scopelens"),
+        ] {
+            let mut game = tw.game();
+            let (mut app, anchor, lens, orig_mat) = base_app();
+            app.world_mut().entity_mut(anchor).insert(Name::new("ScopeLens"));
+            app.world_mut().entity_mut(lens).insert((
+                Name::new(mesh_name),
+                ShapeName(shape_name.into()),
+                ChildOf(anchor),
+            ));
+
+            assert_eq!(run_script(&mut game, "OpticRef.AttachExtraCamera \"Optic\" 1 \"ScopeLens\""), 1.0);
+            assert_eq!(run_script(&mut game, "OpticRef.ProjectExtraCamera \"Optic\" \"ScopeLens\" 12 256"), 1.0);
+            run_sync(&mut app, &game);
+
+            let world = app.world();
+            let camera = world.resource::<ExtraCameraState>().active.values().next().unwrap();
+            let RenderTarget::Image(target) = world.get::<RenderTarget>(camera.camera_entity).unwrap() else {
+                panic!("expected an image target");
+            };
+            assert_eq!(world.get::<Transform>(camera.camera_entity).unwrap().translation, Vec3::new(11.0, 22.0, 33.0));
+            assert!(world.get::<MeshMaterial3d<NifMaterial>>(anchor).is_none());
+            let projected = &world.get::<MeshMaterial3d<NifMaterial>>(lens).unwrap().0;
+            assert_ne!(projected.id(), orig_mat.id(), "{mesh_name} / {shape_name}");
+            let material = world.resource::<Assets<NifMaterial>>().get(projected).unwrap();
+            assert_eq!(material.base.base_color_texture.as_ref().map(Handle::id), Some(target.handle.id()));
+        }
     }
 
     #[test]
@@ -840,6 +915,117 @@ mod tests {
         run_sync(&mut app, &game);
         assert!(app.world().get_entity(cam_e).is_err());
         assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(lens).unwrap().0.id(), orig_mat.id());
+    }
+
+    #[test]
+    fn projected_copy_clears_every_authored_map() {
+        use nvf_assets::authored::{is_authored, LegacyLook, Parallax, AUTHORED_MARK};
+        let mut images = Assets::<Image>::default();
+        let feed = images.add(Image::default());
+        let orm = images.add(Image::default());
+        let height = images.add(Image::default());
+        let mut source = NifMaterial::default();
+        source.base.depth_map = Some(height.clone());
+        source.base.metallic_roughness_texture = Some(orm.clone());
+        source.base.occlusion_texture = Some(orm);
+        source.extension.emissive_rule.w = AUTHORED_MARK;
+        source.extension.metal_gain = 12.0;
+        source.extension.height_overlay = true;
+        source.extension.legacy = Some(LegacyLook {
+            normal: None,
+            specular: None,
+            roughness: 0.5,
+            reflectance: 0.5,
+            metallic: 0.0,
+            tangents: true,
+            specular_tint: Color::WHITE,
+            parallax: Parallax::default(),
+            scripted_tint: None,
+        });
+        let copy = projected_copy(&source, &feed);
+        assert_eq!(copy.base.base_color_texture.as_ref().map(Handle::id), Some(feed.id()));
+        assert!(copy.base.unlit && !copy.base.fog_enabled);
+        assert!(copy.base.depth_map.is_none(), "no parallax shift of the feed");
+        assert!(copy.base.metallic_roughness_texture.is_none() && copy.base.occlusion_texture.is_none());
+        assert!(!is_authored(&copy));
+        assert_eq!(copy.extension.metal_gain, 0.0);
+        assert!(copy.extension.legacy.is_none(), "no later swap puts a set on the screen");
+        // The source (put back on detach) keeps its own maps.
+        assert_eq!(source.base.depth_map.as_ref().map(Handle::id), Some(height.id()));
+    }
+
+    /// #5134: `SwapTexture` on a projected screen goes to the screen's own material beneath
+    /// the projection (the projected copy's mark), the projected copy staying worn; the next
+    /// bind projects the swapped material, and the detach gives it back lit.
+    #[test]
+    fn a_swap_on_a_projected_screen_is_projected_and_given_back_after_detach() {
+        use nvf_assets::nif_material::{HoledCopy, ProjectedCopy};
+        fn bind(world: &mut bevy::ecs::world::World, screen: Entity, feed: Handle<Image>, bound: HashMap<Entity, TargetMaterialOwner>) -> HashMap<Entity, TargetMaterialOwner> {
+            let mut bound_in = bound;
+            world
+                .run_system_once(move |drawn: DrawnMaterials, mut materials: ResMut<Assets<NifMaterial>>, mut commands: Commands| {
+                    let mut b = std::mem::take(&mut bound_in);
+                    bind_target_material(screen, &feed, &mut b, &mut commands, &drawn, &mut materials);
+                    b
+                })
+                .unwrap()
+        }
+        let mut world = bevy::ecs::world::World::new();
+        world.init_resource::<Assets<NifMaterial>>();
+        world.init_resource::<Assets<Image>>();
+        let (feed, tex_a, tex_b) = {
+            let mut images = world.resource_mut::<Assets<Image>>();
+            (images.add(Image::default()), images.add(Image::default()), images.add(Image::default()))
+        };
+        let (own, swapped) = {
+            let mut materials = world.resource_mut::<Assets<NifMaterial>>();
+            let lit = |t: &Handle<Image>| nvf_assets::nif_material(StandardMaterial { base_color_texture: Some(t.clone()), ..default() });
+            (materials.add(lit(&tex_a)), materials.add(lit(&tex_b)))
+        };
+        let screen = world.spawn(MeshMaterial3d(own.clone())).id();
+        let worn = |world: &bevy::ecs::world::World| world.get::<MeshMaterial3d<NifMaterial>>(screen).unwrap().0.clone();
+        let mark = |world: &bevy::ecs::world::World| world.get::<ProjectedCopy>(screen).map(|p| (p.source.clone(), p.copy.clone()));
+
+        let bound = bind(&mut world, screen, feed.clone(), HashMap::new());
+        let projected = worn(&world);
+        assert_ne!(projected, own);
+        assert_eq!(mark(&world), Some((own.clone(), projected.clone())));
+
+        // The swap, as texture_swap.rs applies it.
+        let (own_in, swapped_in) = (own.clone(), swapped.clone());
+        world
+            .run_system_once(move |q: Query<(&MeshMaterial3d<NifMaterial>, Option<&HoledCopy>, Option<&ProjectedCopy>)>, mut commands: Commands| {
+                let (m, h, p) = q.get(screen).unwrap();
+                assert_eq!(nvf_play::fade::persistent_material(&m.0, None, None, h, p), &own_in, "the swap reads the screen's own material");
+                nvf_play::fade::put_own_material(&mut commands, screen, swapped_in.clone(), &m.0, None, None, h, p);
+            })
+            .unwrap();
+        assert_eq!(worn(&world), projected, "no frame shows the swapped material bare");
+        assert_eq!(mark(&world), Some((swapped.clone(), projected.clone())));
+
+        let bound = bind(&mut world, screen, feed.clone(), bound);
+        let reprojected = worn(&world);
+        assert_ne!(reprojected, projected);
+        assert_eq!(bound[&screen].original_material, swapped);
+        assert_eq!(mark(&world), Some((swapped.clone(), reprojected.clone())));
+        {
+            let m = world.resource::<Assets<NifMaterial>>().get(&reprojected).unwrap();
+            assert!(m.base.unlit && !m.base.fog_enabled);
+            assert_eq!(m.base.base_color_texture.as_ref().map(Handle::id), Some(feed.id()));
+        }
+
+        // Detach: the swapped material, lit, and no mark.
+        let mut bound_in = bound;
+        world
+            .run_system_once(move |drawn: DrawnMaterials, mut commands: Commands| {
+                for (e, owner) in std::mem::take(&mut bound_in) {
+                    restore_target_material(e, owner, &mut commands, &drawn);
+                }
+            })
+            .unwrap();
+        assert_eq!(worn(&world), swapped);
+        assert!(mark(&world).is_none());
+        assert!(!world.resource::<Assets<NifMaterial>>().get(&swapped).unwrap().base.unlit);
     }
 
     #[test]

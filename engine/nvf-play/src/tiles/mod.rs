@@ -56,6 +56,8 @@ pub mod item_card;
 pub mod item_mod_menu;
 pub mod layout;
 #[cfg(test)]
+mod global_text_width_tests;
+#[cfg(test)]
 mod quick_loot_hud_alpha_tests;
 pub mod list;
 pub mod map_menu;
@@ -109,6 +111,11 @@ pub fn write_has_controller(ui: &mut fnv_ui::Ui, connected: bool) {
 }
 
 impl MenuFiles<'_, '_> {
+    /// Whether the main menu is currently open.
+    pub(crate) fn main_menu_open(&self) -> bool {
+        self.main_menu.as_ref().is_some_and(|m| m.open)
+    }
+
     /// Install before startup/load scripts, and retry if GameData arrived later.
     /// Game::restore creates fresh UiExtra, so every new game gets its own cache [design].
     pub(crate) fn install_measure(&self, game: &mut fnv_game::Game<'_>) {
@@ -533,6 +540,22 @@ impl HudTiles<'_> {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn settle_hud_for_test(world: &mut World, eager: bool) -> bool {
+    let mut state = bevy::ecs::system::SystemState::<(HudTiles, MenuFiles, ResMut<ScriptState>)>::new(world);
+    let (hud, files, mut script) = state.get_mut(world).unwrap();
+    let game = &mut script.rt.as_mut().unwrap().game;
+    let shown = hud.shown(game, &files);
+    let texts = hud.texts(game, shown);
+    let writes_prompt = shown.info && texts.frame.prompt.is_some();
+    if eager {
+        fnv_game::ui_hud::write_game(game, shown, &texts);
+    } else {
+        fnv_game::ui_hud::defer(game, shown, texts, None);
+    }
+    writes_prompt
+}
+
 /// What the message box and the prompt drawn from tiles were last written from (T15a,
 /// `menus`): the menu's tile (a new one when it is built again) and what it showed, so a
 /// frame with nothing changed writes nothing [design: the maintainer's review of #902].
@@ -572,6 +595,8 @@ struct MenuTiles<'w, 's> {
     words: Option<Res<'w, crate::wait::model::Words>>,
     /// The ITEMS page's decision, for its prompt (`inventory_menu`).
     inventory: Option<Res<'w, inventory_menu::InventoryTiles>>,
+    /// The recipe menu's "How many?" prompt (`crafting`).
+    recipe: Option<Res<'w, crate::crafting::RecipeMenu>>,
     written: Local<'s, MenusWritten>,
 }
 
@@ -581,12 +606,22 @@ impl MenuTiles<'_, '_> {
         self.active.as_ref().and_then(|a| a.0.as_ref()).and_then(|m| m.quantity)
     }
 
+    /// The "How many?" prompt of the recipe menu, when open.
+    fn recipe_quantity(&self) -> Option<menus::Amount> {
+        self.recipe
+            .as_ref()
+            .and_then(|r| r.0.as_ref())
+            .and_then(|o| o.quantity)
+            .map(|(amount, most)| menus::Amount { amount, most })
+    }
+
     /// Write the switched-on menus' traits (`menus::write_message`, `menus::write_quantity`)
     /// when what they show changed, and their text tiles' sizes every frame they are drawn
     /// (each measured again only when its string changed), before scripts [design:
     /// ui-tile-tree.md §4.1]. Off, or without the menu files, nothing.
     fn write(&mut self, game: &mut fnv_game::Game<'_>, switch: vanilla::TileMenus, fonts: &mut draw::FontKit, calendar: Option<fnv_sim::clock::Calendar>) {
-        if !(switch.message || switch.quantity || switch.sleep_wait || switch.container || switch.barter || switch.inventory || switch.start) || game.ui_files.is_none() {
+        let recipe_qty = self.recipe_quantity();
+        if !(switch.message || switch.quantity || switch.sleep_wait || switch.container || switch.barter || switch.inventory || switch.start || recipe_qty.is_some()) || game.ui_files.is_none() {
             return;
         }
         // T11: the start menu's text sizes while a mod's tiles are in it, as the code
@@ -678,7 +713,16 @@ impl MenuTiles<'_, '_> {
                     written.quantity = Some((menu, amount));
                 }
             }
-            None => written.quantity = None,
+            None => match ui.menu(menus::QUANTITY_MENU).zip(recipe_qty) {
+                Some((menu, amount)) => {
+                    if written.quantity != Some((menu, amount)) {
+                        menus::write_quantity(ui, amount);
+                        ui.update();
+                        written.quantity = Some((menu, amount));
+                    }
+                }
+                None => written.quantity = None,
+            },
         }
     }
 
@@ -729,13 +773,18 @@ fn write(
 ) {
     let Some(rt) = script.rt.as_mut() else { return };
     let before = counts_on().then(|| rt.game.ui_tree.trait_write_counts());
-    // T15a: the prompt over the container, barter and inventory menus builds `QuantityMenu`
-    // while it shows (`Game::ui_prompt`), whether or not it is drawn from it, as the open
-    // menus build (T3b).
-    rt.game.ui_prompt = menu_tiles.quantity().map(|_| fnv_game::game::menus::QUANTITY);
+    // T15a: the prompt over the container, barter, inventory and recipe menus builds
+    // `QuantityMenu` while it shows (`Game::ui_prompt`), whether or not it is drawn from
+    // it, as the open menus build (T3b).
+    rt.game.ui_prompt = (menu_tiles.quantity().is_some() || menu_tiles.recipe_quantity().is_some())
+        .then_some(fnv_game::game::menus::QUANTITY);
     {
         let _span = info_span!("tiles::write::sync").entered();
         files.write(&mut rt.game);
+        // Menu expressions can read Globals even when the HUD writes are deferred.
+        if rt.game.ui_files.is_some() {
+            fonts.write_globals_widths(&mut rt.game.ui_tree);
+        }
     }
     let menus_span = info_span!("tiles::write::menus").entered();
     // T11: the pause column's Mods entry, while a mod's tiles are in the start menu.
@@ -782,10 +831,9 @@ fn write(
         tell_counts(before, &rt.game, &fonts, true);
         return;
     }
-    rt.game.ui_hud_pending = None;
     {
         let _span = info_span!("tiles::write::hud_write").entered();
-        fnv_game::ui_hud::write(&mut rt.game.ui_tree, shown, &texts);
+        fnv_game::ui_hud::write_game(&mut rt.game, shown, &texts);
     }
     // The text tiles' widths from the strings just written, before scripts read them
     // [design: ui-tile-tree.md §4.1; observed widths: hud.md §14.1].
@@ -982,7 +1030,7 @@ fn write_container(
         if forms.is_none() {
             *forms = play.as_ref().map(|p| crate::pipboy::stats::read::Forms::new(p.lo, p.schema));
         }
-        let note = crate::menu::note(m, &sim);
+        let note = crate::menu::note(m);
         let info = m.selected_row(m.focus).map(|r| crate::pipboy::items::info_of(r, combat.as_deref(), sim.bypass_change_detection(), forms.as_mut(), Some(script.bypass_change_detection())));
         container_menu::Snapshot::of(m, info.as_ref(), note, hint)
     });
@@ -1013,11 +1061,11 @@ fn write_container(
 /// it (`fnv_ui::Ui::update`). The scripts' gradual changes step first, on real time
 /// (`fnv_game::ui_gradients`, task T9).
 #[allow(clippy::too_many_arguments)]
-fn update(mut script: ResMut<ScriptState>, time: Res<Time<Real>>, mut wait_check: ResMut<input::WaitSliderCheck>, mut tutorial_check: ResMut<TutorialScrollCheck>, mut container: ResMut<container_menu::ContainerTiles>, mut barter: ResMut<barter_menu::BarterTiles>, mut recipe: ResMut<recipe_menu::RecipeTiles>, mut traits: ResMut<trait_menu::TraitTiles>, mut tags: ResMut<tag_menu::TagTiles>) {
+fn update(mut script: ResMut<ScriptState>, time: Res<Time<Real>>, mut fonts: draw::FontKit, mut wait_check: ResMut<input::WaitSliderCheck>, mut tutorial_check: ResMut<TutorialScrollCheck>, mut container: ResMut<container_menu::ContainerTiles>, mut barter: ResMut<barter_menu::BarterTiles>, mut recipe: ResMut<recipe_menu::RecipeTiles>, mut traits: ResMut<trait_menu::TraitTiles>, mut tags: ResMut<tag_menu::TagTiles>) {
     let Some(rt) = script.rt.as_mut() else { return };
     rt.game.ui_gradients.step(&mut rt.game.ui_tree, f64::from(time.delta_secs()));
     if rt.game.ui_files.is_some() {
-        rt.game.ui_tree.update();
+        fonts.settle_after_scripts(&mut rt.game.ui_tree);
         input::check_wait_drawn(&rt.game.ui_tree, &mut wait_check);
         check_tutorial_drawn(&mut rt.game.ui_tree, &mut tutorial_check);
         // T15c: the marks after the scripts (a tile injected this frame is covered), and the

@@ -87,11 +87,18 @@ fn name_of(g: &Game, f: FormId) -> String {
 
 /// A cell's text as ExcelArrayFromFile gives it: `*Plugin.esm:hex` is that plugin's form
 /// [documented: ExcelArrayFromFile, "All to-build references must be prefixed with '*'"];
-/// anything else stays text (see docs/spec-notes/ext-sup5.md §1).
+/// a well-formed reference to an unloaded plugin becomes a null form [hypothesis: #3709].
+/// Other unresolved text stays text (see docs/spec-notes/ext-sup5.md §1).
 fn form_text(g: &Game, s: &str) -> XVal {
     let parsed = s.strip_prefix('*').and_then(|r| r.rsplit_once(':')).and_then(|(plugin, hex)| {
-        let i = g.data.load_order.iter().position(|p| p.eq_ignore_ascii_case(plugin.trim()))?;
+        let plugin = plugin.trim();
         let local = u32::from_str_radix(hex.trim(), 16).ok()? & 0x00FF_FFFF;
+        if plugin.is_empty() {
+            return None;
+        }
+        let Some(i) = g.data.load_order.iter().position(|p| p.eq_ignore_ascii_case(plugin)) else {
+            return Some(0);
+        };
         let id = ((i as u32) << 24) | local;
         (g.data.sig(FormId(id)).is_some() || id == FormId::PLAYER_REF.0).then_some(id)
     });
@@ -195,7 +202,8 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
         }
         // `file`: the sheets [documented: ExcelGetWorkSheetCount]; `file sheet`: the rows
-        // and columns in use, -1 for a missing file [documented] or sheet (see docs/spec-notes/ext-sup5.md §1).
+        // and columns in use (at least 1 each for an existing sheet [hypothesis: #3709]),
+        // -1 for a missing file [documented] or sheet (see docs/spec-notes/ext-sup5.md §1).
         "excelgetworksheetcount" => match xls_path(args).ok_or(()).and_then(|p| load_book(g, &p)) {
             Ok(b) => XVal::Num(b.sheets.len() as f64),
             Err(()) => minus,
@@ -203,7 +211,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         "excelgetrowcount" | "excelgetcolcount" => {
             let book = xls_path(args).ok_or(()).and_then(|p| load_book(g, &p));
             match book.ok().as_ref().and_then(|b| b.sheets.get(index(args, 1)?)) {
-                Some(s) => XVal::Num(f64::from(if name == "excelgetrowcount" { s.rows() } else { s.cols() })),
+                Some(s) => XVal::Num(f64::from(if name == "excelgetrowcount" { s.rows() } else { s.cols() }.max(1))),
                 None => minus,
             }
         }
@@ -359,14 +367,22 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             XVal::Str(t.map(|t| t.strftime(fmt).to_string()).unwrap_or_default())
         }
         // The load order into SUPNVSE.log in the game's folder [documented: DumpLoadOrder]
-        // (NVForever's copy of it, appended to this session's lines): one line a plugin,
-        // its index in hex and its name (see docs/spec-notes/ext-sup5.md §3).
+        // (NVForever's copy, appended in blocks). The block markers, index formatting, and
+        // CRLF line endings match live SUP NVSE 855 output [observed 2026-12-07:
+        // wave6d14_sup_dump_load_order in docs/spec-notes/ext-sup5.md §3]; the leading
+        // CRLF separator guard is [design].
         "dumploadorder" => {
-            let old = g.mod_files.read_root_text("SUPNVSE.log").unwrap_or_default();
-            let mut out = old;
-            for (i, p) in g.data.load_order.iter().enumerate() {
-                out += &format!("{i:02X} {p}\r\n");
+            use std::fmt::Write as _;
+
+            let mut out = g.mod_files.read_root_text("SUPNVSE.log").unwrap_or_default();
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push_str("\r\n");
             }
+            out.push_str("---Load order---\r\n");
+            for (i, p) in g.data.load_order.iter().enumerate() {
+                let _ = write!(out, "{i:02X} ({i}):{p}\r\n");
+            }
+            out.push_str("---Load order end---\r\n");
             g.mod_files.write_root_text("SUPNVSE.log", out);
             zero
         }

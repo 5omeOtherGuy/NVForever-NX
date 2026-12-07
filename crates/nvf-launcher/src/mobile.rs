@@ -106,7 +106,7 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
                 }
             }
             if !edits.is_empty() {
-                launch::write_ini(&path, |text| catalog::with_edits(text, &edits))?;
+                launch::write_ini(home, false, |text| catalog::with_edits(text, &edits))?;
             }
             Ok(Value::Null)
         }
@@ -141,11 +141,11 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
             if !safe_value(&fields.quest) || !safe_value(&fields.film) {
                 return Err("Use a single line per start setting.".into());
             }
-            launch::write_ini(&path, |text| fields.write(&text))?;
+            launch::write_ini(home, false, |text| fields.write(&text))?;
             Ok(Value::Null)
         }
         Request::SetNews { enabled } => {
-            launch::write_ini(&path, |text| ini_set(&text, "Launcher", "News", if enabled { "1" } else { "0" }))?;
+            launch::write_ini(home, false, |text| ini_set(&text, "Launcher", "News", if enabled { "1" } else { "0" }))?;
             Ok(Value::Null)
         }
         Request::FetchNews => {
@@ -396,7 +396,8 @@ fn allowed_row(key: &str) -> bool {
 }
 
 fn desktop_choice(key: &str, value: &str) -> bool {
-    matches!(key, "upscaler" | "frame-generation") && value.to_ascii_lowercase().contains("dlss")
+    // DLSS (Windows) and MetalFX (macOS) are desktop upscalers.
+    matches!(key, "upscaler" | "frame-generation") && ["dlss", "metalfx"].iter().any(|d| value.to_ascii_lowercase().contains(d))
 }
 
 fn display_choices(key: &str, home: &Path) -> Option<Vec<display::Choice>> {

@@ -289,9 +289,16 @@ impl Idles {
     /// Children of `parent` (None: the roots), in sibling order: following previous
     /// links from the sibling whose previous is not a sibling, then any left over by
     /// FormID [hypothesis: previous orders siblings; docs/spec-notes/animation.md §2].
+    /// Several chain starts under a parent: a later plugin's first (its FormID's
+    /// load-order byte), so an add-on's group goes before the master's chain it was
+    /// added beside, then by FormID [hypothesis, #5796: The Pitt's work-spot idles narrow
+    /// the master's `WallLean` and are reachable only so]. Roots stay by FormID: an
+    /// add-on's root of its own is a tree for its own creatures (Mothership Zeta's
+    /// `AliensFurnitureIdles` asks only GetSitting or GetSleeping, and its clips are the
+    /// aliens'), which the master's trees go before.
     pub fn children(&self, parent: Option<FormId>) -> Vec<FormId> {
         let sibs: Vec<FormId> = self.idles.values().filter(|i| i.parent == parent).map(|i| i.id).collect();
-        order_siblings(&sibs, |id| self.idles.get(&id).and_then(|i| i.previous))
+        order_siblings(&sibs, parent.is_some(), |id| self.idles.get(&id).and_then(|i| i.previous))
     }
 
     pub fn tree_stats(&self) -> TreeStats {
@@ -386,7 +393,8 @@ fn read_idle(lo: &LoadOrder, pi: usize, id: FormId, d: &[Decoded], issues: &mut 
 }
 
 /// Sibling order by previous links (see [`Idles::children`]).
-fn order_siblings(sibs: &[FormId], previous: impl Fn(FormId) -> Option<FormId>) -> Vec<FormId> {
+/// `later_plugins_first`: chain starts of a later plugin go first (under a parent).
+fn order_siblings(sibs: &[FormId], later_plugins_first: bool, previous: impl Fn(FormId) -> Option<FormId>) -> Vec<FormId> {
     let set: BTreeSet<FormId> = sibs.iter().copied().collect();
     // next[p] = siblings whose previous is p
     let mut next: BTreeMap<FormId, Vec<FormId>> = BTreeMap::new();
@@ -397,7 +405,12 @@ fn order_siblings(sibs: &[FormId], previous: impl Fn(FormId) -> Option<FormId>) 
             None => starts.push(s),
         }
     }
-    starts.sort();
+    // Under a parent, a later plugin's chain starts first (#5796; [`Idles::children`]).
+    if later_plugins_first {
+        starts.sort_by_key(|f| (std::cmp::Reverse(f.0 >> 24), f.0));
+    } else {
+        starts.sort();
+    }
     let mut out = Vec::new();
     let mut placed = BTreeSet::new();
     let mut stack: Vec<FormId> = starts.into_iter().rev().collect();
@@ -422,7 +435,7 @@ fn order_siblings(sibs: &[FormId], previous: impl Fn(FormId) -> Option<FormId>) 
 fn one_chain(sibs: &[FormId], previous: impl Fn(FormId) -> Option<FormId>) -> bool {
     let set: BTreeSet<FormId> = sibs.iter().copied().collect();
     let starts = sibs.iter().filter(|&&s| previous(s).filter(|p| set.contains(p)).is_none()).count();
-    starts == 1 && order_siblings(sibs, &previous).windows(2).all(|w| previous(w[1]) == Some(w[0]))
+    starts == 1 && order_siblings(sibs, true, &previous).windows(2).all(|w| previous(w[1]) == Some(w[0]))
 }
 
 #[cfg(test)]
@@ -515,6 +528,27 @@ mod tests {
         assert_eq!((st.idles, st.roots, st.sibling_groups, st.sibling_groups_one_chain), (5, 2, 2, 2));
         assert_eq!(st.by_depth, BTreeMap::from([(0, 2), (1, 3)]));
         assert_eq!((st.dangling_parent, st.dangling_previous, st.previous_other_parent, st.in_parent_cycle), (0, 0, 0, 0));
+    }
+
+    /// #5796: a plugin's chain start beside a master's chain goes first (The Pitt's
+    /// DLCPittFurnitureMarkers 0x0100BA18 beside the master's WallLean 0x00020B70 under
+    /// Sitting); within one plugin the order stays by FormID and previous links.
+    #[test]
+    fn a_later_plugins_chain_start_goes_before_the_masters_chain() {
+        let t = tree(&[
+            idle(0x3AF0, None, None),
+            idle(0x0002_0B70, Some(0x3AF0), None),
+            idle(0x0002_0B71, Some(0x3AF0), Some(0x0002_0B70)),
+            idle(0x0100_BA18, Some(0x3AF0), None),
+            idle(0x0100_BA20, Some(0x3AF0), Some(0x0100_BA18)),
+            idle(0x0001_0000, Some(0x3AF0), None),
+        ]);
+        let ids: Vec<u32> = t.children(Some(FormId(0x3AF0))).into_iter().map(|f| f.0).collect();
+        assert_eq!(ids, vec![0x0100_BA18, 0x0100_BA20, 0x0001_0000, 0x0002_0B70, 0x0002_0B71]);
+        // Roots stay by FormID: an add-on's root (Zeta's alien furniture tree) after the
+        // master's.
+        let t = tree(&[idle(0x0B00_3FC4, None, None), idle(0x0002_0000, None, None)]);
+        assert_eq!(t.children(None), vec![FormId(0x0002_0000), FormId(0x0B00_3FC4)]);
     }
 
     #[test]

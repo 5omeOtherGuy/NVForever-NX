@@ -11,13 +11,14 @@ or the base add-ons, yet mods and console commands read or mutate them at run ti
   1. Live session overrides (`fnv_sim::World::setting_changes`), written by console and
      script setters for the current run only (not written to `Snapshot`; carried across
      in-run loads via `take_session`/`put_session`).
-  2. Load-order `GMST` records (`fnv_sim::FormStore::settings`): an ESM/ESP record always
-     takes precedence over a built-in default.
-  3. Seeded built-in engine defaults (`fnv_sim::settings::BUILTIN_DEFAULTS`), looked up
-     ASCII case-insensitively (`fnv_sim::settings::builtin_default`).
+  2. Load-order `GMST` records and modular INI overrides (`fnv_sim::FormStore::settings`):
+     an ESM/ESP record (or an explicit `FormStore::apply_setting_override` on a known
+     built-in default) always takes precedence over a built-in default.
+  3. Seeded built-in engine defaults (`fnv_sim::settings::BUILTIN_DEFAULTS` and
+     `fnv_sim::settings::builtin_default`), looked up ASCII case-insensitively.
   4. Unknown names are rejected (`SimError::MissingSetting`, `No game setting <name>`, or
-     `0` from `SetNumericGameSetting`), leaving `FormStore::settings` strictly limited to
-     loaded plugin records.
+     `0` from `SetNumericGameSetting`), so unknown keys are never inserted into
+     `FormStore::settings`.
 - **Case-insensitive GMST prefix decoding** `[hypothesis]`:
   `fnv_sim::settings::Setting::from_bytes` inspects the Editor ID's first ASCII byte
   case-insensitively (`f`/`F` -> `Float`, `i`/`I` -> `Int`, `s`/`S` -> `Str`), so a plugin
@@ -41,6 +42,48 @@ shipped in `FalloutNV.esm` (such as `fKnockbackForceMax`) are not seeded here.
 | `FCharacterDefaultTurningSpeed` | `Float` | `90.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fCharacterDefaultTurningSpeed, 90.000000"; setting name also on https://geckwiki.com/index.php?title=Settings, docs/spec-notes/actors.md §8.9]` | None yet (`actors.md §8.9` keeps `WALK_TURN_RATE`) |
 | `iAntiCheatDuration` | `Int` | `60` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iAntiCheatDuration, 60.000000"]` | None yet (script/console store parity) |
 | `fSeenDataUpdateRadius` | `Float` | `1024.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSeenDataUpdateRadius, 1024.000000"]` | None yet (script/console store parity) |
+| `fWeaponConditionJam5` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionJam5, 0.000000"]` | None yet (script/console store parity) |
+| `fWeaponConditionJam6` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionJam6, 0.000000"]` | None yet (script/console store parity) |
+| `fWeaponConditionJam7` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionJam7, 0.000000"]` | None yet (script/console store parity) |
+| `fWeaponConditionJam8` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionJam8, 0.000000"]` | None yet (script/console store parity) |
+| `fWeaponConditionJam9` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionJam9, 0.000000"]` | None yet (script/console store parity) |
+| `fWeaponConditionJam10` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionJam10, 0.000000"]` | None yet (script/console store parity) |
+| `fWeaponConditionReloadJam1` | `Float` | `1.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionReloadJam1, 1.000000"]` | None yet (script/console store parity) |
+| `fWeaponConditionReloadJam2` | `Float` | `0.75` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionReloadJam2, 0.750000"]` | None yet (script/console store parity) |
+| `fWeaponConditionReloadJam3` | `Float` | `0.5` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionReloadJam3, 0.500000"]` | None yet (script/console store parity) |
+| `fWeaponConditionReloadJam4` | `Float` | `0.25` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionReloadJam4, 0.250000"]` | None yet (script/console store parity) |
+| `fWeaponConditionReloadJam5` | `Float` | `0.1` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionReloadJam5, 0.100000"]` | None yet (script/console store parity) |
+| `fWeaponConditionReloadJam6` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionReloadJam6, 0.000000"]` | None yet (script/console store parity) |
+| `fWeaponConditionReloadJam7` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionReloadJam7, 0.000000"]` | None yet (script/console store parity) |
+| `fWeaponConditionReloadJam8` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionReloadJam8, 0.000000"]` | None yet (script/console store parity) |
+| `fWeaponConditionReloadJam9` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionReloadJam9, 0.000000"]` | None yet (script/console store parity) |
+| `fWeaponConditionReloadJam10` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fWeaponConditionReloadJam10, 0.000000"]` | None yet (script/console store parity) |
+| `iActivatePickLength` | `Int` | `150` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iActivatePickLength, 150.000000"]` | Matches existing `fnv-ai`/`coop` activation-range default (`150`) |
+| `fCombatSearchSightRadius` | `Float` | `1536.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fCombatSearchSightRadius, 1536.000000"]` | None yet (script/console store parity) |
+| `fDetectionSneakLightMod` | `Float` | `0.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fDetectionSneakLightMod, 0.000000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().light_mod`, already `0.0`) |
+| `fSneakAlertMod` | `Float` | `0.2` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakAlertMod, 0.200000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().alert_mod`, already `0.2`) |
+| `fSneakLightMoveMult` | `Float` | `0.01` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakLightMoveMult, 0.010000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().light_move_mult`, already `0.01`) |
+| `fSneakLightRunMult` | `Float` | `0.2` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakLightRunMult, 0.200000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().light_run_mult`, already `0.2`) |
+| `fSneakLostMin` | `Float` | `-20.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakLostMin, -20.000000"]` | None yet (script/console store parity) |
+| `fSneakSleepBonus` | `Float` | `-0.2` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakSleepBonus, -0.200000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sleep_bonus`, already `-0.2`) |
+| `fSneakSoundsMult` | `Float` | `1.6` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakSoundsMult, 1.600000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sounds_mult`, already `1.6`) |
+| `iSoundLevelLoud` | `Int` | `100` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iSoundLevelLoud, 100.000000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sound_loud`, already `100`) |
+| `iSoundLevelNormal` | `Int` | `50` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iSoundLevelNormal, 50.000000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sound_normal`, already `50`) |
+
+Presence in `FalloutNV.esm` was checked via `docs/spec-notes/combat-rules.md` §17
+(`[observed, fnvtool esm decode]` for `fWeaponConditionJam1`–`4`) and
+`[observed: 2026-12-07, fnvtool esm inventory FalloutNV.esm]`, confirming 4
+`fWeaponConditionJam1`..`4` `GMST` records and 0 `fWeaponConditionJam5`..`10` or
+`fWeaponConditionReloadJam1`..`10` `GMST` records in `FalloutNV.esm`. The 16 seeded
+weapon-jam defaults above were not live-probed in the running original game (`[hypothesis]`
+that the runtime matches the GECK wiki table).
+
+Absence of the 11 activation/search/stealth/sound settings from `FalloutNV.esm` was
+verified via `[observed: 2026-12-07, fnvtool esm inventory FalloutNV.esm]`, confirming all
+11 settings above are absent from `FalloutNV.esm` while the 11 other `fSneak*` `GMST`
+records are present. The 11 seeded activation/search/stealth/sound defaults above were not
+live-probed in the running original game (`[hypothesis]` that the runtime matches the GECK
+wiki table).
 
 ## 3. Vanilla impact
 
@@ -48,8 +91,15 @@ Unmodded vanilla gameplay is unchanged:
 
 - `fCombatEnvironmentBloodChance` already defaulted to `0.75` (`WORLD_BLOOD_CHANCE`) when
   absent from the load order.
-- The other six settings have no gameplay consumer reading them yet, and `FormStore::settings`
-  continues to hold only loaded plugin `GMST` records.
+- The 8 stealth and weapon-sound defaults (`fDetectionSneakLightMod`, `fSneakAlertMod`,
+  `fSneakLightMoveMult`, `fSneakLightRunMult`, `fSneakSleepBonus`, `fSneakSoundsMult`,
+  `iSoundLevelLoud`, `iSoundLevelNormal`) match `crates/fnv-game/src/detection.rs::Settings::default()`,
+  and `iActivatePickLength = 150` matches existing `fnv-ai`/`coop` defaults.
+- The remaining seeded settings in §2 (including `fWeaponConditionJam5`..`10`,
+  `fWeaponConditionReloadJam1`..`10`, `fCombatSearchSightRadius`, `fSneakLostMin`, and the
+  earlier store-parity settings) have no live gameplay/HUD consumer reading them yet, and
+  unmodded `FormStore::settings` continues to hold only loaded plugin `GMST` records until
+  a modular INI explicitly overrides a known built-in default via `apply_setting_override`.
 - Unknown setting names continue to fail cleanly (`No game setting <name>` / `0`).
 
 ## Wave 6D-9 Live Economy & Lockpick GMST Baseline (2026-11-25)

@@ -477,7 +477,7 @@ fn worldspace_clear_resets_loaded_seen_and_rebuilds_planes() {
     a.world_mut().run_system_once(|mut commands: Commands, mut dw: ResMut<DistantWater>| {
         // A cell the read budget left for later: the old worldspace's, not to be read in
         // the new one.
-        dw.unread.push((9, 9));
+        dw.unread.push_back((9, 9));
         // A surface the old worldspace's loaded cell had there (the near rule, a No LOD
         // Water cell's): the new one has no cell at (9, 9).
         dw.surfaces.insert((9, 9), Some((1.0, WATER)));
@@ -646,4 +646,150 @@ fn plugin_schedules_order_water_materials_and_auxiliary_camera_fog_handoffs() {
     assert!(fog < p_at("reflection::update_reflection"), "{p_names:?}");
     assert!(fog < p_at("scope_view::sync_lens_fog"), "{p_names:?}");
     assert!(fog < p_at("extra_camera::sync"), "{p_names:?}");
+}
+
+#[test]
+fn async_distant_water_reads_land_records_off_main_thread_and_spawns_wet_planes_only() {
+    use bevy::tasks::{AsyncComputeTaskPool, TaskPool};
+    AsyncComputeTaskPool::get_or_init(TaskPool::default);
+
+    const LAND_WET: u32 = 0x950;
+    const LAND_DRY: u32 = 0x951;
+    let vhgt = |offset: f32| -> Vec<u8> {
+        let mut buf = vec![0u8; 4 + fnv_world::land::SIDE * fnv_world::land::SIDE + 3];
+        buf[0..4].copy_from_slice(&offset.to_le_bytes());
+        buf
+    };
+    let mut visual = vec![0; 196];
+    visual[44..48].copy_from_slice(&[20, 170, 210, 0]);
+    let bytes = [
+        tes4(),
+        top(
+            b"WATR",
+            &record(b"WATR", 0, WATER, &[sub(b"EDID", z("AsyncWater")), sub(b"DNAM", visual)]),
+        ),
+        top(
+            b"LAND",
+            &[
+                record(b"LAND", 0, LAND_WET, &[sub(b"VHGT", vhgt(0.0))]),
+                record(b"LAND", 0, LAND_DRY, &[sub(b"VHGT", vhgt(50.0))]),
+            ]
+            .concat(),
+        ),
+    ]
+    .concat();
+    let plugins = Box::leak(
+        vec![EsmPlugin::parse(&bytes, "AsyncWaterLand.esm".into()).unwrap()].into_boxed_slice(),
+    );
+    let lo = Box::leak(Box::new(LoadOrder::new(plugins).unwrap()));
+    let schemas = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+    let schema = Box::leak(Box::new(Schema::load_dir(schemas.join("fnv")).unwrap()));
+    let mut index = fnv_world::WorldIndex::default();
+    let mut ws = Worldspace {
+        form_id: 1,
+        water: Some(WATER),
+        ..Default::default()
+    };
+    for (id, grid, land) in [(0x900, (-1, 0), Some(LAND_WET)), (0x901, (0, 0), Some(LAND_DRY))] {
+        ws.grid.insert(grid, id);
+        index.cells.insert(
+            id,
+            Cell {
+                form_id: id,
+                world: Some(1),
+                grid: Some(grid),
+                data_flags: 2,
+                water_height: Some(100.0),
+                water_type: Some(WATER),
+                land,
+                ..Default::default()
+            },
+        );
+    }
+    index.worldspaces.insert(1, ws);
+    let world = WorldData {
+        lo,
+        schema,
+        index: Box::leak(Box::new(index)),
+        world: 1,
+        persistent_by_grid: HashMap::new(),
+        imposters: Box::leak(Box::new(fnv_world::imposter::ImposterRegions::build(lo, schema))),
+        weather_regions: &[],
+        dropped_plugins: Vec::new(),
+    };
+    let mut lod = LodState::new(&world, crate::lod::LodSettings::default(), true, None);
+    lod.choose_for_test(vec![(4, -4, 0), (4, 0, 0)]);
+    let streamer = Streamer {
+        radius: 1,
+        loaded: HashMap::new(),
+        fades: HashMap::new(),
+        fade_secs: 0.0,
+        settled: true,
+        arrival: None,
+        per_frame: 1,
+        spawning: HashMap::new(),
+        dying: Vec::new(),
+        ahead: ReadAhead::default(),
+        hide: Vec::new(),
+        interior: None,
+        light_scale: 1.0,
+        managed: HashSet::new(),
+        manage_actors: false,
+        stats: StreamStats::default(),
+        buffer: Default::default(),
+        centre: None,
+        waiting: Vec::new(),
+        model_overrides: HashMap::new(),
+        coop_areas: Vec::new(),
+        travels: 0,
+    };
+    static NEXT_ASYNC: AtomicUsize = AtomicUsize::new(0);
+    let dir = EmptyData(std::env::temp_dir().join(format!(
+        "nvf-water-async-{}-{}",
+        std::process::id(),
+        NEXT_ASYNC.fetch_add(1, Ordering::Relaxed)
+    )));
+    std::fs::create_dir(&dir.0).unwrap();
+    let data = GameData::open_for_plugins(&dir.0, &[] as &[&str], &schemas.join("nif")).unwrap();
+
+    let mut a = App::new();
+    a.add_plugins(TransformPlugin)
+        .insert_resource(world)
+        .insert_resource(lod)
+        .insert_resource(streamer)
+        .insert_resource(data)
+        .init_resource::<DistantWater>()
+        .init_resource::<WaterCache>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<NifMaterial>>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<Assets<WaterMaterial>>()
+        .init_resource::<Assets<ShaderBuffer>>()
+        .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
+        .init_resource::<ModelCache>()
+        .init_resource::<TextureCache>()
+        .insert_resource(crate::stream_pace::StreamPace::new(crate::stream_pace::Mode::Off))
+        .add_systems(Update, distant_water);
+    a.world_mut().spawn((WorldRoot, game_to_bevy()));
+
+    // First update dispatches async LAND reads rather than reading synchronously on the main thread.
+    a.update();
+    assert!(!a.world().resource::<DistantWater>().planes.contains_key(&(-1, 0)));
+
+    // Poll until the background batch completes and distant_water spawns the wet plane.
+    for _ in 0..200 {
+        a.update();
+        let dw = a.world().resource::<DistantWater>();
+        if dw.pending_reads.is_empty() && dw.ready.is_empty() && dw.unread.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let dw = a.world().resource::<DistantWater>();
+    assert!(dw.pending_reads.is_empty() && dw.in_flight.is_empty());
+    assert!(dw.planes.contains_key(&(-1, 0)), "wet cell below water height spawns a distant plane");
+    assert!(!dw.planes.contains_key(&(0, 0)), "dry cell above water height spawns no distant plane");
+    assert!(dw.surface_known((-1, 0)));
+    assert!(dw.surface_known((0, 0)));
+    let _ = dir;
 }

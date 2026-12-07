@@ -470,6 +470,7 @@ fn nvf_specular_ao(NdotV: f32, ao: f32, roughness: f32) -> f32 {
     return saturate(pow(max(NdotV + ao, 1e-4), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
 }
 
+NVF_FIRST_PERSON_HELPERS
 @if(!PREPASS_FRAGMENT)
 fn apply_pbr_lighting(
     in: pbr_types::PbrInput,
@@ -501,11 +502,29 @@ const PHYSICAL_EDITS: [(&str, &str); 8] = [
     ),
     (
         "        direct_light += light_contrib * shadow;",
-        "        direct_light += light_contrib * shadow; // nvf_physical_point",
+        "        @if(!FIRST_PERSON_DEPTH)
+        direct_light += light_contrib * shadow; // nvf_physical_point
+        @if(FIRST_PERSON_DEPTH)
+        var nvf_fp_contrib = light_contrib;
+        @if(FIRST_PERSON_DEPTH)
+        if nvf_is_flashlight(light_id) {
+            nvf_fp_contrib = nvf_first_person_physical(light_id, light_contrib, lighting::point_light(light_id, &lighting_input, false, true));
+        }
+        @if(FIRST_PERSON_DEPTH)
+        direct_light += nvf_fp_contrib * shadow; // nvf_physical_point",
     ),
     (
         "        direct_light += light_contrib * shadow;",
-        "        direct_light += light_contrib * shadow; // nvf_physical_spot",
+        "        @if(!FIRST_PERSON_DEPTH)
+        direct_light += light_contrib * shadow; // nvf_physical_spot
+        @if(FIRST_PERSON_DEPTH)
+        var nvf_fp_contrib = light_contrib;
+        @if(FIRST_PERSON_DEPTH)
+        if nvf_is_flashlight(light_id) {
+            nvf_fp_contrib = nvf_first_person_physical(light_id, light_contrib, lighting::spot_light(light_id, &lighting_input, false));
+        }
+        @if(FIRST_PERSON_DEPTH)
+        direct_light += nvf_fp_contrib * shadow; // nvf_physical_spot",
     ),
     (
         "    indirect_light += environment_light.diffuse * diffuse_occlusion;
@@ -573,10 +592,49 @@ pub(crate) fn display_patched(source: &str) -> Option<String> {
     apply_sequential(source, &DISPLAY_EDITS, 4096)
 }
 
-/// `source` with [`PHYSICAL_EDITS`] made, each to the first occurrence after the last edit;
-/// `None` when one is missing (Bevy changed).
+/// `source` with [`PHYSICAL_EDITS`] made, each to the first occurrence after the last edit,
+/// and the display sum's first-person flashlight helpers ([`first_person_helpers`]) put in
+/// for `PHYSICAL_HELPERS`' mark; `None` when one is missing (Bevy changed).
 pub(crate) fn physical_patched(source: &str) -> Option<String> {
-    apply_sequential(source, &PHYSICAL_EDITS, 2560)
+    let patched = apply_sequential(source, &PHYSICAL_EDITS, 4096)?;
+    if patched.matches(FIRST_PERSON_MARK).count() != 1 {
+        return None;
+    }
+    Some(patched.replace(FIRST_PERSON_MARK, &first_person_helpers()?))
+}
+
+/// Where [`first_person_helpers`] go in `PHYSICAL_HELPERS`.
+const FIRST_PERSON_MARK: &str = "NVF_FIRST_PERSON_HELPERS\n";
+
+/// The display sum's `nvf_is_flashlight` and `nvf_first_person_diffuse` ([`DISPLAY_HELPERS`],
+/// with their comments and `PREPASS_FRAGMENT` gates): one copy of the flashlight's mark and
+/// its first-person diffuse scale for both looks; then Physical lighting's
+/// `nvf_first_person_physical`, its specular scale [`FIRST_PERSON_FLASHLIGHT_SPECULAR`]
+/// (#5133).
+fn first_person_helpers() -> Option<String> {
+    let start = DISPLAY_HELPERS.find("// Whether a clustered light is the player's flashlight")?;
+    let func = start + DISPLAY_HELPERS[start..].find("fn nvf_first_person_diffuse(")?;
+    let end = func + DISPLAY_HELPERS[func..].find("\n}\n")? + 3;
+    Some(format!(
+        "{}
+// The player's flashlight on first-person shapes takes the display sum's share (#3121,
+// #3280, #5133): Bevy's light_contrib holds a light's diffuse and specular light together
+// here, so the flashlight's specular part is evaluated again alone (`specular`, diffuse
+// off) and the diffuse part takes nvf_first_person_diffuse, the specular part {specular:.2},
+// as DISPLAY_EDITS give them. 1 for every other light and shape.
+@if(!PREPASS_FRAGMENT)
+fn nvf_first_person_physical(light_id: u32, light_contrib: vec3<f32>, specular: vec3<f32>) -> vec3<f32> {{
+    @if(!FIRST_PERSON_DEPTH)
+    let nvf_fp_specular = 1.0;
+    @if(FIRST_PERSON_DEPTH)
+    let nvf_fp_specular = select(1.0, {specular:.2}, nvf_is_flashlight(light_id));
+    return max(light_contrib - specular, vec3(0.0)) * nvf_first_person_diffuse(light_id) + specular * nvf_fp_specular;
+}}
+
+",
+        &DISPLAY_HELPERS[start..end],
+        specular = FIRST_PERSON_FLASHLIGHT_SPECULAR,
+    ))
 }
 
 /// Bevy's shader text with Windows line ends made `\n`: the patches' anchors are written

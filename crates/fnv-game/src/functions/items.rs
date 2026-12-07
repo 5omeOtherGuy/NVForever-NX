@@ -10,6 +10,10 @@ use fnv_sim::inventory::Extra;
 use fnv_sim::world::EquipLock;
 use fnv_sim::FormId;
 
+#[cfg(test)]
+#[path = "container_inventory_count_tests.rs"]
+mod container_inventory_count_tests;
+
 /// The items an item parameter stands for: the form itself, or every member of a form
 /// list [documented: GECK wiki AddItem and RemoveItem notes, a form list applies the
 /// count to each item in it].
@@ -30,7 +34,9 @@ fn hide_flag(a: &Args, i: usize) -> bool {
 
 /// `Container.AddItem item count [silent]`: leveled lists resolve as in Layer 4; OnAdd
 /// runs on the item's script [documented: GECK wiki AddItem, once per item in the count;
-/// here once per call, hypothesis].
+/// here once per call, hypothesis]. A `count` of `0` adds nothing and is a silent no-op
+/// [hypothesis: matching RemoveItem count 0, #1113]; negative counts still fail with
+/// `BadCount`.
 /// The condition AddItem gives a weapon or armour (see [`add_item`]).
 pub const ADDED_CONDITION: f32 = 0.999;
 
@@ -46,6 +52,9 @@ pub fn add_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 fn add_item_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let to = ctx.subject()?;
     let count = a.int(1)?;
+    if count == 0 {
+        return none();
+    }
     let silent = hide_flag(a, 2);
     for item in items(g, a.form(0)?) {
         // A weapon or armour given by AddItem comes at 99.9% of its health [observed: the
@@ -79,12 +88,29 @@ fn mark_item_menu_refresh(g: &mut Game) {
 /// OnUnequip run for what changed (owner's playtest list 7 item 12: Trudy is given a
 /// shotgun by VMS16 stage 70 and fought unarmed).
 pub fn review_equipment(g: &mut Game, actor: FormId) {
+    review_equipment_for(g, actor, "given an item");
+}
+
+/// A living actor whose inventory the player changed in the container menu (a
+/// companion's trade screen: his outfit taken, armour given) reviews it as AddItem makes
+/// him, once the menu closes: he wears the best armour and holds the best weapon he
+/// carries (#6092: Boone, his Merc Grunt outfit taken, stayed unarmoured with armour in his
+/// pack until a cell change). Whether the original reviews on every trade or only when
+/// items are added is observer check 6092-companion-trade-rearm [hypothesis]; the review itself is AddItem's.
+pub fn review_after_trade(g: &mut Game, actor: FormId) {
+    if actor == FormId::PLAYER_REF || g.is_dead(actor) {
+        return;
+    }
+    review_equipment_for(g, actor, "his inventory changed in the container menu");
+}
+
+fn review_equipment_for(g: &mut Game, actor: FormId, why: &str) {
     let changed = g.world.review_equipment(actor);
     if changed.is_empty() {
         return;
     }
     for (item, off) in changed {
-        tracing::info!("equipment review: {} {actor} equips {} {item} (given an item){}", g.data.name(actor), g.data.name(item), if off.is_empty() { String::new() } else { format!(" in place of {}", off.iter().map(|o| g.data.name(*o)).collect::<Vec<_>>().join(", ")) });
+        tracing::info!("equipment review: {} {actor} equips {} {item} ({why}){}", g.data.name(actor), g.data.name(item), if off.is_empty() { String::new() } else { format!(" in place of {}", off.iter().map(|o| g.data.name(*o)).collect::<Vec<_>>().join(", ")) });
         for u in off {
             g.item_event(actor, u, event::ON_UNEQUIP, Some(Value::Ref(actor.0)));
         }
@@ -204,7 +230,8 @@ fn remove_all_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
 /// neither the actor nor the player's inventory can take it off, and nothing else goes
 /// into its slot, until UnequipItem [documented: GECK wiki EquipItem]
 /// (`fnv_sim::EquipLock`). A slot held by a locked item refuses the item [documented:
-/// same page], an error of the call.
+/// same page], silently as a non-aborting no-op [observed 2026-11-25: w6d7p2_28 &
+/// w6d7p2_29].
 pub fn equip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let actor = ctx.subject()?;
     let item = a.form(0)?;
@@ -217,14 +244,21 @@ pub fn equip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     if g.world.equip_lock(actor, item) == Some(EquipLock::NoEquip) {
         g.world.lock_equip(actor, item, None).map_err(|e| e.to_string())?;
     }
-    let e = match g.world.equip(actor, item) {
-        // Power armour on the untrained player: the game's message, as from the Pip-Boy
-        // [hypothesis: a script's EquipItem is refused as the player's own equipping is].
+    let e = match g.world.equip_scripted(actor, item) {
+        Ok(e) => e,
+        // These scripted EquipItem refusals continue the calling script [observed 2026-11-25:
+        // w6d7p2_28_equip_pa_broken_unowned_settled & w6d7p2_29_equip_locks_settled].
         Err(fnv_sim::world::SimError::NoPowerArmorTraining(_)) => {
             super::player::refuse_power_armor(g);
-            return Err(format!("{} needs Power Armor Training", g.data.name(item)));
+            return none();
         }
-        r => r.map_err(|e| e.to_string())?,
+        Err(
+            fnv_sim::world::SimError::NotCarried { .. }
+            | fnv_sim::world::SimError::EquipLocked { .. },
+        ) => return none(),
+        // Silent refusal for non-items or non-equippable forms [hypothesis].
+        Err(fnv_sim::world::SimError::NotAnItem(_) | fnv_sim::world::SimError::NotEquippable(_)) => return none(),
+        Err(e) => return Err(e.to_string()),
     };
     if !e.consumed && hide_flag(a, 1) {
         g.world.lock_equip(actor, item, Some(EquipLock::NoUnequip)).map_err(|e| e.to_string())?;
@@ -237,7 +271,7 @@ pub fn equip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     }
     // The actor's own OnActorEquip runs before the item counts as equipped, for an aid
     // item used up too (`Game::equip_events`).
-    g.ref_event(actor, event::ON_ACTOR_EQUIP, Some(Value::Ref(item.0)), Some(actor));
+    g.equip_events(actor, item, e.consumed);
     if e.consumed {
         // An aid item is consumed: it is used as from the inventory (Game::consume), with
         // potency and the addiction roll [documented: GECK wiki EquipItem, "the item is
@@ -248,8 +282,6 @@ pub fn equip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
         if g.read_book(actor, item).is_none() {
             g.ingest(actor, item);
         }
-    } else {
-        g.item_event(actor, item, event::ON_EQUIP, Some(Value::Ref(actor.0)));
     }
     // A worn enchantment takes hold at once (`crate::abilities`).
     g.sync_actor_effects(actor);
@@ -290,6 +322,7 @@ pub fn unequip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     }
     if g.world.unequip(actor, item).map_err(|e| e.to_string())? {
         g.item_block_only(actor, item, event::ON_UNEQUIP, Some(Value::Ref(actor.0)));
+        g.queue_code_mod_event(crate::code_mod::Event::Equip { actor, item, equipped: false });
     }
     if actor == FormId::PLAYER_REF {
         g.script_worn.remove(&item);
@@ -503,7 +536,9 @@ pub fn remove_all(g: &mut Game, from: FormId, how: &RemoveAll) -> Result<(), Str
 /// `container.AddItemHealthPercent item count health [hidden]`: AddItem with the items
 /// at that condition (a fraction, 0.85 for 85%) [documented: catalogue notes]. A
 /// leveled list resolves as AddItem, its items at the given condition rather than the
-/// list's own (`World::add_item_at_condition`).
+/// list's own (`World::add_item_at_condition`). A `count` of `0` adds nothing and is a
+/// silent no-op [hypothesis: matching RemoveItem count 0, #1113]; negative counts still
+/// fail with `BadCount`.
 pub fn add_item_health_percent(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     story_items(g, ctx, |g| add_item_health_percent_now(g, ctx, a))
 }
@@ -512,6 +547,9 @@ fn add_item_health_percent_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Valu
     let to = ctx.subject()?;
     let item = a.form(0)?;
     let count = a.int(1)?;
+    if count == 0 {
+        return none();
+    }
     let health = a.num(2)?.clamp(0.0, 1.0) as f32;
     if g.world.forms.leveled(item).is_some() {
         let silent = hide_flag(a, 3);
@@ -554,9 +592,18 @@ pub fn mod_weapon_health_perc(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value
 /// `actor.SetWeaponHealthPerc percent`: the equipped weapon's condition.
 pub fn set_weapon_health_perc(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let actor = ctx.subject()?;
-    // Never above 99.83 % [documented: GECK wiki SetWeaponHealthPerc, "hardcoded not to
-    // increase condition beyond 99.83%"].
-    let v = (a.num(0)? as f32 / 100.0).min(0.9983);
+    // Caps at (base_health - 1) / base_health (e.g. 79/80 = 98.75%, 199/200 = 99.50%,
+    // 599/600 = 99.83%, 999/1000 = 99.90%) [observed: 2026-11-25, FNV 1.4.0.525 + JIP LN
+    // 57.30, w6d9_41_weapon_health_perc_set_mod_and_unarmed_cap: s100=98.75;
+    // w6d9p2_41_weapon_health_cap_formula: cap(80=98.75,200=99.50,600=99.83,1000=99.90)|mod(-40=10.00,-60=100.00)].
+    // [design]: falls back to 0.9983 when base health is missing or <= 1.
+    let cap = equipped_weapon(g, actor)
+        .and_then(|w| match crate::nvse::record_value(g, w, "DATA", "health") {
+            Some(fnv_script::vm::XVal::Num(h)) => (h > 1.0).then_some(((h - 1.0) / h) as f32),
+            _ => g.world.forms.item(g.unclone(w)).and_then(|i| i.health).filter(|&h| h > 1).map(|h| (h as f32 - 1.0) / h as f32),
+        })
+        .unwrap_or(0.9983);
+    let v = (a.num(0)? as f32 / 100.0).min(cap);
     set_weapon_condition(g, actor, |_| v)?;
     none()
 }
@@ -593,11 +640,14 @@ pub fn reset_inventory(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, Stri
     none()
 }
 
-/// The number of items the container holds [documented: catalogue summary].
+/// The number of distinct item entries the container holds (matching GetNumItems, not
+/// the sum of item quantities) [documented: catalogue summary; observed: 2026-11-25,
+/// FNV 1.4.0.525 + JIP LN 57.30, w6d9_32_container_invcount_numitems_invobj_and_allitems:
+/// 0(cic=0,num=0)|1(cic=3,num=3) after adding 10 caps + 2 stimpaks + 5 pistols].
 pub fn get_container_inventory_count(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let s = g.world.get(r).map_err(|e| e.to_string())?;
-    Ok(Value::Num(s.inventory.as_ref().map(|i| i.iter().map(|(_, n)| n as f64).sum()).unwrap_or(0.0)))
+    Ok(Value::Num(s.inventory.as_ref().map(|i| i.iter().filter(|(_, n)| *n > 0).count() as f64).unwrap_or(0.0)))
 }
 
 /// `item.SetItemValue value`: the base item's value for every reference [documented:
@@ -768,3 +818,7 @@ mod add_item_to_leveled_list_tests {
         assert_eq!(lv_wrap, XVal::Num(4464.0));
     }
 }
+
+#[cfg(test)]
+#[path = "weapon_health_cap_tests.rs"]
+mod weapon_health_cap_tests;

@@ -56,6 +56,12 @@ pub struct PostEffects {
     pub params: Vec4,
 }
 
+/// Unscaled base [`PostEffects`] parameters from Graphics settings (`graphics.rs`), kept
+/// beside [`PostEffects`] so visual presets (`tone_presets.rs`) can rescale bloom and
+/// sharpening live without re-running `apply_graphics`.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct PostEffectsBase(pub Vec4);
+
 impl PostEffects {
     #[allow(dead_code)]
     pub fn new(bloom: bool, sharpen: bool) -> Self {
@@ -70,23 +76,117 @@ impl PostEffects {
         };
         PostEffects { params: Vec4::new(threshold, knee, if bloom { intensity } else { 0.0 }, if sharpen { SHARPENING } else { 0.0 }) }
     }
+
+    /// Apply a visual preset's `[bloom]` and `[post]` sharpening controls onto `base`
+    /// parameters. Neutral defaults (`BloomPreset::default()`, `sharpening = 1.0`) return
+    /// `base` bit-identically; off switches (`z == 0` or `w == 0`) stay off.
+    pub fn with_preset(base: Vec4, bloom: crate::tone_presets::BloomPreset, post: crate::tone_presets::PostPreset) -> Self {
+        if bloom.is_default() && post.sharpening == 1.0 {
+            return PostEffects { params: base };
+        }
+        let threshold = if base.z > 0.0 { (base.x + bloom.threshold).clamp(0.1, 2.0) } else { base.x };
+        let intensity = if base.z > 0.0 { (base.z * bloom.intensity).clamp(0.0, 3.0) } else { 0.0 };
+        let sharpen = if base.w > 0.0 { (base.w * post.sharpening).clamp(0.0, 1.0) } else { 0.0 };
+        PostEffects { params: Vec4::new(threshold, base.y, intensity, sharpen) }
+    }
 }
 
 fn effective_glow_intensity(base: f32, physical: bool, interior: bool) -> f32 {
     if physical && interior { base * 0.60 } else { base }
 }
 
+/// Apply a visual preset's `[bloom]` controls onto the HDR light glow's intensity and
+/// low-frequency halation boost. Default returns `(base_intensity, GLOW_LOW_FREQUENCY_BOOST)`
+/// bit-identically.
+fn glow_with_preset(base_intensity: f32, bloom: crate::tone_presets::BloomPreset) -> (f32, f32) {
+    if bloom.is_default() {
+        return (base_intensity, GLOW_LOW_FREQUENCY_BOOST);
+    }
+    let intensity = (base_intensity * bloom.intensity).clamp(0.0, GLOW_MODIFIED_MAX.max(base_intensity));
+    let low_freq = (GLOW_LOW_FREQUENCY_BOOST + bloom.halation).clamp(0.0, crate::tone_presets::BLOOM_HALATION_RANGE.1);
+    (intensity, low_freq)
+}
+
 /// A camera whose bloom is the light glow ([`glow_bloom`], strength from the image space).
 #[derive(Component, Clone, Copy)]
 pub struct ImageSpaceGlow;
 
-/// Bevy's bloom for the light glow: its NATURAL preset (energy-conserving: every pixel
-/// scatters a share of its light, so only what is far brighter than its surroundings,
-/// neon, bulbs, fire, glowing beams, shows a halo) [engineering choice, judged against
-/// the original's frames at night, docs/spec-notes/world.md §6 "HDR and bloom"]; the
-/// strength follows the image space ([`glow_intensity`]).
+/// Bevy's bloom for the light glow: under display-value lighting its NATURAL preset
+/// (energy-conserving, no low-frequency boost so the Strip's night sky stays dark,
+/// docs/spec-notes/world.md §6 "HDR and bloom"); under Physical lighting (`physical_pbr`) an
+/// additive HDR-prefiltered pyramid with low-frequency boost so true super-bright HDR sources
+/// (the sun disc/glare, lamps, Vegas neon) wrap widely without lifting dark night skies or
+/// normal sunlit surfaces [design].
 pub fn glow_bloom() -> bevy::post_process::bloom::Bloom {
-    bevy::post_process::bloom::Bloom { intensity: glow_intensity(&fnv_world::imagespace::Hdr::default()), low_frequency_boost: GLOW_LOW_FREQUENCY_BOOST, ..bevy::post_process::bloom::Bloom::NATURAL }
+    let base = glow_intensity(&fnv_world::imagespace::Hdr::default());
+    bloom_for_mode(base, nvf_assets::authored::physical_pbr(), false)
+}
+
+/// HDR prefilter threshold (post-Karis-average linear HDR brightness) for Physical lighting's
+/// bloom pyramid: normal sunlit sand/walls and dark night skies stay below the soft knee while
+/// the sun disc/glare and bright lamps/neon feed the wide bloom mips [design].
+pub const PHYSICAL_BLOOM_THRESHOLD: f32 = 1.25;
+pub const PHYSICAL_BLOOM_SOFTNESS: f32 = 0.35;
+/// Wide-mip boost under Physical lighting: outdoors creates solar halation wrap around the sun;
+/// indoors stays restrained so lamps do not wash out tight rooms [design].
+pub const PHYSICAL_BLOOM_LOW_FREQ_BOOST: f32 = 0.58;
+pub const PHYSICAL_BLOOM_LOW_FREQ_CURVATURE: f32 = 0.85;
+pub const PHYSICAL_BLOOM_INTERIOR_LOW_FREQ_BOOST: f32 = 0.25;
+pub const PHYSICAL_BLOOM_INTERIOR_LOW_FREQ_CURVATURE: f32 = 0.70;
+/// Intensity scale for Additive composite mode under Physical lighting (Additive adds on top
+/// of the full image rather than energy-conserving blending) [design].
+pub const PHYSICAL_BLOOM_ADDITIVE_SCALE: f32 = 0.55;
+
+/// Configure Bevy's [`Bloom`](bevy::post_process::bloom::Bloom) for the active lighting mode.
+/// Display-value lighting (`!physical`) stays bit-identical to `Bloom::NATURAL` with
+/// [`GLOW_LOW_FREQUENCY_BOOST`].
+pub fn bloom_for_mode(intensity: f32, physical: bool, interior: bool) -> bevy::post_process::bloom::Bloom {
+    use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
+    if !physical {
+        return Bloom { intensity, low_frequency_boost: GLOW_LOW_FREQUENCY_BOOST, ..Bloom::NATURAL };
+    }
+    let (low_freq, curvature) = if interior {
+        (PHYSICAL_BLOOM_INTERIOR_LOW_FREQ_BOOST, PHYSICAL_BLOOM_INTERIOR_LOW_FREQ_CURVATURE)
+    } else {
+        (PHYSICAL_BLOOM_LOW_FREQ_BOOST, PHYSICAL_BLOOM_LOW_FREQ_CURVATURE)
+    };
+    Bloom {
+        intensity: intensity * PHYSICAL_BLOOM_ADDITIVE_SCALE,
+        low_frequency_boost: low_freq,
+        low_frequency_boost_curvature: curvature,
+        prefilter: BloomPrefilter { threshold: PHYSICAL_BLOOM_THRESHOLD, threshold_softness: PHYSICAL_BLOOM_SOFTNESS },
+        composite_mode: BloomCompositeMode::Additive,
+        ..Bloom::NATURAL
+    }
+}
+
+/// A visual preset's halation (#5558) on top of the lighting mode's own low-frequency boost
+/// (`mode_boost`, from [`bloom_for_mode`]) [design]: the sum, held between 0 and the larger of
+/// the halation range's top (`BLOOM_HALATION_RANGE.1`, 0.7) and the mode's boost, so a
+/// preset never lowers the mode's own wrap. Display values start from
+/// [`GLOW_LOW_FREQUENCY_BOOST`], as the preset alone did; Physical lighting starts from its
+/// halation (#6073). No halation (the default preset) returns `mode_boost` unchanged.
+fn halation_boost(mode_boost: f32, halation: f32) -> f32 {
+    if halation == 0.0 {
+        return mode_boost;
+    }
+    let most = crate::tone_presets::BLOOM_HALATION_RANGE.1.max(mode_boost);
+    (mode_boost + halation).clamp(0.0, most)
+}
+
+/// The light glow's Bevy bloom for the lighting mode with a visual preset's `[bloom]` on it:
+/// [`glow_with_preset`]'s strength through [`bloom_for_mode`], then the preset's halation
+/// ([`halation_boost`]). The default preset gives [`bloom_for_mode`] exactly.
+fn glow_bloom_with_preset(
+    base_intensity: f32,
+    preset: crate::tone_presets::BloomPreset,
+    physical: bool,
+    interior: bool,
+) -> bevy::post_process::bloom::Bloom {
+    let (intensity, low_freq) = glow_with_preset(base_intensity, preset);
+    let mut bloom = bloom_for_mode(intensity, physical, interior);
+    bloom.low_frequency_boost = halation_boost(bloom.low_frequency_boost, low_freq - GLOW_LOW_FREQUENCY_BOOST);
+    bloom
 }
 
 /// Light glow strength at the image space's "Bright Scale" 2 (the Mojave's
@@ -212,6 +312,8 @@ pub fn modified_bright_pass(scale: f32, scale_ratio: f32, clamp_ratio: f32) -> P
 fn image_space_glow(
     sky: Option<Res<crate::sky::SkyState>>,
     screen: Option<Res<crate::imagespace::ScreenModifiers>>,
+    presets: Option<Res<crate::tone_presets::TonePresets>>,
+    creator: Option<Res<nvf_play::creator::CreatorMenu>>,
     mut cams: Query<(&mut bevy::post_process::bloom::Bloom, Option<&mut BrightPass>), With<ImageSpaceGlow>>,
     mut told: Local<f32>,
 ) {
@@ -220,25 +322,68 @@ fn image_space_glow(
     let hdr = &sky.cinematic().hdr;
     let physical = nvf_assets::authored::physical_pbr();
     let interior = sky.interior.is_some();
-    let intensity = effective_glow_intensity(
+    let base_intensity = effective_glow_intensity(
         modified_glow(glow_intensity(hdr), ratio(fnv_world::imagespace::HDR_BRIGHT_SCALE)),
         physical,
         interior,
     );
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let bloom_preset = presets.as_deref().map_or(crate::tone_presets::BloomPreset::default(), |t| t.effective_values(in_studio).bloom);
     let pass = modified_bright_pass(hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE], ratio(fnv_world::imagespace::HDR_BRIGHT_SCALE), ratio(fnv_world::imagespace::HDR_BRIGHT_CLAMP));
     if (pass.strength - *told).abs() > 0.05 {
         info!("light glow: bright pass {:.2} (Bright Scale {:.1})", pass.strength, hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE]);
         *told = pass.strength;
     }
+    let want_bloom = glow_bloom_with_preset(base_intensity, bloom_preset, physical, interior);
     for (mut b, effects) in &mut cams {
-        if b.intensity != intensity {
-            b.intensity = intensity;
+        let changed = b.intensity != want_bloom.intensity
+            || b.low_frequency_boost != want_bloom.low_frequency_boost
+            || b.low_frequency_boost_curvature != want_bloom.low_frequency_boost_curvature
+            || b.prefilter.threshold != want_bloom.prefilter.threshold
+            || b.prefilter.threshold_softness != want_bloom.prefilter.threshold_softness
+            || b.composite_mode != want_bloom.composite_mode;
+        if changed {
+            b.intensity = want_bloom.intensity;
+            b.low_frequency_boost = want_bloom.low_frequency_boost;
+            b.low_frequency_boost_curvature = want_bloom.low_frequency_boost_curvature;
+            b.prefilter = want_bloom.prefilter.clone();
+            b.composite_mode = want_bloom.composite_mode;
         }
         if let Some(mut e) = effects {
             let params = Vec4::new(pass.threshold, e.params.y, pass.strength, -pass.step);
             if e.params != params {
                 e.params = params;
             }
+        }
+    }
+}
+
+/// Rescale [`PostEffects`] from [`PostEffectsBase`] whenever the active visual preset,
+/// character creator studio state, or base graphics switches change.
+fn sync_post_effects_preset(
+    presets: Option<Res<crate::tone_presets::TonePresets>>,
+    creator: Option<Res<nvf_play::creator::CreatorMenu>>,
+    mut was_studio: Local<bool>,
+    mut cams: Query<(Ref<PostEffectsBase>, &mut PostEffects)>,
+) {
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let studio_changed = in_studio != *was_studio;
+    *was_studio = in_studio;
+    let preset_changed = studio_changed || presets.as_ref().is_some_and(|p| p.is_changed());
+    let (bloom, post) = presets.as_deref().map_or(
+        (crate::tone_presets::BloomPreset::default(), crate::tone_presets::PostPreset::default()),
+        |t| {
+            let p = t.effective_values(in_studio);
+            (p.bloom, p.post)
+        },
+    );
+    for (base, mut fx) in &mut cams {
+        if !preset_changed && !base.is_changed() {
+            continue;
+        }
+        let want = PostEffects::with_preset(base.0, bloom, post);
+        if fx.params != want.params {
+            fx.params = want.params;
         }
     }
 }
@@ -254,7 +399,7 @@ impl Plugin for PostPlugin {
             ExtractComponentPlugin::<BrightPass>::default(),
             UniformComponentPlugin::<BrightPass>::default(),
         ))
-        .add_systems(PostUpdate, image_space_glow);
+        .add_systems(PostUpdate, (image_space_glow, sync_post_effects_preset));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .add_systems(RenderStartup, init_pipelines)
@@ -560,5 +705,104 @@ mod tests {
         assert!((effective_glow_intensity(0.10, true, true) - 0.06).abs() < 1e-6);
         assert_eq!(effective_glow_intensity(0.10, true, false), 0.10);
         assert_eq!(effective_glow_intensity(0.10, false, true), 0.10);
+    }
+    #[test]
+    fn physical_bloom_uses_hdr_prefilter_and_keeps_vanilla_bit_identical() {
+        use bevy::post_process::bloom::{Bloom, BloomCompositeMode};
+        let vanilla = bloom_for_mode(GLOW_INTENSITY, false, false);
+        assert_eq!(vanilla.intensity, GLOW_INTENSITY);
+        assert_eq!(vanilla.low_frequency_boost, GLOW_LOW_FREQUENCY_BOOST);
+        assert_eq!(vanilla.prefilter.threshold, 0.0);
+        assert_eq!(vanilla.prefilter.threshold_softness, 0.0);
+        assert_eq!(vanilla.composite_mode, BloomCompositeMode::EnergyConserving);
+        assert_eq!(vanilla.low_frequency_boost_curvature, Bloom::NATURAL.low_frequency_boost_curvature);
+
+        let phys_out = bloom_for_mode(GLOW_INTENSITY, true, false);
+        assert_eq!(phys_out.composite_mode, BloomCompositeMode::Additive);
+        assert!(phys_out.prefilter.threshold > 1.0, "only super-bright HDR light feeds wide bloom");
+        assert!(phys_out.prefilter.threshold_softness > 0.0);
+        assert!(phys_out.low_frequency_boost >= 0.45);
+        assert!(phys_out.intensity > 0.0 && phys_out.intensity < GLOW_INTENSITY);
+
+        let phys_in = bloom_for_mode(GLOW_INTENSITY * 0.6, true, true);
+        assert_eq!(phys_in.composite_mode, BloomCompositeMode::Additive);
+        assert!(phys_in.low_frequency_boost < phys_out.low_frequency_boost);
+        assert!(phys_in.intensity < phys_out.intensity);
+    }
+
+    #[test]
+    fn visual_preset_bloom_and_sharpening_respect_switches_and_default_noop() {
+        let base = PostEffects::new_with_hdr_glow(true, true, false).params;
+        assert_eq!(
+            PostEffects::with_preset(base, crate::tone_presets::BloomPreset::default(), crate::tone_presets::PostPreset::default()).params,
+            base,
+            "default preset is bit-identical"
+        );
+        let bloom = crate::tone_presets::BloomPreset { intensity: 1.5, threshold: -0.1, halation: 0.25 };
+        let post = crate::tone_presets::PostPreset { sharpening: 0.5, ..Default::default() };
+        let scaled = PostEffects::with_preset(base, bloom, post).params;
+        assert!((scaled.x - (base.x - 0.1)).abs() < 1e-6);
+        assert!((scaled.z - base.z * 1.5).abs() < 1e-6);
+        assert!((scaled.w - base.w * 0.5).abs() < 1e-6);
+
+        // Off graphics switches remain off regardless of preset multipliers.
+        let bloom_off = PostEffects::new_with_hdr_glow(false, false, false).params;
+        let still_off = PostEffects::with_preset(bloom_off, bloom, post).params;
+        assert_eq!(still_off.z, 0.0);
+        assert_eq!(still_off.w, 0.0);
+
+        // HDR glow scaling + halation boost.
+        assert_eq!(glow_with_preset(0.09, crate::tone_presets::BloomPreset::default()), (0.09, GLOW_LOW_FREQUENCY_BOOST));
+        let (gi, lf) = glow_with_preset(0.09, bloom);
+        assert!((gi - 0.135).abs() < 1e-6 && (lf - 0.25).abs() < 1e-6);
+    }
+
+    /// The fields `image_space_glow` copies onto the camera's bloom, bit for bit.
+    fn same_glow_bloom(a: &bevy::post_process::bloom::Bloom, b: &bevy::post_process::bloom::Bloom) -> bool {
+        a.intensity.to_bits() == b.intensity.to_bits()
+            && a.low_frequency_boost.to_bits() == b.low_frequency_boost.to_bits()
+            && a.low_frequency_boost_curvature.to_bits() == b.low_frequency_boost_curvature.to_bits()
+            && a.prefilter.threshold.to_bits() == b.prefilter.threshold.to_bits()
+            && a.prefilter.threshold_softness.to_bits() == b.prefilter.threshold_softness.to_bits()
+            && a.composite_mode == b.composite_mode
+    }
+
+    #[test]
+    fn default_preset_halation_gives_bloom_for_mode_exactly() {
+        let default = crate::tone_presets::BloomPreset::default();
+        for physical in [false, true] {
+            for interior in [false, true] {
+                let want = bloom_for_mode(GLOW_INTENSITY, physical, interior);
+                let got = glow_bloom_with_preset(GLOW_INTENSITY, default, physical, interior);
+                assert!(same_glow_bloom(&got, &want), "physical {physical}, interior {interior}");
+            }
+        }
+        // A preset that changes only the strength leaves the mode's boost alone too.
+        let stronger = crate::tone_presets::BloomPreset { intensity: 1.5, ..Default::default() };
+        for physical in [false, true] {
+            let want = bloom_for_mode(GLOW_INTENSITY, physical, false).low_frequency_boost;
+            assert_eq!(glow_bloom_with_preset(GLOW_INTENSITY, stronger, physical, false).low_frequency_boost.to_bits(), want.to_bits());
+        }
+    }
+
+    #[test]
+    fn physical_halation_adds_to_the_modes_boost_clamped_to_the_larger_of_range_top_and_mode() {
+        let top = crate::tone_presets::BLOOM_HALATION_RANGE.1;
+        assert_eq!(top, 0.7);
+        let preset = |halation: f32| crate::tone_presets::BloomPreset { halation, ..Default::default() };
+        let boost = |halation: f32, interior: bool| glow_bloom_with_preset(GLOW_INTENSITY, preset(halation), true, interior).low_frequency_boost;
+
+        // Under the cap: the sum.
+        assert!((boost(0.1, false) - (PHYSICAL_BLOOM_LOW_FREQ_BOOST + 0.1)).abs() < 1e-6);
+        assert!((boost(0.25, true) - (PHYSICAL_BLOOM_INTERIOR_LOW_FREQ_BOOST + 0.25)).abs() < 1e-6);
+        // Over it: held to the larger of 0.7 and the mode's boost (0.58 outdoors, so 0.7).
+        assert_eq!(boost(0.25, false), top.max(PHYSICAL_BLOOM_LOW_FREQ_BOOST));
+        assert_eq!(boost(0.7, true), top.max(PHYSICAL_BLOOM_INTERIOR_LOW_FREQ_BOOST));
+        // A mode boost above 0.7 is the cap itself: a preset never lowers the mode's wrap.
+        assert_eq!(halation_boost(0.9, 0.25), 0.9);
+        assert_eq!(halation_boost(0.9, 0.0), 0.9);
+        // Display values start from GLOW_LOW_FREQUENCY_BOOST, as the preset alone did.
+        let display = glow_bloom_with_preset(GLOW_INTENSITY, preset(0.25), false, false).low_frequency_boost;
+        assert!((display - (GLOW_LOW_FREQUENCY_BOOST + 0.25)).abs() < 1e-6);
     }
 }

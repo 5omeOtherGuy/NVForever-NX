@@ -19,7 +19,12 @@ fn fixture() -> Fixture {
     bytes.extend(top(b"STAT", &record(b"STAT", 0, 0xD10, &[sub(b"EDID", z("OwnedSceneBase")), sub(b"MODL", z("owned\\original.nif"))])));
     bytes.extend(top(b"STAT", &record(b"STAT", 0, 0xD13, &[sub(b"EDID", z("OwnedOtherSceneBase")), sub(b"MODL", z("owned\\other.nif"))])));
     bytes.extend(top(b"PROJ", &record(b"PROJ", 0, 0xD20, &[sub(b"EDID", z("OwnedProjectileBase")), sub(b"MODL", z("owned\\projectile.nif"))])));
-    bytes.extend(top(b"MISC", &record(b"MISC", 0, 0xD30, &[sub(b"EDID", z("OwnedInventoryBase")), sub(b"DATA", [25u32.to_le_bytes(), 1.0f32.to_le_bytes()].concat())])));
+    bytes.extend(top(b"MISC", &record(b"MISC", 0, 0xD30, &[
+        sub(b"EDID", z("OwnedMagazineBase")),
+        sub(b"MODL", z("owned\\magazine.nif")),
+        sub(b"DATA", [25u32.to_le_bytes(), 1.0f32.to_le_bytes()].concat()),
+    ])));
+    bytes.extend(top(b"WEAP", &record(b"WEAP", 0, 0xD31, &[sub(b"EDID", z("OwnedWeaponBase"))])));
     bytes.extend(top(b"ACTI", &record(b"ACTI", 0, 0xD40, &[sub(b"EDID", z("OwnedActivatorBase"))])));
     let mut script_subs = vec![sub(b"EDID", z("OwnedSceneScript"))];
     script_subs.extend(unit(0, &script(&[(0, None, Vec::new())]), &[], &[]));
@@ -138,7 +143,11 @@ fn deleting_a_scene_clone_preserves_its_tombstone_through_the_save_boundary() {
 #[test]
 fn a_script_attached_to_a_scene_clone_is_not_silently_dropped_by_placement() {
     let f = fixture();
-    for setup in ["let ownBase := TempCloneForm OwnedSceneBase 1\nSetScript OwnedSceneScript ownBase", "let ownBase := TempCloneForm OwnedScriptedBase 1"] {
+    for setup in [
+        "let ownBase := TempCloneForm OwnedSceneBase 1\nSetScript OwnedSceneScript ownBase",
+        "let ownBase := TempCloneForm OwnedScriptedBase 1",
+        "let ownBase := TempCloneForm OwnedMagazineBase 1\nSetScript OwnedSceneScript ownBase",
+    ] {
         let mut g = game(&f);
         assert_eq!(g.base_script(FormId(0xD11)), Some(FormId(0xD12)), "the inherited-script control must be real");
         let source = format!("ref ownBase\nref ownPlaced\nBegin Function {{}}\n{setup}\nlet ownPlaced := player.PlaceAtMe ownBase\nSetFunctionValue ownPlaced\nEnd");
@@ -172,14 +181,107 @@ fn an_inherited_original_model_override_is_frozen_at_placement_including_empty()
 #[test]
 fn inventory_clone_and_clone_chain_are_explicitly_refused() {
     let f = fixture();
-    assert!(f.forms.item(FormId(0xD30)).is_some(), "the inventory control must really be an item");
-    for prepare in ["let ownBase := TempCloneForm OwnedInventoryBase 1", "let ownFirst := TempCloneForm OwnedSceneBase 1\nlet ownBase := TempCloneForm ownFirst 1"] {
+    assert!(f.forms.item(FormId(0xD31)).is_some(), "the inventory control must really be an item");
+    for prepare in [
+        "let ownBase := TempCloneForm OwnedWeaponBase 1",
+        "let ownFirst := TempCloneForm OwnedSceneBase 1\nlet ownBase := TempCloneForm ownFirst 1",
+        "let ownFirst := TempCloneForm OwnedMagazineBase 1\nlet ownBase := TempCloneForm ownFirst 1",
+    ] {
         let mut g = game(&f);
         let source = format!("ref ownFirst\nref ownBase\nref ownPlaced\nBegin Function {{}}\n{prepare}\nlet ownPlaced := player.PlaceAtMe ownBase\nSetFunctionValue ownPlaced\nEnd");
         assert_eq!(g.run_query(&source, Default::default()).unwrap(), XVal::Ref(0));
         assert_eq!(g.world.created().count(), 0);
         assert!(g.events.iter().any(|e| matches!(&e.kind,fnv_game::trace::EventKind::CallFailed {error,..} if error.contains("supported temporary scene base") || error.contains("clone of a temporary clone"))));
     }
+}
+
+#[test]
+fn a_temporary_magazine_moves_to_the_published_node_and_is_picked_up_by_alias() {
+    use fnv_game::game::ActMode;
+    use fnv_game::nif_blocks::SceneNode;
+    use serde_json::json;
+
+    let f = fixture();
+    let mut g = game(&f);
+    let player = FormId::PLAYER_REF;
+    let cell = FormId(0xD50);
+    let state = g.world.get(player).unwrap();
+    state.cell = Some(cell);
+    state.pos = [10.0, 20.0, 30.0];
+    g.scene.set_tree(player, vec![SceneNode {
+        name: "MagazineSocket".into(), parent: None, translation: [2.0, 4.0, 6.0],
+        rotation: [0.0; 3], scale: 1.0, flags: 0, material: None, info: None,
+    }]);
+    let XVal::Ref(id) = retired_query(&mut g, r#"
+        let ownBase := TempCloneForm OwnedMagazineBase 1
+        SetModelPath "owned\replacement-magazine.nif" ownBase
+        let ownPlaced := player.PlaceAtMe ownBase 3
+        ownPlaced.SetDestroyed 1
+        ownPlaced.MoveToNode player "MagazineSocket" 1 2 3
+        SetFunctionValue ownPlaced
+    "#) else { panic!("expected a placed magazine") };
+    assert_ne!(id, 0);
+    let placed = FormId(id);
+    let state = g.world.peek(placed).unwrap();
+    let alias = state.base;
+    assert_ne!(alias, FormId(0xD30));
+    assert_eq!(g.world.created().count(), 1);
+    assert_eq!((state.count, state.cell, state.pos), (3, Some(cell), [13.0, 26.0, 39.0]));
+    assert_eq!(g.unclone(alias), FormId(0xD30));
+    assert_eq!(g.world.temporary_scene_base(alias).unwrap().model_override.as_deref(), Some(r"owned\replacement-magazine.nif"));
+    assert!(g.extra[&placed].destroyed);
+    assert!(!g.events.iter().any(|e| matches!(e.kind, fnv_game::trace::EventKind::CallFailed { .. })));
+
+    let pickup = g.activate(player, placed, ActMode::Hand).unwrap();
+    assert_eq!((pickup["result"].clone(), pickup["item"].clone(), pickup["count"].clone()), (json!("picked_up"), json!(alias), json!(3)));
+    assert_eq!(g.world.item_count(player, alias).unwrap(), 3);
+    assert_eq!(g.world.item_count(player, FormId(0xD30)).unwrap(), 0);
+}
+
+#[test]
+fn saves_omit_placed_and_carried_temporary_misc_without_losing_normal_items() {
+    use fnv_game::game::ActMode;
+
+    let f = fixture();
+    let mut g = game(&f);
+    let player = FormId::PLAYER_REF;
+    let normal_item = FormId(0xD30);
+    let make_magazine = |g: &mut Game| {
+        let XVal::Ref(id) = retired_query(g, "
+            let ownBase := TempCloneForm OwnedMagazineBase 1
+            let ownPlaced := player.PlaceAtMe ownBase 3
+            SetFunctionValue ownPlaced
+        ") else { panic!("expected a placed magazine") };
+        assert_ne!(id, 0);
+        let r = FormId(id);
+        (r, g.world.peek(r).unwrap().base)
+    };
+    let (placed, placed_alias) = make_magazine(&mut g);
+    let (picked_up, carried_alias) = make_magazine(&mut g);
+    g.activate(player, picked_up, ActMode::Hand).unwrap();
+    g.world.add_item(player, normal_item, 2).unwrap();
+    let ordinary = place(&mut g, false);
+    let ordinary_before = g.world.peek(ordinary).unwrap().clone();
+    let player_before = g.world.get(player).unwrap().pos;
+
+    let snapshot = g.checked_snapshot().unwrap();
+    assert!(!snapshot.sim.refs.contains_key(&placed));
+    assert_eq!(snapshot.retired_scene_bases[&placed_alias].kind, *b"MISC");
+    assert_eq!(snapshot.retired_scene_bases[&carried_alias].kind, *b"MISC");
+    assert!(g.world.peek(placed).is_some(), "saving must leave the live magazine in place");
+    assert_eq!(g.world.item_count(player, carried_alias).unwrap(), 3);
+
+    let mut restored = restore_scene(&f, &serde_json::to_value(snapshot).unwrap()).unwrap();
+    for (r, alias) in [(placed, placed_alias), (picked_up, carried_alias)] {
+        assert!(!restored.present(r));
+        assert_eq!(restored.world.deleted_base(r), Some(alias));
+        assert!(restored.world.resolve_item(alias).is_none());
+        assert_eq!(restored.world.peek(player).unwrap().inventory.as_ref().unwrap().count(alias), 0);
+    }
+    assert_eq!(restored.world.item_count(player, normal_item).unwrap(), 2);
+    assert_eq!(restored.world.peek(player).unwrap().pos, player_before);
+    assert_eq!(restored.world.peek(ordinary).unwrap(), &ordinary_before);
+    assert!(restored.checked_snapshot().is_ok());
 }
 
 #[test]

@@ -66,6 +66,12 @@
 // pipboy_screen): the texel is the menus' picture as `pipboy_picture` makes it (rolled,
 // softened, washed, with noise; NifSurface::pipboy_a, pipboy_b), red stops at a ceiling and
 // the pixels are marked for the image-space grade.
+//
+// NVF_BLENDED (the main pass of a blended, added or multiplied shape that writes nothing but
+// its colour; nif_material.rs "Blended fragments that draw nothing", [design, #6502]): a
+// fragment that would leave the frame exactly as it is is dropped before the lighting
+// (`blended_draws_nothing`), and an added one whose lit colour is exactly black before the
+// fog and the read of the frame behind.
 
 import bevy_pbr::{
     render::pbr_fragment::pbr_input_from_standard_material,
@@ -81,7 +87,7 @@ import bevy_pbr::{
 @if(!PREPASS_PIPELINE) import bevy_pbr::{
     render::forward_io::{VertexOutput, FragmentOutput},
     render::pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing, calculate_F0},
-    render::pbr_types::{STANDARD_MATERIAL_FLAGS_UNLIT_BIT, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT, STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT},
+    render::pbr_types::{STANDARD_MATERIAL_FLAGS_UNLIT_BIT, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT, STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT},
     render::pbr_lighting::{EnvBRDFApprox, F_AB},
     render::mesh_view_bindings::{lights, view, globals, view_transmission_texture, view_transmission_sampler, fog},
     render::mesh_view_types::FOG_MODE_ATMOSPHERIC,
@@ -108,13 +114,14 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 @if(NVF_PBR_VIEW_OCCLUSION && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT;
 @if(NVF_PBR_VIEW_HEIGHT && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::height_texel;
 @if(NVF_PBR_VIEW_HEIGHT && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_DEPTH_MAP_BIT;
-@if((NVF_SKIN_SSS || NVF_OUTFIT) && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT;
+@if((NVF_SKIN_SSS || NVF_OUTFIT || NVF_PHYSICAL_PBR) && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT;
 @if(NVF_PBR_PARALLAX_MASK && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types as parallax_mask_types;
 @if(MESH_TERRAIN_BLEND) import nvf_assets::nif_surface_bindings::{mesh_terrain_lookup, mesh_terrain_view, mesh_terrain_shading, mesh_terrain_unlit_view, mesh_terrain_diagnostic, mesh_terrain_blend_normal, mesh_terrain_target_colour, mesh_terrain_target_normal, mesh_terrain_face_up, MeshTerrainInputs, LOOKUP_SUCCESS, LAND_ROUGHNESS, LAND_REFLECTANCE};
 @if(!NIF_SURFACE_BLEND) import nvf_assets::nif_surface_bindings::{env_cube_texel, env_mask_texel, env_mask_alpha};
 // NVF_PBR_VIEW=reflection (nvf-assets authored.rs `PbrView::Reflection`): the view's cube,
-// read here only by this opted-in fragment (NVF_PBR_REFLECT) in a view that has one.
-@if(NVF_PBR_REFLECT && ENVIRONMENT_MAP && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::light_probes;
+// read here only by this opted-in fragment (NVF_PBR_REFLECT) in a view that has one. The
+// light probe uniform also for NVF_PBR_METAL (nif_material.rs): nvf_view_has_cube.
+@if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::light_probes;
 @if(NVF_PBR_VIEW_REFLECTION && ENVIRONMENT_MAP && NVF_PBR_REFLECT && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::environment_map_sampler;
 @if(NVF_PBR_VIEW_REFLECTION && ENVIRONMENT_MAP && NVF_PBR_REFLECT && !PREPASS_PIPELINE && !MULTIPLE_LIGHT_PROBES_IN_ARRAY) import bevy_pbr::render::mesh_view_bindings::specular_environment_map;
 @if(NVF_PBR_VIEW_REFLECTION && ENVIRONMENT_MAP && NVF_PBR_REFLECT && !PREPASS_PIPELINE && MULTIPLE_LIGHT_PROBES_IN_ARRAY) import bevy_pbr::render::mesh_view_bindings::specular_environment_maps;
@@ -124,7 +131,7 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 // `view_cubemap_index` at -1 (vendor/bevy_pbr/src/light_probe/mod.rs, the view's light probe
 // uniform) [documented]. Every use of the cube on authored materials (the effective metallic,
 // the reflection weight, the metal base lift, the mirror debug view) asks this too.
-@if(NVF_PBR_REFLECT && ENVIRONMENT_MAP && !PREPASS_PIPELINE) fn nvf_view_has_cube() -> bool {
+@if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) fn nvf_view_has_cube() -> bool {
     return light_probes.view_cubemap_index >= 0;
 }
 
@@ -134,7 +141,7 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 // all three channels, limited so the brightest reaches 1, so the hue is kept. The game's
 // diffuse is a painted colour far darker than a metal's reflectance; gain 1 leaves the base
 // as it is.
-@if(NVF_PBR_REFLECT && ENVIRONMENT_MAP && !PREPASS_PIPELINE) fn nvf_metal_base(base: vec3<f32>, gain: f32, metallic: f32) -> vec3<f32> {
+@if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) fn nvf_metal_base(base: vec3<f32>, gain: f32, metallic: f32) -> vec3<f32> {
     let brightest = max(max(base.r, base.g), max(base.b, 1e-4));
     let lifted = base * max(min(gain, 1.0 / brightest), 1.0);
     return mix(base, lifted, metallic);
@@ -400,6 +407,39 @@ fn blend_colour_scale(a: f32) -> f32 {
     return sqrt(saturate(a));
 }
 
+// [design, #6502] Whether a blended fragment of base colour `c` (texture × vertex colour ×
+// material colour, its alpha after the falloff and the soft fade) leaves the frame exactly as
+// it is, so NVF_BLENDED drops it before the lighting (nif_material.rs "Blended fragments
+// that draw nothing"). `flags` the material's, `falloff` and `add_whole` as the additive
+// block below reads them, `holes_band` the holes edge band (1 in it).
+// - Alpha blend (Bevy's ALPHA_BLENDING: colour × alpha + frame × (1 − alpha)) and multiply
+//   (Dst / OneMinusSrcAlpha: frame × colour + frame × (1 − alpha), with the colour
+//   premultiplied below as `factor` × alpha): alpha exactly 0, nothing else. The output
+//   alpha is the base alpha in both (the lighting keeps it; the holes band changes only the
+//   colour), and its channel blends to the frame's as well. Not "below 0.001": a hot colour
+//   (neon × 25) at alpha 0.001 still adds 0.025 of linear light to an HDR frame. Exactly 0
+//   rather than 0 or below, as a float target does not clamp a negative alpha.
+// - Additive (premultiplied, colour ONE: frame + the added colour, whose alpha is 0): the
+//   alpha it adds by (`add_a` below) at or below 0, which add_display and the linear add
+//   hold to 0 (0 × the colour); or an unlit shape, outside the holes band, whose colour is
+//   exactly black: its emitted light is that colour × the emissive colour, so its colour
+//   stays black to the fog, where black less fogged black is 0. Not "below 0.0001": the
+//   display-value sum turns a linear 0.0001 into 0.015 of display value, some 4 levels over
+//   a mid-grey frame. A lit shape is not tested on its colour here (a black surface still
+//   takes highlights and reflections): the check after the lighting catches it.
+// - Premultiplied (a window pane): never; its colour is added whatever its alpha.
+@if(NVF_BLENDED && !PREPASS_PIPELINE) fn blended_draws_nothing(flags: u32, c: vec4<f32>, falloff: f32, add_whole: f32, holes_band: f32) -> bool {
+    let mode = flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+    if mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND || mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY {
+        return c.a == 0.0;
+    }
+    if mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD {
+        let unlit_black = (flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u && holes_band <= 0.0 && all(c.rgb == vec3(0.0));
+        return select(c.a, falloff, add_whole > 0.5) <= 0.0 || unlit_black;
+    }
+    return false;
+}
+
 
 
 // The image space's Emissive Mult over the worldspace base image space's (nvforever
@@ -418,6 +458,12 @@ fn blend_colour_scale(a: f32) -> f32 {
 // nor without a prepass. Called in uniform control flow (screen derivatives). Compiled only
 // into the main pass of shapes with a soft distance (NVF_SOFT_FADE); 1 for every other shape,
 // as the select below gives for a distance of 0, without the prepass read (#2868).
+// The near-camera fade of soft shapes (game units from the eye): gone within the first,
+// whole from the second [design, #5500: short enough that a first-person muzzle flash,
+// some 40 to 60 units out, keeps all of itself].
+const NEAR_FADE_GONE: f32 = 8.0;
+const NEAR_FADE_FULL: f32 = 32.0;
+
 @if(!PREPASS_PIPELINE) fn soft_fade(frag_coord: vec4<f32>, world_pos: vec3<f32>, distance: f32) -> f32 {
     // A first-person shape's depth as it was before it was squeezed, so the fade is
     // measured against where it is (nif_material.rs "First-person depth").
@@ -428,9 +474,12 @@ fn blend_colour_scale(a: f32) -> f32 {
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let lengths = length(scene_n) * length(own_n);
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let along = select(0.0, abs(dot(scene_n, own_n)) / lengths, lengths > 1e-12);
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let gap = depth_ndc_to_view_z(frag_coord.z) - depth_ndc_to_view_z(max(depth, 1e-7));
+    // Near the eye too (#5500): a beam the camera runs through fades out before the near
+    // plane cuts it, gone within NEAR_FADE_GONE and whole from NEAR_FADE_FULL.
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE) let near = smoothstep(NEAR_FADE_GONE, NEAR_FADE_FULL, length(world_pos - view.world_position));
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let fade = mix(saturate(gap / max(distance, 1e-3)), 1.0, smoothstep(0.85, 0.95, along));
-    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) return select(fade, 1.0, distance <= 0.0 || depth <= 0.0);
-    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && !DEPTH_PREPASS) return 1.0;
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) return select(select(fade * near, near, depth <= 0.0), 1.0, distance <= 0.0);
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && !DEPTH_PREPASS) return select(near, 1.0, distance <= 0.0);
     // A shape without a soft distance (NifSurfaceKey::soft, #2868): the fade above is 1.
     @if(!PREPASS_PIPELINE && !NVF_SOFT_FADE) return 1.0;
 }
@@ -1082,6 +1131,45 @@ fn nif_fragment(
             pbr_input.material.thickness = cloth_sheen;
         }
     }
+    // Dry desert roughness calibration + Kaplanyan & Hill (2016) Specular AA for un-authored
+    // vanilla opaque/mask dielectrics under Physical lighting: folds low normal-alpha specular
+    // masks into higher roughness, caps dielectric reflectance at 0.38 (F0 <= 0.023), and
+    // filters sub-pixel normal variance so rocky ridges and cracked roads do not sparkle wet
+    // at low grazing sun angles. Authored PBR sets, env-mapped metals, glass, outfits, skin,
+    // eyes, hair, and display-value lighting are untouched.
+    @if(NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !NVF_OUTFIT && !BLEND_MULTIPLY) {
+        let desert_dndx = dpdx(pbr_input.N);
+        let desert_dndy = dpdy(pbr_input.N);
+        let desert_n_var = dot(desert_dndx, desert_dndx) + dot(desert_dndy, desert_dndy);
+        @if(VERTEX_UVS_A) let desert_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
+        @if(VERTEX_UVS_A) let desert_raw_mask = normal_map_texel(in.instance_index, desert_uv).a;
+        var desert_has_env = false;
+        @if(!NIF_SURFACE_BLEND) {
+            desert_has_env = surface.env.x > 0.0;
+        }
+        let desert_am = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+        let desert_opaque_or_mask = desert_am != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND
+            && desert_am != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED
+            && desert_am != STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD;
+        if surface.emissive_rule.w < 0.5
+            && !desert_has_env
+            && desert_opaque_or_mask
+            && (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u
+            && pbr_input.material.metallic < 0.05
+        {
+            var r_cal = pbr_input.material.perceptual_roughness;
+            @if(VERTEX_UVS_A) {
+                if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT) != 0u {
+                    let mask_r = mix(0.94, r_cal, smoothstep(0.10, 0.85, desert_raw_mask));
+                    r_cal = max(r_cal, mask_r);
+                }
+            }
+            let a_aa = r_cal * r_cal;
+            let a_filtered = sqrt(clamp(a_aa * a_aa + clamp(0.25 * desert_n_var, 0.0, 0.18), 0.002, 1.0));
+            pbr_input.material.perceptual_roughness = clamp(sqrt(a_filtered), r_cal, 0.98);
+            pbr_input.material.reflectance = min(pbr_input.material.reflectance, vec3(0.38));
+        }
+    }
     // NVF_PBR_PARALLAX_MASK (nvf-assets authored.rs `parallax_mask`, a development switch, off
     // unless NVF_PBR_PARALLAX_MASK=1 at the start): an alpha-tested shape may carry a height
     // map. Its alpha (material x vertex x texel) is read again at the unshifted coordinates,
@@ -1205,6 +1293,18 @@ fn nif_fragment(
     // equality with it: nothing is left to test here.
     @if(PREPASS_COVERAGE) pbr_input.material.base_color.a = 1.0;
     @if(!SOFT_EDGES && !PREPASS_COVERAGE) pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
+    // [design, #6502] NVF_BLENDED: a blended fragment that would leave the frame exactly as
+    // it is goes here, before the lighting (`blended_draws_nothing`). After every derivative
+    // and implicit-level texture read the fragment's quad needs: past this point the material
+    // reads its textures at a given level (the environment map and mask, the frame behind)
+    // and the shadow maps have one level. Not with soft edges or prepass coverage (alpha to
+    // coverage, an alpha of 1), the Pip-Boy screen (its alpha is a mark), the mesh terrain
+    // blend (it changes the colour and the unlit flag below) or hair's strand shading (its
+    // lighting writes the hairline mark, nvforever sss.wesl `nvf_hair_mark`, a write besides
+    // the colour).
+    @if(NVF_BLENDED && !PREPASS_PIPELINE && !SOFT_EDGES && !PREPASS_COVERAGE && !PIPBOY_SCREEN && !MESH_TERRAIN_BLEND && !NVF_HAIR) if blended_draws_nothing(pbr_input.material.flags, pbr_input.material.base_color, falloff, surface.add_whole, holes_band) {
+        discard;
+    }
     // [design] Mesh terrain blend (nif_surface_blend.rs; the mesh-terrain-blend settings row),
     // forward only: after the existing coverage tests and normal mapping, before lighting.
     // The weight comes from the unperturbed world_normal; alpha, positions, depth and that
@@ -1220,8 +1320,11 @@ fn nif_fragment(
     // review: the face's steepness from the world-position derivatives captured there.
     @if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE) let terrain_inputs = MeshTerrainInputs(distance(view.world_position, in.world_position.xyz), terrain_dx, terrain_dy, view.mip_bias, mesh_terrain_shading(in.instance_index), mesh_terrain_face_up(terrain_wdx, terrain_wdy, pbr_input.world_normal));
     // [design] Reflections (NVF_PBR_REFLECT, below): the mesh's share of the reflection, 1
-    // unless full mesh terrain shading moves the material towards the landscape's.
+    // unless full mesh terrain shading moves the material towards the landscape's, and the
+    // mesh's own ORM occlusion captured before full terrain shading blends diffuse_occlusion
+    // toward the landscape's 1.0.
     @if(!PREPASS_PIPELINE && NVF_PBR_REFLECT) var reflect_share = 1.0;
+    @if(!PREPASS_PIPELINE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) let reflect_occ = pbr_input.diffuse_occlusion.x;
     @if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE) {
         let terrain = mesh_terrain_lookup(in.instance_index, in.world_position.xyz, pbr_input.world_normal, terrain_inputs);
         let terrain_view = mesh_terrain_view(in.instance_index);
@@ -1242,6 +1345,9 @@ fn nif_fragment(
                 pbr_input.material.clearcoat *= 1.0 - w;
                 pbr_input.material.anisotropy_strength *= 1.0 - w;
                 pbr_input.anisotropy_strength *= 1.0 - w;
+                // Authored PBR meshes carry baked ORM occlusion in diffuse_occlusion while the
+                // landscape has none (1.0), so fade mesh occlusion out across the blend.
+                pbr_input.diffuse_occlusion = mix(pbr_input.diffuse_occlusion, vec3(1.0), w);
                 // The reflection fades with the mesh's share, so the dielectric sheen is gone
                 // at w = 1 as well as the metal.
                 @if(NVF_PBR_REFLECT) reflect_share = 1.0 - w;
@@ -1257,10 +1363,13 @@ fn nif_fragment(
     // it at 0, so the water mirror, the scope, the minigame views and the first frames before
     // the cube shade it exactly as with the switch off. A view that has ENVIRONMENT_MAP only
     // for a light-probe volume has no cube of its own (nvf_view_has_cube) and holds it too.
-    @if(!PREPASS_PIPELINE && NVF_PBR_REFLECT && !ENVIRONMENT_MAP) if surface.emissive_rule.w > 0.5 {
+    // Under Physical lighting with the switch off, NVF_PBR_METAL (nif_material.rs) keeps the
+    // hold and the metal base lift below: authored materials are metallic there too
+    // (authored.rs `authored_metallic`), and the view's cube is the sky's image-based light.
+    @if(!PREPASS_PIPELINE && (NVF_PBR_REFLECT || NVF_PBR_METAL) && !ENVIRONMENT_MAP) if surface.emissive_rule.w > 0.5 {
         pbr_input.material.metallic = 0.0;
     }
-    @if(!PREPASS_PIPELINE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) if surface.emissive_rule.w > 0.5 && !nvf_view_has_cube() {
+    @if(!PREPASS_PIPELINE && (NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP) if surface.emissive_rule.w > 0.5 && !nvf_view_has_cube() {
         pbr_input.material.metallic = 0.0;
     }
     // A view with a cube: its reflection (bevy_pbr pbr_functions' environment blocks, compiled
@@ -1268,9 +1377,12 @@ fn nif_fragment(
     // specular_occlusion, set here for the lighting call below: the authored mark (every other
     // material gets 0, and the gate then skips the cube lookup), the ORM's occlusion (red;
     // pbr_input.diffuse_occlusion holds it alone, Bevy's screen-space occlusion being unused)
-    // and the mesh's share under the mesh terrain blend.
+    // and the mesh's share under the mesh terrain blend. Under Physical lighting the same 0
+    // keeps a material that is not authored off the cube's specular: the physical light loop's
+    // pairing (nvforever lights/reflection_gate.rs `PHYSICAL_PAIR_EDITS`, #5367) gives such a
+    // fragment the sky's linear diffuse cube along its reflection instead.
     @if(!PREPASS_PIPELINE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) {
-        let reflect_weight = select(0.0, reflect_share * pbr_input.diffuse_occlusion.x, surface.emissive_rule.w > 0.5 && nvf_view_has_cube());
+        let reflect_weight = select(0.0, reflect_share * reflect_occ, surface.emissive_rule.w > 0.5 && nvf_view_has_cube());
         pbr_input.specular_occlusion = pbr_input.specular_occlusion * reflect_weight;
     }
     // An eye: the socket hides most of the sky from its cornea (eye_sky_share); the lids and
@@ -1322,7 +1434,7 @@ fn nif_fragment(
     // nvf_metal_base), by the effective metallic (after the per-view hold and the terrain
     // mix); the glow above keeps the unlifted colour, alpha is unchanged. One line, so the
     // stripped-source comparison takes it out whole.
-    @if(NVF_PBR_REFLECT && ENVIRONMENT_MAP && !PREPASS_PIPELINE) if surface.emissive_rule.w > 0.5 && nvf_view_has_cube() { pbr_input.material.base_color = vec4(nvf_metal_base(pbr_input.material.base_color.rgb, surface.terrain.y, pbr_input.material.metallic), pbr_input.material.base_color.a); }
+    @if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) if surface.emissive_rule.w > 0.5 && nvf_view_has_cube() { pbr_input.material.base_color = vec4(nvf_metal_base(pbr_input.material.base_color.rgb, surface.terrain.y, pbr_input.material.metallic), pbr_input.material.base_color.a); }
     @if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE) if terrain_unlit { pbr_input.material.emissive = vec4(vec3(0.0), e.a); }
 
     // Kept out of the lighting sum: multiply_factor adds it in display values.
@@ -1496,6 +1608,13 @@ fn nif_fragment(
         // keeps Bevy's copy of it in every view). A ONE / ONE shape adds its colour whole,
         // faded only by the view-angle falloff.
         let add_a = select(out.color.a, falloff, surface.add_whole > 0.5);
+        // [design, #6502] NVF_BLENDED: nothing to add (no alpha to add by, or the lit colour
+        // exactly black, which fogs to black less fogged black, 0): dropped before the fog,
+        // the read of the frame behind and the display sum, lit shapes included. Not with soft
+        // edges or the Pip-Boy screen, whose alpha below is not 0 (the frame would be scaled).
+        @if(NVF_BLENDED && !SOFT_EDGES && !PREPASS_COVERAGE && !PIPBOY_SCREEN) if add_a <= 0.0 || all(out.color.rgb == vec3(0.0)) {
+            discard;
+        }
         // Fog takes the added light away and adds no fog colour of its own: the frame
         // behind is already fogged. Bevy's fog is colour × k + fog term, so the added
         // light is the fogged colour less the fogged black (nif_material.rs
@@ -1503,12 +1622,24 @@ fn nif_fragment(
         // Fogged as a surface, black vertex colour still added the room's fog colour, and
         // a ONE / ONE glow card with no texture (Gomorrah's wall sconces) was a flat,
         // hard-edged board of fog colour.
-        let fogged_black = main_pass_post_lighting_processing(pbr_input, vec4(0.0, 0.0, 0.0, 1.0));
-        let fogged = vec4(fogged_addition(main_pass_post_lighting_processing(pbr_input, vec4(out.color.rgb, 1.0)).rgb, fogged_black.rgb), 1.0);
+        var fogged = main_pass_post_lighting_processing(pbr_input, vec4(out.color.rgb, 1.0)).rgb;
+        // [design, #6502] Black through the post-lighting step stays exactly black where the
+        // shape takes no fog (its flag clear), the step does not tonemap and dither (no HDR:
+        // TONEMAP_IN_SHADER) and no occlusion debug view can draw over it (its hook in the step,
+        // NVF_AMBIENT_OCCLUSION): there the second run is skipped and fogged_addition's
+        // subtraction of 0 is the hold at 0 alone, the same numbers.
+        @if(TONEMAP_IN_SHADER || NVF_AMBIENT_OCCLUSION) let black_moves = true;
+        @if(!TONEMAP_IN_SHADER && !NVF_AMBIENT_OCCLUSION) let black_moves = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT) != 0u;
+        if black_moves {
+            let fogged_black = main_pass_post_lighting_processing(pbr_input, vec4(0.0, 0.0, 0.0, 1.0));
+            fogged = fogged_addition(fogged, fogged_black.rgb);
+        } else {
+            fogged = max(fogged, vec3(0.0));
+        }
         @if(!ADD_LINEAR) let behind = textureSampleLevel(view_transmission_texture, view_transmission_sampler, transmission_uv(frag_coord_to_uv(in.position.xy)), 0.0).rgb;
-        @if(!ADD_LINEAR) out.color = vec4(add_display(fogged.rgb, add_a, behind), 0.0);
+        @if(!ADD_LINEAR) out.color = vec4(add_display(fogged, add_a, behind), 0.0);
         // NifSurface::add_linear: the colour added as it is, in linear light.
-        @if(ADD_LINEAR) out.color = vec4(fogged.rgb * saturate(add_a), 0.0);
+        @if(ADD_LINEAR) out.color = vec4(fogged * saturate(add_a), 0.0);
     } else {
         out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     }

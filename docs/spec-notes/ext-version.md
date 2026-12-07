@@ -170,7 +170,16 @@ low.
   implements that plugin's functions (C2's per-plugin modules), with the version that
   module claims; otherwise 0 and -1 [decision: claiming a plugin whose functions are
   missing would let mods take paths that then fail]. The names in §2 are the keys.
-  Reported (`fnv_script::vm::jip::PLUGINS`): JIP LN 57.3, ShowOff 184, kNVSE 37,
+  Reported (`fnv_script::vm::jip::PLUGINS`): JIP LN 57.3 (and its legacy `"lutana_nvse"`
+  alias at `19.0` [design: any version above 12 passes the JIP Selective-Fire gate; 19 is
+  NVForever's pick]; Lutana NVSE was merged into JIP LN NVSE in v40.00 on 2017-03-21
+  [documented: JIP LN NVSE Nexus mod 58277 changelog, v40.00], and [observed: JIP
+  Selective-Fire.esm v1.21 (Nexus mod 49478), QUST JIPSFMain (0x01000ADE) stage 0 result
+  script, read with fnvtool esm decode] checks `IsPluginInstalled "lutana_nvse"` before
+  checking `GetLNVersion > 12`; what original FNV with current standalone JIP LN NVSE and
+  no `lutana_nvse.dll` returns for `IsPluginInstalled "lutana_nvse"` is unobserved here
+  [hypothesis], so reporting `1` / `19.0` alongside JIP LN is an explicit [design]
+  compatibility choice for legacy Lutana-gating mods), ShowOff 184, kNVSE 37,
   JohnnyGuitar 528, MCM Extensions 1 [observed: the owner's install], and since
   2026-11-08 `"lStewieAl's Tweaks"` 941 and `"ttw_nvse"` 1 [design, owner: "technically
   the dll is present, just in engine"]: Tale of Two Wastelands' start-up checks
@@ -198,6 +207,15 @@ low.
     replaced by the numbers read in the original (observer check 118). UIO has no script
     functions; the engine reads its `uio\public` lists itself (menu-xml.md), which is
     what a mod asking for it needs.
+  - [documented: [GECK wiki GetPluginVersion](https://geckwiki.com/index.php/GetPluginVersion),
+    §2a] The table pairs “Climate Control NVSE” with “ClimateControl” and
+    gives no version for that row. The [public Nexus release](https://www.nexusmods.com/newvegas/mods/77205)
+    is 1.0. The number returned by `GetPluginVersion` still needs a capture.
+    No DLL or implementation source was consulted. [design, #5483] NVForever
+    reports `"ClimateControl"` as installed because it implements
+    `GetOutgoingWeather`, the catalogued command. It uses `UNOBSERVED_VERSION`
+    pending an observed registration value or documented script version floor.
+    See observer check `5483-climate-control-weather`.
   - `"Improved Console"` at `3` [documented: §2a registered name `"Improved Console"`;
     observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + Improved Console v3 (10
     official masters), `nvse.log` registered name `"Improved Console"` version `3`,

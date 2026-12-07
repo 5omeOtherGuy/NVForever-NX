@@ -132,7 +132,7 @@ WeaponHasModType's list], with what the values do [documented: GECK wiki Weapon 
 | Increase Max Condition | A: flat bonus to max condition | `health + A`; condition stays a fraction of it |
 | Increase Rate of Fire | A: extra multiplier, 0.2 = 20 % faster | `fire_rate`, `attack_shots_per_sec` and `attack_mult` × (1 + A) [hypothesis: which figures "rate of fire" means] |
 | Increase Zoom | A: flat value subtracted from the zoom field of view | `sight_fov − A`, not below 1 |
-| Split Beam | A: projectiles added (negative: taken); B: min spread multiplier (1 keeps it); "the 30% bonus the modification already applies" | `projectile_count + A` (at least 1), `min_spread × B` when B ≠ 0; the 30 % is not applied [hypothesis: the wiki does not say what it applies to] |
+| Split Beam | A: projectiles added (negative: taken); B: min spread multiplier (1 keeps it); "the 30% bonus the modification already applies" | `projectile_count + A` (at least 1), `min_spread × B` when B ≠ 0; damage × 1.30 after additive damage mods [observed: `w6d6p4_23b_split_beam_slot1`, see the Split Beam capture below] |
 | Silence | no values; "Sets the weapon's Sound Detection Level to Silent and switches to a new set of firing sounds" | `sound_level` "Silent"; detection hears each shot at the level of the weapon as fired, the unit's mod flags carried on the shot (`ShotFired::mods`, nvforever `detection::hear_shot`), the player's and other actors' alike (§7) |
 | Suppressor | "Sets the weapon's Sound Detection Level to Normal and switches to a new set of firing sounds" | as Silence: `sound_level` "Silent" [hypothesis], which detection now hears (#2117). A retained discrepancy with the documented rule (the wiki: Normal; ours: Silent), unchanged here and a separate question |
 | Increase Projectile Speed | A: multiplier of the projectile speed | the shot's speed × A, not for hitscan projectiles ([weapon-data-fields](weapon-data-fields.md) §5) |
@@ -193,6 +193,13 @@ WeaponHasModType's list], with what the values do [documented: GECK wiki Weapon 
   the one it would take) draws the same model in its hand [hypothesis, as above]. Its
   shots use the plain figures (only the player's weapon is modded in combat yet), but
   for their sound and their loudness for detection, which take the unit's mods (§7).
+- **A combination model that is not there.** A record may name `MWD`/`WNM` models that no
+  archive or folder holds: the Classic Pack's Weathered 10mm Pistol (`WeapPreord10mmPistol`)
+  names all seven `10mmPistolPO*.nif`, and neither `ClassicPack - Main.bsa` nor the base
+  archives have any [observed: `fnvtool esm decode`, `fnvtool bsa list`, #6087]. NVForever
+  forgets such a model at the start, with one warning per path, so that combination draws
+  the plain model held, holstered, in first person and dropped [design; hypothesis: the
+  original shows the plain model too, not yet observed].
 
 ## 4. The ITEMS page's Mod hint and key
 
@@ -544,4 +551,12 @@ PROBE|w6d6_07_calc_weapon_damage_multi_stack_invref|sz=2|u0(hp=0.25,dmg=14.63,m=
 PROBE|w6d6p3_24_mod_rof_dps_invref|mg(0=240.00,7=240.00)|hr(0=49.26,7=49.26)|cr(0=54.15,7=54.15)
 PROBE|w6d6p3_25_mod_weight_max_cond_value|snW(0,7)=8.00,3.00|crHp(0,7)=119.9(1.00),119.9(1.00)|10val(0,7,7h)=748.0,2898.0,2415.0
 PROBE|w6d6p2_26_suppressor_vs_silencer_sound|snEff=11,4,0|snSil(0,7)=0,2|snEq(16:0->0,11:1)|10Sil(0,7)=0,2|10Eq(11=1,3=1)|22Sil=1
+```
+
+### `Split Beam` +30% damage bonus [observed]
+
+- [observed: Fallout: New Vegas `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `JohnnyGuitarNVSE 528`, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, Hard difficulty (`0.75x`), isolated clean-room staging copy (strictly read-only `PrintToConsole` probe; zero DLL, PDB, or third-party source consulted), `w6d6p4_23b_split_beam_slot1` (`tools/capture/nvse/catalogs/wave6d6_split_beam.json`)]: Attaching `Split Beam` (slot 1, `+2` projectiles -> 3 beams) multiplies weapon damage by `1.30` after additive `Increase Weapon Damage` (`Focus Optics +3`): `GetCalculatedWeaponDamage` scales `22.00 -> 28.60` (`+30%`) and `25.00 -> 32.50` (`(22+3)*1.30`), while live `FireWeapon` hits deal `3 x 7.15 = 21.45` (`28.60 * 0.75`) and `3 x 8.125 = 24.38` (`32.50 * 0.75`); `GetCalculatedWeaponDPS` stays `67.80`:
+
+```text
+PROBE|w6d6p4_23b_split_beam_slot1|v1=(2.00,0.00)|calc(0=22.00/67.80,1=28.60/67.80,4=25.00,5=32.50)|m0(h=16.50,n=1,d=16.50)|m1(h=7.15,n=3,d=21.45)|m5(h=8.12,n=3,d=24.38)
 ```

@@ -1,7 +1,7 @@
 //! The main menu (nvforever `--menu`): what the game opens on. Continue loads the newest
 //! save, New Game starts the opening in Doc Mitchell's house, Load Game shows the saves,
-//! Settings the switches, Quit ends the program. Continue and Load Game are greyed while
-//! there is no save.
+//! Settings the switches, Quit ends the program. Continue is greyed while
+//! there is no save. Load Game also offers original save import.
 //!
 //! From the original [observed: its main menu file `menus\options\start_menu.xml` and the
 //! owner's screenshot of its main menu, both in C:\fnv-private]: the entries in a column
@@ -148,7 +148,7 @@ impl Entry {
 
     /// Whether it can be taken with `saves` saves in the folder and the Co-op switch `coop`.
     pub fn enabled(self, saves: usize, coop: bool) -> bool {
-        self.shown(coop) && (!matches!(self, Entry::Continue | Entry::Load | Entry::Split) || saves > 0)
+        self.shown(coop) && (!matches!(self, Entry::Continue | Entry::Split) || saves > 0)
     }
 }
 
@@ -281,11 +281,16 @@ impl Plugin for MainMenuPlugin {
             }
             aid.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
-        app.init_resource::<MainMenu>().insert_resource(MenuAid(aid)).add_systems(Update, (follow_coop, open_at_start, choose, slideshow, relabel, show_entries, continue_picture, theme).chain().in_set(PlaySet::Ui));
+        app.init_resource::<MainMenu>().insert_resource(MenuAid(aid)).add_systems(Update, (follow_coop, open_at_start, choose.in_set(MenuChoice), slideshow, relabel, show_entries, continue_picture, theme).chain().in_set(PlaySet::Ui));
     }
 }
 
 impl MainMenu {
+    pub(crate) fn update_saves(&mut self, list: &[(PathBuf, fnv_save::SaveHeader)]) {
+        self.saves = list.len();
+        self.newest = list.first().map(|(path, _)| path.clone());
+    }
+
     /// The newest save in the folder (what Continue loads).
     pub fn newest(&self) -> Option<&std::path::Path> {
         self.newest.as_deref()
@@ -334,8 +339,7 @@ fn open_at_start(
     }
     commands.remove_resource::<MainMenuStart>();
     let list = cfg.dir.as_deref().map(fnv_save::list).unwrap_or_default();
-    menu.saves = list.len();
-    menu.newest = list.first().map(|(p, _)| p.clone());
+    menu.update_saves(&list);
     // Player 2's game in split screen: a black screen, under the Load Game page.
     if bare.is_some() {
         menu.open = true;
@@ -677,6 +681,11 @@ fn relabel(
 /// What [`choose`] reads and keeps besides its menu: the tweaks, whether the auto aid ran,
 /// the Co-op screen, split screen's ask, the save a Split Screen load goes on, and player 2's
 /// mark.
+/// The main menu's choice of an entry: what reads its messages (the intro's New Game)
+/// runs after it, in the same frame (#6233).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MenuChoice;
+
 type ChooseParts<'w, 's> = (
     Option<Res<'w, crate::tweaks::TweakSettings>>,
     Local<'s, bool>,
@@ -684,6 +693,8 @@ type ChooseParts<'w, 's> = (
     Option<ResMut<'w, crate::split_screen::SplitScreen>>,
     Local<'s, Option<std::path::PathBuf>>,
     Option<Res<'w, crate::split_screen::PlayerTwo>>,
+    Option<Res<'w, crate::script::ScriptState>>,
+    Res<'w, bevy::diagnostic::FrameCount>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -703,7 +714,7 @@ fn choose(
     roots: Query<Entity, With<MenuRoot>>,
     mut last_page: Local<Option<Page>>,
     mut sounds: MessageWriter<crate::ui_sounds::UiSound>,
-    (tweaks, mut auto_done, mut lobby, mut split, mut split_load, bare): ChooseParts,
+    (tweaks, mut auto_done, mut lobby, mut split, mut split_load, bare, script, frame): ChooseParts,
 ) {
     let keys = keys.snapshot();
     use crate::ui_sounds::{UiEvent, UiMenu, UiSound};
@@ -720,6 +731,10 @@ fn choose(
     }
     // The lobby screen over it takes the keys (`crate::lobby`).
     if lobby.as_ref().is_some_and(|l| l.holds_input()) {
+        return;
+    }
+    // A script message box over the main menu owns the input through its answer frame.
+    if script.as_deref().is_some_and(crate::script::ScriptState::pause_message_has_input) {
         return;
     }
     // The frame a pause page goes away is not this menu's: its click or key was that page's.
@@ -816,7 +831,7 @@ fn choose(
             for r in &roots {
                 commands.entity(r).despawn();
             }
-            intro.write(crate::intro::PlayIntro);
+            intro.write(crate::intro::PlayIntro { asked_frame: frame.0 });
             info!("main menu: closed, the intro film plays");
         }
         Entry::Load => request.0 = Some(Page::Load { selected: 0 }),
@@ -1096,16 +1111,16 @@ mod tests {
     }
 
     #[test]
-    fn without_saves_continue_and_load_are_skipped() {
+    fn without_saves_load_stays_available_for_import() {
         // Co-op off: Join Lobby is not shown, so it is skipped too.
-        assert!(!Entry::Continue.enabled(0, false) && !Entry::Load.enabled(0, false));
+        assert!(!Entry::Continue.enabled(0, false) && Entry::Load.enabled(0, false));
         assert!(Entry::New.enabled(0, false) && Entry::Continue.enabled(1, false));
-        // New Game (1) down: Load is greyed, so Settings (3); up from New: round to Quit.
-        assert_eq!(step(1, 1, 0, false), 3);
+        // New Game (1) down goes to Load (2); up from New goes to Quit.
+        assert_eq!(step(1, 1, 0, false), 2);
         assert_eq!(step(1, -1, 0, false), 6);
         assert_eq!(step(1, -1, 2, false), 0);
         assert_eq!(step(6, 1, 0, false), 1);
-        // Co-op on: Split Screen loads a save, so it is skipped with Load while there is none.
+        // Co-op on: Split Screen loads a save, so it is skipped while there are none.
         assert!(!Entry::Split.enabled(0, true) && Entry::Split.enabled(1, true));
         assert_eq!(step(4, 1, 0, true), 6);
         assert_eq!(step(4, 1, 1, true), 5);
@@ -1257,5 +1272,68 @@ mod tests {
     }
 
     include!("main_menu_retained_cursor_tests.rs");
+
+    #[test]
+    fn main_menu_holds_input_while_message_box_is_open_and_unblocks_load_game_after_dismissal() {
+        use bevy::input::{keyboard::{Key, KeyboardInput}, ButtonState, InputPlugin};
+
+        let mut script = crate::script::ScriptState::over_no_plugins();
+        {
+            let rt = script.rt.as_mut().unwrap();
+            for label in ["Notice 1/3|Ok", "Notice 2/3|Ok", "Notice 3/3|Ok"] {
+                rt.game.run_source(&format!("MessageBoxEx \"{label}\"\n"), Default::default()).unwrap();
+            }
+            assert_eq!(rt.game.menu, Some(crate::script::MENU_MESSAGE));
+            assert_eq!(rt.game.boxes.len(), 3);
+        }
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, InputPlugin))
+            .insert_resource(MainMenu { open: true, saves: 1, selected: 2 /* Load Game */, ..default() })
+            .insert_resource(script)
+            .init_resource::<Page>()
+            .init_resource::<PageRequest>()
+            .init_resource::<crate::pause::PlayClock>()
+            .init_resource::<MenuAid>()
+            .add_message::<crate::save::LoadRequest>()
+            .add_message::<crate::intro::PlayIntro>()
+            .add_message::<crate::ui_sounds::UiSound>()
+            .add_systems(Update, choose);
+
+        // While a startup MessageBoxEx is open, pressing Enter on MainMenu must not open Load Game.
+        app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::Enter, logical_key: Key::Enter,
+            state: ButtonState::Pressed, repeat: false, text: None, window: Entity::PLACEHOLDER,
+        });
+        app.update();
+        assert_eq!(app.world().resource::<PageRequest>().0, None, "MainMenu must ignore input while MessageMenu (1001) is open");
+
+        // Dismiss all three boxes via answer + finish_answer (as run_scripts does under MainMenu).
+        for remaining in [2usize, 1, 0] {
+            let mut st = app.world_mut().resource_mut::<crate::script::ScriptState>();
+            assert!(st.answer(Some(0), "click"));
+            let rt = st.rt.as_mut().unwrap();
+            rt.finish_answer();
+            assert_eq!(rt.game.boxes.len(), remaining);
+            assert_eq!(rt.game.menu, (remaining > 0).then_some(crate::script::MENU_MESSAGE));
+        }
+
+        // Release Enter, then press Enter again once boxes are cleared: Load Game must open immediately.
+        app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::Enter, logical_key: Key::Enter,
+            state: ButtonState::Released, repeat: false, text: None, window: Entity::PLACEHOLDER,
+        });
+        app.update();
+        app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::Enter, logical_key: Key::Enter,
+            state: ButtonState::Pressed, repeat: false, text: None, window: Entity::PLACEHOLDER,
+        });
+        app.update();
+        assert_eq!(
+            app.world().resource::<PageRequest>().0,
+            Some(Page::Load { selected: 0 }),
+            "MainMenu Load Game must work cleanly once all startup MessageBoxEx popups are dismissed",
+        );
+    }
 
 }

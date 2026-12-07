@@ -628,12 +628,50 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   on the next loop, observer check 43, 2026-11-26, #1113.]
 - **ResetQuest keeps a SetQuestDelay override** and zeroes the variables [observed: o41,
   VMQ03aTimer, layer5-captures.md §5.7]; `reset_quest` keeps it (issue #1109).
-- **ResetQuest from another script stops the quest** [observed: o41, called from a job
-  script: GetQuestRunning 0 after it and no GameMode run until StartQuest,
-  layer5-captures.md §5.7]; `reset_quest` stops it (issue #1232). A reset from the
-  quest's own script or stage result leaves it running [hypothesis, not observed: the
-  Emergency Radio, VEFR01NCRGood2EmergencyRadio, resets itself in its MenuMode and goes
-  on to set up the supply drop; observer check 66].
+- **ResetQuest from another script stops a non-start-enabled quest** [observed: o41,
+  VMQ03aTimer called from a job script: GetQuestRunning 0 after it and no GameMode run
+  until StartQuest, layer5-captures.md §5.7]; `reset_quest` stops it (issue #1232).
+  Separately, mcm976 [observed: menu-xml.md §10.1] recorded a running `MCMList` stopping
+  after external reset and already-stopped `MCMList` and `MCMModList` staying stopped.
+  Those observations do not establish the Start Game Enabled flags of either record.
+- **External ResetQuest on a running Start Game Enabled quest** [observed: 2026-11-30,
+  Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN NVSE 57.30, NVForeverCapture 12,
+  staged profile with all ten official masters]. Start a fresh character with
+  `coc GSProspectorSaloonInterior` and run
+  [`w6d_reset_quest_sge_external`](../../tools/capture/jobs/w6d_reset_quest_sge_external.steps.json).
+  The job returns the sampled states through the capture plugin's query readback.
+  The external job sampled `GetQuestRunning`, started the stopped control, sampled again,
+  called `ResetQuest`, and read back immediately and after two frames. `VDeadSea`
+  (`00125E7E`) and `VFreeformGoodsprings` (`00104C66`) stayed running.
+  The non-Start-Game-Enabled control `VMQ03aTimer` (`001446AF`) stopped.
+
+  ```text
+  PROBE|w6d_reset_quest_sge_external|vdeadsea=1,1,1,1|vffgs=1,1,1,1|ctrl_vmq03a=0,1,0,0
+  ```
+
+  Applying the observed result to other Start Game Enabled quests, including the
+  installed MCM quest in #3916, remains [hypothesis]. A stopped Start Game Enabled quest
+  runs again after an external reset, in NVForever (`functions::quest::reset_quest`) as in
+  the original
+  [observed: capture o36e_reset_stopped_3916, 2026-12-06, from `coc
+  GSProspectorSaloonInterior`]: `StopQuest` on `VDeadSea` and `VFreeformGoodsprings`
+  read 0 at once, 2 and 62 loops later; an external `ResetQuest` on each then read 1
+  immediately, and 2, 62 and 362 loops later.
+
+  ```text
+  PROBE|r1_stopped_f62|vdeadsea=0 vffgs=0
+  PROBE|r2_reset_imm|vdeadsea=1 vffgs=1
+  PROBE|r3_after_f362|vdeadsea=1 vffgs=1
+  ```
+
+  The MCM case stays open in the
+  [external reset observer check](../handoff/observer-checks/3916-external-reset-quest.md).
+  MCM Extender's
+  `OnPauseMenuClose.gek` resets the Start Game Enabled quest `MCM` (`docs/spec-notes/mcm.md`
+  §2.5) without a following `StartQuest`. A reset from the quest's own script or stage
+  result leaves it running [hypothesis, not observed: the Emergency Radio,
+  VEFR01NCRGood2EmergencyRadio, resets itself in its MenuMode and goes on to set up the
+  supply drop; observer check 66].
 - **GetSecondsPassed** returns the game time between the start of the instance's
   previous per-frame run (GameMode, ScriptEffectUpdate) and the start of this one, read
   from a clock with 1/64 s resolution [observed: every drop is a multiple of 0.015625 s;
@@ -829,7 +867,11 @@ test checks the name against `functions.json`). Dispatch is by opcode only.
   Get/SetScale, GetLockLevel, GetInCellParam, GetContainer, SetMinimalUse,
   Set/IsInCriticalStage, Set/GetBroadcastState, SetTalkingActivatorActor); inventories
   (RemoveAllTypedItems, AddItemHealthPercent, Mod/SetWeaponHealthPerc, IsWeaponInList,
-  IsWeaponSkillType, ResetInventory, GetContainerInventoryCount, SetItemValue,
+  IsWeaponSkillType, ResetInventory, GetContainerInventoryCount (counts distinct
+  non-zero item entries like `GetNumItems`, not summed stack quantities
+  [observed: 2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated clean-room staging (read-only PrintToConsole; zero writes to game install or Saves), committed catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`, `w6d9_32_container_invcount_numitems_invobj_and_allitems`:
+  `PROBE|w6d9_32_container_invcount_numitems_invobj_and_allitems|0(cic=0,num=0)|1(cic=3,num=3)|ord(0000000F,00015169,0000434F,o3=0,neg=0)|arr(all=3,w40=1,a47=1,refs=3)`;
+  no DLL, PDB, or third-party source consulted]), SetItemValue,
   SetQuestObject); magic (AddSpell, RemoveSpell, CastImmediateOnSelf, Dispel,
   DispelAllSpells, IsSpellTarget, HasMagicEffect, ScriptEffectElapsedSeconds); actors
   and factions (IsChild, GetIsCreatureType, SetEssential, SetActorRefEssential,
@@ -1200,6 +1242,10 @@ quests ran, §10.1–10.2]. Which pack box opens first varies in the game; here 
 quests run in FormID order, 5 s (their quest delay 0) after the game starts: Classic,
 Mercenary, Caravan, Tribal. In the game the next box came 0.45–1.4 s after a close
 [observed, §10.2]; here 1 frame (they were all due) — a difference.
+
+[design, #5265] NVForever's Pip-Boy is an exception to the queueing rule above.
+A scripted message can open over the current page and own its input while the page
+stays open. See [message-menu.md §4](message-menu.md#4-what-nvforever-does).
 
 **Dialogue lines** (`Game::say`, `Game::speech`). `speaker.SayTo target topic` and
 `speaker.Say topic` say the topic's first line the speaker can say. SayTo's
@@ -1579,3 +1625,7 @@ and Trudy's lines in the VCG02 / VCG03 part are still `say_info` / `say_first` i
 - **Calendar globals, `GetCurrentTime` & `GetDayOfWeek`:** verified start calendar (`2281/9/18, h=12.02, dp=5.50, ts=30.0`), `GetCurrentTime` tracks `GameHour` (`12.02 -> 15.50`), and `GetDayOfWeek` advances modulo 7 (`5, +1=6, +7=5`) [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only console probe `w6d10_19_time_globals_current_time_weekday_and_days_passed` (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`): `PROBE|w6d10_19_time_globals_current_time_weekday_and_days_passed|gl(2281/9/18,h=12.02,dp=5.50,ts=30.0)|ct=12.02->15.50|dow(5,+1=6,+7=5)|gdp(0=5.501,oct13=5.501,oct19=-0.499,y82=289.501,h15=5.646)`; zero DLL, PDB, or third-party source consulted].
 - **`GetGlobalTimeMultiplier` / `SetGlobalTimeMultiplier` & `RefreshCurrentClimate`:** `GetGlobalTimeMultiplier`/`SetGlobalTimeMultiplier` round-trip (`1.00, 0.50, 2.00`), and `RefreshCurrentClimate` returns `0` (`ref=0`) [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only console probe `w6d10_20_global_time_mult_session_time_and_moon_phase_edges` (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`): `PROBE|w6d10_20_global_time_mult_session_time_and_moon_phase_edges|tm(1.00,0.50,2.00)|ref=0|mp(0=2,+3=2,+12=2,inv=2,trq=2)|sess(dt=0.547,gt=1)`; zero DLL, PDB, or third-party source consulted].
 - **`IsInList` / `ListGetFormIndex` / `ListAddForm` / `ListRemoveForm`:** `IsInList` matches a placed `Weap10mmPistol` (`00434F`) reference via its base form in `Repair10mmPistol` (`034232`, `in=1`), whereas `ListGetFormIndex` matches only exact stored forms (`idxB=0, idxR=-1`); calling `ListAddForm` with placed actor ref `DocMitchellREF` (`104C0F`) on `NVLegionBannedList` (`177EDE`) leaves `docIn=0`, `idxD=-1`, and `rem=-1` after `ListRemoveForm` (`doc=0`) [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only console probe `w6d10_43_isinlist_base_vs_placed_ref_and_listgetformindex` (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`): `PROBE|w6d10_43_isinlist_base_vs_placed_ref_and_listgetformindex|rep(in=1,idxB=0,idxR=-1)|ban(in0=0,docIn=0,idxD=-1,rem=-1)|doc=0`; zero DLL, PDB, or third-party source consulted].
+
+## Masterless plugin visibility of engine-reserved base forms
+
+- [design] During script compilation in `fnv-script`, plugin 0 definitions with FormIDs below `0x0000_0800` (the engine-reserved range below `fnv_esm::edit::FIRST_OBJECT_ID`, including engine globals such as `GameHour` `0x0000_0038`) remain visible to masterless plugins (plugins with zero `TES4` `MAST` entries) through `LoadOrderIndex::def` and `PluginEnv::local_form`, while plugin 0 forms at or above `0x0000_0800` stay isolated unless declared as a master.

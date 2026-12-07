@@ -8,6 +8,7 @@
 use crate::loading::Loading;
 pub use crate::pipboy::data::outline::Rejected as GridRejected;
 use crate::pipboy::data::outline::{Basis, CheckedGrid, GridRequest, Limits, Outline, OutlineGrid, OutlineKey};
+use crate::pipboy::data::{advance_outline_batch, outline_filter};
 use crate::phys::PhysState;
 use crate::player::Player;
 use crate::script::ScriptState;
@@ -271,6 +272,11 @@ pub enum ProviderState {
 pub trait LocalMapProvider {
     fn state(&self) -> ProviderState;
     fn sample_ray(&mut self, origin: [f32; 3], reach: f32) -> Option<f32>;
+
+    /// Sample up to count more cells in the outline's grid order.
+    fn sample_outline(&mut self, outline: &mut Outline, count: usize) {
+        outline.advance(count, |origin, reach| self.sample_ray(origin, reach));
+    }
 }
 
 /// Default engine provider over `PhysState` + bounded exterior terrain surfaces.
@@ -327,7 +333,7 @@ impl<'a> EngineProvider<'a> {
         let mut provider = Self { state, phys, world, land_cache, player_key };
         if matches!(provider.state, ProviderState::Ready(_)) {
             if let Some(ph) = provider.phys.as_deref_mut() {
-                ph.world.update_queries();
+                ph.world.update_queries_no_hitvol();
             }
         }
         provider
@@ -349,34 +355,48 @@ impl LocalMapProvider for EngineProvider<'_> {
     fn sample_ray(&mut self, origin: [f32; 3], reach: f32) -> Option<f32> {
         let ProviderState::Ready(snap) = self.state else { return None };
         let phys = self.phys.as_deref_mut()?;
-        let q = phys.world.queries();
-        let mut filter = fnv_phys::Filter {
-            exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()),
-            no_dynamic: true,
-            ..Default::default()
-        };
-        filter.exclude.extend(self.player_key);
-        if let Some(hit) = q.ray(origin, [0.0, 0.0, -1.0], reach, &filter) {
-            return Some(hit.point[2]);
-        }
-        if snap.interior.is_some() {
-            return None;
-        }
-        let w = self.world?;
-        let grid = &w.0.index.worldspaces.get(&snap.world)?.grid;
-        let cell_size = fnv_world::CELL_SIZE;
-        let g = ((origin[0] / cell_size).floor() as i32, (origin[1] / cell_size).floor() as i32);
-        if !self.land_cache.contains_key(&g) && self.land_cache.len() >= MAX_LAND_SURFACES {
-            self.land_cache.clear();
-        }
-        let surface = self.land_cache.entry(g).or_insert_with(|| {
-            let ids = fnv_world::land_surface::land_ids(g, |n| {
-                grid.get(&n).and_then(|c| w.0.index.cells.get(c)).and_then(|c| c.land)
-            });
-            fnv_world::land_surface::load_surface(w.0.lo, w.0.schema, &ids, crate::smooth_terrain::spec())
-        });
-        surface.as_ref()?.height_at(origin[0] - g.0 as f32 * cell_size, origin[1] - g.1 as f32 * cell_size)
+        let q = phys.world.queries_no_hitvol();
+        let filter = outline_filter(self.player_key);
+        q.ray(origin, [0.0, 0.0, -1.0], reach, &filter)
+            .map(|hit| hit.point[2])
+            .or_else(|| terrain_sample(snap, self.world, self.land_cache, origin[0], origin[1]))
     }
+
+    fn sample_outline(&mut self, outline: &mut Outline, count: usize) {
+        let (ProviderState::Ready(snap), Some(phys)) = (self.state, self.phys.as_deref_mut()) else {
+            outline.advance(count, |_, _| None);
+            return;
+        };
+        let q = phys.world.queries_no_hitvol();
+        let filter = outline_filter(self.player_key);
+        advance_outline_batch(outline, count, &q, &filter, |x, y| terrain_sample(snap, self.world, self.land_cache, x, y));
+    }
+}
+
+fn terrain_sample(
+    snap: ProviderSnapshot,
+    world: Option<&PlayWorld>,
+    land_cache: &mut HashMap<(i32, i32), Option<fnv_world::land_surface::Surface>>,
+    x: f32,
+    y: f32,
+) -> Option<f32> {
+    if snap.interior.is_some() {
+        return None;
+    }
+    let w = world?;
+    let grid = &w.0.index.worldspaces.get(&snap.world)?.grid;
+    let cell_size = fnv_world::CELL_SIZE;
+    let g = ((x / cell_size).floor() as i32, (y / cell_size).floor() as i32);
+    if !land_cache.contains_key(&g) && land_cache.len() >= MAX_LAND_SURFACES {
+        land_cache.clear();
+    }
+    let surface = land_cache.entry(g).or_insert_with(|| {
+        let ids = fnv_world::land_surface::land_ids(g, |n| {
+            grid.get(&n).and_then(|c| w.0.index.cells.get(c)).and_then(|c| c.land)
+        });
+        fnv_world::land_surface::load_surface(w.0.lo, w.0.schema, &ids, crate::smooth_terrain::spec())
+    });
+    surface.as_ref()?.height_at(x - g.0 as f32 * cell_size, y - g.1 as f32 * cell_size)
 }
 
 #[derive(Clone, Debug)]
@@ -836,7 +856,7 @@ impl LocalMapService {
                     }
                     let chunk = rays_left.min(batch_cap);
                     let before = job.outline.heights.len();
-                    job.outline.advance(chunk, |o, r| provider.sample_ray(o, r));
+                    provider.sample_outline(&mut job.outline, chunk);
                     let advanced = job.outline.heights.len().saturating_sub(before);
                     rays_left = rays_left.saturating_sub(advanced);
                     self.counters.rays_cast = self.counters.rays_cast.saturating_add(advanced as u64);

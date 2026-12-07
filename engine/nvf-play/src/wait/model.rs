@@ -300,8 +300,6 @@ pub enum Refusal {
     /// The player is taking radiation damage. Never given yet: nothing irradiates the
     /// player from the world (`refusal` keeps the check empty).
     Radiation,
-    /// An actor in a combat state hunts the player (IsInCombat on the player).
-    InCombat,
     HostilesNear,
     /// The player is in an owned cell that is not theirs and not public.
     Trespassing,
@@ -312,13 +310,12 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    pub const COUNT: usize = 9;
+    pub const COUNT: usize = 8;
     pub const ALL: [Refusal; Refusal::COUNT] = [
         Refusal::Forbidden,
         Refusal::UnderWater,
         Refusal::Falling,
         Refusal::Radiation,
-        Refusal::InCombat,
         Refusal::HostilesNear,
         Refusal::Trespassing,
         Refusal::OwnedBed,
@@ -332,7 +329,6 @@ impl Refusal {
             Refusal::UnderWater => "under water",
             Refusal::Falling => "in the air",
             Refusal::Radiation => "taking radiation damage",
-            Refusal::InCombat => "in combat",
             Refusal::HostilesNear => "enemies near",
             Refusal::Trespassing => "trespassing",
             Refusal::OwnedBed => "someone else's bed",
@@ -354,8 +350,6 @@ pub struct RefusalWords {
     pub under_water: String,
     pub falling: String,
     pub radiation: String,
-    pub combat_wait: String,
-    pub combat_sleep: String,
     pub trespassing: String,
     pub hostiles_wait: String,
     pub hostiles_sleep: String,
@@ -372,8 +366,6 @@ impl Default for RefusalWords {
             under_water: s("You cannot wait while swimming."),
             falling: s("You cannot wait while falling."),
             radiation: s("You cannot wait while taking radiation damage."),
-            combat_wait: s("You cannot wait while in combat."),
-            combat_sleep: s("You cannot sleep while in combat."),
             trespassing: s("You cannot wait while trespassing."),
             hostiles_wait: s("You cannot wait with enemies close by."),
             hostiles_sleep: s("You cannot sleep with enemies close by."),
@@ -389,8 +381,6 @@ impl RefusalWords {
         let slots = [
             ("sNoWaitInCell", &mut w.forbidden),
             ("sNoWaitUnderWater", &mut w.under_water),
-            ("sNoWaitInCombat", &mut w.combat_wait),
-            ("sNoSleepCombat", &mut w.combat_sleep),
             ("sNoWaitHostilActorsNear", &mut w.hostiles_wait),
             ("sNoSleepHostileActorsNear", &mut w.hostiles_sleep),
             ("sNoSleepInOwnedBed", &mut w.owned_bed),
@@ -409,8 +399,6 @@ impl RefusalWords {
             (Refusal::UnderWater, _) => &self.under_water,
             (Refusal::Falling, _) => &self.falling,
             (Refusal::Radiation, _) => &self.radiation,
-            (Refusal::InCombat, false) => &self.combat_wait,
-            (Refusal::InCombat, true) => &self.combat_sleep,
             (Refusal::Trespassing, _) => &self.trespassing,
             (Refusal::HostilesNear, false) => &self.hostiles_wait,
             (Refusal::HostilesNear, true) => &self.hostiles_sleep,
@@ -573,10 +561,6 @@ mod tests {
         let w = RefusalWords::from_settings(|name| (name == "sNoSleepHostileActorsNear").then(|| "Not now.".to_string()));
         assert_eq!(w.line(Refusal::HostilesNear, true), "Not now.");
         assert_eq!(w.line(Refusal::HostilesNear, false), own.hostiles_wait);
-        // Combat has a setting each for waiting and sleeping.
-        let w = RefusalWords::from_settings(|name| (name == "sNoSleepCombat").then(|| "Fight first.".to_string()));
-        assert_eq!(w.line(Refusal::InCombat, true), "Fight first.");
-        assert_eq!(w.line(Refusal::InCombat, false), own.combat_wait);
         assert_eq!(Refusal::ALL.len(), Refusal::COUNT);
         for (i, r) in Refusal::ALL.iter().enumerate() {
             assert_eq!(*r as usize, i);

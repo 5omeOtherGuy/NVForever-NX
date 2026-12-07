@@ -69,6 +69,7 @@ pub struct FadePlugin;
 
 impl Plugin for FadePlugin {
     fn build(&self, app: &mut App) {
+        crate::visual_root_cache::install(app);
         // A model drawn while its reference fades (one a script enabled, drawn by
         // `script_draw::sync` the frame it fades) is given the fade's held copy before its rig
         // binds: `step` runs after the drawing and its copy goes on before
@@ -175,14 +176,51 @@ impl Fading {
     }
 }
 
-/// Resolve a mesh's own persistent material beneath both a temporary cloak override
-/// (`MaterialOverride`) and any active see-through copy (`Fading`) [design, #3105].
+/// Resolve a mesh's own persistent material beneath a temporary cloak override
+/// (`MaterialOverride`), any active see-through copy (`Fading`) [design, #3105], an effect
+/// shader's holed copy (`HoledCopy`, worn or the see-through copy's original) and an extra
+/// camera's projected copy (`ProjectedCopy`, beneath the holes) [design, #5134].
 pub fn persistent_material<'a>(
     drawn: &'a Handle<NifMaterial>,
     drawing: Option<&'a nvf_assets::nif_material::MaterialOverride>,
     fading: Option<&'a Fading>,
+    holed: Option<&'a nvf_assets::nif_material::HoledCopy>,
+    projected: Option<&'a nvf_assets::nif_material::ProjectedCopy>,
 ) -> &'a Handle<NifMaterial> {
-    fading.map_or_else(|| nvf_assets::nif_material::plain_material(drawn, drawing), Fading::original)
+    let resolved = fading.map_or_else(|| nvf_assets::nif_material::plain_material(drawn, drawing), Fading::original);
+    nvf_assets::nif_material::unprojected(nvf_assets::nif_material::unholed(resolved, holed), projected)
+}
+
+/// Put `new` in place of a mesh's own persistent material ([`persistent_material`]; a
+/// `SwapTexture`, a script's material edit), beneath every temporary copy over it: as a
+/// projected copy's source (the extra camera projects it again), else as a holed copy's
+/// source (the effect shader's play copies it again), else beneath a fade ([`queue_retarget`]),
+/// else worn. Under a marked copy nothing worn changes, so no frame shows `new` bare
+/// [design, #5134].
+#[allow(clippy::too_many_arguments)]
+pub fn put_own_material(
+    commands: &mut Commands,
+    e: Entity,
+    new: Handle<NifMaterial>,
+    drawn: &Handle<NifMaterial>,
+    drawing: Option<&nvf_assets::nif_material::MaterialOverride>,
+    fading: Option<&Fading>,
+    holed: Option<&nvf_assets::nif_material::HoledCopy>,
+    projected: Option<&nvf_assets::nif_material::ProjectedCopy>,
+) {
+    use nvf_assets::nif_material::{HoledCopy, ProjectedCopy};
+    let resolved = fading.map_or_else(|| nvf_assets::nif_material::plain_material(drawn, drawing), Fading::original);
+    let holed = holed.filter(|h| h.copy == *resolved);
+    let beneath = holed.map_or(resolved, |h| &h.source);
+    if let Some(p) = projected.filter(|p| p.copy == *beneath) {
+        commands.entity(e).try_insert(ProjectedCopy { source: new, copy: p.copy.clone() });
+    } else if let Some(h) = holed {
+        commands.entity(e).try_insert(HoledCopy { source: new, copy: h.copy.clone() });
+    } else if fading.is_some() {
+        queue_retarget(commands, e, new);
+    } else {
+        commands.entity(e).try_insert(MeshMaterial3d(new));
+    }
 }
 
 /// Derive the see-through copy of `source` at `factor`, preserving the cut-out rule,
@@ -405,24 +443,90 @@ fn going_out(sim: &SimState, script: Option<&ScriptState>, id: u32) -> bool {
 #[derive(Component)]
 pub struct FadeHidden;
 
-fn start(mut fades: MessageReader<RefFade>, sim: Res<SimState>, script: Option<Res<ScriptState>>, time: Res<Time<Virtual>>, mut st: ResMut<Fades>, visuals: Query<&RefVisual>) {
+#[allow(clippy::too_many_arguments)]
+fn start(
+    mut fades: MessageReader<RefFade>,
+    sim: Res<SimState>,
+    script: Option<Res<ScriptState>>,
+    time: Res<Time<Virtual>>,
+    mut st: ResMut<Fades>,
+    visuals: Query<&RefVisual>,
+    cache: Option<Res<crate::visual_root_cache::VisualRootCache>>,
+) {
     for f in fades.read() {
         if going_out(&sim, script.as_deref(), f.form_id) == f.fade_in {
             continue;
         }
         st.active.insert(f.form_id, Active { fade_in: f.fade_in, since: time.elapsed_secs() });
-        let n = visuals.iter().filter(|r| r.0 == f.form_id).count();
+        let n = match cache.as_deref() {
+            Some(cache) => cache.entities(f.form_id).iter().filter(|&&e| visuals.get(e).is_ok_and(|r| r.0 == f.form_id)).count(),
+            None => visuals.iter().filter(|r| r.0 == f.form_id).count(),
+        };
         info!("fade: 0x{:08X} {} over {FADE_SECONDS} s ({n} meshes)", f.form_id, if f.fade_in { "in" } else { "out" });
     }
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
+fn step_mesh(
+    commands: &mut Commands,
+    sim: &SimState,
+    script: Option<&ScriptState>,
+    now: f32,
+    id: u32,
+    a: &Active,
+    e: Entity,
+    mat: Option<&MeshMaterial3d<NifMaterial>>,
+    blend: Option<&nvf_assets::nif_surface_blend::BlendShape>,
+    fading: Option<&Fading>,
+    mut vis: Mut<'_, Visibility>,
+    fade_hidden: bool,
+) {
+    if nvf_assets::nif_surface_blend::source_material(mat, blend).is_none() {
+        return;
+    }
+    let out = going_out(sim, script, id);
+    let culled = sim.present(id) && !crate::activate::drawn(sim, script, id);
+    let t = now - a.since;
+    if t >= FADE_SECONDS || out == a.fade_in {
+        if fading.is_some_and(|f| f.presence.is_some()) {
+            // The entity may go with its cell before this is applied (#2757).
+            queue_presence(commands, e, None);
+        }
+        let hide = out || culled;
+        vis.set_if_neq(if hide { Visibility::Hidden } else { Visibility::Inherited });
+        if hide && sim.present(id) && !fade_hidden {
+            commands.entity(e).insert(FadeHidden);
+        } else if !hide && fade_hidden {
+            commands.entity(e).remove::<FadeHidden>();
+        }
+        return;
+    }
+    if culled {
+        return;
+    }
+    if !a.fade_in && !sim.present(id) {
+        // Hidden by `sync_visuals`; drawn while it fades out.
+        vis.set_if_neq(Visibility::Inherited);
+    }
+    if a.fade_in && fade_hidden {
+        // Hidden by the end of the fade out before a move; drawn while it fades in.
+        vis.set_if_neq(Visibility::Inherited);
+        commands.entity(e).remove::<FadeHidden>();
+    }
+    let alpha = fade_alpha(a.fade_in, t);
+    if fading.and_then(Fading::presence) != Some(alpha) {
+        queue_presence(commands, e, Some(alpha));
+    }
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn step(
     mut commands: Commands,
     sim: Res<SimState>,
     script: Option<Res<ScriptState>>,
     time: Res<Time<Virtual>>,
     mut st: ResMut<Fades>,
+    cache: Option<Res<crate::visual_root_cache::VisualRootCache>>,
     mut meshes: Query<(Entity, &RefVisual, Option<&MeshMaterial3d<NifMaterial>>, Option<&nvf_assets::nif_surface_blend::BlendShape>, Option<&Fading>, &mut Visibility, Has<FadeHidden>)>,
 ) {
     if st.active.is_empty() {
@@ -432,42 +536,20 @@ fn step(
     // A presence that turned back ends the fade (module notes).
     let out = |id: u32| going_out(&sim, script.as_deref(), id);
     let over = |id: u32, a: &Active| now - a.since >= FADE_SECONDS || out(id) == a.fade_in;
-    let culled = |id: u32| sim.present(id) && !crate::activate::drawn(&sim, script.as_deref(), id);
-    for (e, rv, mat, blend, fading, mut vis, fade_hidden) in &mut meshes {
-        if nvf_assets::nif_surface_blend::source_material(mat, blend).is_none() {
-            continue;
-        }
-        let Some(a) = st.active.get(&rv.0) else { continue };
-        let t = now - a.since;
-        if over(rv.0, a) {
-            if fading.is_some_and(|f| f.presence.is_some()) {
-                // The entity may go with its cell before this is applied (#2757).
-                queue_presence(&mut commands, e, None);
+    if let Some(cache) = cache.as_deref() {
+        for (&id, a) in &st.active {
+            for &entity in cache.entities(id) {
+                let Ok((e, rv, mat, blend, fading, vis, fade_hidden)) = meshes.get_mut(entity) else { continue };
+                if rv.0 != id {
+                    continue;
+                }
+                step_mesh(&mut commands, &sim, script.as_deref(), now, id, a, e, mat, blend, fading, vis, fade_hidden);
             }
-            let hide = out(rv.0) || culled(rv.0);
-            vis.set_if_neq(if hide { Visibility::Hidden } else { Visibility::Inherited });
-            if hide && sim.present(rv.0) && !fade_hidden {
-                commands.entity(e).insert(FadeHidden);
-            } else if !hide && fade_hidden {
-                commands.entity(e).remove::<FadeHidden>();
-            }
-            continue;
         }
-        if culled(rv.0) {
-            continue;
-        }
-        if !a.fade_in && !sim.present(rv.0) {
-            // Hidden by `sync_visuals`; drawn while it fades out.
-            vis.set_if_neq(Visibility::Inherited);
-        }
-        if a.fade_in && fade_hidden {
-            // Hidden by the end of the fade out before a move; drawn while it fades in.
-            vis.set_if_neq(Visibility::Inherited);
-            commands.entity(e).remove::<FadeHidden>();
-        }
-        let alpha = fade_alpha(a.fade_in, t);
-        if fading.and_then(Fading::presence) != Some(alpha) {
-            queue_presence(&mut commands, e, Some(alpha));
+    } else {
+        for (e, rv, mat, blend, fading, vis, fade_hidden) in &mut meshes {
+            let Some(a) = st.active.get(&rv.0) else { continue };
+            step_mesh(&mut commands, &sim, script.as_deref(), now, rv.0, a, e, mat, blend, fading, vis, fade_hidden);
         }
     }
     let done: Vec<(u32, bool)> = st.active.iter().filter(|(&id, a)| over(id, a)).map(|(&id, a)| (id, a.fade_in)).collect();
@@ -732,5 +814,37 @@ mod tests {
         assert!(world.get::<HeldCopy>(e).is_none());
         assert!(!world.resource::<Assets<NifMaterial>>().contains(copy.id()));
         assert_eq!(world.get::<MeshMaterial3d<NifMaterial>>(e).unwrap().0, edited);
+    }
+
+    #[test]
+    fn fade_uses_visual_root_cache_and_ignores_unrelated_or_despawned_entities() {
+        use std::time::Duration;
+
+        const FADING_ID: u32 = 0x0000_0D10;
+        const OTHER_ID: u32 = 0x0000_0D11;
+        let mut app = App::new();
+        app.insert_resource(SimState::over_placed([crate::sim::placed_ref(FADING_ID), crate::sim::placed_ref(OTHER_ID)]))
+            .init_resource::<Assets<NifMaterial>>()
+            .init_resource::<Time<Virtual>>();
+        let mat = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(nvf_assets::nif_material::nif_material(StandardMaterial::default()));
+        // Spawn one mesh before FadePlugin (seeded by install) and one after (tracked by hook).
+        let keep = app.world_mut().spawn((RefVisual(FADING_ID), MeshMaterial3d(mat.clone()), Visibility::Inherited)).id();
+        app.add_plugins(FadePlugin);
+        let gone = app.world_mut().spawn((RefVisual(FADING_ID), MeshMaterial3d(mat.clone()), Visibility::Inherited)).id();
+        let other = app.world_mut().spawn((RefVisual(OTHER_ID), MeshMaterial3d(mat.clone()), Visibility::Inherited)).id();
+
+        app.world_mut().write_message(RefFade { form_id: FADING_ID, fade_in: true });
+        app.update();
+        assert!(app.world().get::<Fading>(keep).is_some());
+        assert!(app.world().get::<Fading>(gone).is_some());
+        assert!(app.world().get::<Fading>(other).is_none());
+
+        // Despawn `gone` before `Last` prunes it from VisualRootCache; `keep` must still finish cleanly.
+        app.world_mut().despawn(gone);
+        app.world_mut().resource_mut::<Time<Virtual>>().advance_by(Duration::from_secs_f32(FADE_SECONDS + 0.1));
+        app.update();
+        assert!(app.world().get::<Fading>(keep).is_none());
+        assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(keep).unwrap().0, mat);
+        assert!(app.world().get::<Fading>(other).is_none());
     }
 }

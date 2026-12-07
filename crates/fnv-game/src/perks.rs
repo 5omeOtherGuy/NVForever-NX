@@ -254,11 +254,17 @@ pub fn apply_function(function: u8, number: f64, value: f64) -> Option<f64> {
 /// stages' scripts say "triggered by Intense Training perk rank 1" for the effect of rank
 /// 0, docs/spec-notes/levelup.md §8]. The rank the player has now.
 pub fn gain_rank(g: &mut Game, perk: FormId) -> u8 {
-    let rank = {
-        let r = g.player.perks.entry(perk).or_default();
-        *r = r.saturating_add(1);
-        *r
-    };
+    let max_ranks = g.perk_def(perk).map_or(1, |p| p.ranks.max(1));
+    let held = g.player.perks.entry(perk).or_default();
+    if *held >= max_ranks {
+        return *held;
+    }
+    if *held == 0 {
+        g.player.perk_order.retain(|&p| p != perk);
+        g.player.perk_order.push(perk);
+    }
+    *held += 1;
+    let rank = *held;
     let data = g.data;
     let stages: Vec<(FormId, u8)> = data
         .perks
@@ -427,9 +433,17 @@ impl Game<'_> {
     /// conditions not asked: for flag entry points whose entries have none (Jury Rigging),
     /// where only a shared borrow of the game is at hand.
     pub fn holds_entry_point(&self, actor: FormId, point: u8) -> bool {
-        self.held_perks(actor).into_iter().any(|(perk, rank)| {
+        self.holding_entry_point(actor, point).is_some()
+    }
+
+    pub(crate) fn holding_entry_point(&self, actor: FormId, point: u8) -> Option<FormId> {
+        let matches = |perk, rank: u8| {
             self.perk_def(perk).is_some_and(|d| d.entries.iter().any(|e| matches!(&e.effect, PerkEffect::EntryPoint(ep) if ep.point == point) && e.rank < rank.max(1)))
-        })
+        };
+        if actor == FormId::PLAYER_REF {
+            return self.player.perks.iter().find_map(|(&perk, &rank)| matches(perk, rank).then_some(perk));
+        }
+        self.held_perks(actor).into_iter().find_map(|(perk, rank)| matches(perk, rank).then_some(perk))
     }
 
     /// Whether the player's entries of a flag entry point (Set 1: Silent Running, Long
@@ -577,8 +591,35 @@ impl Game<'_> {
                 found.push((perk, e.clone()));
             }
         }
-        found.sort_by_key(|(p, e)| (e.priority, *p));
+        // Equal-priority entries execute in LIFO (reverse AddPerk) order
+        // [observed: w6d6_13_perk_mod_ep34_set_add_mul_order].
+        let order = &self.player.perk_order;
+        found.sort_by_key(|(p, e)| {
+            let pos = if actor == FormId::PLAYER_REF {
+                order.iter().rposition(|x| x == p).map_or(usize::MAX, |i| order.len() - 1 - i)
+            } else {
+                usize::MAX
+            };
+            (e.priority, pos, *p)
+        });
+        if !found.is_empty() && self.itr_entry_point_listening() {
+            let filter = tabs.iter().copied().flatten().find(|f| f.0 != 0);
+            for &(perk, _) in &found {
+                self.itr_entry_point(actor, point, perk, filter);
+            }
+        }
         found
+    }
+
+    /// Dispatch an entry already selected by the game (ext-itr.md §10).
+    /// Callers check the listener before walking their results or building arguments.
+    pub(crate) fn itr_entry_point(&mut self, actor: FormId, point: u8, perk: FormId, filter: Option<FormId>) {
+        use fnv_script::vm::XVal;
+        self.dispatch_event(
+            "ITR:OnEntryPoint",
+            vec![XVal::Ref(perk.0), XVal::Num(f64::from(point)), XVal::Ref(actor.0), XVal::Ref(filter.map_or(0, |f| f.0))],
+            Some(actor),
+        );
     }
 
     /// The number entries of `point` that apply to `actor` with the argument tabs `tabs`

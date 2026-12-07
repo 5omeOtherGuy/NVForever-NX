@@ -128,7 +128,7 @@ impl Outline {
     }
 
     /// [`Outline::new`]'s grid with no room made for its samples.
-    fn sized(interior: Option<u32>, world: u32, centre: [f32; 2], feet: f32, window: Vec2, scale: f32) -> Outline {
+    pub(super) fn sized(interior: Option<u32>, world: u32, centre: [f32; 2], feet: f32, window: Vec2, scale: f32) -> Outline {
         let grid = OutlineGrid::legacy(interior, world, centre, feet, window, scale);
         Outline {
             key: grid.key(),

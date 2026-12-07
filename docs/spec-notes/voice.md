@@ -338,12 +338,19 @@ that they bound dialogue's attenuation, as the names say; nothing documents them
 speaker in another cell space (another interior, or inside while the player is
 outside) is not heard. While a line is out of hearing (2,000 units or more, or another
 cell) it is silent and its subtitle is not shown (`voice::audible`,
-`script_hud.rs`); both come back if the two come nearer while it lasts. The
+`script_hud.rs`); both come back if the two come nearer while it lasts. The subtitle
+goes before the voice does: once the line's gain is under 0.1 (−20 dB, reached at about
+1,620 units; `voice::SUBTITLE_MIN_GAIN`) [design, #5335: the owner read Tomas and
+Jacklyn's calls for help in their gunfight at almost twice the distance they could hear
+them; fainter lines are lost under the world's sounds. The owner chose −20 dB, the
+issue's figure, over −12 dB on 2026-12-02 (#5339); the original's own cut-off is
+observer check 205]. A line through a talking
+activator, a forced subtitle and the Subtitle Distance tweak keep theirs. The
 conversation with the player stays flat and whole. Log: `voice: playing … at <d> units,
 gain <g>` and `[out of hearing, …]`; at exit `voice summary: … N started out of the
 player's hearing`. Checked: Violet's NormalToAlert from 3,018 units, the Fiends'
 lines near Cook-Cook from 2,268 units, no subtitle; from 1,596 units gain 0.11 and a
-subtitle (alert.md §8).
+subtitle (alert.md §8; still shown under #5335's floor, which it is just above).
 
 **President Kimball's speech at Hoover Dam is heard beyond that range in the original**
 (#2750, owner 2026-11-15) [observed: owner, base game]: from the vertibird drop-off and

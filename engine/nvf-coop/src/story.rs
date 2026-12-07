@@ -1,6 +1,7 @@
-//! The host's story for the guests (`crate::progress::kind::STORY`): each quest's state and each
-//! quest script variable of the host's game, which a guest's world reads
-//! (`fnv_game::coop::HostStory`; design).
+//! The host's story for the guests (`crate::progress::kind::STORY`): each quest's state, each
+//! quest script variable of the host's game, the variables of placed references that other
+//! scripts read (`SomeREF.var`) and the deaths GetDeadCount asks for, which a guest's world
+//! reads (`fnv_game::coop::HostStory`; design).
 //!
 //! The host sets its whole story each frame it has one ([`StoryPager::set`]); every
 //! [`STORY_EVERY`](crate::progress::STORY_EVERY) a page of at most [`PAGE_BYTES`] goes to
@@ -51,13 +52,21 @@ pub enum StoryEntry {
     /// is the host's from these.
     /// `seen`: when the host's quest list first showed it (0: not yet), for the guests' order.
     Quest { quest: u32, stage: i16, running: bool, ended: bool, done: Vec<i16>, failed: bool, objectives: Vec<(i16, bool)>, seen: u32 },
-    /// A variable of a quest's script.
+    /// A variable of a quest's script, or of a placed reference's that another script
+    /// reads (`SomeREF.var`): `quest` is then the reference (FormIDs of quests and
+    /// references never meet).
     Var { quest: u32, index: u16, value: StoryValue },
+    /// The deaths of an actor base GetDeadCount reads, as the host's game counts them.
+    Dead { base: u32, count: u32 },
     /// A texture the host's scripts swapped on a reference's shape (names as
     /// `fnv_game::functions::misc::texture_swap_names` gives them; at most [`SWAP_TEXT`]
     /// bytes each on the wire).
     Swap { reference: u32, shape: String, texture: String },
 }
+
+/// The second half of a [`StoryEntry::Dead`]'s key: above a variable's (at most 0x10000),
+/// below a swap's (top bit set).
+const DEAD_KEY: u32 = 0x4000_0000;
 
 /// The second half of a swap's key: the top bit set (a quest's keys stay under 0x10001)
 /// and the shape's FNV-1a hash below it.
@@ -82,6 +91,7 @@ impl StoryEntry {
             StoryEntry::Quest { quest, .. } => (*quest, 0),
             StoryEntry::Var { quest, index, .. } => (*quest, 1 + u32::from(*index)),
             StoryEntry::Swap { reference, shape, .. } => (*reference, swap_key(shape)),
+            StoryEntry::Dead { base, .. } => (*base, DEAD_KEY),
         }
     }
 
@@ -92,6 +102,7 @@ impl StoryEntry {
             StoryEntry::Var { value: StoryValue::Num(_), .. } => 1 + 4 + 2 + 1 + 8,
             StoryEntry::Var { value: StoryValue::Ref(_), .. } => 1 + 4 + 2 + 1 + 4,
             StoryEntry::Swap { shape, texture, .. } => 1 + 4 + 1 + swap_text(shape).len() + 1 + swap_text(texture).len(),
+            StoryEntry::Dead { .. } => 1 + 4 + 4,
         }
     }
 }

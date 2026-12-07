@@ -707,6 +707,65 @@ def verify_directory(saves_dir: str | os.PathLike[str]) -> list[CheckResult]:
     return checks
 
 
+def verify_power_armor_aba(saves_dir: str | os.PathLike[str]) -> list[CheckResult]:
+    """Verify the Issue #4746 `SetPCCanUsePowerArmor` A/B/A save triple
+    (`fosprobe_pa_off_a.fos` -> `fosprobe_pa_on.fos` -> `fosprobe_pa_off_b.fos`).
+    """
+    sdir = Path(saves_dir)
+    if not sdir.is_dir():
+        raise FileNotFoundError(f"Saves directory does not exist: {sdir}")
+    names = ("fosprobe_pa_off_a.fos", "fosprobe_pa_on.fos", "fosprobe_pa_off_b.fos")
+    saves = [fos_parser.FosFile(sdir / n) for n in names]
+    extracted = [s.extract_player_power_armor_training() for s in saves]
+    checks: list[CheckResult] = []
+
+    def ok(tag: str, cond: bool, detail: str) -> None:
+        checks.append(CheckResult("PASS" if cond else "FAIL", tag, detail))
+
+    ok(
+        "pa_aba.anchor_present_all_three",
+        all(e is not None for e in extracted),
+        f"extracted={extracted}",
+    )
+    if all(e is not None for e in extracted):
+        vals = [e["value"] for e in extracted]
+        rels = [e["relative_offset"] for e in extracted]
+        ok(
+            "pa_aba.offset_neg46_transition_0_1_0",
+            vals == [0, 1, 0] and rels == [-46, -46, -46],
+            f"values={vals} relative_offsets={rels} flag_offsets={[e['flag_offset'] for e in extracted]}",
+        )
+        # Also verify byte-level ACHR 0x14 tail diffs around the 16-field/17-bar prefix.
+        slices = []
+        for s, e in zip(saves, extracted):
+            rec = s.get_rec(1, 0x14)
+            assert rec is not None
+            arr = e["array_offset"]
+            slices.append(rec["data"][arr - 60 : arr])
+        changed_in_prefix = [
+            idx - 60
+            for idx in range(60)
+            if slices[0][idx] != slices[1][idx] or slices[1][idx] != slices[2][idx]
+        ]
+        ok(
+            "pa_aba.only_neg46_changes_in_prefix",
+            changed_in_prefix == [-46],
+            f"changed prefix offsets relative to 11-slot array: {changed_in_prefix}",
+        )
+    absolute_offset = 0x227
+    absolute_bytes = []
+    for save in saves:
+        player = save.get_rec(1, 0x14)
+        data = player["data"] if player is not None else b""
+        absolute_bytes.append(data[absolute_offset] if len(data) > absolute_offset else None)
+    ok(
+        "pa_aba.absolute_0x227_stays_zero",
+        absolute_bytes == [0, 0, 0],
+        f"absolute ACHR 0x14 payload offset 0x227: {absolute_bytes}",
+    )
+    return checks
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="Verify 61 pure-vanilla (+ 7 optional manual-GECK-plugin) clean-room A/B `.fos` capture invariants (68 total) against a local capture directory."
@@ -716,13 +775,18 @@ def main(argv: list[str] | None = None) -> int:
         default=os.environ.get("FNV_FOS_SAVES_DIR"),
         help="Private directory containing captured `.fos` save pairs (or env FNV_FOS_SAVES_DIR).",
     )
+    ap.add_argument(
+        "--check-pa-aba",
+        action="store_true",
+        help="Verify the Issue #4746 SetPCCanUsePowerArmor A/B/A triple (fosprobe_pa_off_a/on/off_b.fos).",
+    )
     ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON results.")
     args = ap.parse_args(argv)
 
     if not args.saves_dir:
         ap.error("--saves-dir (or FNV_FOS_SAVES_DIR) is required.")
 
-    results = verify_directory(args.saves_dir)
+    results = verify_power_armor_aba(args.saves_dir) if args.check_pa_aba else verify_directory(args.saves_dir)
     passed = sum(1 for r in results if r.status == "PASS")
 
     if args.json:

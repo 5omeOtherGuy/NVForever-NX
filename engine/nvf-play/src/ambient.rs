@@ -238,7 +238,7 @@ fn start_loop(commands: &mut Commands, amb: &mut Ambient, sfx: &mut Sfx, setting
             let reverb = crate::reverb::for_sound(sfx.room_reverb, settings, &s);
             sfx.reverbed += reverb.is_some() as u32;
             sfx.reverb_send_sum += reverb.map_or(0.0, |r| r.send);
-            commands.spawn((AudioPlayer::<Panned<LayeredMusic>>(assets.1.add(Panned { inner: music, pan: pan.clone(), reverb, voice_filter: false })), playback, AmbientSound)).id()
+            commands.spawn((AudioPlayer::<Panned<LayeredMusic>>(assets.1.add(Panned { inner: music, pan: pan.clone(), reverb, voice_filter: false, intercom_eq: false })), playback, AmbientSound)).id()
         }
         None => commands.spawn((AudioPlayer::<LayeredMusic>(assets.0.add(music)), playback, AmbientSound)).id(),
     };
@@ -265,7 +265,7 @@ fn play(
     mut sources: MessageReader<SoundSource>,
     // Not the loops fading out after a stop: they play their fade out (audio_out).
     sinks: Query<&AudioSink, (With<AmbientSound>, Without<Retiring>)>,
-    mut cover: Option<ResMut<SoundCover>>,
+    (mut cover, mut occlusion): (Option<ResMut<SoundCover>>, Option<ResMut<crate::occlusion::Occlusion>>),
 ) {
     let cover_now = std::time::Instant::now();
     let (Some(places), Some(mut sfx), Some(player), Some(data)) = (places, sfx, player, data) else {
@@ -384,12 +384,18 @@ fn play(
                 p.set(gain);
                 if let Some(pan) = &p.pan {
                     pan.set(heard_pan(eye, player.heading, second.as_deref(), m.at));
+                    if let Some(o) = occlusion.as_deref_mut() {
+                        o.track(pan, m.at);
+                    }
                 }
             } else if !held {
                 // A 2D sound is not panned (audio.md §15.2).
                 let pan = (!s.has("2D")).then(|| Pan::new(heard_pan(eye, player.heading, second.as_deref(), m.at)));
                 if file_pending(amb, sfx, &data.vfs, m.sound) {
                     continue;
+                }
+                if let (Some(pan), Some(o)) = (&pan, occlusion.as_deref_mut()) {
+                    o.track(pan, m.at);
                 }
                 let Some((p, _)) = start_loop(&mut commands, amb, sfx, &settings, &data.vfs, &mut streams, m.sound, pan) else { continue };
                 p.set(gain);

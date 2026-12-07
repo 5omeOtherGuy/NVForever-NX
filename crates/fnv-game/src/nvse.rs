@@ -193,7 +193,7 @@ fn form_of(v: Option<XVal>) -> XVal {
     }
 }
 
-fn as_form(v: Option<&XVal>) -> Option<FormId> {
+pub(crate) fn as_form(v: Option<&XVal>) -> Option<FormId> {
     match v? {
         XVal::Ref(0) => None,
         XVal::Ref(r) => Some(FormId(*r)),
@@ -261,6 +261,27 @@ fn weapon_field(name: &str) -> Option<(&'static str, &'static str)> {
 }
 
 impl Game<'_> {
+    /// The session's male (MODL) and female (MOD3) worn-model paths. World models
+    /// (MOD2 and MOD4) are separate fields. An empty string clears that sex's override
+    /// for appearance, while script getters continue to read back the written value.
+    pub fn biped_model_path_overrides(&self, armor: FormId) -> [Option<&str>; 2] {
+        let original = self.unclone(armor);
+        ["MODL/", "MOD3/"].map(|sub| {
+            let key = (armor, sub.to_owned());
+            let value = self.field_overrides.get(&key).or_else(|| {
+                if original != armor && sub == "MOD3/" {
+                    self.field_overrides.get(&(original, key.1))
+                } else {
+                    None
+                }
+            });
+            match value {
+                Some(XVal::Str(path)) if !path.trim().is_empty() => Some(path.as_str()),
+                _ => None,
+            }
+        })
+    }
+
     /// Session critical damage used by both scripts and engine hit calculations.
     /// See ext-last-core.md, critical weapon damage. Authored data stays in the
     /// combat loader; this view supplies only script changes to that data.
@@ -548,6 +569,7 @@ const NVSE_DISPATCHERS: &[NvseDispatchFn] = &[
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg4::call(g, ctx, name, subject, args) },
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg5::call(g, ctx, name, subject, args) },
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg6::call(g, ctx, name, subject, args) },
+    |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::drivables::call(g, name, subject, args) },
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg7::call(g, ctx, name, subject, args) },
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg8::call(g, name, subject, args) },
     |g, ctx, name, on, subject, args| { let _ = (ctx, on, subject); crate::nvse_jg9::call(g, name, subject, args) },

@@ -454,7 +454,7 @@ impl Stats {
                 Stmt::ForEach { .. } => "foreach",
                 Stmt::Break => "break",
                 Stmt::Label { .. } => "label",
-                Stmt::GoTo { .. } => "goto",
+                Stmt::GoTo { .. } | Stmt::GoToExpr { .. } => "goto",
                 Stmt::Continue => "continue",
                 Stmt::Raw { .. } => "raw",
             };
@@ -687,7 +687,7 @@ fn compile_all(
             let seed = (!fresh).then_some(Seed { variables: &u.variables, refs: &u.refs, unknown_calls: false });
             let c = compile(u.source.as_deref().unwrap_or(""), &l.table, &env, seed);
             let ours_unit = ScriptUnit { variables: c.variables.clone(), refs: c.refs.clone(), bytes: c.bytes.clone(), ..u.clone() };
-            let ours = decode(&c.bytes, &l.table);
+            let ours = c.decode(&l.table);
             let theirs = decode(&u.bytes, &l.table);
             let a = Decompiler { unit: &ours_unit, table: &l.table, names }.lines(&ours.program);
             let b = Decompiler { unit: u, table: &l.table, names }.lines(&theirs.program);

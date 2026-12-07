@@ -1,7 +1,7 @@
 {
   "schema": "nvf.nvse.probe.catalog/1",
   "catalog_id": "wave6d14_sup_dump_load_order",
-  "description": "Wave 6D-14 read-only SUP NVSE probe inspecting SUPNVSE.log after DumpLoadOrder is invoked in an isolated staging copy, printing the first, middle, and last lines of the load-order block.",
+  "description": "Wave 6D-14 isolated-staging SUP NVSE probe invoking DumpLoadOrder and immediately inspecting SUPNVSE.log via ReadStringFromFile in the same script, printing the first, middle, and last lines of the load-order block.",
   "game_version": "Fallout: New Vegas 1.4.0.525 (040020D0)",
   "xnvse_version": "6.4.9",
   "official_masters": [
@@ -40,18 +40,19 @@
           ],
           "optional_extender": false,
           "requires_world": true,
-          "mutates_state": false,
+          "mutates_state": true,
           "requires_fixture": null,
           "requires_isolated_staging": true,
           "spec_file": "docs/spec-notes/ext-sup5.md",
           "spec_line": 82,
           "functions_tested": [
-            "ReadStringFromFile",
-            "DumpLoadOrder"
+            "DumpLoadOrder",
+            "ReadStringFromFile"
           ],
-          "claim": "Observe the SUPNVSE.log lines appended by SUP NVSE DumpLoadOrder in an isolated staging copy: opening marker, XX (D):Plugin rows, and closing marker.",
+          "claim": "Invoke SUP NVSE DumpLoadOrder and immediately read SUPNVSE.log in the same script inside an isolated staging copy to observe the appended opening marker, XX (D):Plugin rows, and closing marker.",
           "expected": "Print line count and first (---Load order---), middle (05 (5):GunRunnersArsenal.esm), and last (---Load order end---) lines of the load-order block in SUPNVSE.log.",
           "script_lines": [
+            "DumpLoadOrder",
             "string_var sLog = ReadStringFromFile \"SUPNVSE.log\"",
             "array_var aL = sv_Split sLog \"%r\"",
             "int iN = ar_Size aL",

@@ -28,6 +28,17 @@
 //!   up to now (40 or more): it opens on the player's S.P.E.C.I.A.L. to move points
 //!   around, not on 5 in each.
 //!
+//! - `RemovePerk` of a trait the player has also takes back what the script effects of
+//!   its abilities added with `ModActorValue` (#6142): Old World Blues' Skilled
+//!   (NVDLC03TraitSkilled, its ability NVDLC03TraitSkilledAE) runs `player.ModActorValue
+//!   <skill> 5` on all 13 skills in ScriptEffectStart and has no ScriptEffectFinish
+//!   [observed: `fnvtool script decompile`, OldWorldBlues.esm SCPT 0x01012EBB]. In the
+//!   original the script's `SetActorValue <skill> 0` clears it [hypothesis]; here those
+//!   calls keep the skills, so without this a trait re-taken in the menu gave its +5
+//!   twice, and one dropped left it behind. The amounts are recorded as the effect's
+//!   script adds them (`ActorExtra::ability_mods`, kept in saves). Value Modifier
+//!   abilities (Good Natured) need nothing: their effects end with the ability.
+//!
 //! The race, tag-skill and trait menus run as the script says. Each kept call is logged
 //! `revision: keeps ...`.
 //!
@@ -70,3 +81,42 @@ pub fn keeps_perk(g: &Game, ctx: &Ctx, subject: FormId, perk: FormId) -> bool {
     }
     kept
 }
+
+/// A `ModActorValue` run by the script effect of a perk ability (an ability effect whose
+/// source is a perk's ability spell) is recorded on its subject by that spell, for
+/// [`take_back_trait_mods`].
+pub(crate) fn note_ability_mod(g: &mut Game, ctx: &Ctx, subject: FormId, code: u16, d: f64) {
+    let Some(crate::game::InstKey::Effect { id }) = ctx.inst else { return };
+    let Some(spell) = g.effects.iter().find(|e| e.id == id && e.permanent).map(|e| e.source) else { return };
+    if !g.data.perk_ability_spells.contains(&spell) {
+        return;
+    }
+    let m = g.extra.entry(subject).or_default().ability_mods.entry(spell).or_default();
+    let v = m.get(&code).copied().unwrap_or(0.0) + d;
+    if v != 0.0 {
+        m.insert(code, v);
+    } else {
+        m.remove(&code);
+    }
+}
+
+/// The revision script's `RemovePerk` of a trait the player has: what its abilities'
+/// script effects added with `ModActorValue` is taken back (see the module notes).
+pub(crate) fn take_back_trait_mods(g: &mut Game, ctx: &Ctx, perk: FormId) {
+    if !by_revision(ctx) || !g.player.perks.contains_key(&perk) || !g.perk_def(perk).is_some_and(|p| p.is_trait) {
+        return;
+    }
+    let spells: Vec<FormId> = g.perk_abilities().into_iter().filter(|&(p, _)| p == perk).map(|(_, s)| s).collect();
+    for spell in spells {
+        let Some(mods) = g.extra.get_mut(&FormId::PLAYER_REF).and_then(|x| x.ability_mods.remove(&spell)) else { continue };
+        for (code, d) in mods {
+            if crate::functions::actor::add_modifier(g, FormId::PLAYER_REF, code, -d).is_ok() {
+                tracing::info!("revision: takes back {}'s {:+} to actor value {code} (its trait {} removed)", g.data.name(spell), d, g.data.name(perk));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "revision_tests.rs"]
+mod revision_tests;

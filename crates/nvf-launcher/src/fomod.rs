@@ -1978,7 +1978,7 @@ pub(crate) fn make_temp() -> Result<PathBuf, String> {
     static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let k = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("nvforever-import-{}-{n}-{k}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("{TEMP_PREFIX}{}-{n}-{k}", std::process::id()));
     #[cfg(unix)]
     let builder = {
         use std::os::unix::fs::DirBuilderExt;
@@ -1990,6 +1990,82 @@ pub(crate) fn make_temp() -> Result<PathBuf, String> {
     let builder = std::fs::DirBuilder::new();
     builder.create(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
+}
+
+/// The prefix of every install's temporary folder (`make_temp`).
+const TEMP_PREFIX: &str = "nvforever-import-";
+
+/// The process that made an install's temporary folder: the pid in its name
+/// (`nvforever-import-<pid>-<nanos>-<count>`), or `None` for any other name.
+fn temp_owner(name: &str) -> Option<u32> {
+    let mut parts = name.strip_prefix(TEMP_PREFIX)?.split('-');
+    let pid = parts.next()?.parse().ok()?;
+    let rest: Vec<&str> = parts.collect();
+    (rest.len() == 2 && rest.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))).then_some(pid)
+}
+
+/// On start (#5395): remove the temporary folders of installs a launcher stopped before they
+/// ended. Only folders in `temp` named as `make_temp` names them, made by a process that is
+/// gone (`alive` says no), never this launcher's own and never a link. Returns what was
+/// removed; each one is also said in a line.
+pub(crate) fn sweep_stale_temps(temp: &Path, alive: impl Fn(u32) -> bool) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(temp) else { return Vec::new() };
+    let mut removed = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(temp_owner) else { continue };
+        if pid == std::process::id() || alive(pid) {
+            continue;
+        }
+        let path = entry.path();
+        if !path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        remove_temp(&path);
+        if !path.exists() {
+            eprintln!("launcher: removed the temporary folder of an install cut short: {}", path.display());
+            removed.push(path);
+        }
+    }
+    removed
+}
+
+/// Whether a process with this id runs now. Asked of Windows (OpenProcess, then its exit
+/// code); a process this account may not open still runs. Elsewhere `kill -0`, which fails
+/// for a process that is gone or another user's, whose temporary folder is not this
+/// account's to remove anyway.
+#[cfg(windows)]
+// The Win32 calls (#4592): the crate denies unsafe code everywhere else.
+#[allow(unsafe_code)]
+pub(crate) fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: OpenProcess takes plain integers and returns a handle or null.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        // SAFETY: no arguments; it reads this thread's last error, which OpenProcess just set.
+        return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+    }
+    let mut code = 0u32;
+    // SAFETY: handle is the open process handle from above; code is a valid u32 to write.
+    let read = unsafe { GetExitCodeProcess(handle, &mut code) } != 0;
+    // SAFETY: handle is open and closed once, here.
+    unsafe { CloseHandle(handle) };
+    !read || code == STILL_ACTIVE as u32
+}
+
+#[cfg(not(windows))]
+pub(crate) fn process_alive(pid: u32) -> bool {
+    match std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+    {
+        Ok(s) => s.success(),
+        // `kill` itself missing: keep the folder.
+        Err(_) => true,
+    }
 }
 
 /// Remove an install's temporary folder. An outside tool may have kept an archive's read-only
@@ -2397,6 +2473,51 @@ pub fn open_manual(src: &Path) -> Result<(Option<PathBuf>, PathBuf, ManFile), St
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_make_temp_names_have_an_owner() {
+        use super::temp_owner;
+        assert_eq!(temp_owner("nvforever-import-1234-1700000000000000000-0"), Some(1234));
+        for other in ["nvforever-import-1234", "nvforever-import-1234-5", "nvforever-import-x-1-2", "nvforever-import-1-2-3-4", "nvforever-import-1--2", "nvf-fomod-tar-1", "other-1-2-3"] {
+            assert_eq!(temp_owner(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_gone_launchers_temp_folders_are_removed_on_start() {
+        use super::sweep_stale_temps;
+        let temp = std::env::temp_dir().join(format!("nvf-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).unwrap();
+        let me = std::process::id();
+        let gone = temp.join("nvforever-import-7-100-0");
+        let running = temp.join("nvforever-import-8-100-0");
+        let mine = temp.join(format!("nvforever-import-{me}-100-0"));
+        let other = temp.join("nvforever-importer-7-100-0");
+        let file = temp.join("nvforever-import-7-100-1");
+        for d in [&gone, &running, &mine, &other] {
+            std::fs::create_dir_all(d.join("Data")).unwrap();
+            std::fs::write(d.join("Data").join("a.esp"), b"x").unwrap();
+        }
+        std::fs::write(&file, b"x").unwrap();
+        // Process 7 is gone, 8 runs; this test's own process is never asked about.
+        let removed = sweep_stale_temps(&temp, |pid| {
+            assert_ne!(pid, me, "the launcher's own folders are kept unasked");
+            pid == 8
+        });
+        assert_eq!(removed, std::slice::from_ref(&gone));
+        assert!(!gone.exists());
+        for kept in [&running, &mine, &other, &file] {
+            assert!(kept.exists(), "{}", kept.display());
+        }
+        assert!(sweep_stale_temps(&temp.join("missing"), |_| false).is_empty(), "no folder, nothing to do");
+        std::fs::remove_dir_all(&temp).unwrap();
+    }
+
+    #[test]
+    fn this_process_is_alive() {
+        assert!(super::process_alive(std::process::id()));
+    }
+
     #[test]
     fn installer_paths_never_leave_the_folder() {
         use super::rel_path;

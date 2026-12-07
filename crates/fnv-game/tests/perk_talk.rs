@@ -906,11 +906,17 @@ fn a_bare_activate_in_gamemode_uses_the_last_activator() {
         })
         .collect();
     assert_eq!(talks, vec![(P, Json::from("talk"))], "one default activation by the player");
-    // A reference nobody activated has no action reference: a bare Activate does nothing.
+    // A reference nobody activated has no action reference: a bare Activate is a silent no-op.
     let mut g = game(&f);
     let ctx = Ctx { unit: "test".into(), opcode: 0x100D, on: Some(FormId(INTERCOM_REF)), self_ref: Some(FormId(INTERCOM_REF)), action_ref: None, quest: None, inst: None, in_condition: false };
     g.call_function(&ctx, &[]);
+    no_errors(&g);
     assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::Activated { .. })));
+    // Explicit ActionRef still activates cleanly.
+    let ctx_with_action = Ctx { action_ref: Some(P), ..ctx };
+    g.call_function(&ctx_with_action, &[]);
+    no_errors(&g);
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::Activated { reference, by, .. } if reference == FormId(INTERCOM_REF) && by == P)));
 }
 
 /// The runner opens the conversation a talking activator's GameMode starts with a bare

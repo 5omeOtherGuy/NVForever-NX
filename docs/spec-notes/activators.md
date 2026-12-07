@@ -107,6 +107,12 @@ groups FalloutNV.esm's scripts play on which objects.
   there is no Idle) play it from load like transform idles (nif.md §6), whatever their
   record type: jukeboxes, `vmonitorbank.nif`, consoles, slot machines. A shape whose
   emissive is driven loads its glow map even when its stored colour is black.
+- **Glow mask at material preparation** [design]: also bind the authored glow map on a
+  shape with a material or shader property controller for SELF_ILLUM or emittance.
+  For an external actor clip, keep the authored path without fetching the texture
+  during shared material preparation. Acquire and bind the mask on the actor's own
+  material when a sampled emissive track names the shape. When that track stops
+  driving the shape, restore its stored emissive values and original glow binding.
 - **Shared materials** (issue #1080): a sequence's track on a `NiMaterialProperty` member
   (SELF_ILLUM, emittance multiplier, alpha) names one shape, but every shape of the file
   that lists the same property block is driven with it (`model::material_sharers`, log
@@ -565,6 +571,17 @@ controller type, with the models, bases and references whose sequences have one:
   `ActivateIdles` root, whose `ActWaterSource` branch (IsWaterObject) plays
   `1stPersonActWater` in first person and `3rdPersonActWater` in third, holding nothing;
   the effect still applies at the activation [design, #2349] (idles.md §16).
+- Owned water (#5911): a drink from a water activator whose own owner is someone other
+  than the player is a crime and its prompt is red; the player's own faction owning it
+  (the Kings' valve after paying Tapper) makes it free. Only a drink's prompt is red;
+  other owned activators are not marked. With the pace below, a hold of Activate counts
+  one crime, not one per sip [hypothesis]; a new press is a new hold. The rule, the
+  observations and what is hypothesis are in crime-karma.md §3.8; observer check
+  5911-owned-water-valve asks the original the open parts.
+- The pace (#5896): a press drinks once, and no sooner than 1 s after the last sip, so
+  tapping faster drinks no faster; Activate held on the same water source drinks again
+  every 1 s (`nvf_play::activate::SipPace`). A drink shows no "nothing happens" line
+  [hypothesis: the pace and the hold; observer check 5896-drinking-pace].
 - Not built: a drinking sound (no record names one), NPCs drinking.
 
 

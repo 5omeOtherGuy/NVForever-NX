@@ -38,6 +38,14 @@ lock data (XLOC). 342 DNAM are 4 bytes, 2 are 3 (no unused byte).
 NOTE: TNAM is the text of a text note (DATA 1) or a topic of a voice note [documented:
 xEdit union]; kept as bytes in the schema and read by type in `GameData::notes`.
 
+[observed: Hard Luck Blues, #5321] A `fnvtool esm decode` record read of
+`FalloutNV.esm` from Fallout: New Vegas 1.4.0.525 Steam Ultimate Edition shows
+REFR `0x0013E318` with `NAME` pointing to TERM `0x0015A35B`
+(`V34MasterOverrideTerminal`). The terminal's `DNAM` has difficulty Requires Key
+and its `PNAM` points to NOTE `0x0013A727` (`V34OverseerPassword`).
+[design] Both walkthrough routes use `player.AddNote V34OverseerPassword` to stand
+in for collecting that note before the override sequence.
+
 ## 2. The hacking screen
 
 [documented: hacking_menu.xml] Font 5 (`fixedsys_comp_uniform_width`, every character

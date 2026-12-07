@@ -57,6 +57,17 @@ impl Compiled {
         self.program.blocks.iter().any(|b| b.event == event)
     }
 
+    /// Whether the script calls `IsAnimPlaying` anywhere (#5795): Fallout 3's
+    /// `VendorMerchantContainerScript` waits for its container's lid to play before it
+    /// fills the container, so such a container is opened through its menu, which plays
+    /// the lid, and not listed by Quick Loot (nvf-play `quick_loot.rs`).
+    pub fn calls_is_anim_playing(&self) -> bool {
+        const IS_ANIM_PLAYING: u16 = 0x1128;
+        let mut calls = std::collections::BTreeMap::new();
+        crate::intro::calls(&self.program, &mut calls);
+        calls.contains_key(&IS_ANIM_PLAYING)
+    }
+
     /// Whether a GameMode block of the script tests that a reference is not in the
     /// player's cell: an If condition with `GetInSameCell … 0 ==` or `GetInSameCell … 1 !=`
     /// (`Game::run_far_frame`'s rule). Such a branch can only do anything while the
@@ -1218,6 +1229,7 @@ pub struct GameData {
     /// The radiation markers (placed references with XRAD) by the space they are in: a
     /// worldspace, or an interior cell (`crate::radiation`).
     pub radiation_markers: HashMap<FormId, Vec<crate::radiation::RadMarker>>,
+    pub(crate) placed_actors_by_cell: HashMap<FormId, Vec<FormId>>,
     /// CLAS DATA "Buys/Sells and Services" flags by class (`crate::services`)
     /// [documented: xEdit wbDefinitionsFNV.pas CLAS DATA, after the four tag skills and
     /// the class flags].
@@ -1230,6 +1242,8 @@ pub struct GameData {
     pub source_units: Vec<crate::source_compile::SourceUnit>,
     /// [`GameData::scripts_use_nif_blocks`], found the first time it is asked.
     nif_block_scripts: OnceLock<bool>,
+    /// [`GameData::story_reads`], found the first time it is asked.
+    story_reads: OnceLock<crate::coop::StoryReads>,
 }
 
 /// An idle animation (IDLE) as far as playing it goes: the file it names and how often
@@ -1699,6 +1713,20 @@ const BULK_SIGS: [[u8; 4]; 6] = [*b"REFR", *b"ACHR", *b"ACRE", *b"PGRE", *b"LAND
 /// owner's rank.
 const BULK_READ_SUBS: [[u8; 4]; 6] = [*b"EDID", *b"FULL", *b"SCRI", *b"DEST", *b"XPPA", *b"XRNK"];
 
+/// The form type code a record's forms are listed under by [`GameData::forms_of_type`]:
+/// the numbering GetType gives (`fnv_script::vm::form_type_code`) [documented: Form Type
+/// IDs, docs/spec-notes/ext-forms.md appendix]. Placed references (REFR … PFLA) are not
+/// listed from the records: which of them are loaded is the game's to say, so
+/// GetLoadedTypeArray takes them from the placed references (`nvse_gaps`). Armor
+/// addons stay out of the armor list (24), where GetType puts them [hypothesis: the
+/// counts observed in gaps1 are of ARMO alone].
+pub fn loaded_type_code(sig: &[u8; 4]) -> Option<i32> {
+    if matches!(sig, b"ARMA" | b"REFR" | b"ACHR" | b"ACRE" | b"PMIS" | b"PGRE" | b"PBEA" | b"PFLA") {
+        return None;
+    }
+    fnv_script::vm::form_type_code(sig).map(i32::from)
+}
+
 /// Whether [`read_one`] would find nothing in the record, so it need not run: a readable
 /// record of a [`BULK_SIGS`] type with none of the [`BULK_READ_SUBS`]. A new read of such a
 /// type in [`read_one`] must add its subrecord to the list; a test gives [`read_one`] every
@@ -2033,6 +2061,12 @@ impl GameData {
             .collect();
         clock.lap("form flags, record field handles");
         let radiation_markers = crate::radiation::markers(refs);
+        let mut placed_actors_by_cell: HashMap<FormId, Vec<FormId>> = HashMap::new();
+        for actor in refs.refs.values().filter(|r| matches!(&r.sig, b"ACHR" | b"ACRE")) {
+            if let Some(cell) = actor.cell {
+                placed_actors_by_cell.entry(cell).or_default().push(actor.id);
+            }
+        }
         clock.lap("radiation markers");
         let mut d = GameData {
             table,
@@ -2135,11 +2169,13 @@ impl GameData {
             default_objects: Vec::new(),
             water_damage: HashMap::new(),
             radiation_markers,
+            placed_actors_by_cell,
             class_services: HashMap::new(),
             issues: Issues::default(),
             read_issues: ReadIssues::default(),
             source_units: Vec::new(),
             nif_block_scripts: OnceLock::new(),
+            story_reads: OnceLock::new(),
         };
         // Decode every unit once.
         let mut all_units: Vec<ScriptUnit> = Vec::new();
@@ -2559,6 +2595,13 @@ impl GameData {
         })
     }
 
+    /// The placed references' variables scripts read by name and the bases they ask
+    /// GetDeadCount of (`crate::coop::StoryReads`, a co-op host's story): found once, the
+    /// first time it is asked.
+    pub fn story_reads(&self) -> &crate::coop::StoryReads {
+        self.story_reads.get_or_init(|| crate::coop::story_reads(self))
+    }
+
     /// The SCPT a base form or quest runs, if it is a compiled script.
     pub fn script_of_base(&self, base: FormId) -> Option<FormId> {
         let s = *self.form_script.get(&base)?;
@@ -2658,8 +2701,8 @@ impl GameData {
         }
     }
 
-    /// The loaded forms whose type has that form type code
-    /// (`functions::items::form_type_code`), in the game's order: the forms below 0x800
+    /// The loaded forms whose type has that form type code ([`loaded_type_code`]), in
+    /// the game's order: the forms below 0x800
     /// first, highest first, then each plugin's records in file order, in load order;
     /// forms without a place in a file last [observed: glta-order, GasTrapDummy 1F6 then
     /// Fists 1F4, then FalloutNV.esm's WEAP records as the file has them, the last
@@ -2670,12 +2713,12 @@ impl GameData {
                 return hit.clone();
             }
         }
-        let mut out: Vec<FormId> = self.sigs.iter().filter(|(_, s)| crate::functions::items::form_type_code(s) == Some(code)).map(|(&f, _)| f).collect();
+        let mut out: Vec<FormId> = self.sigs.iter().filter(|(_, s)| loaded_type_code(s) == Some(code)).map(|(&f, _)| f).collect();
         out.sort_by_key(|f| {
             if f.0 < 0x800 {
                 (0u8, u8::MAX - (f.0 >> 8) as u8, u64::from(u32::MAX - f.0))
             } else {
-                match self.item_order.get(f) {
+                match self.item_order.get(f).or_else(|| self.actor_order.get(f)) {
                     Some(&(p, o)) => (1, p, u64::from(o)),
                     None => (2, 0, u64::from(f.0)),
                 }

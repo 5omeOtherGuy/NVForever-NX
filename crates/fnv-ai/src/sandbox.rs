@@ -36,7 +36,7 @@ use fnv_game::game::Game;
 use fnv_game::package::{furniture, type_flags, PackageDef};
 use fnv_nav::graph::NONE;
 use fnv_nav::{NavGraph, Place};
-use fnv_sim::FormId;
+use fnv_sim::{FormId, settings::{Setting, builtin_default}};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -274,6 +274,37 @@ fn setting(game: &Game, name: &str, default: f32) -> f32 {
     game.world.forms.setting_f32(name).unwrap_or(default)
 }
 
+fn sandbox_default(name: &str) -> f64 {
+    f64::from(builtin_default(name).and_then(Setting::as_f32).expect("sandbox setting default"))
+}
+
+fn live_setting(game: &Game, name: &str) -> f64 {
+    game.world.setting_f32(name).filter(|v| v.is_finite()).map_or_else(|| sandbox_default(name), f64::from)
+}
+
+/// The settings of a timed sandbox activity (docs/spec-notes/sandbox-game-settings.md).
+#[derive(Clone, Copy)]
+enum ActivityTuning {
+    Furniture,
+    IdleMarker,
+    Wandering,
+}
+
+impl ActivityTuning {
+    fn duration_scale(self, game: &Game, sample: f32) -> f64 {
+        let name = match self {
+            Self::Furniture => "fSandboxDurationMultFurniture",
+            Self::IdleMarker => "fSandboxDurationMultIdleMarker",
+            Self::Wandering => "fSandboxDurationMultWandering",
+        };
+        let base = live_setting(game, "fSandboxDurationBase").max(0.0);
+        let range = live_setting(game, "fSandboxDurationRangeMult").max(0.0);
+        let activity = live_setting(game, name).max(0.0);
+        let jitter = (1.0 + (2.0 * f64::from(sample) - 1.0) * range).max(0.0);
+        (base / sandbox_default("fSandboxDurationBase")) * (activity / sandbox_default(name)) * jitter
+    }
+}
+
 fn hdist(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
@@ -454,6 +485,20 @@ impl Sandbox {
         Some(Place { space: at.space, pos: nav.centre(pick) })
     }
 
+    fn rescan_delay(&mut self, game: &Game) -> f64 {
+        let bound = |name, default| match game.world.setting_value(name) {
+            Some(Setting::Int(value)) => (*value).max(1),
+            _ => default,
+        };
+        let a = bound("iMinSandboxRescanSeconds", 3);
+        let b = bound("iMaxSandboxRescanSeconds", 6);
+        if a == b {
+            return f64::from(a);
+        }
+        let (lo, hi) = (f64::from(a.min(b)), f64::from(a.max(b)));
+        lo + (f64::from(self.rng.next()) * (hi - lo + 1.0)).floor()
+    }
+
     /// Choose what to do next, standing at `at`.
     pub fn next(&mut self, game: &Game, nav: &NavGraph, taken: &BTreeMap<FormId, FormId>, actor: FormId, at: Place, eligibility: &mut Eligibility) -> Choice {
         self.interrupted = false;
@@ -484,7 +529,7 @@ impl Sandbox {
         // actor-hours, observed: docs/spec-notes/npc-behaviour-compare.md §6a; until
         // 2026-11-11 a seatless meal held the actor standing to the window's end].
         if self.allowed.eating {
-            if let Some(left) = self.meals.iter().find_map(|m| Self::left(m.0, m.1, hour)) {
+            if let Some(left) = self.meals.iter().find_map(|&(start, hours)| Self::left(start, hours, hour)) {
                 if let Some(seat) = nearest(furniture::SIT).filter(|_| self.allowed.furniture) {
                     return Choice { doing: Doing::Eating(Some(seat.0)), target: place(seat.1), heading: None, until: Until::Day(days + left / 24.0) };
                 }
@@ -533,7 +578,8 @@ impl Sandbox {
         }
         let total: f32 = w.iter().sum();
         if total <= 0.0 {
-            return Choice { doing: Doing::Standing, target: None, heading: None, until: Until::Time(game.time + 10.0) };
+            let seconds = if self.points { 10.0 } else { self.rescan_delay(game) };
+            return Choice { doing: Doing::Standing, target: None, heading: None, until: Until::Time(game.time + seconds) };
         }
         let mut roll = self.rng.next() * total;
         let kind = (0..3).find(|k| {
@@ -545,9 +591,9 @@ impl Sandbox {
             *wk = if k == kind { 0.0 } else { (*wk + 0.5).min(1.0) };
         }
         // Within a kind, nearer objects are likelier.
-        let jitter = self.rng.range(0.75, 1.25) as f64;
+        let sample = self.rng.next();
         let chance = self.rng.next();
-        let wander_stay = self.rng.range(4.0, 12.0) as f64;
+        let wander_sample = self.rng.next();
         let pick = |list: &[&(FormId, [f32; 3], f32)]| -> (FormId, [f32; 3], f32) {
             let score = |o: &&(FormId, [f32; 3], f32)| 1.0 / (1.0 + hdist(o.1, at.pos) / 256.0);
             let mut roll = chance * list.iter().map(score).sum::<f32>();
@@ -562,17 +608,25 @@ impl Sandbox {
         match kind {
             FURNITURE => {
                 let o = pick(&seats);
-                let seconds = (45.0 + 120.0 * (1.0 - e) as f64) * jitter;
+                let seconds = (45.0 + 120.0 * f64::from(1.0 - e)) * ActivityTuning::Furniture.duration_scale(game, sample);
                 Choice { doing: Doing::Sitting(o.0), target: place(o.1), heading: None, until: Until::Time(game.time + seconds) }
             }
             IDLE_MARKER => {
                 let o = pick(&markers);
                 // The marker's idle timer times its idles, when it has them.
                 let listed = refs.get(o.0).and_then(|p| data.idle_markers.get(&p.base)).map(|c| c.timer as f64 * c.idles.len().max(1) as f64).filter(|s| *s > 0.0);
-                let seconds = listed.unwrap_or(30.0).clamp(15.0, 90.0) * jitter;
+                let seconds = listed.unwrap_or(30.0).clamp(15.0, 90.0) * ActivityTuning::IdleMarker.duration_scale(game, sample);
                 Choice { doing: Doing::AtIdleMarker(o.0), target: place(o.1), heading: Some(o.2), until: Until::Time(game.time + seconds) }
             }
-            _ => Choice { doing: Doing::Wandering, target: spot, heading: None, until: Until::Time(game.time + wander_stay) },
+            _ => {
+                let seconds = if self.points {
+                    // Guard packages keep their separate, fixed patrol cadence.
+                    4.0 + 8.0 * f64::from(wander_sample)
+                } else {
+                    8.0 * ActivityTuning::Wandering.duration_scale(game, wander_sample)
+                };
+                Choice { doing: Doing::Wandering, target: spot, heading: None, until: Until::Time(game.time + seconds) }
+            }
         }
     }
 
@@ -676,6 +730,84 @@ impl Sandbox {
     /// its circle. False for every other sandbox.
     pub(crate) fn off_guard_area(&self, at: Place) -> bool {
         self.points && (at.space != self.centre.space || hdist(at.pos, self.centre.pos) > self.radius)
+    }
+}
+
+#[cfg(test)]
+mod game_settings_tests {
+    use super::*;
+    use fnv_esm::{LoadOrder, Schema};
+    use fnv_game::{GameData, game::GameConfig};
+    use fnv_nav::Space;
+    use fnv_script::FunctionTable;
+    use fnv_sim::{FormStore, RefTable, World};
+    use std::path::Path;
+
+    const ACTOR: FormId = FormId(0x801);
+    const AT: Place = Place { space: Space::Interior(0x800), pos: [0.0; 3] };
+
+    fn with_game(test: impl FnOnce(&mut Game, &mut Sandbox)) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let functions = root.join("schemas/script/functions.json");
+        let schema = Schema::load_dir(root.join("schemas/fnv")).unwrap();
+        let order = LoadOrder::new(&[]).unwrap();
+        let refs = RefTable::default();
+        let data = GameData::build(&order, &schema, FunctionTable::load(&functions).unwrap(),
+            &serde_json::from_slice(&std::fs::read(&functions).unwrap()).unwrap(), &refs);
+        let forms = FormStore::default();
+        let mut game = Game::new(&data, World::new(&forms, &refs, Default::default()), GameConfig::default());
+        let mut sandbox = Sandbox::start(&game, ACTOR, FormId(0x802), &PackageDef::default(), &Goal::Inside { space: AT.space, at: AT }, AT);
+        test(&mut game, &mut sandbox);
+    }
+
+    #[test]
+    fn live_duration_base_and_per_activity_multipliers_scale_the_previous_cadences() {
+        use ActivityTuning::{Furniture, IdleMarker, Wandering};
+        let kinds = [
+            (Furniture, "fSandboxDurationMultFurniture", 3.0),
+            (IdleMarker, "fSandboxDurationMultIdleMarker", 1.5),
+            (Wandering, "fSandboxDurationMultWandering", 0.5),
+        ];
+        with_game(|game, _| {
+            game.world.change_setting("fSandboxDurationBase", Setting::Float(50.0)).unwrap();
+            for (kind, _, _) in kinds {
+                assert_eq!(kind.duration_scale(game, 0.5), 5.0);
+            }
+            game.world.change_setting("fSandboxDurationBase", Setting::Float(10.0)).unwrap();
+            for (i, (_, name, default)) in kinds.into_iter().enumerate() {
+                game.world.change_setting(name, Setting::Float(default * 2.0)).unwrap();
+                for (j, (kind, _, _)) in kinds.into_iter().enumerate() {
+                    assert_eq!(kind.duration_scale(game, 0.5), if i == j { 2.0 } else { 1.0 });
+                }
+                game.world.change_setting(name, Setting::Float(default)).unwrap();
+            }
+            game.world.change_setting("fSandboxDurationRangeMult", Setting::Float(0.5)).unwrap();
+            for (kind, _, _) in kinds {
+                assert_eq!((kind.duration_scale(game, 0.0), kind.duration_scale(game, 0.75)), (0.5, 1.25));
+            }
+        });
+    }
+
+    #[test]
+    fn nothing_open_rescans_within_live_integer_bounds() {
+        with_game(|game, sandbox| {
+            let delays = |sandbox: &mut Sandbox, game: &Game| {
+                let next = sandbox.next(game, &NavGraph::default(), &BTreeMap::new(), ACTOR, AT, &mut Eligibility::default());
+                assert_eq!(next.doing, Doing::Standing);
+                let Until::Time(at) = next.until else { panic!("expected a timed rescan") };
+                (at - game.time) as i32
+            };
+            for _ in 0..32 {
+                assert!((3..=6).contains(&delays(sandbox, game)));
+            }
+            game.world.change_setting("iMinSandboxRescanSeconds", Setting::Int(12)).unwrap();
+            game.world.change_setting("iMaxSandboxRescanSeconds", Setting::Int(12)).unwrap();
+            assert_eq!(delays(sandbox, game), 12);
+            game.world.change_setting("iMaxSandboxRescanSeconds", Setting::Int(9)).unwrap();
+            for _ in 0..32 {
+                assert!((9..=12).contains(&delays(sandbox, game)));
+            }
+        });
     }
 }
 

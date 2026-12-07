@@ -47,11 +47,27 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
     // "fSeenDataUpdateRadius, 1024.000000"].
     ("fSeenDataUpdateRadius", Setting::Float(1024.0)),
+    // [documented: GECK Complete List of GameSettings / Unused Game Settings]
+    // Sandbox defaults, including those that may be absent from a plugin.
+    ("fSandboxDurationBase", Setting::Float(10.0)),
+    ("fSandboxDurationRangeMult", Setting::Float(0.25)),
+    ("fSandboxDurationMultEating", Setting::Float(0.75)),
+    ("fSandboxDurationMultFurniture", Setting::Float(3.0)),
+    ("fSandboxDurationMultIdleMarker", Setting::Float(1.5)),
+    ("fSandboxDurationMultWandering", Setting::Float(0.5)),
+    ("iMinSandboxRescanSeconds", Setting::Int(3)),
+    ("iMaxSandboxRescanSeconds", Setting::Int(6)),
 ];
 
 /// Look up a built-in engine-default GMST by Editor ID (ASCII case-insensitive).
 pub fn builtin_default(edid: &str) -> Option<&'static Setting> {
+    // English Pip-Boy level label. The English masters omit its GMST
+    // [observed: docs/spec-notes/pipboy.md].
+    static LEVEL_ABBREV: std::sync::LazyLock<Setting> =
+        std::sync::LazyLock::new(|| Setting::Str("Level".into()));
+
     BUILTIN_DEFAULTS.iter().find(|(name, _)| name.eq_ignore_ascii_case(edid)).map(|(_, value)| value)
+        .or_else(|| edid.eq_ignore_ascii_case("sLevelAbbrev").then(|| &*LEVEL_ABBREV))
 }
 
 impl Setting {

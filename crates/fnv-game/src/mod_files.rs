@@ -244,7 +244,9 @@ pub struct ModFiles {
     /// ShowOff's cached INI files, by lower-case Data path: key -> value, read once.
     cache: HashMap<String, HashMap<String, String>>,
     /// ShowOff's cached JSON files (ReadFromJSON, WriteToJSON with useCache), by the
-    /// lower-case path under the game's folder.
+    /// lower-case path under the game's folder. Stored as parsed documents independent of
+    /// `parserMode`, so `useCache = 1` reuses an already-cached document across modes
+    /// while `useCache = 0` re-parses from the file under the requested mode [design].
     showoff_json: HashMap<String, serde_json::Value>,
     /// Folders CreateFolder made this session (under the game's folder, lower case).
     folders: std::collections::HashSet<String>,
@@ -407,9 +409,12 @@ fn list_files(rel: &str, deep: bool) -> Vec<String> {
 /// The host's loose files under `rel` ([`Roots::list`]), relative to it, lower case.
 fn host_listing(r: &Roots, rel: &str) -> Vec<String> {
     let Some(list) = &r.list else { return Vec::new() };
+    // [design] A trailing separator names the same folder: the cut stops right after the
+    // folder, so each name keeps its first character (scripts list "meshes\...\").
     let pre = norm(rel);
+    let pre = pre.trim_end_matches('\\');
     let cut = if pre.is_empty() { 0 } else { pre.len() + 1 };
-    list(&pre).into_iter().filter_map(|p| p.get(cut..).map(str::to_string)).filter(|s| !s.is_empty()).collect()
+    list(pre).into_iter().filter_map(|p| p.get(cut..).map(str::to_string)).filter(|s| !s.is_empty()).collect()
 }
 
 /// A file under `base` by a Data-relative path, each part matched without regard to
@@ -1120,7 +1125,11 @@ fn json_set(root: &mut serde_json::Value, pointer: &str, value: serde_json::Valu
     let Some(rest) = pointer.strip_prefix('/') else { return false };
     let parts: Vec<String> = rest.split('/').map(|p| p.replace("~1", "/").replace("~0", "~")).collect();
     if root.is_null() {
-        *root = J::Object(serde_json::Map::new());
+        *root = if parts.first().is_some_and(|p| p == "-") {
+            J::Array(Vec::new())
+        } else {
+            J::Object(serde_json::Map::new())
+        };
     }
     let mut cur = root;
     let mut value = Some(value);
@@ -1158,23 +1167,148 @@ fn json_set(root: &mut serde_json::Value, pointer: &str, value: serde_json::Valu
     false
 }
 
+/// Strip JAXN `//` line comments, `/* ... */` block comments, and trailing commas
+/// before `}` or `]` outside JSON string literals, failing on unterminated block
+/// comments [observed: comments and trailing commas accepted in mode `1` and rejected
+/// in mode `0`, `w4d_38_showoff_perk_stagger_fade`; design: unterminated `/*`
+/// rejection and preserving leading/double commas so `serde_json` rejects `[,]` and
+/// `[1,,]`].
+fn preprocess_jaxn(input: &str) -> Option<String> {
+    let bytes = input.trim_start_matches('\u{feff}').as_bytes();
+    let mut no_comments = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let mut in_string = false;
+    let mut escape = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            no_comments.push(b);
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_string = true;
+            no_comments.push(b);
+            i += 1;
+        } else if bytes[i..].starts_with(b"//") {
+            i += 2;
+            while i < bytes.len() && !matches!(bytes[i], b'\r' | b'\n') {
+                i += 1;
+            }
+            no_comments.push(b' ');
+        } else if bytes[i..].starts_with(b"/*") {
+            i += 2;
+            let mut closed = false;
+            while i < bytes.len() {
+                if bytes[i..].starts_with(b"*/") {
+                    i += 2;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return None;
+            }
+            no_comments.push(b' ');
+        } else {
+            no_comments.push(b);
+            i += 1;
+        }
+    }
+
+    let mut out = Vec::with_capacity(no_comments.len());
+    let mut in_string = false;
+    let mut escape = false;
+    let mut prev_sig: Option<u8> = None;
+    for (idx, &b) in no_comments.iter().enumerate() {
+        if in_string {
+            out.push(b);
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_string = false;
+                prev_sig = Some(b'"');
+            }
+            continue;
+        }
+        if b == b'"' {
+            in_string = true;
+            out.push(b);
+        } else if b.is_ascii_whitespace() {
+            out.push(b);
+        } else if b == b',' {
+            let next_sig = no_comments[idx + 1..]
+                .iter()
+                .copied()
+                .find(|c| !c.is_ascii_whitespace());
+            let is_trailing = matches!(next_sig, Some(b'}' | b']'))
+                && !matches!(prev_sig, None | Some(b'[' | b'{' | b',' | b':'));
+            if !is_trailing {
+                out.push(b);
+                prev_sig = Some(b);
+            }
+        } else {
+            out.push(b);
+            prev_sig = Some(b);
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn parser_mode(args: &[XVal], index: usize) -> i32 {
+    let raw = num(args, index, 0.0);
+    if raw.is_finite() {
+        raw.trunc() as i32
+    } else {
+        0
+    }
+}
+
+fn parse_showoff_json(text: &str, mode: i32) -> Option<serde_json::Value> {
+    let stripped = text.trim_start_matches('\u{feff}');
+    match mode {
+        1 => {
+            let cleaned = preprocess_jaxn(stripped)?;
+            serde_json::from_str(&cleaned).ok()
+        }
+        // Mode 0 is strict JSON; mode 2 (TaoConfig syntax extensions [not built]) and
+        // unsupported non-0/1/2 modes fall back to standard JSON [design].
+        _ => serde_json::from_str(stripped).ok(),
+    }
+}
+
 /// A JSON file under the game's folder: with `use_cache`, the cache's copy when present;
 /// otherwise the UTF-8 file parsed fresh (UTF-8 BOM stripped). All three parser modes
-/// (`0` JSON, `1` JAXN, `2` TaoConfig) read standard JSON [observed: Fallout: New Vegas
+/// (`0` JSON, `1` JAXN, `2` TaoConfig) read standard JSON, while JAXN comments and
+/// trailing commas succeed in mode `1` and fail in mode `0` [observed: Fallout: New Vegas
 /// 1.4.0.525 + xNVSE 6.4.9 + ShowOffNVSE 184, 2026-11-24, `GSDocMitchellHouse`
 /// (`0x00103DF9`), 10 official base masters, `w4d_38_showoff_perk_stagger_fade`
 /// (`tools/capture/nvse/catalogs/wave4d_extenders.json`, #3679):
 /// `json(42,42,42,0/1,0/1)` (standard JSON across modes 0/1/2, JAXN in modes 0/1,
-/// TaoConfig in modes 0/2); no DLL or source consulted]; JAXN (1) and
-/// TaoConfig (2) syntax extensions are [not built], so such files fail to parse.
-fn json_file(g: &Game, path: &str, use_cache: bool) -> Option<serde_json::Value> {
+/// TaoConfig in modes 0/2); no DLL or source consulted]. Mode `1` supports `//` line
+/// comments, `/* ... */` block comments (rejecting unterminated `/*` [design]), and
+/// trailing commas before `}` or `]` (rejecting leading/double commas [design]); other
+/// unprobed JAXN extensions (e.g., unquoted keys, single-quoted strings, hex integers)
+/// and TaoConfig (`2`) syntax extensions remain [not built]. Unsupported non-0/1/2 modes
+/// fall back to strict standard JSON [design].
+fn json_file(g: &Game, path: &str, mode: i32, use_cache: bool) -> Option<serde_json::Value> {
     if use_cache {
         if let Some(v) = g.mod_files.showoff_json.get(&norm(path)) {
             return Some(v.clone());
         }
     }
     let text = g.mod_files.read_root_utf8(path)?;
-    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+    parse_showoff_json(&text, mode)
 }
 
 /// The functions of this file; `None` for any other name.
@@ -1542,10 +1676,11 @@ pub(crate) fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVa
         "readfromjson" => {
             let path = text(args, 0).unwrap_or_default();
             let pointer = text(args, 1).unwrap_or_default();
+            let mode = parser_mode(args, 2);
             let use_cache = num(args, 3, 0.0) != 0.0;
-            let Some(root) = json_file(g, &path, use_cache) else { return Some(Err(format!("ReadFromJSON: no JSON file {path}"))) };
+            let Some(root) = json_file(g, &path, mode, use_cache) else { return Some(Err(format!("ReadFromJSON: no JSON file {path}"))) };
             if use_cache {
-                g.mod_files.showoff_json.insert(norm(&path), root.clone());
+                g.mod_files.showoff_json.entry(norm(&path)).or_insert_with(|| root.clone());
             }
             match root.pointer(&pointer) {
                 Some(v) => {
@@ -1557,8 +1692,10 @@ pub(crate) fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVa
         }
         // `toWrite filepath [jsonPointer] [parserMode] [useCache] [saveFile]
         // [compactFormatting]`: the value converted and put at the pointer of the file's
-        // JSON (a missing file, malformed non-JSON file, or `null` root starts from `null`
-        // and promotes the root to `{}` for a single-level pointer, while missing
+        // JSON (parsed with `parserMode` so mode `1` updates existing JAXN files without
+        // resetting to `null`; saved files emit standard JSON without preserving comments
+        // [design]; a missing file, malformed non-JSON file, or `null` root starts from
+        // `null` and promotes the root to `{}` for a single-level pointer, while missing
         // intermediate segments return `0` without creating intermediate objects
         // [hypothesis]); cached when
         // asked, saved unless saveFile is 0, minified or indented [documented:
@@ -1571,10 +1708,11 @@ pub(crate) fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVa
                 return Some(Ok(zero));
             }
             let pointer = text(args, 2).unwrap_or_default();
+            let mode = parser_mode(args, 3);
             let use_cache = num(args, 4, 0.0) != 0.0;
             let save_file = num(args, 5, 1.0) != 0.0;
             let new = xval_to_json(g, value, 0);
-            let mut root = json_file(g, &path, use_cache).unwrap_or(serde_json::Value::Null);
+            let mut root = json_file(g, &path, mode, use_cache).unwrap_or(serde_json::Value::Null);
             if !json_set(&mut root, &pointer, new) {
                 return Some(Ok(zero));
             }
@@ -1660,8 +1798,14 @@ pub(crate) fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVa
             // on disk, `Roots::disk_roots`); then the disk roots, in any case and never
             // outside the root (`find_dir`, `find_file`).
             let hosted = if folder { r.hosted() && !host_listing(&r, &p).is_empty() } else { r.lookup.as_ref().is_some_and(|f| f(&p) == 1) };
+            let written_root_data = !folder && g.mod_files.written.contains_key(&format!("<root>\\data\\{}", norm(&p)));
+            let in_game_root_data = r.write.as_ref().and_then(|w| find_dir(&w.join(GAME_ROOT), "Data")).is_some_and(|data_dir| {
+                if folder { find_dir(&data_dir, &p).is_some() } else { find_file(&data_dir, &p).is_some() }
+            });
             let loose = hosted
                 || (!folder && g.mod_files.written.contains_key(&norm(&p)))
+                || written_root_data
+                || in_game_root_data
                 || (if folder { r.disk_roots() } else { r.disk_roots_for(&p) }).into_iter().any(|root| if folder { find_dir(root, &p).is_some() } else { find_file(root, &p).is_some() });
             if loose {
                 XVal::Num(1.0)
@@ -1731,9 +1875,25 @@ fn glob(pat: &str, s: &str) -> bool {
 
 #[cfg(test)]
 mod hosted_roots_tests {
-    use super::Roots;
+    use super::{host_listing, Roots};
     use std::path::PathBuf;
     use std::sync::Arc;
+
+    #[test]
+    fn a_host_listing_gives_the_same_names_with_or_without_a_trailing_separator() {
+        // [design] A folder written with a trailing separator lists the same, whole names.
+        let r = Roots {
+            list: Some(Arc::new(|pre: &str| {
+                assert_eq!(pre, "meshes");
+                vec!["meshes\\a.kf".to_string(), "meshes\\sub\\x.nif".to_string()]
+            })),
+            ..Roots::default()
+        };
+        let plain = vec!["a.kf".to_string(), "sub\\x.nif".to_string()];
+        assert_eq!(host_listing(&r, "meshes"), plain);
+        assert_eq!(host_listing(&r, "meshes\\"), plain);
+        assert_eq!(host_listing(&r, "meshes/"), plain);
+    }
 
     #[test]
     fn with_a_host_index_only_the_layer_and_data_are_walked_on_disk() {

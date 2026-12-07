@@ -223,6 +223,7 @@ pub(crate) fn zoom(
     control: Res<PlayerControl>,
     anim: Res<WeaponAnim>,
     combat: Option<Res<Combat>>,
+    script: Option<Res<crate::script::ScriptState>>,
     (free, photo): (Option<Res<FreeCam>>, Option<Res<crate::photo_mode::PhotoMode>>),
     mut z: ResMut<AimZoom>,
     mut scope: ResMut<Scope>,
@@ -301,16 +302,17 @@ pub(crate) fn zoom(
         z.settled_on = settled.is_some();
     }
     // The scope: up at full zoom in first person, down as soon as the aim is let go.
+    let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
     let scoped = sight.filter(|_| !control.third_person_view()).and_then(|(w, deg)| {
-        let stats = combat.as_deref()?.player_stats(w)?;
+        let scope = combat.as_deref()?.player_scope(w, game);
+        let capable = scope.as_ref().is_some_and(|(_, night_vision)| *night_vision);
         // The player's Night Vision Toggle tweak can switch the scope's night vision off
         // [design: docs/design/tweaks.md].
-        let capable = stats.night_vision_scope();
         NIGHT_SCOPE_UP.store(capable, std::sync::atomic::Ordering::Relaxed);
+        let (model, _) = scope?;
         let wanted = !tweaks.as_ref().is_some_and(|t| t.night_vision_toggle) || night_vision_wanted(tweaks.as_ref().is_some_and(|t| t.night_vision_off_first));
-        Some(Scope { on: true, weapon: Some(w), model: stats.scope_model().map(str::to_string), night_vision: capable && wanted, sight_fov: deg, lens_3d: lens.on && lens.lens })
+        Some(Scope { on: true, weapon: Some(w), model: Some(model), night_vision: capable && wanted, sight_fov: deg, lens_3d: lens.on && lens.lens })
     });
-    let scoped = scoped.filter(|s| s.model.is_some());
     // A 3D scope zooms the main view only a little, from the start of the aim.
     if let Some(s) = &scoped {
         z.main = if s.lens_3d { LENS_MAIN_SHARE } else { 1.0 };

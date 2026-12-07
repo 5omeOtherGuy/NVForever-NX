@@ -2413,7 +2413,12 @@ fn follow_volume(
     mut proxy: Query<&mut Transform, (With<CloudVolumeProxy>, Without<FlyCam>)>,
     mut active: ResMut<VolumeActive>,
     streamer: Option<Res<crate::world::Streamer>>,
-    (noise_set, mut state): (Option<Res<CloudNoise>>, Local<Follow>),
+    (noise_set, mut state, presets, creator): (
+        Option<Res<CloudNoise>>,
+        Local<Follow>,
+        Option<Res<crate::tone_presets::TonePresets>>,
+        Option<Res<nvf_play::creator::CreatorMenu>>,
+    ),
     #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
     tune: Option<Res<crate::volumetric_clouds_tune::CloudTune>>,
 ) {
@@ -2612,8 +2617,15 @@ fn follow_volume(
         return;
     }
     let (Some(sky), Some(c), Some(blended)) = (sky.as_deref(), cover.0.as_ref(), blended) else { return };
+    // A visual preset's sky brightness and saturation on the light from above (outdoors only
+    // here; `[1.0, 1.0]` without a preset, as in the character creator's studio).
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let sky_preset = presets.as_deref().map_or([1.0, 1.0], |t| {
+        let v = t.effective_values(in_studio);
+        [v.lighting.resolve(false, sky.sun_elevation()).sky, v.atmosphere.sky_saturation]
+    });
     // The live tuning's effective aids on top of the start values (#3032 stage 2e).
-    let input = inputs(sky, c, &blended, temporal);
+    let input = inputs(sky, c, &blended, temporal, sky_preset);
     let input = physical_sun_hue(aids.apply(input), nvf_assets::authored::physical_pbr());
     // The level's probe spacing (the far buffer's scale is the medium's, by the request's level).
     let input = drawn_inputs(VolumeInputs { probe: Some(level.probe_factor()), ..input });
@@ -2841,8 +2853,14 @@ fn physical_sun_hue(input: VolumeInputs, physical: bool) -> VolumeInputs {
 }
 
 /// The uniform's inputs from the live sky, the cover and this frame's blend of the weathers'
-/// own covers (the amount and the tint shares, [`blend_covers`]).
-fn inputs(sky: &SkyState, c: &CloudCoverOutput, blended: &BlendedCover, temporal: bool) -> VolumeInputs {
+/// own covers (the amount and the tint shares, [`blend_covers`]). `sky_preset` is a visual
+/// preset's sky brightness and saturation (`tone_presets.rs`, `[1.0, 1.0]` for none): the light
+/// from above (SkyUpper, Horizon, or the physical sky's) follows it as the dome does (sky.rs
+/// `apply_sky_color_preset`, an exact no-op at 1); the light from below, the clouds' own
+/// colour and the sun on them do not.
+fn inputs(sky: &SkyState, c: &CloudCoverOutput, blended: &BlendedCover, temporal: bool, sky_preset: [f32; 2]) -> VolumeInputs {
+    let [sky_mult, sky_sat] = sky_preset;
+    let graded = |rgb: [f32; 3]| crate::sky::apply_sky_color_preset(rgb, sky_mult, sky_sat);
     let (light_dir, light_strength) = direct_light(sky.sun_dir(), sky.sun_elevation(), sky.climate.has_moon());
     // Under Physical lighting the clouds are lit as the dome they lie on is drawn: the
     // surfaces' sun colour and the physical sky's, in linear light (sky.rs
@@ -2864,8 +2882,8 @@ fn inputs(sky: &SkyState, c: &CloudCoverOutput, blended: &BlendedCover, temporal
         display_clip: crate::lights::display_clip(),
         temporal,
         sky: crate::volumetric_clouds_light::SkyLight {
-            upper: daylight.map_or_else(|| sky.color(ColorType::SkyUpper), |d| d.upper),
-            horizon: daylight.map_or_else(|| sky.color(ColorType::Horizon), |d| d.horizon),
+            upper: graded(daylight.map_or_else(|| sky.color(ColorType::SkyUpper), |d| d.upper)),
+            horizon: graded(daylight.map_or_else(|| sky.color(ColorType::Horizon), |d| d.horizon)),
             ambient: daylight.map_or_else(|| sky.color(ColorType::Ambient), |d| d.ground),
             elevation: sky.sun_elevation(),
         },
@@ -4751,8 +4769,21 @@ pub(crate) mod tests {
         };
         let mut sky = crate::sky::SkyState::default();
         let blended = blend_covers(crate::cloud_shadows::live_weathers(&sky), &cover.weathers).expect("the live weather's cover");
-        let ok = inputs(&sky, &cover, &blended, false);
+        let ok = inputs(&sky, &cover, &blended, false, [1.0, 1.0]);
         assert!(usable_values(&sky, &cover, &ok));
+        // A visual preset's sky brightness and saturation reach the light from above only, and
+        // neutral values leave every input as it was.
+        let (raw_upper, raw_horizon) = if nvf_assets::authored::physical_pbr() {
+            let d = sky.physical_cloud_light();
+            (d.upper, d.horizon)
+        } else {
+            (sky.color(ColorType::SkyUpper), sky.color(ColorType::Horizon))
+        };
+        assert_eq!((ok.sky.upper, ok.sky.horizon), (raw_upper, raw_horizon));
+        let dim = inputs(&sky, &cover, &blended, false, [0.5, 0.0]);
+        assert_eq!(dim.sky.upper, crate::sky::apply_sky_color_preset(raw_upper, 0.5, 0.0));
+        assert_eq!(dim.sky.horizon, crate::sky::apply_sky_color_preset(raw_horizon, 0.5, 0.0));
+        assert_eq!((dim.sky.ambient, dim.sky.elevation, dim.sunlight, dim.ambient), (ok.sky.ambient, ok.sky.elevation, ok.sunlight, ok.ambient));
         assert!(usable_values(&sky, &cover, &VolumeInputs { sky_scale: 3e38, ..ok }), "finite: kept (and bounded)");
         assert!(!usable_values(&sky, &cover, &VolumeInputs { sky_scale: f32::INFINITY, ..ok }));
         assert!(!usable_values(&sky, &cover, &VolumeInputs { sunlight: [f32::NAN, 0.0, 0.0], ..ok }));

@@ -96,7 +96,7 @@ fn field_num(g: &Game, f: FormId, sub: &str, path: &str) -> Option<f64> {
 }
 
 /// A weapon mod slot's effect (WEAP DNAM `effect_mod1..3`), by the schema's name.
-fn mod_effect(g: &Game, w: FormId, slot: u8) -> Option<String> {
+pub(crate) fn mod_effect(g: &Game, w: FormId, slot: u8) -> Option<String> {
     match crate::nvse::record_value(g, w, "DNAM", &format!("effect_mod{slot}"))? {
         XVal::Str(s) => Some(s),
         // WeaponModEffect [documented: the Layer 1 schema, objects.json].
@@ -481,7 +481,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             let Some(code) = av(args, 0) else { return Some(Ok(zero)) };
             let r = match form(args, 1) {
                 Some(b) if g.world.peek(b).is_some() || b == FormId::PLAYER_REF => Some(b),
-                Some(b) => g.world.placed.refs.iter().find(|(_, p)| p.base == b).map(|(&r, _)| r),
+                Some(b) => g.world.placed.first_of_base(b),
                 None => subject,
             };
             XVal::Num(r.and_then(|r| g.base_actor_value(r, code).ok()).unwrap_or(0.0))

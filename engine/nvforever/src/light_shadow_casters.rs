@@ -168,7 +168,11 @@ impl Plugin for LightShadowCastersPlugin {
 
 type Meshes<'a> = (Entity, &'a GlobalTransform, Option<&'a Aabb>, Has<NoFrustumCulling>);
 
-type ChangedMeshes = (With<Mesh3d>, Or<(Changed<GlobalTransform>, Changed<Aabb>, Added<NoFrustumCulling>)>);
+type ChangedMeshes = (
+    With<Mesh3d>,
+    Without<crate::grass::GrassChunk>,
+    Or<(Changed<GlobalTransform>, Changed<Aabb>, Added<NoFrustumCulling>)>,
+);
 
 /// A mesh's bounds' centre and bounding radius in the world, and whether it is bounded
 /// (culled by its bounds).
@@ -190,7 +194,7 @@ fn caster_candidates(
     hold: Res<HoldLightShadowMaps>,
     mut out: ResMut<NvfShadowCasterCandidates>,
     mut grid: Local<Option<CasterGrid>>,
-    all: Query<Meshes, With<Mesh3d>>,
+    all: Query<Meshes, (With<Mesh3d>, Without<crate::grass::GrassChunk>)>,
     changed: Query<Meshes, ChangedMeshes>,
     (mut gone, mut unbounded, mut culled): (RemovedComponents<Mesh3d>, RemovedComponents<Aabb>, RemovedComponents<NoFrustumCulling>),
     lights: Query<(&GlobalTransform, Option<&PointLight>, Option<&SpotLight>)>,
@@ -333,5 +337,63 @@ mod tests {
         assert!((c - Vec3::new(102.0, 0.0, 0.0)).length() < 1e-4 && (r - 2.0 * 6f32.sqrt()).abs() < 1e-4 && b);
         assert!(!bounds(&t, Some(&aabb), true).2, "NoFrustumCulling");
         assert!(!bounds(&t, None, false).2, "no bounds");
+    }
+
+    #[test]
+    fn grass_chunks_are_excluded_from_local_lamp_caster_candidates() {
+        let mut app = App::new();
+        app.insert_resource(LightShadows { choice: 1 });
+        let mut hold = HoldLightShadowMaps::default();
+        let lamp = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from(Transform::from_xyz(0.0, 100.0, 0.0)),
+                PointLight { shadow_maps_enabled: true, range: 600.0, ..default() },
+            ))
+            .id();
+        hold.slots.insert(lamp, 0);
+        app.insert_resource(hold);
+        app.init_resource::<NvfShadowCasterCandidates>();
+        app.add_systems(Update, caster_candidates);
+
+        let prop = app
+            .world_mut()
+            .spawn((
+                Mesh3d::default(),
+                GlobalTransform::from(Transform::from_xyz(50.0, 0.0, 0.0)),
+                Aabb::from_min_max(Vec3::splat(-20.0), Vec3::splat(20.0)),
+            ))
+            .id();
+        let grass = app
+            .world_mut()
+            .spawn((
+                Mesh3d::default(),
+                crate::grass::GrassChunk::test_stub(),
+                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, 0.0)),
+                Aabb::from_min_max(Vec3::splat(-1024.0), Vec3::splat(1024.0)),
+            ))
+            .id();
+
+        // Initial grid build (`all` query).
+        app.update();
+        let out = app.world().resource::<NvfShadowCasterCandidates>();
+        let list = out.lights.get(&lamp).expect("lamp candidates populated");
+        assert!(list.contains(&prop), "normal mesh within lamp range is included");
+        assert!(!list.contains(&grass), "GrassChunk must stay out of local lamp shadow cubemaps");
+
+        // Incremental update (`changed` query) after spawning another GrassChunk.
+        let grass2 = app
+            .world_mut()
+            .spawn((
+                Mesh3d::default(),
+                crate::grass::GrassChunk::test_stub(),
+                GlobalTransform::from(Transform::from_xyz(20.0, 0.0, 20.0)),
+                Aabb::from_min_max(Vec3::splat(-1024.0), Vec3::splat(1024.0)),
+            ))
+            .id();
+        app.update();
+        let list = app.world().resource::<NvfShadowCasterCandidates>().lights.get(&lamp).unwrap();
+        assert!(list.contains(&prop));
+        assert!(!list.contains(&grass) && !list.contains(&grass2), "incremental GrassChunk updates stay excluded");
     }
 }

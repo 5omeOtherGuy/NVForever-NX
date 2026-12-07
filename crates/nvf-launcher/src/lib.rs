@@ -4,6 +4,8 @@
 mod app;
 pub mod bench;
 pub mod catalog;
+#[cfg(feature = "desktop")]
+mod codemods;
 pub mod display;
 #[cfg(feature = "desktop")]
 mod dlss;

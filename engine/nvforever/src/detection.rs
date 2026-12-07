@@ -134,7 +134,7 @@ use nvf_play::player::{MoveIntent, Player, EYE_HEIGHT};
 use nvf_play::script::{with_world, ScriptState};
 use nvf_play::sim::SimState;
 use nvf_play::{Location, PlayerCamera};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use nvf_play::flashlight::Flashlight;
 
 /// The game's Pip-Boy light, PipboyLight640: the light the base effect PipLight
@@ -714,11 +714,23 @@ const STILL: f32 = 4.0;
 /// cast in one measurement, about 6,900, and `detection::measure` took 140-166 ms in its
 /// slow frames, 21.6 ms a frame on average; with 1,024 it took 7.3 ms on average and
 /// about 70 in a measurement's frame, with 512 5.0 ms and at most 39, no longer among the
-/// slow frames' causes (profile build, battle-50, 2026-11-06)]. The pairs with the player and those whose
-/// detector fights the target are always cast; over the budget the others are cast oldest
-/// answer first, and the rest keep their last answer for this measurement (out of sight
-/// when they have none). Under it nothing changes.
+/// slow frames' causes (profile build, battle-50, 2026-11-06)]. The pairs with the player and those of
+/// a fighter on the one it fights ([`uncapped`]) are always cast; over the budget the others
+/// are cast oldest answer first, and the rest keep their last answer for this measurement
+/// (out of sight when they have none). Under it nothing changes.
 const SIGHT_BUDGET: usize = 512;
+
+/// Whether the line of `detector` (an index of the measured people, 0 the player) on
+/// `target` is cast whatever the budget ([`SIGHT_BUDGET`]): the player's pairs, and a
+/// fighter's on the one it fights, `fights[detector]` (its combat target and the one it
+/// fought last, which may have just gone out of sight). Not every hostile target a fighter
+/// knows: in a 50-a-side battle that was about 5,000 pairs, so the budget never held and a
+/// measurement cast thousands of lines, 11.8 ms a frame and up to 206 ms in one [observed,
+/// #5399, release and profile builds, battle-25 and battle-50]. With one or two a fighter
+/// they are at most twice the fighters; the others take their turn oldest answer first.
+fn uncapped(detector: usize, target: usize, ids: &[u32], fights: &[[Option<u32>; 2]]) -> bool {
+    detector == 0 || target == 0 || fights[detector].contains(&Some(ids[target]))
+}
 
 impl KeptSight {
     fn still(&self, from: [f32; 3], chest: [f32; 3], eyes: [f32; 3]) -> bool {
@@ -1089,7 +1101,7 @@ fn measure(
     let player_shot = shots.get(&FormId::PLAYER_REF.0).copied().unwrap_or(0.0);
     let mut player_noise = 0.0;
     let mut player_cover = 0.0;
-    let (alert_changes, barks, held) = with_world(rt, sim, |rt| {
+    let (alert_changes, barks, held, companions) = with_world(rt, sim, |rt| {
         let g = &mut rt.game;
         // The player's own noise, for the sneak gauges (nvf_play::sneak_gauges).
         let me = &people[0];
@@ -1146,10 +1158,15 @@ fn measure(
         // A still pair's line of sight of the last measurement serves again ([`STILL`]).
         // Pairs whose line is cast first when a measurement has more than its budget: the
         // player's, and a fighter's on its combat target ([`SIGHT_BUDGET`]).
-        let first: Vec<bool> = ordered
+        let ids: Vec<u32> = people.iter().map(|p| p.id).collect();
+        let fights: Vec<[Option<u32>; 2]> = ids
             .iter()
-            .map(|&(i, j)| i == 0 || j == 0 || g.awareness.get(FormId(people[i].id)).is_some_and(|a| a.state.in_combat() && a.targets.contains_key(&FormId(people[j].id))))
+            .map(|&id| match g.awareness.get(FormId(id)).filter(|a| a.state.in_combat()) {
+                Some(a) => [a.combat_target().map(|(t, _)| t.0), a.fighting.map(|t| t.0)],
+                None => [None, None],
+            })
             .collect();
+        let first: Vec<bool> = ordered.iter().map(|&(i, j)| uncapped(i, j, &ids, &fights)).collect();
         let mut budget = SIGHT_BUDGET;
         let mut look = |asked: Vec<(usize, [f32; 3], bool)>, answers: &mut Vec<bool>| {
             let mut cast = Vec::new();
@@ -1349,7 +1366,10 @@ fn measure(
         // Why each one that went into Combat about someone fights them (#3335: a player's
         // report showed an actor going for the companion and nothing saying why).
         let why: Vec<Option<String>> = changes.iter().map(|c| (c.to == State::Combat).then_some(c.about).flatten().and_then(|o| g.hostility_text(c.actor, o))).collect();
-        (changes.into_iter().zip(why).collect::<Vec<_>>(), std::mem::take(&mut g.awareness.barks), held.len())
+        // The detectors with the player (teammates, followers: `Game::with_player`), left
+        // out of the meter as the HUD's sneak word leaves them out (#1159, #6106).
+        let companions: HashSet<u32> = player_bands.iter().map(|(i, _)| people[*i].id).filter(|&id| g.with_player(FormId(id))).collect();
+        (changes.into_iter().zip(why).collect::<Vec<_>>(), std::mem::take(&mut g.awareness.barks), held.len(), companions)
     });
     if let Some(g) = gauges.as_deref_mut() {
         g.noise = player_noise as f32;
@@ -1433,13 +1453,18 @@ fn measure(
         }
         st.range = Some(st.range.map_or((det.value, det.value), |(lo, hi)| (lo.min(det.value), hi.max(det.value))));
     }
-    let top = player_bands.iter().max_by(|a, b| a.1.value.total_cmp(&b.1.value));
+    // The meter, as the HUD's sneak word: the player's companions seeing the player set
+    // neither CAUTION nor DANGER (#1159; #6106: a report's log showed Boone and ED-E
+    // setting it while the player sneaked with no one else about). Their detection is
+    // still measured and logged above, for their own AI.
+    let top = player_bands.iter().filter(|(i, _)| !companions.contains(&people[*i].id)).max_by(|a, b| a.1.value.total_cmp(&b.1.value));
     let meter = top.map_or(Band::Hidden, |(_, d)| d.band);
     st.meter_secs[meter as usize] += INTERVAL;
     if state.meter != Some(meter) {
         match top {
             Some((i, d)) => info!("detection: the player is {} ({}: {:.1})", meter.meter(), people[*i].label, d.value),
-            None => info!("detection: the player is {} (no actor within reach)", meter.meter()),
+            None if player_bands.is_empty() => info!("detection: the player is {} (no actor within reach)", meter.meter()),
+            None => info!("detection: the player is {} (only the player's companions within reach)", meter.meter()),
         }
         state.meter = Some(meter);
     }
@@ -1565,6 +1590,24 @@ fn report(mut exit: MessageReader<AppExit>, state: Res<DetectionState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_big_battle_casts_only_each_fighters_target_whatever_the_budget() {
+        // 100 fighters (and the player, 0), each knowing the 50 of the other side, each
+        // fighting one of them: the pairs cast whatever the budget are the player's and
+        // one a fighter, not every known enemy (#5399).
+        let ids: Vec<u32> = (0..=100).map(|i| 0x100 + i).collect();
+        let side = |i: usize| (i - 1) / 50;
+        let fights: Vec<[Option<u32>; 2]> = (0..=100).map(|i| if i == 0 { [None, None] } else { [Some(ids[if side(i) == 0 { 51 + (i - 1) } else { i - 50 }]), None] }).collect();
+        let pairs: Vec<(usize, usize)> = (0..=100).flat_map(|i| (0..=100).filter(move |&j| j != i && (i == 0 || j == 0 || side(i) != side(j))).map(move |j| (i, j))).collect();
+        let uncapped_pairs = pairs.iter().filter(|&&(i, j)| uncapped(i, j, &ids, &fights)).count();
+        assert_eq!(uncapped_pairs, 200 + 100, "the player's 200 pairs and one a fighter");
+        assert!(uncapped_pairs < SIGHT_BUDGET);
+        // The one it fought last counts too, while it is out of sight.
+        let mut lost = fights.clone();
+        lost[1] = [None, Some(ids[52])];
+        assert!(uncapped(1, 52, &ids, &lost) && !uncapped(1, 53, &ids, &lost));
+    }
 
     #[test]
     fn a_lit_puppet_alone_gets_the_chest_light() {

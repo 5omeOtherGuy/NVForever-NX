@@ -46,7 +46,7 @@ impl Suite {
     /// How many scenes the selection has (engine `benchmark/vanilla.toml`, `ttw.toml`).
     pub fn scenes(self) -> usize {
         match self {
-            Suite::NewVegas => 5,
+            Suite::NewVegas => 8,
             Suite::Ttw => 3,
         }
     }
@@ -59,14 +59,16 @@ impl Suite {
         }
     }
 
-    /// About how long a run takes, in whole minutes. New Vegas [observed: the launcher's
-    /// command line, `--benchmark default --benchmark-presets vanilla`, took 113 s from start
-    /// to exit on an RTX 5070 Ti with a Ryzen 9 7945HX3D, 2026-12-02; a slower PC loads and
-    /// draws longer]. TTW [hypothesis: three scenes of the same shape, each an 8 s warm-up,
-    /// 10 to 16 s of route and its process's start and load; not measured, no TTW install].
+    /// About how long a run takes, in whole minutes, rounded up. New Vegas [observed: stock
+    /// suite 2's eight scenes (#5421) took 198 s from start to exit on an RTX 5070 Ti with a
+    /// Ryzen 9 7945HX3D, 2026-12-04, with the launcher's command line, `--benchmark default
+    /// --benchmark-presets vanilla`; the five of version 1 took 113 s there on 2026-12-02; a
+    /// slower PC loads and draws longer]. TTW
+    /// [hypothesis: three scenes of the same shape, each an 8 s warm-up, 10 to 16 s of route
+    /// and its process's start and load; not measured, no TTW install].
     pub fn minutes(self) -> u64 {
         match self {
-            Suite::NewVegas => 2,
+            Suite::NewVegas => 4,
             Suite::Ttw => 2,
         }
     }
@@ -105,11 +107,86 @@ impl Preset {
     }
 }
 
+/// A quality preset of the game folder that a fixed look can run at (engine
+/// `--benchmark-quality`, quality.rs `PRESETS`; docs/design/benchmark-mode.md "Quality
+/// presets"). The engine's Steam Deck preset is not offered on the page [design, #5085].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tier {
+    Low,
+    Medium,
+    High,
+    VeryHigh,
+}
+
+impl Tier {
+    /// The four, in the order the Quality preset row lists them.
+    pub const ALL: [Tier; 4] = [Tier::Low, Tier::Medium, Tier::High, Tier::VeryHigh];
+
+    /// The engine's value (`--benchmark-quality`).
+    pub fn arg(self) -> &'static str {
+        match self {
+            Tier::Low => "low",
+            Tier::Medium => "medium",
+            Tier::High => "high",
+            Tier::VeryHigh => "very-high",
+        }
+    }
+
+    /// The name the game's Quality preset row shows (quality.rs `PRESETS`).
+    pub fn label(self) -> &'static str {
+        match self {
+            Tier::Low => "Low",
+            Tier::Medium => "Medium",
+            Tier::High => "High",
+            Tier::VeryHigh => "Very High",
+        }
+    }
+
+    /// Its file in the game folder (quality.rs `PRESETS`), matched without case.
+    pub fn file(self) -> &'static str {
+        match self {
+            Tier::Low => "low.ini",
+            Tier::Medium => "medium.ini",
+            Tier::High => "high.ini",
+            Tier::VeryHigh => "VeryHigh.ini",
+        }
+    }
+}
+
+/// The engine's test aid for the preset files' folder (quality.rs `PRESETS_ENV`). The driver
+/// gets the launcher's environment, so the page reads the same folder the driver will.
+pub const QUALITY_ENV: &str = "NVF_PLAY_TEST_QUALITY_PRESETS";
+
+/// The folder the driver reads the preset files from (quality.rs `preset_folder`): the test
+/// aid's, else the game folder.
+pub fn quality_folder(game_root: &Path) -> PathBuf {
+    std::env::var_os(QUALITY_ENV).filter(|d| !d.is_empty()).map_or_else(|| game_root.to_path_buf(), PathBuf::from)
+}
+
+/// The tiers whose file is in `dir`, in [`Tier::ALL`]'s order. The driver still reads each
+/// file and refuses one it cannot read or that sets no row, and the page then shows why.
+pub fn tiers_in(dir: &Path) -> Vec<Tier> {
+    Tier::ALL.into_iter().filter(|t| fnv_install::child_ci(dir, t.file()).is_some_and(|p| p.is_file())).collect()
+}
+
+/// The tier the page starts on: High when its file is there, else the nearest below it, else
+/// Very High; none without files. Not the player's own Quality row: the fixed look is the
+/// same on every PC [design, #5085].
+pub fn default_tier(found: &[Tier]) -> Option<Tier> {
+    [Tier::High, Tier::Medium, Tier::Low, Tier::VeryHigh].into_iter().find(|t| found.contains(t))
+}
+
+/// The tier a run uses: the one picked while its file is there, else [`default_tier`].
+pub fn chosen_tier(picked: Option<Tier>, found: &[Tier]) -> Option<Tier> {
+    picked.filter(|t| found.contains(t)).or_else(|| default_tier(found))
+}
+
 /// Where a run's look comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
-    /// A preset in the benchmark's own window: the same on every PC.
-    Fixed(Preset),
+    /// A preset in the benchmark's own window: the same on every PC. With a quality preset of
+    /// the game folder over it, when the folder has one.
+    Fixed(Preset, Option<Tier>),
     /// The player's Graphics and Display rows of NVForever.ini, in the player's window.
     Mine,
 }
@@ -117,7 +194,8 @@ pub enum Look {
 impl Look {
     pub fn label(self) -> String {
         match self {
-            Look::Fixed(p) => format!("Fixed look: {}", p.label()),
+            Look::Fixed(p, None) => format!("Fixed look: {}", p.label()),
+            Look::Fixed(p, Some(t)) => format!("Fixed look: {}, {} quality", p.label(), t.label()),
             Look::Mine => "My settings".to_string(),
         }
     }
@@ -175,7 +253,12 @@ impl Request<'_> {
     pub fn args(&self) -> Vec<String> {
         let mut a = vec!["--benchmark".to_string(), self.suite.selection().to_string()];
         match self.look {
-            Look::Fixed(p) => a.extend(["--benchmark-presets".to_string(), p.arg().to_string()]),
+            Look::Fixed(p, tier) => {
+                a.extend(["--benchmark-presets".to_string(), p.arg().to_string()]);
+                if let Some(t) = tier {
+                    a.extend(["--benchmark-quality".to_string(), t.arg().to_string()]);
+                }
+            }
             Look::Mine => {
                 a.extend(["--benchmark-settings".to_string(), "stored".to_string()]);
                 a.extend(self.window.iter().cloned());
@@ -259,9 +342,15 @@ pub fn progress(line: &str) -> Option<&str> {
     (word(preset) && !ids.trim().is_empty()).then_some(rest)
 }
 
-/// The driver's lines that say how it runs, not why it stopped.
+/// The driver's lines that say how it runs, not why it stopped: among them the quality preset
+/// it found (`quality preset <name> from <folder>`).
 fn notice(rest: &str) -> bool {
-    ["graphics and display settings from ", "no engine home", "torture scenes "].iter().any(|n| rest.starts_with(n)) || rest.contains(" skipped. ")
+    ["graphics and display settings from ", "no engine home", "torture scenes ", "battle scenes ", "scene-folder scenes "].iter().any(|n| rest.starts_with(n))
+        || rest.contains(" skipped. ")
+        || rest.strip_prefix("quality preset ").is_some_and(|r| {
+            // Only a preset's name before " from ": not a reason whose folder holds the word.
+            Tier::ALL.iter().map(|t| t.label()).chain(["Steam Deck"]).any(|l| r.strip_prefix(l).is_some_and(|f| f.starts_with(" from ")))
+        })
 }
 
 /// Why the run stopped, from the lines after the last progress line: a scene process's own
@@ -491,16 +580,16 @@ mod tests {
     #[test]
     fn args_fixed() {
         let o = out();
-        let r = Request { suite: Suite::NewVegas, look: Look::Fixed(Preset::Vanilla), window: &strings(&["--size", "1920x1080"]), out: &o, upload: false };
+        let r = Request { suite: Suite::NewVegas, look: Look::Fixed(Preset::Vanilla, None), window: &strings(&["--size", "1920x1080"]), out: &o, upload: false };
         let mut want = strings(&["--benchmark", "default", "--benchmark-presets", "vanilla", "--benchmark-out"]);
         want.push(o.display().to_string());
         assert_eq!(r.args(), want);
-        let r = Request { suite: Suite::Ttw, look: Look::Fixed(Preset::Enhanced), window: &[], out: &o, upload: false };
+        let r = Request { suite: Suite::Ttw, look: Look::Fixed(Preset::Enhanced, None), window: &[], out: &o, upload: false };
         let mut want = strings(&["--benchmark", "ttw", "--benchmark-presets", "enhanced", "--benchmark-out"]);
         want.push(o.display().to_string());
         assert_eq!(r.args(), want);
         for suite in [Suite::NewVegas, Suite::Ttw] {
-            for look in [Look::Fixed(Preset::Vanilla), Look::Fixed(Preset::Enhanced), Look::Mine] {
+            for look in [Look::Fixed(Preset::Vanilla, None), Look::Fixed(Preset::Enhanced, None), Look::Mine] {
                 let a = Request { suite, look, window: &[], out: &o, upload: false }.args();
                 assert!(a.iter().all(|x| x != "--data" && x != "--graphics" && x != "--benchmark-process"), "{a:?}");
             }
@@ -513,7 +602,7 @@ mod tests {
     fn args_upload() {
         let o = out();
         for suite in [Suite::NewVegas, Suite::Ttw] {
-            for look in [Look::Fixed(Preset::Vanilla), Look::Mine] {
+            for look in [Look::Fixed(Preset::Vanilla, None), Look::Mine] {
                 let without = Request { suite, look, window: &[], out: &o, upload: false }.args();
                 let with = Request { suite, look, window: &[], out: &o, upload: true }.args();
                 assert!(!without.iter().any(|a| a == "--benchmark-upload"), "{without:?}");
@@ -538,6 +627,80 @@ mod tests {
         let a = Request { suite: Suite::NewVegas, look: Look::Mine, window: &[], out: &o, upload: false }.args();
         assert_eq!(&a[..4], ["--benchmark", "default", "--benchmark-settings", "stored"]);
         assert_eq!(a.len(), 6);
+    }
+
+    /// #5085: a fixed look with a quality preset ends its look part with the tier; without one
+    /// the line is as before; "My settings" never gets one (the engine refuses it with stored
+    /// settings).
+    #[test]
+    fn args_quality() {
+        let o = out();
+        for (tier, arg) in [(Tier::Low, "low"), (Tier::Medium, "medium"), (Tier::High, "high"), (Tier::VeryHigh, "very-high")] {
+            let a = Request { suite: Suite::NewVegas, look: Look::Fixed(Preset::Vanilla, Some(tier)), window: &[], out: &o, upload: false }.args();
+            let mut want = strings(&["--benchmark", "default", "--benchmark-presets", "vanilla", "--benchmark-quality", arg, "--benchmark-out"]);
+            want.push(o.display().to_string());
+            assert_eq!(a, want);
+        }
+        let without = Request { suite: Suite::Ttw, look: Look::Fixed(Preset::Enhanced, None), window: &[], out: &o, upload: false }.args();
+        assert!(!without.iter().any(|a| a == "--benchmark-quality"), "{without:?}");
+        let with = Request { suite: Suite::Ttw, look: Look::Fixed(Preset::Enhanced, Some(Tier::High)), window: &[], out: &o, upload: true }.args();
+        assert_eq!(with.iter().filter(|a| *a == "--benchmark-quality").count(), 1, "{with:?}");
+        assert!(with.ends_with(&["--benchmark-upload".to_string()]));
+        let mine = Request { suite: Suite::NewVegas, look: Look::Mine, window: &[], out: &o, upload: false }.args();
+        assert!(!mine.iter().any(|a| a == "--benchmark-quality"), "{mine:?}");
+
+        assert_eq!(Look::Fixed(Preset::Vanilla, None).label(), "Fixed look: Vanilla");
+        assert_eq!(Look::Fixed(Preset::Vanilla, Some(Tier::High)).label(), "Fixed look: Vanilla, High quality");
+        assert_eq!(Look::Fixed(Preset::Enhanced, Some(Tier::VeryHigh)).label(), "Fixed look: Enhanced, Very High quality");
+        assert_eq!(Look::Mine.label(), "My settings");
+    }
+
+    /// #5085: the tiers are the files in the folder, found without case; the page starts on
+    /// High, else the nearest below, else Very High; a pick holds while its file is there.
+    #[test]
+    fn quality_tiers() {
+        let dir = std::env::temp_dir().join(format!("nvf-bench-quality-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(tiers_in(&dir).is_empty(), "no folder");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(tiers_in(&dir).is_empty());
+        std::fs::write(dir.join("LOW.INI"), "[Display]\n").unwrap();
+        std::fs::write(dir.join("veryhigh.ini"), "[Display]\n").unwrap();
+        // A folder by a file's name is not the file.
+        std::fs::create_dir_all(dir.join("medium.ini")).unwrap();
+        assert_eq!(tiers_in(&dir), [Tier::Low, Tier::VeryHigh]);
+        std::fs::write(dir.join("High.ini"), "[Display]\n").unwrap();
+        assert_eq!(tiers_in(&dir), [Tier::Low, Tier::High, Tier::VeryHigh]);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(default_tier(&Tier::ALL), Some(Tier::High));
+        assert_eq!(default_tier(&[Tier::Low, Tier::Medium, Tier::VeryHigh]), Some(Tier::Medium));
+        assert_eq!(default_tier(&[Tier::Low, Tier::VeryHigh]), Some(Tier::Low));
+        assert_eq!(default_tier(&[Tier::VeryHigh]), Some(Tier::VeryHigh));
+        assert_eq!(default_tier(&[]), None);
+        assert_eq!(chosen_tier(None, &Tier::ALL), Some(Tier::High));
+        assert_eq!(chosen_tier(Some(Tier::Low), &Tier::ALL), Some(Tier::Low));
+        // The picked tier's file went (another game folder): the default of what is there.
+        assert_eq!(chosen_tier(Some(Tier::VeryHigh), &[Tier::Low, Tier::High]), Some(Tier::High));
+        assert_eq!(chosen_tier(Some(Tier::Low), &[]), None);
+    }
+
+    /// #5085: the driver's line naming the quality preset it found is a notice, never why a
+    /// run stopped; its refusal of a missing file is the reason.
+    #[test]
+    fn quality_lines() {
+        let lines = strings(&["benchmark: quality preset Very High from C:\\Games\\FNV", "benchmark: vanilla / goodsprings-day", "benchmark complete: C:\\b\\abc"]);
+        assert_eq!(failure(&lines), None);
+        assert_eq!(failure(&lines[..1]), None);
+        assert_eq!(progress(&lines[0]), None);
+        let refused = strings(&["benchmark: --benchmark-quality medium: medium.ini not found in C:\\Games\\FNV"]);
+        assert_eq!(failure(&refused), Some("--benchmark-quality medium: medium.ini not found in C:\\Games\\FNV"));
+        // Not the driver's line: a reason like any other.
+        assert_eq!(failure(&strings(&["benchmark: quality preset Low not found in C:\\x"])), Some("quality preset Low not found in C:\\x"));
+        // A reason whose folder has " from " in it is still a reason.
+        let odd = "quality preset Low not found in D:\\Copied from old PC";
+        assert_eq!(failure(&strings(&[format!("benchmark: {odd}").as_str()])), Some(odd));
+        assert_eq!(failure(&strings(&["benchmark: quality preset Steam Deck from C:\\Games\\FNV"])), None);
     }
 
     /// #5085: the window of a "My settings" run, from the INI as the game keeps it.
@@ -629,6 +792,16 @@ mod tests {
             "benchmark: vanilla-strip exited with exit code: 1",
         ]);
         assert_eq!(failure(&scene), Some("benchmark start cell loading timed out"));
+        // The driver's battle line (engine `benchmark::run`, the stock suite's battle scene,
+        // #5421) says how it runs, before any progress line: never the reason.
+        let battle = strings(&[
+            "benchmark: battle scenes run one process each, in the play mode, with actors whatever --benchmark-actors says",
+            "benchmark: no new output directory",
+        ]);
+        assert_eq!(failure(&battle), Some("no new output directory"));
+        assert_eq!(failure(&battle[..1]), None);
+        // So is the scene folder's (`--benchmark custom`, #5088).
+        assert_eq!(failure(&strings(&["benchmark: scene-folder scenes run one process per scene"])), None);
 
         // The window closed: the scene wrote no capture, the driver could not read it.
         let out = Path::new("home").join("benchmarks").join("abc");
@@ -786,5 +959,31 @@ mod tests {
         assert!(window.contains("Borderless"));
         let play = read("nvf-play/src/settings.rs");
         assert!(play.contains("pub const SECTION: &str = \"Settings\";") && play.contains("\"1\" | \"true\" | \"on\" | \"yes\" => Some(true)"));
+    }
+
+    /// The engine still takes each tier the page offers, under the same name and file, from the
+    /// same folder, and says so in the line the page treats as a notice. A renamed value,
+    /// label, file or line fails here.
+    #[test]
+    fn engine_still_takes_these_tiers() {
+        let engine = concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/");
+        let read = |p: &str| std::fs::read_to_string(format!("{engine}{p}")).unwrap_or_else(|e| panic!("{p}: {e}")).replace("\r\n", "\n");
+        assert!(read("nvforever/src/main.rs").contains("benchmark_quality: Option<benchmark::QualityArg>,"));
+        let bench = read("nvforever/src/benchmark/mod.rs");
+        assert!(bench.contains("#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]\npub(crate) enum QualityArg {"));
+        for (i, t) in Tier::ALL.into_iter().enumerate() {
+            let variant = format!("{t:?}");
+            assert!(bench.contains(&format!("Self::{variant} => \"{}\",", t.arg())), "QualityArg::arg: {variant}");
+            assert!(bench.contains(&format!("Self::{variant} => crate::quality::PRESETS[{i}].0,")), "QualityArg::label: {variant}");
+        }
+        assert!(bench.contains("\"benchmark: quality preset {} from {}\","));
+        assert!(bench.contains("&crate::quality::preset_folder(&install.root),"));
+        let quality = read("nvforever/src/quality.rs");
+        let presets: Vec<String> = Tier::ALL.iter().map(|t| format!("(\"{}\", \"{}\")", t.label(), t.file())).collect();
+        assert!(quality.contains(&format!("pub const PRESETS: [(&str, &str); 4] = [{}];", presets.join(", "))), "quality.rs PRESETS");
+        assert!(quality.contains(&format!("pub const PRESETS_ENV: &str = \"{QUALITY_ENV}\";")));
+        assert!(quality.contains("pub fn preset_folder(root: &Path) -> PathBuf {\n    aid_folder().unwrap_or_else(|| root.to_path_buf())"));
+        assert!(quality.contains("std::env::var_os(PRESETS_ENV).filter(|d| !d.is_empty()).map(PathBuf::from)"));
+        assert!(quality.contains("fnv_install::child_ci(dir, file).filter(|p| p.is_file())"));
     }
 }

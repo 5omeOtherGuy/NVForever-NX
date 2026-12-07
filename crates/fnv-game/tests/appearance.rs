@@ -278,6 +278,9 @@ fn a_child_in_a_fight_only_flees() {
     assert!(g.wants_weapon_out(joe), "an adult fighting draws its weapon");
     call(&mut g, Some(joe), AGE_RACE, &[num(-1.0)]);
     assert!(is_race(&mut g, joe, HUMAN_CHILD));
+    // Hostile with no script's order behind it (a hit, a crime): a StartCombat order
+    // makes a child fight (#6084, the next test).
+    g.awareness.forced.remove(&(joe, P));
     assert!(g.never_fights(joe));
     assert!(g.awareness.state(joe).in_combat(), "a child still turns hostile");
     assert!(g.flee_check(joe, 0.0).flees, "a child flees, unhurt");
@@ -288,6 +291,35 @@ fn a_child_in_a_fight_only_flees() {
     g.boost_confidence(joe);
     assert!(g.flee_check(joe, 0.0).flees, "boosted to foolhardy, a child still flees");
     assert!(!g.never_fights(P), "the player is never held to the rule");
+}
+
+/// A child fights the target a script's StartCombat gave it (#6084, Fallout 3's
+/// birthday party: Butch and the young player): no flee, its weapon (fists) out, until
+/// StopCombat. Hostile without such an order it only flees (#2438).
+#[test]
+fn a_child_fights_the_target_startcombat_gave_it() {
+    let f = fixture();
+    let mut g = game(&f);
+    let joe = FormId(JOE_REF);
+    call(&mut g, Some(joe), AGE_RACE, &[num(-1.0)]);
+    assert!(is_race(&mut g, joe, HUMAN_CHILD));
+    assert!(g.never_fights(joe), "a child at peace is held to the rule");
+    g.start_combat(joe, P);
+    assert!(g.awareness.state(joe).in_combat());
+    assert!(!g.never_fights(joe), "a child a script set on the player fights it");
+    assert!(!g.flee_check(joe, 0.0).flees, "it does not flee from nobody");
+    assert!(g.wants_weapon_out(joe), "it draws its weapon");
+    // The same fight with no order behind it (a hit, a crime): the child only flees.
+    g.awareness.forced.remove(&(joe, P));
+    assert!(g.awareness.state(joe).in_combat(), "still hostile");
+    assert!(g.never_fights(joe));
+    assert!(g.flee_check(joe, 0.0).flees, "without the order a child flees");
+    assert!(!g.wants_weapon_out(joe));
+    // StopCombat ends an order: the child is held to the rule again.
+    g.start_combat(joe, P);
+    assert!(!g.never_fights(joe));
+    g.stop_combat(joe);
+    assert!(g.never_fights(joe), "after StopCombat");
 }
 
 /// SexChange on an NPC: a given sex, or the other one; GetIsSex reads it; reset counts

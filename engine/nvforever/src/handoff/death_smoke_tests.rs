@@ -144,7 +144,7 @@ fn unaided_successor_child() {
     let pending = crate::start_from_save(&parsed.load.clone().unwrap(), &opened, &mut parsed, None).unwrap();
     assert_eq!(pending.path.canonicalize().unwrap(), selected);
     assert_eq!(parsed.heading, 81.0);
-    assert_eq!(parsed.hour, 13.0);
+    assert_eq!(parsed.hour, Some(13.0));
     assert_eq!(parsed.pos.as_deref(), Some(format!("123,-45,{}", 67.0 + nvf_play::player::EYE_HEIGHT).as_str()));
     let (header, body, _) = nvf_play::save::read_for_load(&selected, &[]).unwrap();
     assert_eq!(header.player_name, "Authored living recovery sentinel");

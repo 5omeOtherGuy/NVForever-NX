@@ -1,7 +1,7 @@
 //! Compile and run the Drivables status commands through their source and CTDA paths.
 use crate::common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
-use fnv_game::{cond, drivables_state::{VehicleStatus, VehicleType}, Game, GameConfig, GameData};
+use fnv_game::{cond, drivables::{VehicleDefinition, VehicleState, VehicleType}, Game, GameConfig, GameData};
 use fnv_script::{vm::{ArgValue, Value, XVal}, FunctionTable};
 use fnv_sim::{FormId, FormStore, RefTable, World};
 
@@ -121,7 +121,7 @@ fn all_20_observed_opcodes_and_documented_or_probed_non_vehicle_defaults() {
 #[test]
 fn populated_status_reports_occupants_and_exact_telemetry() {
     with_game(|game| {
-        game.drivables_status.vehicles.insert(CAR, VehicleStatus {
+        game.other.drivables.references.insert(CAR, VehicleState {
             vehicle_type: VehicleType::Road,
             driver: Some(FormId::PLAYER_REF),
             passengers: [(2, NPC)].into_iter().collect(),
@@ -133,9 +133,10 @@ fn populated_status_reports_occupants_and_exact_telemetry() {
             engine_running: true,
             locked: true,
             wrecked: true,
-            has_fault: true,
+            fault: Some("engine".into()),
+            ..Default::default()
         });
-        game.drivables_status.vehicles.insert(HORSE, VehicleStatus {
+        game.other.drivables.references.insert(HORSE, VehicleState {
             vehicle_type: VehicleType::LivingMount,
             driver: Some(CREATURE),
             engine_running: true,
@@ -194,14 +195,14 @@ fn populated_status_reports_occupants_and_exact_telemetry() {
         assert_eq!(condition(game, 0x4304, CAR, None), 12.5);
         assert_eq!(condition(game, 0x4309, CAR, None), 64.0);
 
-        let car = game.drivables_status.vehicles.get_mut(&CAR).unwrap();
+        let car = game.other.drivables.references.get_mut(&CAR).unwrap();
         car.driver = None;
         car.speed_mps = Some(0.0);
         query(game, "TestCar.IsVehicleOccupied", XVal::Num(1.0));
         query(game, "TestCar.DrvGetVehicleDriver", XVal::Ref(0));
         query(game, "TestCar.DrvGetVehicleSpeed", XVal::Num(0.0));
         query(game, "DrvGetPlayerVehicle", XVal::Ref(0));
-        game.drivables_status.vehicles.remove(&CAR);
+        game.other.drivables.references.remove(&CAR);
         query(game, "TestLeveledNPC.IsInVehicle TestCar", XVal::Num(0.0));
         query(game, "TestCar.DrvGetVehicleSpeed", XVal::Num(-1.0));
     });
@@ -226,7 +227,7 @@ fn native_arguments_are_deferred_with_source_and_ctda_still_available() {
                 if call.args == [fnv_script::Arg::Raw(body.to_vec())]));
         }
 
-        game.drivables_status.vehicles.insert(CAR, VehicleStatus {
+        game.other.drivables.references.insert(CAR, VehicleState {
             driver: Some(FormId::PLAYER_REF),
             fuel_litres: Some(13.0),
             ..Default::default()
@@ -238,5 +239,77 @@ fn native_arguments_are_deferred_with_source_and_ctda_still_available() {
         query(game, "PlayerREF.IsInVehicle TestCar", XVal::Num(1.0));
         assert_eq!(condition(game, 0x4307, CAR, None), 1.0);
         assert_eq!(condition(game, 0x42FF, FormId::PLAYER_REF, Some(CAR)), 1.0);
+    });
+}
+
+#[test]
+fn eligibility_and_status_queries_share_single_other_drivables_store() {
+    with_game(|game| {
+        game.other.drivables.definitions.insert(
+            FormId(0x800),
+            VehicleDefinition {
+                pack: "testpack".into(),
+                id: "coupe".into(),
+                template: None,
+                living_mount: false,
+            },
+        );
+        // Baseline: registered vehicle is usable and reports clear status.
+        query(game, "TestCar.IsDrivable", XVal::Num(1.0));
+        query(game, "TestCar.CanUseVehicle PlayerREF", XVal::Num(1.0));
+        query(game, "TestCar.DrvGetVehicleUseFailure PlayerREF", XVal::Num(0.0));
+        query(game, "TestCar.IsVehicleLocked", XVal::Num(0.0));
+        query(game, "TestCar.DrvHasVehicleFault", XVal::Num(0.0));
+        query(game, "TestCar.IsVehicleWrecked", XVal::Num(0.0));
+        query(game, "TestCar.IsVehicleOccupied", XVal::Num(0.0));
+
+        // Shared locked flag: observed by both #5738 (code 8 = Locked) and #5754.
+        game.other.drivables.references.insert(CAR, VehicleState {
+            locked: true,
+            ..Default::default()
+        });
+        query(game, "TestCar.CanUseVehicle PlayerREF", XVal::Num(0.0));
+        query(game, "TestCar.DrvGetVehicleUseFailure PlayerREF", XVal::Num(8.0));
+        query(game, "TestCar.IsVehicleLocked", XVal::Num(1.0));
+
+        // Shared fault field: observed by both #5738 (code 7 = Fault) and #5754.
+        game.other.drivables.references.insert(CAR, VehicleState {
+            fault: Some("battery".into()),
+            ..Default::default()
+        });
+        query(game, "TestCar.CanUseVehicle PlayerREF", XVal::Num(0.0));
+        query(game, "TestCar.DrvGetVehicleUseFailure PlayerREF", XVal::Num(7.0));
+        query(game, "TestCar.DrvHasVehicleFault", XVal::Num(1.0));
+
+        // Shared wrecked flag: observed by both #5738 (code 3 = DeadOrWrecked) and #5754.
+        game.other.drivables.references.insert(CAR, VehicleState {
+            wrecked: true,
+            ..Default::default()
+        });
+        query(game, "TestCar.CanUseVehicle PlayerREF", XVal::Num(0.0));
+        query(game, "TestCar.DrvGetVehicleUseFailure PlayerREF", XVal::Num(3.0));
+        query(game, "TestCar.IsVehicleWrecked", XVal::Num(1.0));
+
+        // Shared driver field: observed by both #5738 (code 4 = Occupied) and #5754.
+        game.other.drivables.references.insert(CAR, VehicleState {
+            driver: Some(NPC),
+            ..Default::default()
+        });
+        query(game, "TestCar.CanUseVehicle PlayerREF", XVal::Num(0.0));
+        query(game, "TestCar.DrvGetVehicleUseFailure PlayerREF", XVal::Num(4.0));
+        query(game, "TestCar.DrvGetVehicleDriver", XVal::Ref(NPC.0));
+        query(game, "TestCar.IsVehicleOccupied", XVal::Num(1.0));
+
+        // Shared passengers map: observed by both #5738 (code 4 = Occupied, code 5 = AlreadyAboard) and #5754.
+        game.other.drivables.references.insert(CAR, VehicleState {
+            passengers: [(1, NPC)].into_iter().collect(),
+            ..Default::default()
+        });
+        query(game, "TestCar.CanUseVehicle PlayerREF", XVal::Num(0.0));
+        query(game, "TestCar.DrvGetVehicleUseFailure PlayerREF", XVal::Num(4.0));
+        query(game, "TestCar.IsVehicleOccupied", XVal::Num(1.0));
+        query(game, "TestCar.DrvGetPassengerCount", XVal::Num(1.0));
+        query(game, "TestCar.DrvGetPassenger 1", XVal::Ref(NPC.0));
+        query(game, "TestLeveledNPC.IsInVehicle TestCar", XVal::Num(1.0));
     });
 }

@@ -111,7 +111,6 @@ pub mod itr_contacts;
 pub mod followers;
 pub mod dialogue;
 pub mod dialogue_edits;
-pub mod drivables_state;
 pub mod difficulty;
 pub mod experience;
 pub mod ext_probes;

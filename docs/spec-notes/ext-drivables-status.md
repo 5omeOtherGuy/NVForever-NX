@@ -24,8 +24,9 @@
   opcodes in #5742. Their zero-form fallbacks come from the author guide
   and are covered by synthetic tests.
   [New Vegas Drivables author guide](https://into-the-rough.github.io/new-vegas-drivables/modders.html#commands)
-- [design] Phase 2 provides read-only queries and per-reference vehicle
-  snapshot storage in `Session` via `Game::drivables_status`. Phase 3 (#5745)
+- [design] Phase 2 provides read-only queries over the shared per-reference
+  `VehicleState` store in `Game::other.drivables.references` (carried across
+  `Session` handoffs). Phase 3 (#5745)
   wires the live gameplay writers. One snapshot supplies the
   driver, one-based passenger seats, category, flags, and available telemetry.
   The producer owns seat changes and provides rounded condition, horizontal

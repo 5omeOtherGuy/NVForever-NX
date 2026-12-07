@@ -451,3 +451,48 @@ pub fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, Stri
         _ => return None,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inject_ui_xml_invalidates_indexed_cached_paths() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = fnv_esm::Schema::load_dir(root.join("fnv")).unwrap();
+        let load_order = fnv_esm::LoadOrder::new(&[]).unwrap();
+        let forms = fnv_sim::FormStore::build(&load_order, &schema);
+        let refs = fnv_sim::RefTable::build(&load_order, &schema);
+        let path = root.join("script/functions.json");
+        let catalog = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let table = fnv_script::FunctionTable::load(&path).unwrap();
+        let data = crate::data::GameData::build(&load_order, &schema, table, &catalog, &refs);
+        let mut game = Game::new(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
+        let src = fnv_ui::MemSource::default().with("hud.xml", r#"<menu name="HUDMainMenu">
+          <rect name="Panel">
+            <rect name="Row"><x>1</x></rect><rect name="Row"><x>2</x></rect><rect name="Row"><x>3</x></rect>
+          </rect>
+        </menu>"#);
+        game.ui_tree.load_menu(&src, "hud.xml").unwrap();
+        game.ui_tree.update();
+
+        game.ui_files = Some(Box::new(src.with("menus/row.xml", r#"
+            <rect name="Row"><x><copy>4</copy><add>1</add></x><string>injected</string></rect>
+        "#)));
+        let mut script = |name, path: &str, value| {
+            call(&mut game, name, &[XVal::Str(path.into()), value]).unwrap().unwrap()
+        };
+        let panel = "HUDMainMenu/Panel";
+        let last = "HUDMainMenu/Panel/Row:0/x";
+        let label = "HUDMainMenu/Panel/Row:0/string";
+        assert_eq!(script("GetUIFloat", last, XVal::Num(0.0)), XVal::Num(3.0));
+        assert_eq!(script("GetUIString", label, XVal::Num(0.0)), XVal::Str(String::new()));
+        assert_eq!(script("InjectUIXML", panel, XVal::Str("data/menus/row.xml".into())), XVal::Num(1.0));
+        assert_eq!(script("GetUIFloat", last, XVal::Num(0.0)), XVal::Num(5.0));
+        assert_eq!(script("GetUIString", label, XVal::Num(0.0)), XVal::Str("injected".into()));
+        assert_eq!(script("SetUIFloat", last, XVal::Num(12.0)), XVal::Num(1.0));
+        assert_eq!(script("GetUIFloat", last, XVal::Num(0.0)), XVal::Num(12.0));
+        assert_eq!(script("SetUIString", label, XVal::Str("updated".into())), XVal::Num(1.0));
+        assert_eq!(script("GetUIString", label, XVal::Num(0.0)), XVal::Str("updated".into()));
+    }
+}

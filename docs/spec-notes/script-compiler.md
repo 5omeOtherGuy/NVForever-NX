@@ -270,7 +270,10 @@ the editor-parity and runtime compiles keep their errors) [decision]:
   0x00000010 (`compile::env::BUILT_IN`) [observed: CASM with MCM 1.8's compiled script
   lists that form where its source says `rRef.gbo == MapMarker`]. Until then the name
   compiled as an unknown function and the line was skipped every frame (256,575 skips in
-  the owner's eight-minute run of 2026-11-12). Only forms read this way are listed.
+  the owner's eight-minute run of 2026-11-12). `BobbyPin` likewise resolves to
+  `0x0000000A` (`MISC`, whose `FalloutNV.esm` EDID is `Lockpick`) as a fallback when no
+  visible plugin defines a `BobbyPin` EDID [documented: FalloutNV.esm 0x0000000A Lockpick;
+  hypothesis/design: GECK built-in BobbyPin alias]. Only forms read this way are listed.
 - **An enumeration name the table lacks** (an animation group, an actor value, a
   statistic) compiles, with a warning, to code 65535, which no entry has. The table holds
   only the names seen in compiled scripts (scripts.md §2).

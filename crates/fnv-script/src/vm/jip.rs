@@ -140,9 +140,9 @@ pub const JIP_NAMES: [&str; 1] = ["JIP NVSE Plugin"];
 /// (`fnv_ui`), which is all the plugin does for a mod that asks whether it is there.
 /// Not reported, though the catalogue has functions of theirs: yUI (its two ySI trait
 /// functions are built, its menus are not, and a mod that finds it goes on to read its
-/// tiles), and the plugins whose registered name no page gives (ITR, One111,
+/// tiles), and the plugins whose registered name no page gives (ITR, One111, ppNVSE,
 /// vheyes-nvse and the smaller ones): ext-version.md §6.
-pub const PLUGINS: [(&str, f64); 22] = [
+pub const PLUGINS: [(&str, f64); 20] = [
     ("JIP NVSE Plugin", JIP_VERSION),
     ("JIP LN NVSE", JIP_VERSION),
     ("ShowOffNVSE Plugin", 184.0),
@@ -167,15 +167,10 @@ pub const PLUGINS: [(&str, f64); 22] = [
     // "Engine Optimizations; version 100", "HighResLocalMaps; version 12" (#4491)].
     ("Engine Optimizations", 100.0),
     ("HighResLocalMaps", 12.0),
-    // Plugins+ / ppNVSE (ext-pp.md): `"Plugins+"` is the registered name listed in
-    // `docs/spec-notes/ext-version.md` §2a [documented: docs/spec-notes/ext-version.md §2a].
-    // NVForever implements the 42 catalogued ppNVSE functions and clean-room Devkit
-    // loader; `"ppNVSE"` and `"VanillaPluginsPlus"` are registered as aliases
-    // [hypothesis] and all three report `UNOBSERVED_VERSION` pending an original-game
-    // capture [design].
+    // `"Plugins+"` (registered name in `docs/spec-notes/ext-version.md` §2a;
+    // correspondence with `ppNVSE` is [hypothesis]). Reports `UNOBSERVED_VERSION`
+    // pending an original-game capture [design].
     ("Plugins+", UNOBSERVED_VERSION),
-    ("ppNVSE", UNOBSERVED_VERSION),
-    ("VanillaPluginsPlus", UNOBSERVED_VERSION),
 ];
 
 /// The version reported for a plugin the engine builds whose own number is neither

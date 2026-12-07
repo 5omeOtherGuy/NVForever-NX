@@ -1224,29 +1224,32 @@ end",
 }
 
 #[test]
-fn ppnvse_plugin_aliases_report_installed_case_insensitively() {
+fn plugins_plus_reports_installed_and_unregistered_aliases_stay_absent() {
     let h = run(
-        "float i_pp
+        "float i_pl
+float i_pl_hi
+float v_pl
+float i_pp
 float i_vp
-float i_pl
 float v_pp
 float v_vp
-float v_pl
 begin GameMode
+let i_pl := IsPluginInstalled \"Plugins+\"
+let i_pl_hi := IsPluginInstalled \"PLUGINS+\"
+let v_pl := GetPluginVersion \"plugins+\"
 let i_pp := IsPluginInstalled \"ppNVSE\"
-let i_vp := IsPluginInstalled \"vanillapluginsplus\"
-let i_pl := IsPluginInstalled \"PLUGINS+\"
-let v_pp := GetPluginVersion \"ppnvse\"
+let i_vp := IsPluginInstalled \"VanillaPluginsPlus\"
+let v_pp := GetPluginVersion \"ppNVSE\"
 let v_vp := GetPluginVersion \"VanillaPluginsPlus\"
-let v_pl := GetPluginVersion \"Plugins+\"
 end",
     );
     assert_eq!(h.0[&1], Value::Num(1.0));
     assert_eq!(h.0[&2], Value::Num(1.0));
-    assert_eq!(h.0[&3], Value::Num(1.0));
-    assert_eq!(h.0[&4], Value::Num(9999.0));
-    assert_eq!(h.0[&5], Value::Num(9999.0));
-    assert_eq!(h.0[&6], Value::Num(9999.0));
+    assert_eq!(h.0[&3], Value::Num(9999.0));
+    assert_eq!(h.0[&4], Value::Num(0.0));
+    assert_eq!(h.0[&5], Value::Num(0.0));
+    assert_eq!(h.0[&6], Value::Num(-1.0));
+    assert_eq!(h.0[&7], Value::Num(-1.0));
 }
 
 #[test]

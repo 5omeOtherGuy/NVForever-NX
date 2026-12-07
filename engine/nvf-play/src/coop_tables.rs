@@ -14,8 +14,13 @@ use fnv_util::words::{tr, trf};
 use bevy::prelude::*;
 use std::collections::HashMap;
 
+pub mod blackjack;
+
 /// The layouts of the actions, by their `game` byte (never 0).
 pub mod game {
+    /// A blackjack table shared by the players at it (`crate::coop_tables::blackjack`;
+    /// the table is the one in the world, its reference).
+    pub const BLACKJACK: u8 = 1;
     /// The interaction wheel's messages between two players (`crate::coop_social::wire`;
     /// their table the player they are for).
     pub const SOCIAL: u8 = 7;
@@ -24,6 +29,10 @@ pub mod game {
     /// The actor a player is in a conversation with, 0 for none (`crate::coop_talk`;
     /// table 0).
     pub const TALK: u8 = 40;
+    /// A co-op companion's lines and commands to the host and the host's party, offers and
+    /// answers back (`crate::coop_companions`; table 0 to the host, a guest's id or
+    /// [`EVERYONE`] from it).
+    pub const COMPANION: u8 = 61;
     /// The table of an action for every player.
     pub const EVERYONE: u32 = u32::MAX;
 }

@@ -364,6 +364,13 @@ pub fn get_in_zone(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 pub fn get_in_same_cell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let t = a.form(0)?;
+    // A companion a co-op guest leads is with its leader, not the host: the followers
+    // quest's own wait-dismissal ("a waiting companion left in another cell from the
+    // player") asks about the host, and the roster's grace is what lets such a companion
+    // go (`crate::coop_companions`).
+    if t == FormId::PLAYER_REF && g.coop_led(r) {
+        return yes(true);
+    }
     let (c1, c2) = (g.cell_of(r), g.cell_of(t));
     yes(c1.is_some() && c1 == c2)
 }
@@ -537,7 +544,18 @@ pub fn mark_for_delete(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, Stri
 
 pub fn set_destroyed(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
-    g.extra.entry(r).or_default().destroyed = a.num_or(0, 1.0) != 0.0;
+    let on = a.num_or(0, 1.0) != 0.0;
+    // A co-op guest's own quest stages run (its new game's opening), but the stage that
+    // takes a door's destruction back runs only in the host's world: a guest's opening
+    // destroyed Doc Mitchell's front door (VCG01) and it stayed shut to the guest after
+    // the host had walked out [observed: co-op quest pilot, 2026-12-01]. As with
+    // DisablePlayerControls, a guest's quest scripts do not destroy references here; a
+    // reference's own script (one the guest set off) still does [design].
+    if on && g.coop_guest && ctx.quest.is_some() {
+        tracing::info!("co-op: {} would destroy {r} in this guest's world: not here (the host's world decides)", ctx.unit);
+        return none();
+    }
+    g.extra.entry(r).or_default().destroyed = on;
     none()
 }
 

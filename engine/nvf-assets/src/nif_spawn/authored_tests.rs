@@ -581,3 +581,44 @@ fn a_holes_copy_drops_its_height_map_before_the_holes_open() {
     }
 }
 
+
+/// The engine's height gate and the shared one `fnvtool pbr survey` asks
+/// (`fnv_pbr::height::height_gate`) agree: for shapes built from their properties, the built
+/// material's gate equals the shared gate fed the properties as the survey reads them from a
+/// NIF (the alpha class from the NiAlphaProperty flags, double-sided, decal, refraction), and
+/// the shape's own height map (slot 3 with the parallax flag) is drawn exactly where it passes.
+#[test]
+fn the_engine_gate_and_the_shared_gate_agree() {
+    use fnv_pbr::height::{AlphaClass, HeightInputs};
+    let slots = || vec![r"textures\t\floor.dds".to_string(), r"textures\t\floor_n.dds".to_string(), String::new(), r"textures\t\floor_p.dds".to_string()];
+    let base = || Props { textures: slots(), parallax: true, ..Default::default() };
+    let cases = [
+        ("opaque", base()),
+        ("alpha tested", Props { alpha: Some((0x12EC, 127)), ..base() }),
+        ("blended", Props { alpha: Some((0x10ED, 0)), ..base() }),
+        ("blended and tested from the cut up", Props { alpha: Some((0x12ED, 128)), ..base() }),
+        ("additive", Props { alpha: Some((0x000D, 0)), ..base() }),
+        ("double-sided", Props { double_sided: true, ..base() }),
+        ("decal", Props { decal: true, ..base() }),
+        ("refracting", Props { refraction: Some(0.5), ..base() }),
+    ];
+    for (why, props) in cases {
+        let survey = HeightInputs {
+            unlit: false,
+            refract: props.refraction.is_some(),
+            holes: false,
+            alpha: props.alpha.map_or(AlphaClass::Opaque, |(f, t)| fnv_pbr::shape::nif_alpha(f, t).class()),
+            mask_switch: crate::authored::parallax_mask(),
+            double_sided: props.double_sided,
+            decal: props.decal,
+            tangents: true,
+        };
+        let shared = fnv_pbr::height::height_gate(&survey);
+        let mut source = SetTextures::new(None);
+        let (m, _) = shape_material_with(&props, &mut triangle(), &mut source, Tangents::Generate);
+        assert_eq!(crate::authored::height_gate(&m, true), shared, "{why}");
+        if crate::authored::game_parallax_depth() > 0.0 {
+            assert_eq!(m.base.depth_map.is_some(), shared.is_ok(), "{why}: the game's height map is drawn where the shared gate passes");
+        }
+    }
+}

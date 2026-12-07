@@ -1929,7 +1929,8 @@ pub(crate) mod tests {
         assert_eq!(textures(full) - cube + REFLECTION_CUBE_TEXTURES, FULLEST_VIEW_TEXTURES, "the fallback is the layout's count");
         // The three bits #5077 added: the normal prepass and the RTGI volume one sampled texture
         // each, the skin colour none (storage textures, another limit).
-        for (bit, more) in [(K::NORMAL_PREPASS, 1), (K::NVF_RTGI_VOLUME, 1), (K::NVF_SKIN_ALBEDO, 0), (K::NVF_AERIAL_LUT, 1)] {
+        // The aerial LUT (#6125) one (54), the ambient occlusion two (44 and the bent normal's 56).
+        for (bit, more) in [(K::NORMAL_PREPASS, 1), (K::NVF_RTGI_VOLUME, 1), (K::NVF_SKIN_ALBEDO, 0), (K::NVF_AERIAL_LUT, 1), (K::NVF_AMBIENT_OCCLUSION, 2)] {
             assert!(full.contains(bit), "{bit:?}");
             assert_eq!(textures(full) - textures(full.difference(bit)), more, "{bit:?}");
         }

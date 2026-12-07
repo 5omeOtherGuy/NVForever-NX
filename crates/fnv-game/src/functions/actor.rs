@@ -851,6 +851,23 @@ pub fn get_is_playable_race(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value,
 #[cfg(test)]
 mod playable_race_tests;
 
+/// Calling actor's walk speed in units per second [documented: schemas/script/functions.json;
+/// <https://geckwiki.com/index.php?title=GetWalkSpeed>; hypothesis: docs/spec-notes/get-walk-speed.md].
+pub fn get_walk_speed(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let Some(actor) = ctx.subject().ok().filter(|&r| {
+        r == FormId::PLAYER_REF || (r.0 != 0 && g.def_following(r, |_| false).is_some())
+    }) else {
+        return Ok(Value::Num(0.0));
+    };
+    let base = crate::combat::setting(g, "fMoveBaseSpeed", 77.0);
+    let base = if base.is_finite() { base.max(0.0) } else { 0.0 };
+    let speed = base * g.move_speed_mult(actor) * g.leg_speed_mult(actor);
+    Ok(Value::Num(if speed.is_finite() && speed > 0.0 { speed } else { 0.0 }))
+}
+
+#[cfg(test)]
+mod walk_speed_tests;
+
 pub fn get_is_class(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     yes(g.traits_class(r) == Some(a.form(0)?))

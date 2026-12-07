@@ -697,8 +697,10 @@ pub const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const MAX_PNG_RGBA_BYTES: usize = 256 * 1024 * 1024;
 
 /// Normalize texture bytes for [`Dds::parse`], transparently decoding PNG-encoded files
-/// saved with a `.dds` extension (as shipped by community mods that rely on Direct3D 9's
-/// magic-byte sniffing) [documented: Microsoft Direct3D 9 D3DXCreateTextureFromFileInMemory; design].
+/// saved with a `.dds` extension (community mods are suspected to rely on Direct3D 9 /
+/// D3DX9 `D3DXCreateTextureFromFileInMemory` magic-byte sniffing [hypothesis]; transparently
+/// decoding PNG payloads into an uncompressed DDS buffer here is a compatibility choice
+/// [design]).
 ///
 /// - Bytes starting with `b"DDS "` are returned borrowed with zero allocation or copy.
 /// - Bytes starting with [`PNG_MAGIC`] are decoded to RGBA8 (preserving alpha across

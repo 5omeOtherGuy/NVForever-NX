@@ -1,7 +1,7 @@
 {
   "schema": "nvf.nvse.probe.catalog/1",
   "catalog_id": "wave6d14_sup_save_and_lo",
-  "description": "Wave 6D-14 read-only SUP NVSE probe observing GetSaveName 0 and GetSaveName 1 return format (FOS extension vs bare stem) in an isolated staging copy.",
+  "description": "Wave 6D-14 SUP NVSE probe observing GetSaveName 0 and GetSaveName 1 return format (FOS extension vs bare stem) after writing throwaway saves in an isolated staging copy.",
   "game_version": "Fallout: New Vegas 1.4.0.525 (040020D0)",
   "xnvse_version": "6.4.9",
   "official_masters": [
@@ -40,7 +40,7 @@
           ],
           "optional_extender": false,
           "requires_world": true,
-          "mutates_state": false,
+          "mutates_state": true,
           "requires_fixture": null,
           "requires_isolated_staging": true,
           "spec_file": "docs/spec-notes/ext-sup4.md",
@@ -50,8 +50,8 @@
             "GetSavedSaveSize",
             "GetLoadedSaveSize"
           ],
-          "claim": "Observe whether SUP NVSE GetSaveName 0 (last saved) and GetSaveName 1 (last loaded) include the FOS file extension after saving and loading a throwaway test save in an isolated staging copy.",
-          "expected": "Record GetSaveName 0, GetSaveName 1, GetSavedSaveSize 0, and GetLoadedSaveSize 0 after loading and saving a throwaway test save in isolated staging.",
+          "claim": "Observe whether SUP NVSE GetSaveName 0 (last saved) and GetSaveName 1 (last loaded) include the FOS file extension. Prerequisite manual console steps in the isolated staging copy (bUseMyGamesDirectory=0) before running this probe: run 'save supprobe', then 'load supprobe', then 'save supprobe2' so both last-loaded (supprobe) and last-saved (supprobe2) slots are populated.",
+          "expected": "After running the prerequisite console steps ('save supprobe', 'load supprobe', 'save supprobe2') in the isolated staging copy, record GetSaveName 0 (s0), GetSaveName 1 (s1), GetSavedSaveSize 0 (sz0), and GetLoadedSaveSize 0 (sz1) and verify whether s0/s1 include the FOS extension.",
           "script_lines": [
             "string_var sS0 = GetSaveName 0",
             "string_var sS1 = GetSaveName 1",

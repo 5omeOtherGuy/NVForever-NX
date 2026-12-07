@@ -241,8 +241,11 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 (Some(_), _) => zero,
             }
         }
-        // `type`: 0 the last save's name, 1 the last load's. Normalize the stem to
-        // a FOS name [design] (see docs/spec-notes/ext-sup4.md).
+        // `type`: 0 the last save's name, 1 the last load's, with the `.fos` extension
+        // [observed: 2026-12-07, `tools/capture/nvse/catalogs/wave6d14_sup_save_and_lo.json`
+        // (`w6d14_sup_get_save_name`): `s0=[supprobe2.fos]`, `s1=[supprobe.fos]`]. Normalize
+        // NVForever's `.nvfsave` / bare stems to `<stem>.fos` [design] (see
+        // `docs/spec-notes/ext-sup4.md`).
         "getsavename" => {
             let f = if num(args, 0, 0.0) as i64 == 1 { &g.save_files.loaded } else { &g.save_files.saved };
             let stem = f.as_ref().map_or("", |f| f.name.as_str());

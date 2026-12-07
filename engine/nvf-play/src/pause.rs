@@ -5369,11 +5369,14 @@ fn choose(
             *page = if leave { Page::Main } else { Page::Settings { selected: sel } };
         }
         // The mod's page takes the pointer and the keys through its tiles
-        // (`crate::tiles::input`); Esc, Backspace or Back go back to the column.
-        // MCM's window closing itself (its Back) closes the page too (`crate::tiles::mods`).
+        // (`crate::tiles::input`); Esc, Backspace (when not typing in a mod search box) or
+        // Back go back to the column [design, #6376]. MCM's window closing itself (its Back)
+        // closes the page too (`crate::tiles::mods`).
         Page::Mods => {
             let by_mod = mods_page.as_deref().is_some_and(|m| m.closed);
-            if by_mod || keys.any_just_pressed([KeyCode::Escape, KeyCode::Backspace]) || clicked == Some(PauseButton::Back) || act("back") {
+            let typing = mods_page.as_deref().is_some_and(|m| m.text_input);
+            let leave_key = keys.just_pressed(KeyCode::Escape) || (!typing && keys.just_pressed(KeyCode::Backspace));
+            if by_mod || leave_key || clicked == Some(PauseButton::Back) || act("back") {
                 info!("pause menu: mods page closed");
                 *page = Page::Main;
             }

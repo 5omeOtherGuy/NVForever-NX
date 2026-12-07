@@ -467,3 +467,26 @@ fn unrepresentable_file_mtime_returns_empty_script_results() {
     assert_eq!(size(&mut g), 5.0, "the same admitted file has representable metadata");
     assert!(!text(&mut g).is_empty());
 }
+
+#[test]
+fn write_to_json_append_on_null_root_creates_array_while_object_pointer_creates_object() {
+    let f = fixture();
+    let mut g = game(&f);
+    let (_game_dir, layer) = folders();
+
+    // RFC 6902 "/-" on a missing/null root initializes an array: [val1], then [val1, val2].
+    assert_eq!(n(&mut g, r#"WriteToJSON 11 "Data\Config\null_root_arr.json" "/-" 0 0 1"#), 1.0);
+    assert_eq!(n(&mut g, r#"WriteToJSON 22 "Data\Config\null_root_arr.json" "/-" 0 0 1"#), 1.0);
+    assert_eq!(n(&mut g, r#"ReadFromJSON "Data\Config\null_root_arr.json" "/0" 0 0"#), 11.0);
+    assert_eq!(n(&mut g, r#"ReadFromJSON "Data\Config\null_root_arr.json" "/1" 0 0"#), 22.0);
+    let arr_path = layer.join("GameRoot").join("Data").join("Config").join("null_root_arr.json");
+    let arr_val: serde_json::Value = serde_json::from_slice(&std::fs::read(&arr_path).unwrap()).unwrap();
+    assert_eq!(arr_val, serde_json::json!([11.0, 22.0]));
+
+    // Regular object pointer ("/key") on a missing/null root still initializes an object.
+    assert_eq!(n(&mut g, r#"WriteToJSON 42 "Data\Config\null_root_obj.json" "/key" 0 0 1"#), 1.0);
+    assert_eq!(n(&mut g, r#"ReadFromJSON "Data\Config\null_root_obj.json" "/key" 0 0"#), 42.0);
+    let obj_path = layer.join("GameRoot").join("Data").join("Config").join("null_root_obj.json");
+    let obj_val: serde_json::Value = serde_json::from_slice(&std::fs::read(&obj_path).unwrap()).unwrap();
+    assert_eq!(obj_val, serde_json::json!({ "key": 42.0 }));
+}

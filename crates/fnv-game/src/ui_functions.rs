@@ -69,7 +69,6 @@ fn set_script_value(g: &mut Game<'_>, path: &str, count: Count, value: Value) ->
         g.ui_tree.set_trait(tile, "visible", value);
         return true;
     }
-    let Value::Num(_) = &value else { return false };
     let Some((tile, name)) = g.ui_tree.missing_user_trait_target(path, count)
         .filter(|&(tile, _)| accepts_missing_trait(g, tile))
     else {
@@ -131,6 +130,7 @@ fn click(g: &mut Game, tile: Option<fnv_ui::TileId>, times: usize) -> bool {
         g.ui_used = true;
         crate::ui_hud::flush(g);
     }
+    g.apply_script_item_filter_click(tile, times);
     g.ui_pointer.stamp = crate::dialogue::conversation_stamp(g.dialogue_serial, g.dialogue.as_ref());
     for _ in 0..times {
         g.ui_pointer.script_click(&mut g.ui_tree, tile);
@@ -265,6 +265,9 @@ pub fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, Stri
     // end [hypothesis: mod minigames inject a component whose
     // traits copy the screen's size and read them on the next line].
     if matches!(lname, "getuifloat" | "getuifloatalt" | "getuifloatinherited" | "getuistring") {
+        if lname == "getuistring" {
+            g.refresh_ui_player_text();
+        }
         g.ui_tree.update_values();
     }
     Some(Ok(match lname {

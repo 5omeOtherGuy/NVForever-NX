@@ -786,6 +786,14 @@ fn terrain_parallax_composes_with_every_folded_variant_and_is_absent_without_its
             let defs: Vec<ShaderDefVal> = terrain_defs(bindless, bake, height, anti, parallax).into_iter().filter(|d| *d != ShaderDefVal::from("VERTEX_UVS_B")).collect();
             compose(&modules, entry, &defs);
         }
+        // #6075: Physical lighting adds the parallax self-shadow wherever the def composes
+        // (the game never asks for the def with anti-tiling: terrain.rs `parallax_def`), and
+        // display-value mode holds none of it.
+        assert!(!on.contains("parallax_self_shadow"), "bindless={bindless} height={height} anti={anti}: no POM self-shadow in display-value mode");
+        let mut phys_defs = terrain_defs(bindless, false, height, anti, true);
+        phys_defs.push("NVF_PHYSICAL_PBR".into());
+        let phys_on = compose(&modules, entry, &phys_defs);
+        assert!(phys_on.contains("parallax_self_shadow"), "bindless={bindless} height={height} anti={anti}: POM self-shadow under Physical lighting");
     }}
     // A bake copy never takes the def (terrain.rs `parallax_def`), but the variant composes.
     compose(&modules, entry, &terrain_defs(true, true, false, false, true));

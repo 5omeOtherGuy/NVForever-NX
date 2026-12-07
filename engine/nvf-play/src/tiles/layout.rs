@@ -209,13 +209,15 @@ struct Context {
     clip: Option<Rect>,
     /// The crop without the parent's own window, for a tile marked outside it.
     clip_above: Option<Rect>,
+    /// The box of the nearest active ancestor `<clipwindow>` for `<clips>` descendants.
+    window: Option<Rect>,
     t15: bool,
     locus: Locus,
 }
 
 impl Default for Context {
     fn default() -> Self {
-        Self { rect: Rect::default(), depth: 0.0, alpha: 255.0, visible: true, clip: None, clip_above: None, t15: false, locus: Locus::Additive }
+        Self { rect: Rect::default(), depth: 0.0, alpha: 255.0, visible: true, clip: None, clip_above: None, window: None, t15: false, locus: Locus::Additive }
     }
 }
 
@@ -312,8 +314,14 @@ fn place(tile: &Tile, kind: &Kind, parent: Context, measure: &Measure<'_>) -> Co
             _ => parent.alpha * number(tile, "alpha", 255.0).clamp(0.0, 255.0) / 255.0,
         },
         visible: parent.visible && tile.get("visible").is_none_or(Value::truthy),
-        clip: if tile.get(fnv_ui::input::OUTSIDE_CLIP).is_some_and(Value::truthy) { parent.clip_above } else { parent.clip },
+        clip: fnv_ui::input::window_clip(
+            tile,
+            if tile.get(fnv_ui::input::OUTSIDE_CLIP).is_some_and(Value::truthy) { parent.clip_above } else { parent.clip },
+            parent.window,
+            Rect::intersect,
+        ),
         clip_above: parent.clip_above,
+        window: parent.window,
         t15: parent.t15,
         locus: parent.locus,
     }
@@ -322,8 +330,20 @@ fn place(tile: &Tile, kind: &Kind, parent: Context, measure: &Measure<'_>) -> Co
 /// What a tile's children stand in: `context` is the tile's own, `above` its parent's.
 fn children_context(tile: &Tile, mut context: Context, above: Context) -> Context {
     context.clip_above = context.clip;
+    // Under `Locus::Full` (StartMenu / Mods pages), match `fnv_ui::input` (`by_locus`):
+    // any `<clipwindow> 1` activates `context.window` so descendant `<clips> 1` tiles
+    // opt into the ancestor clipwindow (applied in `place` via `window_clip`) rather
+    // than self-clipping their own children to a collapsed self-rect. Standard
+    // `Locus::Additive` menus and `Locus::ExplicitFalse` HUD overlays keep the
+    // existing `clips_children` rule unchanged.
+    let by_locus = matches!(context.locus, Locus::Full);
+    if by_locus && tile.get("clipwindow").is_some_and(Value::truthy) {
+        context.window = Some(context.clip.map_or(context.rect, |clip| clip.intersect(context.rect)));
+    }
     // `clips`, or a `clipwindow` its menu turned on: the same rule as under the pointer.
-    if fnv_ui::input::clips_children(tile) {
+    let clip_window_on = tile.get("clipwindow").is_some_and(Value::truthy) && tile.get(fnv_ui::input::CLIP_WINDOW_ON).is_some_and(Value::truthy);
+    let clips_self = if by_locus && above.window.is_some() { clip_window_on } else { fnv_ui::input::clips_children(tile) };
+    if clips_self {
         context.clip = Some(context.clip.map_or(context.rect, |clip| clip.intersect(context.rect)));
     }
     // A mark only a menu's model writes (`fnv_ui::input::NO_ORIGIN`), the same under the pointer.
@@ -872,5 +892,66 @@ mod tests {
         ui.unload_tile(rect);
         assert!(layout(&ui, root, &unmeasured, false).is_empty());
         assert!(layout(&ui, rect, &unmeasured, false).is_empty());
+    }
+
+    #[test]
+    fn locus_full_clips_descendant_inside_clipwindow_clips_to_ancestor_without_self_clipping_children() {
+        // An ancestor `<clipwindow> 1` container with a descendant `<clips> 1` row
+        // (0-width, 36-tall) holding a text title and a dropdown list at y=36.
+        let (ui, root) = tree(
+            r#"<menu name="M">
+              <hotrect name="ScrollWindow">
+                <x>10</x><y>20</y><width>300</width><height>400</height><locus>1</locus><clipwindow>1</clipwindow>
+                <rect name="ListContainer">
+                  <locus>1</locus>
+                  <hotrect name="ListRow">
+                    <x>10</x><y>0</y><width>0</width><height>36</height><alpha>0</alpha><locus>1</locus><clips>1</clips>
+                    <text name="RowTitle"><x>25</x><y>4</y><string>Entry Header</string></text>
+                    <rect name="DropdownList">
+                      <x>0</x><y>36</y><locus>1</locus>
+                      <text name="DropdownItem"><x>25</x><y>0</y><string>Sub Entry</string></text>
+                    </rect>
+                  </hotrect>
+                </rect>
+              </hotrect>
+            </menu>"#,
+        );
+        let measure = |_: f64, s: &str, _: Option<f64>| (s.len() as f64 * 10.0, 20.0);
+        let items = layout_by_locus_visible(&ui, root, &measure, true);
+        let expected_window = Some(Rect { left: 10.0, top: 20.0, width: 300.0, height: 400.0 });
+        let at = |name: &str| items.iter().find(|i| ui.tile(i.tile).name == name).unwrap();
+        assert_eq!(at("RowTitle").clip, expected_window, "RowTitle must inherit ancestor ScrollWindow clipwindow, not 0-width ListRow self-rect");
+        assert_eq!(at("DropdownItem").clip, expected_window, "DropdownItem at y=36 must inherit ancestor ScrollWindow clipwindow, not be clipped by ListRow height=36");
+        assert_eq!(at("RowTitle").rect.width, 120.0);
+        assert_eq!(at("DropdownItem").rect.top, 56.0);
+    }
+
+    #[test]
+    fn additive_and_hud_overlay_layouts_leave_unmarked_clipwindow_and_clips_unchanged() {
+        let (ui, root) = tree(
+            r#"<menu name="M">
+              <hotrect name="ScrollWindow">
+                <x>10</x><y>20</y><width>300</width><height>400</height><locus>1</locus><clipwindow>1</clipwindow>
+                <rect name="ListContainer">
+                  <locus>1</locus>
+                  <hotrect name="ListRow">
+                    <x>10</x><y>0</y><width>0</width><height>36</height><locus>1</locus><clips>1</clips>
+                    <text name="RowTitle"><x>25</x><y>4</y><string>Entry Header</string></text>
+                  </hotrect>
+                  <text name="DirectClips"><x>5</x><y>5</y><clips>1</clips><string>Direct</string></text>
+                </rect>
+              </hotrect>
+            </menu>"#,
+        );
+        let measure = |_: f64, s: &str, _: Option<f64>| (s.len() as f64 * 10.0, 20.0);
+        let self_row_clip = Some(Rect { left: 20.0, top: 20.0, width: 0.0, height: 36.0 });
+
+        for items in [layout(&ui, root, &measure, true), layout_hud_overlay(&ui, root, &measure, false)] {
+            let at = |name: &str| items.iter().find(|i| ui.tile(i.tile).name == name).unwrap();
+            // Unmarked `<clipwindow> 1` does NOT activate `context.window` outside `Locus::Full`,
+            // so `<clips> 1` keeps self-clipping its children and DirectClips gets no ancestor window clip.
+            assert_eq!(at("RowTitle").clip, self_row_clip);
+            assert_eq!(at("DirectClips").clip, None);
+        }
     }
 }

@@ -51,6 +51,12 @@ pub enum ScriptEffect {
     /// OnActivate blocks end in `Activate` on every branch [observed: FalloutNV.esm SCPT
     /// 0x001746C1 on Lucky38MrHouseTerminal]; before, nothing opened (#1532).
     OpenTerminal(u32),
+    /// A script's `Activate` with the player as action ref found its reference locked
+    /// and the player without the key: the lockpicking menu, or the line saying why not,
+    /// as pressing the activate key does (`crate::lockpick`, docs/spec-notes/
+    /// lockpicking.md §4). Doors whose OnActivate ends in `Activate` (TTW's Overseer's
+    /// office door, #6146) only said they were locked before.
+    OpenLockpick(u32),
 }
 
 /// A short line for the top left of the view (`crate::corner_messages`). A message
@@ -63,6 +69,10 @@ pub struct Note {
     pub icon: Option<String>,
     /// The seconds it stays (MESG Display Time); none for the default time.
     pub seconds: Option<f32>,
+    /// True when `fnv-game` already handled ShowOff `OnCornerMessage` dispatch policy
+    /// (`ShowMessage`, `MessageEx`, `MessageExAlt`), so `nvf-play` does not fire it a
+    /// second time [design].
+    pub already_queued: bool,
 }
 
 impl From<String> for Note {
@@ -365,6 +375,12 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
                     out.push(ScriptEffect::OpenTerminal(reference.0));
                     continue;
                 }
+                // Locked, without the key: the lockpicking menu or its refusal, as by hand
+                // (`activate.rs`, #6146).
+                if *by == player && matches!(a.outcome, Outcome::Locked { .. }) {
+                    out.push(ScriptEffect::OpenLockpick(reference.0));
+                    continue;
+                }
                 for eff in ctx.activation_effects(&a, *reference) {
                     match eff {
                         Effect::RefChanged(id) => changed(&mut out, FormId(id)),
@@ -394,10 +410,12 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
                     out.push(ScriptEffect::MessageBox(BoxMessage { message: message.0, text, buttons: buttons.clone(), hidden: hidden.clone() }));
                 } else if !text.trim().is_empty() {
                     let (icon, seconds) = ctx.message_look(*message);
-                    push_notify(&mut out, i, Note { text, icon, seconds });
+                    push_notify(&mut out, i, Note { text, icon, seconds, already_queued: true });
                 }
             }
-            EventKind::NoteShown { text, icon, seconds } if !text.trim().is_empty() => push_notify(&mut out, i, Note { text: text.clone(), icon: icon.clone(), seconds: Some(*seconds) }),
+            EventKind::NoteShown { text, icon, seconds } if !text.trim().is_empty() => {
+                push_notify(&mut out, i, Note { text: text.clone(), icon: icon.clone(), seconds: Some(*seconds), already_queued: true })
+            }
             // The first objective of a quest to be shown adds the quest [documented: GECK
             // wiki SetObjectiveDisplayed]; an objective without text or a quest without a
             // name is not shown [hypothesis] (quest-messages.md §5).
@@ -444,7 +462,7 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
             EventKind::BookRead { actor, points, .. } if *actor == player && *points == 0.0 && ctx.tweaks().is_some_and(|t| t.no_book_message_without_gain) => {}
             EventKind::BookRead { actor, value, skill, .. } if *actor == player => {
                 let name = ctx.skill_name(*skill);
-                push_notify(&mut out, i, Note { text: format!("{name} increased to {}", value.round()), icon: None, seconds: None });
+                push_notify(&mut out, i, Note { text: format!("{name} increased to {}", value.round()), ..Note::default() });
             }
             EventKind::ItemRemoved { from, item, count, silent: false } if *from == player => {
                 let n = ctx.name(*item);
@@ -461,7 +479,7 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
     const MANY: usize = 4;
     // The player's tweak sets how long these lines stay [design: docs/design/tweaks.md].
     let seconds = ctx.tweaks().map(|t| t.item_added_seconds).filter(|s| *s > 0.0);
-    let line = |text: String| ScriptEffect::Notify(Note { text, icon: None, seconds });
+    let line = |text: String| ScriptEffect::Notify(Note { text, seconds, ..Note::default() });
     if added.len() >= MANY {
         let total: i32 = added.iter().map(|(_, n)| n).sum();
         out.push(line(format!("{} items added ({total} in all)", added.len())));
@@ -1084,10 +1102,15 @@ mod tests {
         assert_eq!(e, vec![ScriptEffect::DoorTravel(Travel { world: Some(WORLD), interior: None, feet: [1004.3, 8722.3, 1024.0], heading_deg: 0.0, pitch_deg: None })]);
         // Another actor going through the same door does not move the player.
         assert!(run(vec![EventKind::Activated { reference: DOOR, by: FormId(0x99), outcome: o }]).is_empty());
-        // A locked door says so.
-        let locked = Activation { outcome: Outcome::Locked { level: 255 }, unlocked_with: None, script: None };
-        let e = run(vec![EventKind::Activated { reference: DOOR, by: FormId::PLAYER_REF, outcome: Some(serde_json::to_value(&locked).unwrap()) }]);
-        assert_eq!(e, vec![ScriptEffect::Notify("Gate is locked (Requires Key)".into())]);
+        // A locked door goes to the lockpicking menu, which picks it or says why not
+        // (here: Requires Key), as by hand (#6146); not for another actor.
+        for level in [0, 255] {
+            let locked = Activation { outcome: Outcome::Locked { level }, unlocked_with: None, script: None };
+            let o = Some(serde_json::to_value(&locked).unwrap());
+            let e = run(vec![EventKind::Activated { reference: DOOR, by: FormId::PLAYER_REF, outcome: o.clone() }]);
+            assert_eq!(e, vec![ScriptEffect::OpenLockpick(DOOR.0)]);
+            assert!(run(vec![EventKind::Activated { reference: DOOR, by: FormId(0x99), outcome: o }]).is_empty());
+        }
     }
 
     #[test]
@@ -1121,7 +1144,7 @@ mod tests {
             e,
             vec![
                 // A message's line has its record's icon and time; the others have neither.
-                ScriptEffect::Notify(Note { text: "To jump, press Space.".into(), icon: Some("icons\\pain.dds".into()), seconds: Some(10.0) }),
+                ScriptEffect::Notify(Note { text: "To jump, press Space.".into(), icon: Some("icons\\pain.dds".into()), seconds: Some(10.0), already_queued: true }),
                 ScriptEffect::MessageBox(BoxMessage { message: 0xBB, text: "Old World Blues has been loaded.".into(), buttons: vec![], hidden: vec![] }),
                 ScriptEffect::MessageBox(BoxMessage { message: 0xCC, text: "Hardcore?".into(), buttons: vec!["No".into(), "Yes".into()], hidden: vec![] }),
                 // The quest was listed already: no "Quest added".
@@ -1191,7 +1214,7 @@ mod tests {
             vec![
                 ScriptEffect::MessageBox(BoxMessage { message: 0xBB, text: "Box survives".into(), buttons: vec![], hidden: vec![] }),
                 ScriptEffect::Quest(QuestNotice::Completed("Back in the Saddle".into())),
-                ScriptEffect::Notify("after clear".into()),
+                ScriptEffect::Notify(Note { text: "after clear".into(), already_queued: true, ..Note::default() }),
                 ScriptEffect::ItemAddedSound(CAPS),
                 ScriptEffect::Notify("form 15169 added".into()),
             ]
@@ -1225,9 +1248,9 @@ mod tests {
         assert_eq!(
             e,
             vec![
-                ScriptEffect::Notify(Note { text: "Guns increased to 53".into(), icon: None, seconds: None }),
-                ScriptEffect::Notify(Note { text: "Critical hit on Giant Soldier Ant".into(), icon: None, seconds: Some(2.0) }),
-                ScriptEffect::Notify(Note { text: "With icon.".into(), icon: Some("icons\\pain.dds".into()), seconds: Some(10.0) }),
+                ScriptEffect::Notify(Note { text: "Guns increased to 53".into(), ..Note::default() }),
+                ScriptEffect::Notify(Note { text: "Critical hit on Giant Soldier Ant".into(), seconds: Some(2.0), already_queued: true, ..Note::default() }),
+                ScriptEffect::Notify(Note { text: "With icon.".into(), icon: Some("icons\\pain.dds".into()), seconds: Some(10.0), already_queued: true }),
             ]
         );
     }

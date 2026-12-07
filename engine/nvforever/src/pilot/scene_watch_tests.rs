@@ -170,10 +170,11 @@ fn qualifying_bystander_pauses_the_walk_even_when_the_hostile_target_speaks_firs
 #[test]
 fn switch_detour_ignores_its_hostile_target_and_the_inherited_foe() {
     walk_scene(|pilot, route, hands| {
-        let detour_pos = [64.0, 64.0, 0.0];
+        let detour_pos = [256.0, 64.0, 0.0];
         let detour = walk_to(Place { space: route.goal.space, pos: detour_pos }, Some(BYSTANDER), 16.0, pilot.now, hands.feet());
         route.side = Some((BYSTANDER, 0x808, Box::new(detour)));
         hands.game(|g| {
+            g.world.get(BYSTANDER).unwrap().pos = detour_pos;
             for actor in [TARGET, BYSTANDER] {
                 g.start_combat(actor, FormId::PLAYER_REF);
                 assert_eq!(g.combat_target_of(actor), Some(FormId::PLAYER_REF));

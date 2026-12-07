@@ -73,6 +73,13 @@ impl Sources<'_> {
         self.body.as_ref().and(self.script.as_deref())
             .and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.player.look.as_ref())
     }
+
+    fn biped_models(&self, worn: &[FormId]) -> fnv_actor::resolve::BipedModels {
+        let Some(world) = self.world.as_deref() else { return Default::default() };
+        self.script.as_deref().and_then(|s| s.rt.as_ref()).map_or_else(Default::default, |rt| {
+            crate::player_body::equipped_biped_models(&world.actors, worn, |id| rt.game.biped_model_path_overrides(id))
+        })
+    }
 }
 
 /// The admitted source, not merely the last worn vector. A real empty body is
@@ -81,6 +88,7 @@ impl Sources<'_> {
 struct Provider {
     body: bool,
     worn: Vec<FormId>,
+    biped_models: fnv_actor::resolve::BipedModels,
     look: Option<fnv_game::chargen::Look>,
     change: fnv_actor::Change,
 }
@@ -90,13 +98,16 @@ impl Provider {
         sources.world.as_ref().is_some_and(|world|
             self.body == sources.body.is_some()
                 && sources.worn().as_deref() == Some(self.worn.as_slice())
+                && self.biped_models == sources.biped_models(&self.worn)
                 && self.look.as_ref() == sources.look()
                 && self.change == world.change(FormId::PLAYER_REF.0))
     }
 
     fn read(sources: &Sources<'_>) -> Option<Self> {
         let world = sources.world.as_deref()?;
-        Some(Self {body:sources.body.is_some(), worn:sources.worn()?.into_owned(),
+        let worn = sources.worn()?.into_owned();
+        let biped_models = sources.biped_models(&worn);
+        Some(Self {body:sources.body.is_some(), worn, biped_models,
             look:sources.look().cloned(),change:world.change(FormId::PLAYER_REF.0)})
     }
 }
@@ -177,8 +188,7 @@ fn retire(
         provider.as_ref().filter(|p| !p.worn.is_empty()).and_then(|p| {
             let look = p.look.as_ref().map(nvf_play::creator::actor_look);
             let world = sources.world.as_deref()?;
-            if let Some(look) = look.as_ref() { resolved_model_path(world,&p.worn,Some(look)) }
-            else { model_path(world,&p.worn) }
+            resolved_model_path_with_biped_models(world, &p.worn, look.as_ref(), &p.biped_models)
         })
     } else { None };
     let provider_changed = inputs_changed || (refresh && model != owned.model);
@@ -222,13 +232,19 @@ fn retire(
 }
 
 /// This is the same actor-part resolver the player body uses, without changing it.
+#[cfg(any(test, feature = "dialogue-model-capture"))]
 pub(crate) fn model_path(world: &ActorWorld, worn: &[FormId]) -> Option<String> {
-    resolved_model_path(world, worn, None)
+    resolved_model_path_with_biped_models(world, worn, None, &Default::default())
 }
 
-fn resolved_model_path(world: &ActorWorld, worn: &[FormId], look: Option<&fnv_actor::Look>) -> Option<String> {
-    let appearance = world.resolve_as(FormId::PLAYER_BASE.0, FormId::PLAYER_REF.0,
-        Some(worn), look).ok()?;
+fn resolved_model_path_with_biped_models(
+    world: &ActorWorld,
+    worn: &[FormId],
+    look: Option<&fnv_actor::Look>,
+    biped_models: &fnv_actor::resolve::BipedModels,
+) -> Option<String> {
+    let appearance = world.resolve_as_with_biped_models(FormId::PLAYER_BASE.0, FormId::PLAYER_REF.0,
+        Some(worn), look, biped_models).ok()?;
     appearance.parts.into_iter().find(|p| p.role == "armor"
         && world.actors.armors.get(&p.form).is_some_and(|a| a.slots & slot::PIPBOY != 0))
         .map(|p| p.model)

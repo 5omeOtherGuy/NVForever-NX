@@ -647,9 +647,17 @@ impl Game<'_> {
     pub(crate) fn activate_effect(&mut self, id: u32) {
         let Some(e) = self.effects.iter_mut().find(|e| e.id == id) else { return };
         e.inactive = false;
-        self.start_change(id);
-        self.effect_archetype_start(id);
-        self.effect_started(id);
+        let (target, source, index, caster) = (e.target, e.source, e.index, e.caster);
+        let start = |g: &mut Self| {
+            g.start_change(id);
+            g.effect_archetype_start(id);
+            g.effect_started(id);
+        };
+        if self.data.sig(self.unclone(source)) == Some(*b"ALCH") {
+            start(self);
+        } else {
+            self.with_itr_effect_application(target, source, index, caster, start);
+        }
     }
 
     pub(crate) fn deactivate_effect(&mut self, id: u32) {
@@ -657,6 +665,10 @@ impl Game<'_> {
         self.end_change(id);
         if let Some(e) = self.effects.iter_mut().find(|e| e.id == id) {
             e.inactive = true;
+            let (target, source, index, caster) = (e.target, e.source, e.index, e.caster);
+            if (e.permanent || e.duration > 0.0) && self.data.sig(self.unclone(source)) != Some(*b"ALCH") {
+                self.itr_effect_event(false, target, source, index, caster);
+            }
         }
     }
 }

@@ -191,7 +191,42 @@ interface ui {
     set-text: func(path: string, v: string) -> result<_, error>;
 }
 
-world code-mod-base {
+interface visual-bones {
+  use types.{ref-id, transform, error, vec3};
+  resource skeleton {
+    bone: func(name: string) -> option<u32>;               // index, by NIF node name
+    bone-names: func() -> list<string>;
+    world-transform: func(bone: u32) -> transform;         // after animation, this frame
+    local-transform: func(bone: u32) -> transform;
+    parent: func(bone: u32) -> option<u32>;
+    set-local-override: func(bone: u32, t: transform);     // applied before skinning
+    clear-override: func(bone: u32);
+  }
+  skeleton-of: func(r: ref-id) -> result<skeleton, error>; // 3D must be loaded
+  velocity: func(r: ref-id) -> vec3;
+  is-first-person: func(r: ref-id) -> bool;
+  camera-distance: func(r: ref-id) -> f32;
+  is-ragdolled: func(r: ref-id) -> bool;
+}
+
+interface nif-data {
+  use types.{ref-id, form-id};
+  // NiStringExtraData / NiFloatExtraData / NiIntegerExtraData by name, on the
+  // model of a worn item or a reference.
+  string-data: func(model-of: form-id, node: option<string>, name: string) -> option<string>;
+  float-data:  func(model-of: form-id, node: option<string>, name: string) -> option<f32>;
+  int-data:    func(model-of: form-id, node: option<string>, name: string) -> option<s32>;
+}
+
+interface world-query {
+  use types.{vec3};
+  record hit { point: vec3, normal: vec3, distance: f32 }
+  raycast: func(%from: vec3, to: vec3) -> option<hit>;     // static world only
+  wind: func() -> vec3;
+  water-height-at: func(p: vec3) -> option<f32>;
+}
+
+world code-mod-lifecycle {
     import types;
     import log;
     import game-time;
@@ -207,8 +242,12 @@ world code-mod-base {
     import storage;
 
     export init: func() -> result<_, string>;
-    export on-visual-tick: func(dt: f32);
     export on-shutdown: func();
+}
+
+world code-mod-base {
+    include code-mod-lifecycle;
+    export on-visual-tick: func(dt: f32);
 }
 
 // The original guest world keeps its source-level lifecycle API.
@@ -236,11 +275,28 @@ world code-mod-gameplay {
     export on-hook: func(h: hook, input: list<u8>) -> list<u8>;
 }
 
+world code-mod-visual-apis {
+    import visual-bones;
+    import nif-data;
+    import world-query;
+}
+
+world code-mod-visual {
+    include code-mod;
+    include code-mod-visual-apis;
+}
+
+world code-mod-gameplay-visual {
+    include code-mod-gameplay;
+    include code-mod-visual-apis;
+}
+
 // Host link surface. Optional exports are resolved separately.
 world code-mod-host {
-    include code-mod-base;
+    include code-mod-lifecycle;
     import events;
     import hooks;
     import config;
     import ui;
+    include code-mod-visual-apis;
 }

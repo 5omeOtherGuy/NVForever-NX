@@ -56,7 +56,6 @@ come from MO2; its code does not. Only this page changes.
     when the copy ends. Nothing is downloaded from the internet. **Install…** opens the
     installer with it again, and **Remove** deletes the kept copy after a second click (the
     mods it made stay).
-  - Saves.
   - Tools: outside programs the player adds by file picker (a program, a `.sh` file or an
     AppImage), each with its own arguments and starting folder. A path inside the game
     folder is stored relative to it; a path that is gone says "not found" and **Locate…**

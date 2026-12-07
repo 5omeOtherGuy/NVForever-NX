@@ -1224,6 +1224,7 @@ fn single_player_package_changes_draw_the_random_roll_once() {
     f.data.package_defs.get_mut(&FormId(P_STAY)).unwrap().conditions =
         vec![Condition { cmp: Cmp::Ge, or: false, run_on: RunOn::Subject, function: 0x104D - 0x1000, params: Vec::new(), rhs: Operand::Value(0.0) }];
     let mut g = game(&f);
+    g.cfg.package_interval = Some(10.0);
     g.evaluate_package(actor());
     for (opcode, name) in [(0x1098u16, "RemoveScriptPackage"), (0x11FA, "ResetAI")] {
         g.extra.entry(actor()).or_default().script_package = Some(FormId(P_LEAVE));

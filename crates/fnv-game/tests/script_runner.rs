@@ -521,3 +521,73 @@ fn udf_files_compile_without_running_and_name_what_is_unknown() {
 
     std::fs::remove_dir_all(&base).ok();
 }
+
+#[test]
+fn script_runner_allows_large_finite_init_loop_while_regular_runs_keep_default_budget() {
+    use fnv_game::mod_files::{set_roots, Roots};
+    use fnv_game::trace::EventKind;
+    let _guard = ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let base = fresh_temp_dir("sr-large-loop");
+    let sr = base.join("NVSE/plugins/scripts");
+    std::fs::create_dir_all(&sr).unwrap();
+    // 40,000 iterations * ~4 statements/iteration (~160,000 statements): exceeds the
+    // 100,000-statement per-frame guard, simulating ESPless startup loops over all
+    // loaded CELL/LIGH forms.
+    let loop_body = "int i\nint n\nlet i := 40000\nwhile (i -= 1) > -1\n    let n += 1\n    if n > 0\n        let n += 0\n    endif\nloop\nset SROrder to n\n";
+    std::fs::write(sr.join("gr_large_loop.txt"), loop_body).unwrap();
+    set_roots(Roots { read: vec![base.clone()], ..Roots::default() });
+
+    let f = fixture();
+    let mut g = game(&f);
+    assert_eq!(GameConfig::default().max_steps, 100_000);
+    let runs = g.run_script_runner(Moment::Restart);
+    assert_eq!(runs, vec![fnv_game::script_runner::SrRun { path: "gr_large_loop.txt".into(), result: Ok(()) }]);
+    let script_errors: Vec<_> = g.events.iter().filter(|e| matches!(e.kind, EventKind::ScriptError { .. })).collect();
+    assert!(script_errors.is_empty(), "expected 0 script errors, got {script_errors:?}");
+    assert_eq!(value(&mut g, "SROrder"), 40_000.0, "entire 40,000-iteration Script Runner init loop completed");
+
+    // Outside Script Runner, the exact same loop still aborts at the default 100,000-step
+    // per-frame guard.
+    let err = g
+        .run_query(&format!("Begin Function {{ }}\n{loop_body}End\n"), fnv_game::game::RunCtx::default())
+        .expect_err("non-ScriptRunner run must still hit the 100,000-step guard");
+    assert!(err.contains("step budget of 100000 statements exceeded"), "unexpected error: {err}");
+
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn script_runner_infinite_loop_still_terminates_at_safety_cap() {
+    use fnv_game::mod_files::{set_roots, Roots};
+    use fnv_game::trace::EventKind;
+    let _guard = ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let base = fresh_temp_dir("sr-infinite-loop");
+    let sr = base.join("NVSE/plugins/scripts");
+    std::fs::create_dir_all(&sr).unwrap();
+    std::fs::write(sr.join("gr_a_infinite.txt"), "while 1\nloop\n").unwrap();
+    std::fs::write(sr.join("gr_b_after.txt"), "set SROrder to 7\n").unwrap();
+    set_roots(Roots { read: vec![base.clone()], ..Roots::default() });
+
+    let f = fixture();
+    let mut g = game(&f);
+    let runs = g.run_script_runner(Moment::Restart);
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert_eq!(runs[0].path, "gr_a_infinite.txt");
+    assert!(runs[0].result.is_err(), "infinite Script Runner loop must abort cleanly");
+    assert_eq!(runs[1], fnv_game::script_runner::SrRun { path: "gr_b_after.txt".into(), result: Ok(()) });
+
+    let expected_cap = format!("step budget of {} statements exceeded", fnv_game::script_runner::SCRIPT_RUNNER_MAX_STEPS);
+    let errors: Vec<_> = g
+        .events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::ScriptError { unit, error } => Some((unit.as_str(), error.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].1.contains(&expected_cap), "expected cap message {expected_cap:?}, got {:?}", errors[0]);
+    assert_eq!(value(&mut g, "SROrder"), 7.0, "subsequent Script Runner file still ran with a fresh budget");
+
+    std::fs::remove_dir_all(&base).ok();
+}

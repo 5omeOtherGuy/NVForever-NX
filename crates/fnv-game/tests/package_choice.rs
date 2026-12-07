@@ -115,6 +115,8 @@ const P_PATROL_3H: u32 = 0x82D;
 const P_SCRIPT_3H: u32 = 0x82E;
 const P_MUST_SANDBOX: u32 = 0x82F;
 const P_PATROL_COND: u32 = 0x830;
+const P_GUARD_REACH: u32 = 0x831;
+const P_GUARD_MUST: u32 = 0x832;
 // Actor bases and references.
 const NPC_A: u32 = 0x840;
 const NPC_B: u32 = 0x841;
@@ -126,6 +128,8 @@ const NPC_G: u32 = 0x846;
 const NPC_H: u32 = 0x847;
 const NPC_I: u32 = 0x848;
 const NPC_J: u32 = 0x849;
+const NPC_K: u32 = 0x84A;
+const NPC_L: u32 = 0x84B;
 const STAT: u32 = 0x850;
 const CELL: u32 = 0x860;
 const CELL_FAR: u32 = 0x861;
@@ -142,11 +146,14 @@ const REF_FAR: u32 = 0x879;
 const REF_H: u32 = 0x87A;
 const REF_I: u32 = 0x87B;
 const REF_J: u32 = 0x87C;
+const REF_K: u32 = 0x87D;
+const REF_L: u32 = 0x87E;
 
 const TRAVEL: u8 = 6;
 const SLEEP: u8 = 4;
 const SANDBOX: u8 = 12;
 const PATROL: u8 = 13;
+const GUARD: u8 = 14;
 const NEAR_EDITOR: (i32, u32) = (3, 0);
 const NEAR_LINKED: (i32, u32) = (6, 0);
 
@@ -180,6 +187,8 @@ fn plugin_bytes() -> Vec<u8> {
         p(P_SCRIPT_3H, "MustTravel3h", flags::MUST_COMPLETE, TRAVEL, NEAR_EDITOR, -1, 3, -1, None),
         p(P_MUST_SANDBOX, "MustSandbox", flags::MUST_COMPLETE, SANDBOX, NEAR_EDITOR, -1, 0, -1, None),
         p(P_PATROL_COND, "ConditionalLinkedPatrol", 0, PATROL, NEAR_LINKED, -1, 0, -1, Some(G_SWITCH)),
+        p(P_GUARD_REACH, "GuardMustReach", flags::MUST_REACH_LOCATION, GUARD, NEAR_EDITOR, -1, 0, -1, Some(G_SWITCH)),
+        p(P_GUARD_MUST, "GuardMustCompleteAndReach", flags::MUST_COMPLETE | flags::MUST_REACH_LOCATION, GUARD, NEAR_EDITOR, -1, 0, -1, Some(G_SWITCH)),
     ]
     .concat();
     let npcs = [
@@ -194,6 +203,8 @@ fn plugin_bytes() -> Vec<u8> {
         npc(NPC_H, "H", &[P_FIND_2H, P_PATROL_3H, P_DEFAULT]),
         npc(NPC_I, "I", &[P_NIGHT_COND]),
         npc(NPC_J, "J", &[P_PATROL_COND]),
+        npc(NPC_K, "K", &[P_GUARD_REACH, P_DEFAULT]),
+        npc(NPC_L, "L", &[P_GUARD_MUST, P_DEFAULT]),
     ]
     .concat();
     let stat = record(b"STAT", STAT, &[sub(b"EDID", z("Marker"))]);
@@ -210,6 +221,8 @@ fn plugin_bytes() -> Vec<u8> {
         placed(b"ACHR", REF_H, "HRef", NPC_H, None),
         placed(b"ACHR", REF_I, "IRef", NPC_I, None),
         placed(b"ACHR", REF_J, "JRef", NPC_J, None),
+        placed(b"ACHR", REF_K, "KRef", NPC_K, None),
+        placed(b"ACHR", REF_L, "LRef", NPC_L, None),
     ]
     .concat();
     let cell = |id: u32, edid: &str, refs: &[u8]| {
@@ -1193,4 +1206,40 @@ fn script_relocation_releases_must_complete_hold_without_dropping_a_still_valid_
     // Once its conditions also fail, the next periodic choice drops it to the fallback.
     set(&mut g, G_SWITCH, 0.0);
     assert_eq!(g.update_package(e), Some(id(P_DEFAULT)));
+}
+
+/// Must Reach Location on a type with no done state (Guard here) ends at arrival, though
+/// the goal is never met: TrudyRef's gunfight Guard package (Must Reach Location) held her
+/// at her post after VMS16 stage 100 cleared its condition variable (issue #6045). Must
+/// Complete on the same type still holds (#2012).
+#[test]
+fn must_reach_location_on_a_type_with_no_done_state_ends_at_arrival() {
+    let f = fixture();
+    let mut g = game(&f, None);
+    let k = id(REF_K);
+    set(&mut g, G_SWITCH, 1.0);
+    assert_eq!(g.update_package(k), Some(id(P_GUARD_REACH)));
+    // On the way: its condition fails, but it is held until the actor gets there.
+    set(&mut g, G_SWITCH, 0.0);
+    assert_eq!(g.package_held(k), Some("must reach location"));
+    assert_eq!(g.update_package(k), Some(id(P_GUARD_REACH)));
+    // There: no goal met, no end, but no longer held; the next choice moves on.
+    g.package_goal_met(k);
+    assert!(!g.extra[&k].package_goal_met);
+    assert_eq!(g.package_held(k), None);
+    assert_eq!(g.update_package(k), Some(id(P_DEFAULT)));
+    // Chosen again: held again until it is reached again.
+    set(&mut g, G_SWITCH, 1.0);
+    assert_eq!(g.update_package(k), Some(id(P_GUARD_REACH)));
+    set(&mut g, G_SWITCH, 0.0);
+    assert_eq!(g.package_held(k), Some("must reach location"));
+
+    // Must Complete and Must Reach Location on a Guard package: arriving changes nothing.
+    let l = id(REF_L);
+    set(&mut g, G_SWITCH, 1.0);
+    assert_eq!(g.update_package(l), Some(id(P_GUARD_MUST)));
+    set(&mut g, G_SWITCH, 0.0);
+    g.package_goal_met(l);
+    assert_eq!(g.package_held(l), Some("must complete"));
+    assert_eq!(g.update_package(l), Some(id(P_GUARD_MUST)));
 }

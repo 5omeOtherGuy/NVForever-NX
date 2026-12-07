@@ -1,0 +1,378 @@
+//! Pack identity and read-only ride eligibility. See ext-drivables.md.
+use crate::functions::base_of;
+use crate::game::Game;
+use crate::{mod_files, GameData};
+use fnv_script::vm::XVal;
+use fnv_sim::FormId;
+use std::collections::{BTreeMap, BTreeSet};
+
+const ADDONS: &str = "config/NewVegasDrivables/addons";
+const SESSION_LIMIT: usize = 64;
+const ACCESS_LIMIT: usize = 1024;
+
+#[derive(Debug)]
+pub struct VehicleDefinition {
+    pub pack: String,
+    pub id: String,
+    pub template: Option<String>,
+    pub living_mount: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct VehicleState {
+    pub locked: bool,
+    pub fault: Option<String>,
+    pub wrecked: bool,
+    pub driver: Option<FormId>,
+    pub passengers: BTreeSet<FormId>,
+    pub reserved_for: Option<FormId>,
+    pub required_race: Option<FormId>,
+    pub player_key: Option<FormId>,
+    pub water_blocked: bool,
+    pub theft_confirmation_required: bool,
+    pub hostile: bool,
+    pub not_ready: bool,
+    pub supports_npc_driver: bool,
+}
+
+impl VehicleState {
+    fn occupied(&self) -> bool {
+        self.driver.is_some() || !self.passengers.is_empty() || self.reserved_for.is_some()
+    }
+
+    fn claims(&self, actor: FormId) -> bool {
+        self.driver == Some(actor)
+            || self.passengers.contains(&actor)
+            || self.reserved_for == Some(actor)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct DrivablesState {
+    pub pack_names: BTreeMap<String, String>,
+    pub definitions: BTreeMap<FormId, VehicleDefinition>,
+    pub references: BTreeMap<FormId, VehicleState>,
+    pub mounting: BTreeSet<FormId>,
+}
+
+impl DrivablesState {
+    pub(crate) fn load(data: &GameData) -> Self {
+        let mut state = Self::default();
+        let mut folders = mod_files::entries_in(ADDONS);
+        folders.sort_unstable_by_key(|name| name.to_ascii_lowercase());
+        for folder in folders {
+            if let Err(reason) = state.load_pack(data, &format!("{ADDONS}/{folder}")) {
+                tracing::warn!("Drivables pack {folder}: {reason}");
+            }
+        }
+        state
+    }
+
+    fn load_pack(&mut self, data: &GameData, folder: &str) -> Result<(), String> {
+        let manifest_path = format!("{folder}/pack.ini");
+        // Other entries in the add-ons directory need no processing.
+        let Some(bytes) = mod_files::read_data_file(&manifest_path) else {
+            return Ok(());
+        };
+        let manifest = parse_ini(&bytes)?;
+        let version = field(&manifest, "pack", "iformatversion")?;
+        if version != "1" {
+            return Err(format!("unsupported format version {version}"));
+        }
+        let id = field(&manifest, "pack", "sid")?.to_ascii_lowercase();
+        let name = field(&manifest, "pack", "sname")?.to_owned();
+        if self.pack_names.contains_key(&id) {
+            return Err(format!("duplicate pack ID {id}"));
+        }
+        if let Some(required) = manifest
+            .get("pack")
+            .and_then(|pack| pack.get("srequiredplugins"))
+        {
+            for plugin in list(required) {
+                plugin_index(data, plugin)?;
+            }
+        }
+
+        let mut definitions = BTreeMap::new();
+        let mut ids = BTreeSet::new();
+        for path in list(field(&manifest, "files", "svehicles")?) {
+            if !path.to_ascii_lowercase().ends_with(".ini")
+                || path.contains([':', '\0'])
+                || path
+                    .split(['/', '\\'])
+                    .any(|p| p.is_empty() || p.ends_with([' ', '.']))
+            {
+                return Err(format!("invalid vehicle path {path}"));
+            }
+            let bytes = mod_files::read_data_file(&format!("{folder}/{path}"))
+                .ok_or_else(|| format!("missing vehicle file {path}"))?;
+            let sections = parse_ini(&bytes)?;
+            let mut found = false;
+            for (section, fields) in &sections {
+                let Some(vehicle_id) = section
+                    .strip_prefix("vehicle ")
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                else {
+                    continue;
+                };
+                found = true;
+                let base = resolve_form(data, field(&sections, section, "sform")?)?;
+                let living_mount = match data.sig(base).as_ref() {
+                    Some(b"CONT") => false,
+                    Some(b"CREA" | b"NPC_") => true,
+                    _ => {
+                        return Err(format!(
+                            "{path}: vehicle {vehicle_id} must name a CONT or actor base"
+                        ))
+                    }
+                };
+                if self.definitions.contains_key(&base)
+                    || definitions.contains_key(&base)
+                    || !ids.insert(vehicle_id.to_owned())
+                {
+                    return Err(format!(
+                        "{path}: duplicate vehicle ownership for {vehicle_id} ({base})"
+                    ));
+                }
+                definitions.insert(
+                    base,
+                    VehicleDefinition {
+                        pack: id.clone(),
+                        id: vehicle_id.to_owned(),
+                        template: fields.get("stemplate").cloned(),
+                        living_mount,
+                    },
+                );
+            }
+            if !found {
+                return Err(format!("{path}: no named Vehicle section"));
+            }
+        }
+        if definitions.is_empty() {
+            return Err("empty vehicle list".into());
+        }
+        self.pack_names.insert(id, name);
+        self.definitions.extend(definitions);
+        Ok(())
+    }
+}
+
+type Ini = BTreeMap<String, BTreeMap<String, String>>;
+
+fn parse_ini(bytes: &[u8]) -> Result<Ini, String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|e| e.to_string())?
+        .trim_start_matches('\u{feff}');
+    let mut sections = Ini::new();
+    let mut section = None;
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with([';', '#']) {
+            continue;
+        }
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|line| line.strip_suffix(']'))
+        {
+            let name = name.trim().to_ascii_lowercase();
+            if name.is_empty() || sections.contains_key(&name) {
+                return Err(format!(
+                    "invalid or duplicate section on line {}",
+                    index + 1
+                ));
+            }
+            section = Some(sections.entry(name).or_default());
+        } else if let (Some(fields), Some((key, value))) =
+            (section.as_deref_mut(), line.split_once('='))
+        {
+            let key = key.trim().to_ascii_lowercase();
+            if key.is_empty() || fields.insert(key, value.trim().to_owned()).is_some() {
+                return Err(format!("invalid or duplicate key on line {}", index + 1));
+            }
+        } else {
+            return Err(format!("invalid INI line {}", index + 1));
+        }
+    }
+    Ok(sections)
+}
+
+fn field<'a>(ini: &'a Ini, section: &str, key: &str) -> Result<&'a str, String> {
+    ini.get(section)
+        .and_then(|s| s.get(key))
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("missing [{section}] {key}"))
+}
+
+fn list(value: &str) -> impl Iterator<Item = &str> {
+    value.split(',').map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn plugin_index(data: &GameData, plugin: &str) -> Result<u32, String> {
+    data.load_order
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(plugin))
+        .filter(|&index| index < 0xff)
+        .map(|index| index as u32)
+        .ok_or_else(|| format!("inactive plugin {plugin}"))
+}
+
+fn resolve_form(data: &GameData, value: &str) -> Result<FormId, String> {
+    let invalid = || format!("invalid qualified FormID {value}");
+    let (plugin, local) = value.split_once('|').ok_or_else(invalid)?;
+    let local = local.trim();
+    let local = local
+        .strip_prefix("0x")
+        .or_else(|| local.strip_prefix("0X"))
+        .unwrap_or(local);
+    let local = u32::from_str_radix(local, 16)
+        .ok()
+        .filter(|&id| id > 0 && id <= 0x00ff_ffff)
+        .ok_or_else(invalid)?;
+    Ok(FormId((plugin_index(data, plugin.trim())? << 24) | local))
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VehicleUseFailure {
+    Allowed = 0,
+    Vehicle = 1,
+    Actor = 2,
+    DeadOrWrecked = 3,
+    Occupied = 4,
+    AlreadyAboard = 5,
+    Race = 6,
+    Fault = 7,
+    Locked = 8,
+    MissingKey = 9,
+    Water = 10,
+    Ownership = 11,
+    HostileHorse = 12,
+    NotReady = 13,
+    UnsupportedNpc = 14,
+    Capacity = 15,
+}
+
+impl Game<'_> {
+    fn vehicle_definition(&self, vehicle: FormId) -> Option<&VehicleDefinition> {
+        let definitions = &self.other.drivables.definitions;
+        if definitions.is_empty()
+            || self.temp_item(vehicle).is_some()
+            || self.world.peek(vehicle).is_some_and(|s| s.deleted())
+        {
+            return None;
+        }
+        definitions.get(&base_of(self, vehicle)?)
+    }
+
+    pub fn is_drivable(&self, vehicle: FormId) -> bool {
+        self.vehicle_definition(vehicle).is_some()
+    }
+
+    pub fn vehicle_use_failure(&mut self, vehicle: FormId, actor: FormId) -> VehicleUseFailure {
+        use VehicleUseFailure::*;
+        let Some(definition) = self.vehicle_definition(vehicle) else {
+            return Vehicle;
+        };
+        if !self.present(vehicle) {
+            return Vehicle;
+        }
+        let player = actor == FormId::PLAYER_REF;
+        let valid_actor = if player {
+            self.world.peek(actor).is_none() || self.present(actor)
+        } else {
+            self.present(actor) && self.def_following(actor, |_| false).is_some()
+        };
+        if actor == vehicle || !valid_actor {
+            return Actor;
+        }
+        let drivables = &self.other.drivables;
+        let existing = drivables.references.get(&vehicle);
+        let defaults = VehicleState::default();
+        let state = existing.unwrap_or(&defaults);
+        let horse = definition.living_mount;
+        let key = state.player_key;
+        if self.is_dead(actor) || state.wrecked || (horse && self.is_dead(vehicle)) {
+            return DeadOrWrecked;
+        }
+        if state.occupied() {
+            return Occupied;
+        }
+        if drivables.mounting.contains(&actor)
+            || drivables
+                .references
+                .values()
+                .any(|state| state.claims(actor))
+        {
+            return AlreadyAboard;
+        }
+        if state
+            .required_race
+            .is_some_and(|race| self.actor_race(actor) != Some(race))
+        {
+            return Race;
+        }
+        if state.fault.is_some() {
+            return Fault;
+        }
+        if state.locked {
+            return Locked;
+        }
+        if player && key.is_some_and(|key| self.world.item_count(actor, key).unwrap_or(0) <= 0) {
+            return MissingKey;
+        }
+        if state.water_blocked {
+            Water
+        } else if state.theft_confirmation_required
+            || (player && self.owned_by_other(vehicle).is_some())
+        {
+            Ownership
+        } else if horse && state.hostile {
+            HostileHorse
+        } else if state.not_ready {
+            NotReady
+        } else if !player && !state.supports_npc_driver {
+            UnsupportedNpc
+        } else if (existing.is_none() && drivables.references.len() >= ACCESS_LIMIT)
+            || drivables
+                .references
+                .values()
+                .filter(|state| state.occupied())
+                .count()
+                >= SESSION_LIMIT
+        {
+            Capacity
+        } else {
+            Allowed
+        }
+    }
+}
+
+/// The two eligibility conditions report an invalid actor for a null argument.
+pub(crate) fn checks_condition_actor(opcode: u16) -> bool {
+    matches!(opcode, 0x430b | 0x430c)
+}
+
+pub(crate) fn call(
+    g: &mut Game,
+    name: &str,
+    subject: Option<FormId>,
+    args: &[XVal],
+) -> Option<Result<XVal, String>> {
+    use crate::nvse::as_form;
+    let vehicle = subject.unwrap_or(FormId(0));
+    let value = match name {
+        "isdrivable" => u8::from(g.is_drivable(vehicle)),
+        "drvgetvehicleusefailure" | "canusevehicle" => {
+            let result = g.vehicle_use_failure(vehicle, as_form(args.first()).unwrap_or(FormId(0)));
+            if name == "canusevehicle" {
+                u8::from(result == VehicleUseFailure::Allowed)
+            } else {
+                result as u8
+            }
+        }
+        _ => return None,
+    };
+    Some(Ok(XVal::Num(f64::from(value))))
+}

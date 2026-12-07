@@ -49,15 +49,15 @@ fn num(args: &[XVal], k: usize) -> f64 {
     }
 }
 
-fn set_float(g: &mut Game<'_>, path: &str, count: fnv_ui::Count, value: f64) -> bool {
-    if g.ui_tree.set_by_script(path, count, Value::Num(value)) {
+fn set_value(g: &mut Game<'_>, path: &str, count: fnv_ui::Count, value: Value) -> bool {
+    if g.ui_tree.set_by_script(path, count, value.clone()) {
         return true;
     }
     let Some((tile, name)) = g.ui_tree.missing_user_trait_target(path, count) else { return false };
     if !crate::ui_loading::accepts_new_user_traits(g, g.ui_tree.root_of(tile)) {
         return false;
     }
-    g.ui_tree.set_trait(tile, name, Value::Num(value));
+    g.ui_tree.set_trait(tile, name, value);
     true
 }
 
@@ -104,6 +104,7 @@ fn click(g: &mut Game, tile: Option<fnv_ui::TileId>, times: usize) -> bool {
         g.ui_used = true;
         crate::ui_hud::flush(g);
     }
+    g.apply_script_item_filter_click(tile, times);
     g.ui_pointer.stamp = crate::dialogue::conversation_stamp(g.dialogue_serial, g.dialogue.as_ref());
     for _ in 0..times {
         g.ui_pointer.script_click(&mut g.ui_tree, tile);
@@ -237,6 +238,9 @@ pub fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, Stri
     // end [hypothesis: mod minigames inject a component whose
     // traits copy the screen's size and read them on the next line].
     if matches!(lname, "getuifloat" | "getuifloatalt" | "getuifloatinherited" | "getuistring") {
+        if lname == "getuistring" {
+            g.refresh_ui_player_text();
+        }
         g.ui_tree.update_values();
     }
     Some(Ok(match lname {
@@ -252,10 +256,10 @@ pub fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, Stri
         }),
         // A script's write keeps its value over the trait's file expression
         // (`fnv_ui::Ui::set_by_script`) [hypothesis: as the original, menu-xml.md §6 q3].
-        "setuifloat" => yes(set_float(g, &path, fnv_ui::Count::FromFirst, num(args, 1))),
-        "setuifloatalt" => yes(set_float(g, &path, fnv_ui::Count::FromLast, num(args, 1))),
-        "setuistring" | "setuistringex" => yes(g.ui_tree.set_by_script(&path, fnv_ui::Count::FromFirst, Value::Str(text(args, 1)))),
-        "setuistringalt" => yes(g.ui_tree.set_by_script(&path, fnv_ui::Count::FromLast, Value::Str(text_cow(args, 1).into_owned()))),
+        "setuifloat" => yes(set_value(g, &path, fnv_ui::Count::FromFirst, Value::Num(num(args, 1)))),
+        "setuifloatalt" => yes(set_value(g, &path, fnv_ui::Count::FromLast, Value::Num(num(args, 1)))),
+        "setuistring" | "setuistringex" => yes(set_value(g, &path, fnv_ui::Count::FromFirst, Value::Str(text(args, 1)))),
+        "setuistringalt" => yes(set_value(g, &path, fnv_ui::Count::FromLast, Value::Str(text_cow(args, 1).into_owned()))),
         "moduifloat" => yes(g.ui_tree.mod_float_by_script(&path, num(args, 1))),
         // MCM's shorthands for the traits of `StartMenu/MCM/*:child/*:grandchild/setting`
         // [documented: SetMCMFloat and SetMCMString give the SetUIFloat and SetUIString

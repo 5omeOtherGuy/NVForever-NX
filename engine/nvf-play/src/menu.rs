@@ -243,8 +243,9 @@ impl Plugin for MenuPlugin {
                     sync_cards,
                     sync_refresh_items_list,
                     publish_menu_picks,
+                    sync_jip_barter_overrides,
+                    (sync_script_item_filter_steps, quantity_keys, menu_keys, menu_mouse, quantity_mouse, apply_input).chain().run_if(menu_open),
                     publish_jip_menus,
-                    (quantity_keys, menu_keys, menu_mouse, quantity_mouse, apply_input).chain().run_if(menu_open),
                     draw,
                 )
                     .chain()
@@ -1184,6 +1185,69 @@ fn publish_menu_picks(
     }
 }
 
+/// Pull script-set barter price multipliers and hidden-item lists into the open barter
+/// menu before [`apply_input`] runs, so an Accept on the same frame honors them.
+fn apply_jip_barter_overrides(
+    active: &mut ResMut<ActiveMenu>,
+    rt: &mut crate::script::Runtime,
+    sim: &mut SimState,
+) {
+    let Some(t) = active.0.as_ref().and_then(|m| m.trade.as_ref()) else { return };
+    let set = rt.game.barter_price_mults();
+    let hidden = rt.game.barter_hidden_for(t.merchant);
+    let mult_changed = t.mult_set != set;
+    let hidden_changed = t.hidden != hidden;
+    if mult_changed || hidden_changed {
+        let Some(m) = active.0.as_mut() else { return };
+        if let Some(t) = m.trade.as_mut() {
+            t.mult_set = set;
+            t.hidden = hidden;
+        }
+        if mult_changed {
+            info!("barter: a script set the price multipliers to {set:?}");
+        }
+        if let Err(e) = crate::script::with_world(rt, sim, |rt| m.refresh(&mut rt.game.world)) {
+            warn!("barter: the trade cannot be listed again: {e}");
+        } else {
+            sync_ysi_model(m, &mut rt.game);
+        }
+    }
+}
+
+fn sync_jip_barter_overrides(
+    mut active: ResMut<ActiveMenu>,
+    script: Option<ResMut<crate::script::ScriptState>>,
+    mut sim: ResMut<SimState>,
+) {
+    let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) else { return };
+    apply_jip_barter_overrides(&mut active, rt, &mut sim);
+}
+
+/// Forward category-filter steps already applied synchronously to JIP filter state by
+/// script clicks (`ClickMenuButton` / `ClickMenuTile` on `ContainerMenu` / `BarterMenu`
+/// headings or filter arrows) into [`MenuInput`] on the same frame without double-stepping
+/// when the queued tile clicks drain [design].
+fn sync_script_item_filter_steps(
+    active: Res<ActiveMenu>,
+    mut script: Option<ResMut<crate::script::ScriptState>>,
+    mut out: MessageWriter<MenuInput>,
+) {
+    let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
+    let steps = rt.game.take_pending_item_filter_steps();
+    if steps.is_empty() {
+        return;
+    }
+    let Some(m) = active.0.as_ref().filter(|m| m.mode != Mode::Inventory && m.quantity.is_none()) else { return };
+    let code = crate::script::menu_code(m.mode);
+    for step in steps {
+        if step.menu != code || step.delta == 0 {
+            continue;
+        }
+        let side = if step.side == 0 { Side::Player } else { Side::Container };
+        out.write(MenuInput(Command::Category(side, step.delta)));
+    }
+}
+
 /// Tell the scripts' game the open item menu's filters, lists and trade, and take back a
 /// script's barter price multipliers (`fnv_game::nvse_jip12`: GetMenuItemFilter,
 /// GetMenuItemListRefs, GetBarterGoldAlt, GetBarterItems, Get/SetBarterPriceMult). The
@@ -1217,25 +1281,7 @@ fn publish_jip_menus(mut active: ResMut<ActiveMenu>, script: Option<ResMut<crate
     let Some(t) = m.trade.as_ref() else { return };
     let units = |side: Side| t.offered[side as usize].keys().map(|u| u.0).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
     rt.game.set_barter_view(Some(BarterView { merchant_caps: t.purse[Side::Container as usize], stock: t.stock, bought: units(Side::Container), sold: units(Side::Player), mult: t.mults() }));
-    let set = rt.game.barter_price_mults();
-    let hidden = rt.game.barter_hidden_for(t.merchant);
-    let mult_changed = t.mult_set != set;
-    let hidden_changed = t.hidden != hidden;
-    if mult_changed || hidden_changed {
-        let Some(m) = active.0.as_mut() else { return };
-        if let Some(t) = m.trade.as_mut() {
-            t.mult_set = set;
-            t.hidden = hidden;
-        }
-        if mult_changed {
-            info!("barter: a script set the price multipliers to {set:?}");
-        }
-        if let Err(e) = crate::script::with_world(rt, &mut sim, |rt| m.refresh(&mut rt.game.world)) {
-            warn!("barter: the trade cannot be listed again: {e}");
-        } else {
-            sync_ysi_model(m, &mut rt.game);
-        }
-    }
+    apply_jip_barter_overrides(&mut active, rt, &mut sim);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1474,7 +1520,7 @@ fn apply_input(
             // so its collision and drawing go (`model::Row::reference`).
             for id in &a.picked {
                 info!("menu: picked up reference {id} lying beside the container");
-                changed.write(RefChanged::new(id.0));
+                changed.write(RefChanged::picked_up(id.0, FormId::PLAYER_REF.0));
             }
             // A merchant's owned loose item bought in the trade: leaves the world the same
             // way, but paid for (`crate::crime` does not judge it, #5913).
@@ -1907,6 +1953,21 @@ mod preactivation_tests;
 
 #[cfg(test)]
 mod preactivation_mutation_tests;
+
+#[cfg(test)]
+pub(crate) fn install_test_tile_filter_pipeline(app: &mut App) {
+    app.add_systems(
+        Update,
+        (
+            crate::tiles::input::feed,
+            sync_script_item_filter_steps,
+            menu_keys,
+            apply_input,
+            publish_jip_menus,
+        )
+            .chain(),
+    );
+}
 
 #[cfg(test)]
 pub(crate) mod classic_dialogue_tests;

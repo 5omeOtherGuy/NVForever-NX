@@ -146,6 +146,7 @@ fn load_cell(g: &mut Game) {
 #[test]
 fn returns_cover_state_and_navmesh_triangle_from_current_actor_position() {
     with_cover_game(CELL.0, |g| {
+        assert!(!g.data.itr_cover_meshes_initialized(), "cover navmesh index must be lazy");
         for call in [
             "PlayerREF.GetActorCoverState",
             "TestActor.GetActorCoverState",
@@ -159,7 +160,15 @@ fn returns_cover_state_and_navmesh_triangle_from_current_actor_position() {
             XVal::Num(0.0)
         );
         assert_eq!(query(g, "ar_Size (GetActorCoverInfo)"), XVal::Num(0.0));
+        assert!(
+            !g.data.itr_cover_meshes_initialized(),
+            "state/non-actor queries must not build the cover navmesh index"
+        );
         assert_info(g, "PlayerREF.GetActorCoverInfo", FormId(0), -1.0);
+        assert!(
+            g.data.itr_cover_meshes_initialized(),
+            "first actor GetActorCoverInfo call initializes the cover navmesh index"
+        );
         load_cell(g);
         g.world.get(FormId(0x301)).unwrap().pos = [60.0, 60.0, 0.0];
         assert_info(g, "PlayerREF.GetActorCoverInfo", MESH, 0.0);

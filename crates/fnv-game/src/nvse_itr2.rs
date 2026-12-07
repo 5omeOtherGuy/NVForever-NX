@@ -1079,7 +1079,13 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         "getactorcoverstate" => XVal::Num(-1.0),
         "getactorcoverinfo" => {
             let pairs = actor.map_or_else(Vec::new, |r| {
-                let nav = g.data.itr_cover_meshes.locate(g, r);
+                let nav = g
+                    .data
+                    .itr_cover_meshes
+                    .get_or_init(|| {
+                        crate::itr_cover::CoverMeshes::build(&g.data.itr_cover_source, &g.data.sigs)
+                    })
+                    .locate(g, r);
                 vec![
                     ("hasCover", XVal::Num(0.0)),
                     ("hasProcedure", XVal::Num(0.0)),

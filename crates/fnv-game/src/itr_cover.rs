@@ -1,16 +1,68 @@
 //! Cell-local NAVM lookup for ITR's actor-cover queries.
-use fnv_esm::raw::visit_records;
-use fnv_esm::{LoadOrder, Record};
+use fnv_esm::Record;
 use fnv_nav::graph::area2;
-use fnv_nav::load::navm_containing_cell;
 use fnv_nav::record::{
     read_navm_mapped, tri_flags, NavMeshRecord, NAVM_INITIALLY_DISABLED, RECORD_DELETED,
 };
 use fnv_sim::FormId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 use crate::game::Game;
+
+/// Lightweight winning NAVM record metadata retained from the load order so
+/// `CoverMeshes` can be built lazily on the first `GetActorCoverInfo` call
+/// without decompressing any `NAVM` records or walking plugin groups at startup.
+#[derive(Default)]
+pub(crate) struct CoverMeshSource {
+    master_maps: Vec<Vec<u8>>,
+    raw: Vec<RawCoverMesh>,
+}
+
+pub(crate) struct RawCoverMesh {
+    form: FormId,
+    plugin: u8,
+    containing_cell: Option<FormId>,
+    record: Record,
+}
+
+impl CoverMeshSource {
+    pub(crate) fn new(master_maps: Vec<Vec<u8>>, raw: Vec<RawCoverMesh>) -> Self {
+        Self { master_maps, raw }
+    }
+
+    pub(crate) fn raw_entry(
+        form: FormId,
+        plugin: usize,
+        containing_cell: Option<FormId>,
+        record: &Record,
+    ) -> Option<RawCoverMesh> {
+        if record.header.flags & RECORD_DELETED != 0 {
+            return None;
+        }
+        Some(RawCoverMesh {
+            form,
+            plugin: u8::try_from(plugin).ok()?,
+            containing_cell,
+            record: record.clone(),
+        })
+    }
+
+    fn to_global(&self, plugin: usize, local: u32) -> Option<u32> {
+        let masters = self.master_maps.get(plugin)?;
+        let idx = (local >> 24) as usize;
+        let target = if idx < masters.len() { masters[idx] } else { plugin as u8 };
+        Some(((target as u32) << 24) | (local & 0x00FF_FFFF))
+    }
+}
+
+impl crate::GameData {
+    /// Whether the lazy ITR cover navmesh index has been built yet.
+    #[doc(hidden)]
+    pub fn itr_cover_meshes_initialized(&self) -> bool {
+        self.itr_cover_meshes.get().is_some()
+    }
+}
 
 /// Retain the winning records by cell, decoding the geometry only on its first query.
 pub(crate) struct CoverMeshes(BTreeMap<FormId, Vec<Mesh>>);
@@ -21,37 +73,12 @@ struct Mesh {
     decoded: OnceLock<Option<NavMeshRecord>>,
 }
 
-/// Index the winning NAVM records' storage cells without decoding triangles.
-fn storage_cells(lo: &LoadOrder) -> BTreeMap<u32, u32> {
-    let mut cells = BTreeMap::new();
-    for (plugin, p) in lo.plugins.iter().enumerate() {
-        visit_records(p.nodes.get(1..).unwrap_or_default(), &mut |record, groups| {
-            if &record.header.sig != b"NAVM" {
-                return;
-            }
-            let Some(form) = lo.to_global(plugin, record.header.form_id).filter(|&id| {
-                lo.winner(id).is_some_and(|(_, winner)| std::ptr::eq(record, winner))
-            }) else {
-                return;
-            };
-            if let Some(cell) = navm_containing_cell(lo, plugin, groups) {
-                cells.insert(form, cell);
-            }
-        });
-    }
-    cells
-}
-
 impl CoverMeshes {
-    pub(crate) fn build(lo: &LoadOrder, winners: &[(u32, usize, &Record)]) -> Self {
+    pub(crate) fn build(source: &CoverMeshSource, sigs: &HashMap<FormId, [u8; 4]>) -> Self {
         let mut cells: BTreeMap<FormId, Vec<Mesh>> = BTreeMap::new();
-        let mut stored_in = None;
-        for &(form, plugin, record) in winners {
-            if &record.header.sig != b"NAVM" || record.header.flags & RECORD_DELETED != 0 {
-                continue;
-            }
+        for raw in &source.raw {
             let mut cell = None;
-            let read = record.visit_subrecords(|sig, bytes| {
+            let read = raw.record.visit_subrecords(|sig, bytes| {
                 if sig == b"DATA" {
                     cell = bytes
                         .get(..4)
@@ -63,15 +90,16 @@ impl CoverMeshes {
                 .ok()
                 .and(cell)
                 .filter(|&c| c != 0)
-                .and_then(|c| lo.to_global(plugin, c))
-                .filter(|&c| lo.winner(c).is_some_and(|(_, cell)| &cell.header.sig == b"CELL"))
-                .or_else(|| stored_in.get_or_insert_with(|| storage_cells(lo)).get(&form).copied())
+                .and_then(|c| source.to_global(raw.plugin as usize, c))
+                .map(FormId)
+                .filter(|c| sigs.get(c) == Some(b"CELL"))
+                .or(raw.containing_cell)
             else {
                 continue;
             };
-            cells.entry(FormId(cell)).or_default().push(Mesh {
-                form: FormId(form),
-                record: record.clone(),
+            cells.entry(cell).or_default().push(Mesh {
+                form: raw.form,
+                record: raw.record.clone(),
                 decoded: OnceLock::new(),
             });
         }

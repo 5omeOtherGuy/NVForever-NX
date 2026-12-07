@@ -852,8 +852,6 @@ impl<'a> Game<'a> {
         self.consume_wake_talk(actor);
         self.extra.entry(actor).or_default().talked_to_pc = true;
         self.emit(EventKind::DialogueStarted { actor, topic });
-        self.dialogue_transition();
-        self.jip_menu_event("menuopen", crate::game::menus::DIALOGUE);
         self.speak(actor, topic, info);
         Ok((info, Some(serial)))
     }
@@ -898,13 +896,18 @@ impl<'a> Game<'a> {
         };
         self.emit(EventKind::LineStarted { speaker: actor, target: Some(FormId::PLAYER_REF), topic, info, seconds });
         self.cover_info(info);
+        let mut first_line = false;
         if let Some(c) = self.dialogue.as_mut() {
             c.line = Some(Line { topic, info, response: skip, remaining: first });
             c.choices.clear();
             c.lines += 1;
+            first_line = !self.coop_guest && c.lines == 1;
         }
         // The line is up, whether or not a script of it runs: whoever started it reads it next.
         self.dialogue_transition();
+        if first_line {
+            self.jip_menu_event("menuopen", crate::game::menus::DIALOGUE);
+        }
         self.emit_response(actor, def, info, skip);
         self.run_line_result(actor, def, info, false);
         if def.has(info_flag::RUN_IMMEDIATELY) {

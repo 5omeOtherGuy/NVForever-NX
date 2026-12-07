@@ -4295,11 +4295,13 @@ pub struct TraceOverTiles;
 
 /// The trace over the Radio tab drawn from `map_menu.xml` (`crate::tiles::map_menu::MapTiles::wave`,
 /// published by the one decision): the hand-built trace inside `MM_WaveformRect`'s measured box,
-/// cut to it, over the file's frame (its tick meters and centre line), the way the hotkey panel is
-/// painted over ITEMS (`super::hotkey_panel::draw_over_tiles`) [design: the original's
+/// cut to it, over the file's frame (its tick meters; `MM_WaveformCenterLine` is hidden while the
+/// trace draws under `Pane::Wave { on: true }` so the trace is the single line), the way the hotkey
+/// panel is painted over ITEMS (`super::hotkey_panel::draw_over_tiles`) [design: the original's
 /// `MM_Waveform` is an image its code animates, which animation is not known, so it stays hidden].
-/// Nothing while the radio is off: the file's centre line is the flat line then. Spawned again only
-/// when the box or the radio's state changes; [`wave_moves`] moves its pieces.
+/// Nothing while the radio is off (`on: false`): the file's centre line is visible as the flat line
+/// then. Spawned again only when the box or the radio's state changes; [`wave_moves`] moves its
+/// pieces.
 pub fn trace_over_tiles(mut commands: Commands, screen: Option<Res<PipBoyScreen>>, tiles: Option<Res<crate::tiles::map_menu::MapTiles>>, roots: Query<Entity, With<TraceOverTiles>>, mut drawn: Local<Option<crate::tiles::map_menu::WaveShown>>) {
     // Laid out in the Pip-Boy's screen texture, at its size whatever the UI scale (#1631).
     let _canvas = crate::interface::original_units();

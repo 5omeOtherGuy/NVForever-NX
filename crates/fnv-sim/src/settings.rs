@@ -176,6 +176,7 @@ mod tests {
         assert_eq!(builtin_default("FWEAPONCONDITIONRELOADJAM8"), Some(&Setting::Float(0.0)));
         assert_eq!(builtin_default("fWeaponConditionReloadJam9"), Some(&Setting::Float(0.0)));
         assert_eq!(builtin_default("fWeaponConditionReloadJam10"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("sLevelAbbrev"), Some(&Setting::Str("Level".into())));
         assert_eq!(builtin_default("uSyntheticUnknownSetting"), None);
         assert_eq!(builtin_default("fOwnedUnknownSetting"), None);
     }
@@ -229,5 +230,31 @@ mod tests {
         assert_eq!(overridden.setting_value("fWeaponConditionReloadJam1"), Some(&Setting::Float(0.8)));
         assert_eq!(overridden.setting_value("fWeaponConditionReloadJam6"), Some(&Setting::Float(0.05)));
         assert_eq!(overridden.setting_value("fWeaponConditionReloadJam7"), Some(&Setting::Float(0.0)));
+    }
+
+    #[test]
+    fn apply_setting_override_accepts_builtin_defaults_and_enforces_kind() {
+        let mut forms = crate::FormStore::default();
+        assert!(!forms.apply_setting_override("sLevelAbbrev", Setting::Int(1)));
+        assert!(!forms.apply_setting_override("sLevelAbbrev", Setting::Float(1.0)));
+        assert!(forms.apply_setting_override("sLevelAbbrev", Setting::Str("Lvl".into())));
+        assert_eq!(forms.settings.get("slevelabbrev"), Some(&Setting::Str("Lvl".into())));
+
+        assert!(!forms.apply_setting_override("iAntiCheatDuration", Setting::Float(30.0)));
+        assert!(forms.apply_setting_override("iAntiCheatDuration", Setting::Int(30)));
+        assert_eq!(forms.settings.get("ianticheatduration"), Some(&Setting::Int(30)));
+
+        assert!(!forms.apply_setting_override("fOwnedUnknownSetting", Setting::Float(1.0)));
+        assert!(!forms.settings.contains_key("fownedunknownsetting"));
+    }
+
+    #[test]
+    fn plugin_gmst_record_overrides_builtin_default() {
+        let mut forms = crate::FormStore::default();
+        forms.settings.insert("slevelabbrev".into(), Setting::Str("LVL".into()));
+        let refs = crate::RefTable::default();
+        let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(world.setting_value("sLevelAbbrev"), Some(&Setting::Str("LVL".into())));
+        assert_eq!(world.setting_value("iAntiCheatDuration"), Some(&Setting::Int(60)));
     }
 }

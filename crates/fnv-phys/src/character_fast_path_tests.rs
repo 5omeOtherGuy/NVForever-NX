@@ -33,7 +33,7 @@ fn idle_static_npc_holds_on_fixed_floor_and_breaks_on_input_or_floor_removal() {
     npc.hold_when_idle_static = true;
 
     // Settle onto the fixed floor.
-    let mut last_step = CharacterStep { feet: npc.feet, grounded: false, sliding: false, landed_speed: None, gap: 0.0, swimming: false, touched: Vec::new() };
+    let mut last_step = CharacterStep { feet: npc.feet, grounded: false, sliding: false, landed_speed: None, jump_started: false, gap: 0.0, swimming: false, touched: Vec::new() };
     for _ in 0..10 {
         last_step = w.move_character(&mut npc, CharacterInput::default());
     }

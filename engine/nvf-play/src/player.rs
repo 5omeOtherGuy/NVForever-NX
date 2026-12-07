@@ -16,6 +16,7 @@
 //! `NVF_PLAY_TEST_NEAR=<reference FormID, hex, or its editor id>`: start on a standing spot from which that
 //! reference can be activated, looking at it.
 
+mod jump_event;
 pub mod safe;
 
 #[cfg(test)]
@@ -424,6 +425,8 @@ impl Plugin for PlayerPlugin {
         app.init_resource::<MoveIntent>()
             .init_resource::<SneakBoundingBox>()
             .add_message::<crate::rumble::Landed>()
+            .add_message::<jump_event::JumpStarted>()
+            .add_systems(Update, jump_event::dispatch.after(PlaySet::Physics).before(PlaySet::Activation))
             .init_resource::<Controls>()
             .init_resource::<Status>()
             .init_resource::<Net>()
@@ -1622,6 +1625,7 @@ fn step(
     (mut blocks, noclip, mut inertia): (Option<ResMut<crate::blocking::ActorBlocks>>, Res<NoClip>, ResMut<crate::inertia::MovementInertia>),
     (mut falls, mut fell, mut lunge): (Option<ResMut<crate::falls::Falls>>, MessageWriter<crate::falls::Fell>, ResMut<Lunge>),
     (tweaks, mut control, hold): StepSettings,
+    mut jump_events: jump_event::JumpEvents,
 ) {
     // The world goes on behind this player's own menu in a co-op game while another player
     // is in play (`crate::coop_hold`): the bodies step, the player stands (no movement is
@@ -1653,7 +1657,7 @@ fn step(
         for _ in 0..n {
             let _tick = info_span!("phys::tick").entered();
             let began = meter.now();
-            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, body, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell);
+            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, body, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, &mut jump_events);
             p.world.step();
             meter.tick(began, p.npcs.len(), listed);
         }
@@ -1695,7 +1699,7 @@ fn step(
             // Not falling: no fall, landing or fall damage while it flies.
             c.grounded = true;
             c.ground_gap = Some(0.0);
-            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell);
+            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, &mut jump_events);
             p.world.step();
             meter.tick(began, p.npcs.len(), listed);
         }
@@ -1907,6 +1911,7 @@ fn step(
             c.params.jump_height = base.jump_height * t.crippled_leg_jump.powi(legs) * speed * agility;
         }
         let s = p.world.move_character(c, CharacterInput { velocity: go, jump: intent.jump && i == 0, vertical: vz, view });
+        jump_events.record(FormId::PLAYER_REF, &s);
         if inertia.ground() {
             // A landing lands into the inertia, not the game's landing speed profile; a
             // hard one takes speed out of it (Landing weight).
@@ -1934,8 +1939,8 @@ fn step(
         if let Some(f) = falls.as_deref_mut() {
             f.note_player(c.id);
         }
-        if let Some(height) = falls.as_deref_mut().and_then(|f| f.step(c.id, p.prev_feet[2], &s)) {
-            fell.write(crate::falls::Fell { actor: FormId::PLAYER_REF, height, feet: s.feet });
+        if let Some((height, air_time)) = falls.as_deref_mut().and_then(|f| f.step(c.id, p.prev_feet[2], &s, dt)) {
+            fell.write(crate::falls::Fell { actor: FormId::PLAYER_REF, height, air_time, feet: s.feet });
         }
         // Pushed and held by something: the actors walk round the player for a while.
         let want = pushed[0].hypot(pushed[1]);
@@ -1946,7 +1951,7 @@ fn step(
             }
         }
         drop(move_span);
-        move_npcs(&mut p.world, &mut p.npcs, walking, falls.as_deref_mut(), &mut fell, dt);
+        move_npcs(&mut p.world, &mut p.npcs, walking, falls.as_deref_mut(), &mut fell, dt, &mut jump_events);
         {
             let _span = info_span!("phys::world_step").entered();
             p.world.step();
@@ -1988,6 +1993,7 @@ fn move_npcs(
     mut falls: Option<&mut crate::falls::Falls>,
     fell: &mut MessageWriter<crate::falls::Fell>,
     dt: f32,
+    jump_events: &mut jump_event::JumpEvents,
 ) {
     let plan_span = info_span!("phys::npc_plan").entered();
     world.update_queries_for(fnv_phys::QueryConsumer::Npc);
@@ -2008,10 +2014,11 @@ fn move_npcs(
     let _apply = info_span!("phys::npc_apply").entered();
     for ((id, b, _), (was_footing, s, push)) in moving.into_iter().zip(plans) {
         world.apply_move(&b.ch, push);
+        jump_events.record(FormId(id), &s);
         let (f, from) = (b.ch.feet, b.prev_feet);
         b.lift.step(f[2] - from[2], (f[0] - from[0]).hypot(f[1] - from[1]), was_footing && crate::phys::step_lift::footing(&b.ch), dt);
-        if let Some(height) = falls.as_deref_mut().and_then(|f| f.step(id, b.prev_feet[2], &s)) {
-            fell.write(crate::falls::Fell { actor: FormId(id), height, feet: s.feet });
+        if let Some((height, air_time)) = falls.as_deref_mut().and_then(|f| f.step(id, b.prev_feet[2], &s, dt)) {
+            fell.write(crate::falls::Fell { actor: FormId(id), height, air_time, feet: s.feet });
         }
     }
 }
@@ -2033,6 +2040,7 @@ fn step_npcs_alone(
     blocks: Option<&mut crate::blocking::ActorBlocks>,
     falls: Option<&mut crate::falls::Falls>,
     fell: &mut MessageWriter<crate::falls::Fell>,
+    jump_events: &mut jump_event::JumpEvents,
 ) -> Option<usize> {
     use crate::blocking::{clip, Block, Push, PLAYER};
     let dt = world.params.dt;
@@ -2068,7 +2076,7 @@ fn step_npcs_alone(
         all.truncate(placed);
         b.list = all;
     }
-    move_npcs(world, npcs, walking, falls, fell, dt);
+    move_npcs(world, npcs, walking, falls, fell, dt, jump_events);
     listed
 }
 
@@ -2292,6 +2300,7 @@ mod tests {
                 .init_resource::<crate::inertia::MovementInertia>()
                 .add_message::<crate::rumble::Landed>()
                 .add_message::<crate::falls::Fell>()
+                .add_message::<jump_event::JumpStarted>()
                 .add_systems(Update, step);
             let dt = app.world().resource::<PhysState>().world.params.dt;
             app.world_mut().resource_mut::<PhysState>().stepper.accumulated = f64::from(dt) * 0.4;

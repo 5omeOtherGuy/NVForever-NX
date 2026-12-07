@@ -585,8 +585,9 @@ pub fn load_modular_game_settings(mod_files: &ModFiles) -> (usize, BTreeMap<Stri
     (files, out)
 }
 
-/// Apply parsed GMST overrides onto a `FormStore` (only updating existing load-order
-/// GMSTs with matching prefix/kind; unknown keys are ignored) [design].
+/// Apply parsed GMST overrides onto a `FormStore` (updating existing load-order or
+/// built-in engine-default GMSTs with matching prefix/kind; unknown keys are ignored)
+/// [design].
 pub fn apply_game_settings_to_forms(forms: &mut FormStore, overrides: &BTreeMap<String, Setting>) -> usize {
     let mut applied = 0usize;
     for (name, value) in overrides {
@@ -597,9 +598,9 @@ pub fn apply_game_settings_to_forms(forms: &mut FormStore, overrides: &BTreeMap<
     applied
 }
 
-/// Apply parsed GMST overrides onto a `World` via `World::change_setting` (only updating
-/// existing load-order GMSTs with matching prefix/kind; unknown keys are ignored)
-/// [design].
+/// Apply parsed GMST overrides onto a `World` via `World::change_setting` (updating
+/// existing load-order or built-in engine-default GMSTs with matching prefix/kind;
+/// unknown keys are ignored) [design].
 pub fn apply_game_settings_to_world(world: &mut World<'_>, overrides: &BTreeMap<String, Setting>) -> usize {
     let mut applied = 0usize;
     for (name, value) in overrides {

@@ -825,7 +825,7 @@ pub const JOINT_ENV: &str = "NVF_COOP_JOINT";
 /// with the character (`QuestSync::on`): a character that answered is not asked again, and
 /// the lobby's toggle ([`quest_sync_asks`]) changes it at any time. A host or a solo game
 /// forgets this run's answer.
-fn joint_question(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>) {
+fn joint_question(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, lobby: Option<Res<crate::lobby_settings::LobbySettings>>, mut commands: Commands) {
     let mut script = script;
     let mut rt = script.as_deref_mut().and_then(|s| s.rt.as_mut());
     if p.role != Role::Guest {
@@ -863,6 +863,7 @@ fn joint_question(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState
     }
     if let Some(yes) = p.joint_answer.take() {
         info!("co-op: share quest progress: {}", if yes { "yes" } else { "no" });
+        remember_answer(&mut commands, yes);
         p.joint_on = Some(yes);
         p.joint_restored = false;
         p.joint_ask = false;
@@ -884,10 +885,27 @@ fn joint_question(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState
     if p.joint_on.is_some() {
         return;
     }
+    // The answer given before (the Lobby menu's "Share quest progress with the host") is
+    // this character's answer to the question, so it is not asked again.
+    if !p.syncing && p.my_id.is_some() && rt.is_some() {
+        if let Some(on) = lobby.as_deref().filter(|l| l.is_set("quest-sync")).map(|l| l.own_on("quest-sync")) {
+            info!("co-op: share quest progress: {} (the lobby settings)", if on { "yes" } else { "no" });
+            p.joint_ask = false;
+            p.joint_answer = Some(on);
+            return;
+        }
+    }
     if !p.joint_ask && !p.syncing && p.my_id.is_some() {
         info!("co-op: asking whether to share quest progress this session");
         p.joint_ask = true;
     }
+}
+
+/// Keep a guest's answer for its next lobby (`crate::lobby_settings`, `quest-sync`).
+fn remember_answer(commands: &mut Commands, yes: bool) {
+    commands.queue(move |world: &mut World| {
+        crate::lobby_settings::set_text(world, "quest-sync", if yes { "1" } else { "0" });
+    });
 }
 
 /// A guest, once its choice is known: say once whether quest sync is on with this host, and
@@ -922,7 +940,7 @@ fn joint_notice(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>
 /// The lobby's Quest Sync toggle and Questlines menu (`crate::lobby`): kept on this
 /// guest's character (docs/design/coop-quest-sync.md §1), from where [`joint_question`] and
 /// [`rewards`] take them.
-fn quest_sync_asks(mut asks: MessageReader<crate::lobby::LobbyRequest>, p: Res<CoopProgress>, script: Option<ResMut<ScriptState>>) {
+fn quest_sync_asks(mut asks: MessageReader<crate::lobby::LobbyRequest>, p: Res<CoopProgress>, script: Option<ResMut<ScriptState>>, mut commands: Commands) {
     let mut script = script;
     for ask in asks.read() {
         let (on, line) = match ask {
@@ -941,6 +959,7 @@ fn quest_sync_asks(mut asks: MessageReader<crate::lobby::LobbyRequest>, p: Res<C
         if let Some(on) = on {
             info!("co-op: quest progression sync {} (the lobby)", if on { "on" } else { "off" });
             sync.on = Some(on);
+            remember_answer(&mut commands, on);
         }
         if let Some((i, out)) = line {
             sync.set_sat_out(i, out);

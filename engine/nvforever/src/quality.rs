@@ -686,7 +686,7 @@ pub fn register(app: &mut App, group: &'static str) {
             key: QUALITY_KEY,
             group,
             label: "Quality preset",
-            note: "Sets the rows the quality presets cover to the game folder's low.ini to VeryHigh.ini, and Smooth terrain (Off at Low and Medium). Steam Deck: High, no sun shadows or smoothing. Custom: none match.",
+            note: "Uses the game folder's low.ini to VeryHigh.ini, plus Smooth terrain (Off at Low, Medium, Deck). Steam Deck: High, no sun shadows. Custom: none match.",
             switches: "",
             get: |_| false,
             set: |_, _| {},

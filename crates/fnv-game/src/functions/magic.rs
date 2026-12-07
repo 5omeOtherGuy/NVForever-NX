@@ -21,11 +21,14 @@ fn magic_item(g: &Game, a: &Args) -> Result<fnv_sim::FormId, String> {
 /// `actor.AddSpell spell`: the spell's effects apply at once and last until removed
 /// [documented: catalogue summary of AddSpell; hypothesis: every effect of an added
 /// spell lasts, as the shipped uses are abilities and addictions]. On non-player actor
-/// bases the spell is also saved in `FormChanges::base_spells` so sibling and newly
-/// spawned references inherit it across saves [documented: `schemas/script/notes.json`
+/// bases the spell is also saved in `FormChanges::base_spells` so newly spawned
+/// references inherit it across saves [documented: `schemas/script/notes.json`
 /// `AddSpell`, "On non-unique actors the effect lands on the base object, so references
-/// spawned later from it also carry the effect."]; the player remains per-reference
-/// [design]. Adding a spell the actor already has does nothing [hypothesis].
+/// spawned later from it also carry the effect."]; already-existing sibling references
+/// also receive it via `sync_base_spells` from `sync_actor_effects` [hypothesis], and
+/// unique non-player actors are included alongside non-unique actors while the player
+/// remains per-reference [design]. Adding a spell the actor already has does nothing
+/// [hypothesis].
 pub fn add_spell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let s = magic_item(g, a)?;

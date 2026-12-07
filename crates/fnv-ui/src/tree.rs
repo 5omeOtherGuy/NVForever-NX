@@ -1627,7 +1627,7 @@ impl Ui {
     /// later change in what that expression read does not work the script's value out
     /// again. The trait stays a plain value until its menu file is loaded again. The
     /// engine's own writes ([`Ui::set`], [`Ui::set_trait`]) keep the expression. False when
-    /// the path names no trait, as [`Ui::set`].
+    /// the path names no trait.
     /// [hypothesis, from the original's behaviour with mods made for it: its HUD writes the
     /// pieces' `visible` (0 under a menu, hud.md §14.3; `ReticleCenter` 0 while aiming,
     /// §14.1), yet a mod tile whose `visible` copies those pieces and that its scripts hide
@@ -1636,19 +1636,37 @@ impl Ui {
     /// until the sources changed, NVForever showed it again with its file text
     /// ("HP: 0/100") over rocks and open ground. menu-xml.md §6 open question 3.]
     pub fn set_by_script(&mut self, path: &str, count: Count, v: Value) -> bool {
-        let Some((t, k)) = self.find_trait_counted_cached(path, count) else { return false };
-        self.drop_expression(t, k);
-        self.set_at(t, k, v);
-        true
+        self.try_set_by_script(path, count, v).is_ok()
+    }
+
+    /// Writes an existing script trait, returning the supplied value if no slot matched.
+    pub fn try_set_by_script(&mut self, path: &str, count: Count, v: Value) -> Result<(), Value> {
+        let Some((tile, index)) = self.find_trait_counted_cached(path, count) else { return Err(v) };
+        self.drop_expression(tile, index);
+        self.set_at(tile, index, v);
+        Ok(())
+    }
+
+    /// A uniquely addressed menu tile with omitted visibility. The game checks its
+    /// logical menu lifetime before exposing the default or creating a slot.
+    pub fn missing_visibility_target(&self, path: &str, count: Count) -> Option<TileId> {
+        self.unique_missing_trait_target(path, count, |name| name.eq_ignore_ascii_case("visible"))
+            .map(|(tile, _)| tile)
     }
 
     /// The live tile and missing user trait named by a path with exactly one complete
     /// tile match under a menu root [design: menu-xml.md §5]. This does not check the menu's game lifetime.
     pub fn missing_user_trait_target<'a>(&self, path: &'a str, count: Count) -> Option<(TileId, &'a str)> {
+        self.unique_missing_trait_target(path, count, |name| name.starts_with('_') && name.len() > 1)
+    }
+
+    fn unique_missing_trait_target<'a>(
+        &self, path: &'a str, count: Count, accepts: impl FnOnce(&str) -> bool,
+    ) -> Option<(TileId, &'a str)> {
         let mut stack = [""; 16];
         let mut heap = Vec::new();
         let (name, tiles) = split_slice(path, &mut stack, &mut heap).split_last()?;
-        if !name.starts_with('_') || name.len() < 2 {
+        if !accepts(name) {
             return None;
         }
         let (root, children) = tiles.split_first()?;

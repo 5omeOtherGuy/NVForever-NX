@@ -1069,6 +1069,25 @@ cascade counts for its layer-matched shadowed directional lights, even if it opt
 The largest per-view sum, capped by the texture limits, sets the starting layer for
 spot shadows.
 
+The fourth (directional shadow only, 2026-12-07, the grass shadows under Physical lighting:
+nvforever grass.rs `GrassChunk`, #6075), marked `NVForever directional shadow only`, in
+`src/lib.rs`:
+
+- The component `NvfDirectionalShadowOnly`. `check_point_light_mesh_visibility`'s caster
+  query takes `Without<NvfDirectionalShadowOnly>`, so a mesh with it is no point or spot
+  light's caster: not in the search of every caster (the flashlight, the menu scenes'
+  lights, every lamp with `NVF_LIGHT_SHADOW_CASTER_GRID=0`) and not when a candidate list
+  names it (the same query skips it). `check_dir_light_mesh_visibility` is unchanged, so
+  directional lights cast it as any other caster.
+- The game puts it on every grass chunk (a required component of `GrassChunk`): grass casts
+  for the sun and the moon only. Grass on the world's layer 0 cannot be told apart from
+  other casters by render layers, and moving it to a layer of its own would mean adding that
+  layer to every camera that draws the world.
+
+Bevy inserts no such component; without it nothing changes. Upstream can keep a mesh out of
+every light's shadows (`NotShadowCaster`) but not out of only the point and spot lights';
+drop this if it gains a per-light-kind caster filter.
+
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 [documented: `Cargo.toml`, `src/settings.rs`, `src/view/window/mod.rs`]

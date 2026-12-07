@@ -794,3 +794,130 @@ fn infinite_label_goto_hits_step_budget() {
     let mut vm = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 50 });
     assert!(matches!(vm.run(&body), Err(VmError::Budget(_))));
 }
+
+#[test]
+fn computed_goto_expr_trampoline_edges_and_budget() {
+    let xvar = |index: u16| XExpr::Var { var: short(index), form: false };
+    // Computed trampoline dispatch:
+    //   var 1 = stack pointer, var 2 = dispatch count, var 3 = trace sum
+    //   label 1 -> if v1: v2 += 1; goTo v1
+    //   label 10 -> v3 += 10; v1 = 20; goTo 1
+    //   label 20 -> v3 += 20; v1 = 0; goTo 1
+    let body = vec![
+        set(short(1), vec![num(10.0)]),
+        Stmt::Label { n: 1 },
+        if_(
+            vec![(
+                vec![var(short(1))],
+                vec![
+                    set(short(2), vec![var(short(2)), num(1.0), op(Op::Add)]),
+                    Stmt::GoToExpr { expr: xvar(1) },
+                ],
+            )],
+            None,
+        ),
+        Stmt::Return,
+        Stmt::Label { n: 10 },
+        set(short(3), vec![var(short(3)), num(10.0), op(Op::Add)]),
+        set(short(1), vec![num(20.0)]),
+        Stmt::GoTo { n: 1 },
+        Stmt::Label { n: 20 },
+        set(short(3), vec![var(short(3)), num(20.0), op(Op::Add)]),
+        set(short(1), vec![num(0.0)]),
+        Stmt::GoTo { n: 1 },
+    ];
+    let t = table();
+    let mut h = TestHost::default();
+    let mut vm = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 500 });
+    assert_eq!(vm.run(&body).unwrap(), Exit::Returned);
+    assert_eq!(h.locals[&1], Value::Num(0.0));
+    assert_eq!(h.locals[&2], Value::Num(2.0));
+    assert_eq!(h.locals[&3], Value::Num(30.0));
+
+    // NaN / Inf / out-of-i32-range safely fall through without jumping.
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e20] {
+        let body = vec![
+            Stmt::GoToExpr { expr: XExpr::Num { value: bad, text: String::new() } },
+            set(short(1), vec![num(7.0)]),
+            Stmt::Label { n: 0 },
+        ];
+        let mut h = TestHost::default();
+        let mut vm = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 50 });
+        assert_eq!(vm.run(&body).unwrap(), Exit::Finished);
+        assert_eq!(h.locals[&1], Value::Num(7.0), "bad target {bad} must not jump to Label 0");
+    }
+
+    // Negative / unmatched target exits the block cleanly (matching literal GoTo).
+    let unmatched = vec![
+        Stmt::GoToExpr { expr: XExpr::Num { value: -5.0, text: "-5".into() } },
+        set(short(1), vec![num(99.0)]),
+    ];
+    let mut h = TestHost::default();
+    let mut vm = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 50 });
+    assert_eq!(vm.run(&unmatched).unwrap(), Exit::Finished);
+    assert!(!h.locals.contains_key(&1));
+
+    // Infinite computed GoTo loop hits step budget.
+    let loop_body = vec![
+        set(short(1), vec![num(1.0)]),
+        Stmt::Label { n: 1 },
+        Stmt::GoToExpr { expr: xvar(1) },
+    ];
+    let mut h = TestHost::default();
+    let mut vm = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 50 });
+    assert!(matches!(vm.run(&loop_body), Err(VmError::Budget(_))));
+}
+
+#[test]
+fn computed_goto_expr_reused_label_jumps_to_latest_executed_label() {
+    let xvar = |index: u16| XExpr::Var { var: short(index), form: false };
+    let t = table();
+
+    // Direct same-list computed GoToExpr with a reused Label 7:
+    // the second loop must jump to the second (most recently executed) Label 7.
+    let direct_body = vec![
+        set(short(1), vec![num(7.0)]), // computed target = 7
+        Stmt::Label { n: 7 },
+        set(short(2), vec![var(short(2)), num(1.0), op(Op::Add)]),
+        if_(vec![(vec![var(short(2)), num(2.0), op(Op::Ge)], vec![Stmt::GoTo { n: 100 }])], None),
+        Stmt::GoToExpr { expr: xvar(1) },
+        Stmt::Label { n: 100 },
+        // Reuse Label 7 in the same statement list.
+        Stmt::Label { n: 7 },
+        set(short(3), vec![var(short(3)), num(1.0), op(Op::Add)]),
+        if_(vec![(vec![var(short(3)), num(3.0), op(Op::Ge)], vec![Stmt::GoTo { n: 200 }])], None),
+        Stmt::GoToExpr { expr: xvar(1) },
+        Stmt::Label { n: 200 },
+    ];
+    let mut h = TestHost::default();
+    let mut vm = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 500 });
+    assert_eq!(vm.run(&direct_body).unwrap(), Exit::Finished);
+    assert_eq!(h.locals[&2], Value::Num(2.0), "first Label 7 must not be re-entered");
+    assert_eq!(h.locals[&3], Value::Num(3.0), "second Label 7 must run 3 iterations");
+
+    // Nested-If computed GoToExpr loops reusing Label 7 also jump to the latest executed Label 7.
+    let loop_block = |count_var: u16, limit: f64| -> Vec<Stmt> {
+        vec![
+            Stmt::Label { n: 7 },
+            if_(
+                vec![(
+                    vec![var(short(1)), num(limit), op(Op::Lt)],
+                    vec![
+                        set(short(count_var), vec![var(short(count_var)), num(1.0), op(Op::Add)]),
+                        set(short(1), vec![var(short(1)), num(1.0), op(Op::Add)]),
+                        Stmt::GoToExpr { expr: xvar(6) },
+                    ],
+                )],
+                Some(vec![set(short(1), vec![num(0.0)])]),
+            ),
+        ]
+    };
+    let mut nested_body = vec![set(short(1), vec![num(0.0)]), set(short(6), vec![num(7.0)])];
+    nested_body.extend(loop_block(2, 2.0));
+    nested_body.extend(loop_block(3, 3.0));
+    let mut h2 = TestHost::default();
+    let mut vm2 = Vm::new(&t, &mut h2, RunOpts { strict: true, max_steps: 500 });
+    assert_eq!(vm2.run(&nested_body).unwrap(), Exit::Finished);
+    assert_eq!(h2.locals[&2], Value::Num(2.0));
+    assert_eq!(h2.locals[&3], Value::Num(3.0));
+}

@@ -1446,13 +1446,17 @@ fn growing_needs_and_rads_damage_restore_use_damage_pool_not_base() {
     assert_eq!(av(&mut g, DEHYDRATION), 0.0);
     assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, DEHYDRATION).unwrap(), [0.0, 0.0, 0.0]);
 
-    // 3. When SetAV wrote a non-zero base, DamageAV/RestoreAV only move the damage pool.
+    // 3. When SetAV wrote a non-zero base, DamageAV raises the damage pool and RestoreAV
+    //    drains the damage pool first before reducing the base toward 0.
     run_stmt(&mut g, "Player.SetAV Dehydration 120\nPlayer.DamageAV Dehydration 30");
     assert_eq!(av(&mut g, DEHYDRATION), 150.0);
     assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, DEHYDRATION).unwrap(), [120.0, 0.0, 30.0]);
+    run_stmt(&mut g, "Player.RestoreAV Dehydration 20");
+    assert_eq!(av(&mut g, DEHYDRATION), 130.0);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, DEHYDRATION).unwrap(), [120.0, 0.0, 10.0]);
     run_stmt(&mut g, "Player.RestoreAV Dehydration 200");
-    assert_eq!(av(&mut g, DEHYDRATION), 120.0);
-    assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, DEHYDRATION).unwrap(), [120.0, 0.0, 0.0]);
+    assert_eq!(av(&mut g, DEHYDRATION), 0.0);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, DEHYDRATION).unwrap(), [0.0, 0.0, 0.0]);
 
     // 4. Hardcore tick raises the damage pool and leaves base at 0.
     set_actor_value_current(&mut g, P, DEHYDRATION, 0.0).unwrap();
@@ -1470,7 +1474,7 @@ fn growing_needs_and_rads_damage_restore_use_damage_pool_not_base() {
 }
 
 #[test]
-fn old_save_growing_av_base_migrates_to_damage_pool_on_restore() {
+fn growing_av_base_survives_restore_and_drains_via_aid_and_restore_av() {
     let f = fixture();
     let mut g = game(&f);
     let run_stmt = |g: &mut Game<'_>, body: &str| {
@@ -1478,9 +1482,9 @@ fn old_save_growing_av_base_migrates_to_damage_pool_on_restore() {
             .unwrap_or_else(|e| panic!("{body}: {e}"));
     };
 
-    // Simulate an earlier NVForever save where rads and Hardcore needs lived in base
-    // `actor_values` (plus a small existing `av_damage` on Hunger to check additive merge
-    // and a non-growing AV override on Medicine to confirm non-growing AVs stay in base).
+    // Simulate a save with growing AVs in base `actor_values` (from SetAV, .fos AV2, or
+    // an older pre-fix NVForever save), plus an existing `av_damage` on Hunger and a
+    // non-growing Medicine override.
     run_stmt(
         &mut g,
         "Player.SetAV RadiationRads 150\n\
@@ -1490,53 +1494,43 @@ fn old_save_growing_av_base_migrates_to_damage_pool_on_restore() {
          Player.SetAV SleepDeprivation 40\n\
          Player.SetAV Medicine 55\n",
     );
-    assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, RAD_LEVEL).unwrap(), [150.0, 0.0, 0.0]);
-    assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, DEHYDRATION).unwrap(), [220.0, 0.0, 0.0]);
-    assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, HUNGER).unwrap(), [90.0, 0.0, 15.0]);
-    assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, SLEEP_DEPRIVATION).unwrap(), [40.0, 0.0, 0.0]);
     let med_before = fnv_game::functions::actor_value_parts(&mut g, P, MEDICINE).unwrap()[0];
 
-    // Save and restore through Game::restore (the .nvfsave load boundary).
+    // Save and restore through Game::restore: base overrides must survive untouched.
     let world_snap = g.world.snapshot();
     let game_snap = g.snapshot();
     let restored_world = World::restore(&f.forms, &f.refs, &world_snap).unwrap();
     let mut restored = Game::restore(&f.data, restored_world, GameConfig::default(), &game_snap).unwrap();
 
-    // Growing AVs moved from base into av_damage: totals preserved, GetBaseAV reads 0.
-    for (code, expected) in [
-        (RAD_LEVEL, 150.0),
-        (DEHYDRATION, 220.0),
-        (HUNGER, 105.0),
-        (SLEEP_DEPRIVATION, 40.0),
-    ] {
-        assert_eq!(av(&mut restored, code), expected, "restored total for AV {code}");
-        assert_eq!(
-            fnv_game::functions::actor_value_parts(&mut restored, P, code).unwrap(),
-            [0.0, 0.0, expected],
-            "base must migrate to 0 and damage hold {expected} for AV {code}"
-        );
-    }
-    // Non-growing AV base is untouched.
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut restored, P, RAD_LEVEL).unwrap(), [150.0, 0.0, 0.0]);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut restored, P, DEHYDRATION).unwrap(), [220.0, 0.0, 0.0]);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut restored, P, HUNGER).unwrap(), [90.0, 0.0, 15.0]);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut restored, P, SLEEP_DEPRIVATION).unwrap(), [40.0, 0.0, 0.0]);
     assert_eq!(fnv_game::functions::actor_value_parts(&mut restored, P, MEDICINE).unwrap()[0], med_before);
 
-    // RestoreAV now clears the migrated rads and needs cleanly.
+    // Aid items drain av_damage first, then fall through to reduce a pre-existing base.
+    // (Medicine=55 scales RADAWAY magnitude 50 -> 120, draining 150 -> 30.)
+    restored.ingest(P, FormId(RADAWAY));
+    let rads_after_aid = fnv_game::functions::actor_value_parts(&mut restored, P, RAD_LEVEL).unwrap();
+    assert_eq!(rads_after_aid, [30.0, 0.0, 0.0]);
+    restored.ingest(P, FormId(BREAD));
+    let [hunger_base, hunger_perm, hunger_dmg] =
+        fnv_game::functions::actor_value_parts(&mut restored, P, HUNGER).unwrap();
+    assert_eq!((hunger_perm, hunger_dmg), (0.0, 0.0));
+    assert!(hunger_base < 90.0 && hunger_base > 0.0, "expected BREAD to drain av_damage then base, got {hunger_base}");
+
+    // RestoreAV also drains through shift_growing_or_base and clamps cleanly at 0.
     run_stmt(
         &mut restored,
         "Player.RestoreAV RadiationRads 200\n\
-         Player.RestoreAV Dehydration 300\n",
+         Player.RestoreAV Dehydration 300\n\
+         Player.RestoreAV Hunger 100\n\
+         Player.RestoreAV SleepDeprivation 100\n",
     );
-    assert_eq!(av(&mut restored, RAD_LEVEL), 0.0);
-    assert_eq!(fnv_game::functions::actor_value_parts(&mut restored, P, RAD_LEVEL).unwrap(), [0.0, 0.0, 0.0]);
-    assert_eq!(av(&mut restored, DEHYDRATION), 0.0);
-    assert_eq!(fnv_game::functions::actor_value_parts(&mut restored, P, DEHYDRATION).unwrap(), [0.0, 0.0, 0.0]);
-
-    // A second save/restore cycle is a clean no-op.
-    let ws2 = restored.world.snapshot();
-    let gs2 = restored.snapshot();
-    let rw2 = World::restore(&f.forms, &f.refs, &ws2).unwrap();
-    let mut restored2 = Game::restore(&f.data, rw2, GameConfig::default(), &gs2).unwrap();
-    assert_eq!(fnv_game::functions::actor_value_parts(&mut restored2, P, HUNGER).unwrap(), [0.0, 0.0, 105.0]);
-    assert_eq!(fnv_game::functions::actor_value_parts(&mut restored2, P, RAD_LEVEL).unwrap(), [0.0, 0.0, 0.0]);
+    for code in [RAD_LEVEL, DEHYDRATION, HUNGER, SLEEP_DEPRIVATION] {
+        assert_eq!(av(&mut restored, code), 0.0, "drained AV {code}");
+        assert_eq!(fnv_game::functions::actor_value_parts(&mut restored, P, code).unwrap(), [0.0, 0.0, 0.0]);
+    }
 }
 
 #[test]

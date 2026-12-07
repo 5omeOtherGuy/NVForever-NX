@@ -9344,28 +9344,6 @@ impl<'a> Game<'a> {
         }
     }
 
-    /// Migrate growing actor values (`RadiationRads`, `Dehydration`, `Hunger`,
-    /// `SleepDeprivation`) stored in `actor_values` by earlier NVForever builds into
-    /// `av_damage` once on load, so old saves match new ones (`GetBaseAV` reads 0 and
-    /// `RestoreAV` drains the pool cleanly) [design: #4375].
-    fn migrate_growing_av_base_to_damage(&mut self) {
-        let growing = [
-            crate::aid::RAD_LEVEL,
-            crate::aid::DEHYDRATION,
-            crate::aid::HUNGER,
-            crate::aid::SLEEP_DEPRIVATION,
-        ];
-        for extra in self.extra.refs.values_mut() {
-            for code in growing {
-                if extra.actor_values.get(&code).copied().is_some_and(|v| v > 0.0) {
-                    if let Some(base) = extra.actor_values.remove(&code) {
-                        *extra.av_damage.entry(code).or_insert(0.0) += base;
-                    }
-                }
-            }
-        }
-    }
-
     pub fn restore(data: &'a GameData, world: World<'a>, cfg: GameConfig, s: &GameSnapshot) -> Result<Game<'a>, String> {
         s.check()?;
         let mut g = Game::new(data, world, cfg);
@@ -9410,7 +9388,6 @@ impl<'a> Game<'a> {
             g.start_quest(q);
         }
         g.extra = ExtraState { refs: s.extra.clone(), ..ExtraState::default() };
-        g.migrate_growing_av_base_to_damage();
         g.stand_everyone_up();
         g.player = s.player.clone();
         // The world does not save the level it rolls at.

@@ -602,7 +602,7 @@ pub fn restore_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, S
     let r = ctx.subject()?;
     let code = a.code(0)?;
     if crate::aid::grows(code) {
-        shift_growing(g, r, code, -a.num(1)?.max(0.0))?;
+        shift_growing_or_base(g, r, code, -a.num(1)?.max(0.0))?;
         return none();
     }
     // Negative amounts restore by their magnitude [observed 2026-11-25:
@@ -625,9 +625,10 @@ pub(crate) fn shift_growing(g: &mut Game, r: FormId, code: u16, by: f64) -> Resu
     Ok(())
 }
 
-/// Move a growing value (rads, needs) for aid/need ticks: positive deltas raise the damage
-/// pool (leaving `base` at 0), while negative deltas drain the damage pool first and only
-/// reduce a non-zero `base` (e.g. from `SetAV`) if the damage pool is already empty.
+/// Move a growing value (rads, needs) for `RestoreActorValue` and aid/need ticks:
+/// positive deltas raise the damage pool (leaving `base` at 0), while negative deltas
+/// drain the damage pool first and only reduce a non-zero `base` (e.g. from `SetAV`,
+/// `.fos` AV2, or older pre-fix saves) if the damage pool is already empty.
 pub(crate) fn shift_growing_or_base(g: &mut Game, r: FormId, code: u16, by: f64) -> Result<(), String> {
     if by >= 0.0 {
         return shift_growing(g, r, code, by);

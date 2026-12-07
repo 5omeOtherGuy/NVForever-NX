@@ -37,11 +37,11 @@ An actor value is a base value and three pools added to it [documented: ActorVal
   base, and actor-value readers add `+ damage` so `GetBaseActorValue` remains `0` while
   natural rads/needs accumulate [observed: vanilla `.fos` AV3 stores natural growing
   rads/needs meters in the damage pool, save-files.md; hypothesis: unclamped
-  `GetAVDamage` sign and mixed `SetAV` + `DamageAV` interactions on growing meters]. On
-  save load (`Game::restore`), any positive growing actor value left in `actor_values`
-  base by an earlier NVForever build is moved once into `av_damage` so old saves match
-  new ones (`GetBaseActorValue` reads `0` and `RestoreActorValue` clears them cleanly)
-  [design].
+  `GetAVDamage` sign and mixed `SetAV` + `DamageAV` interactions on growing meters].
+  `Game::restore` preserves `actor_values` base overrides untouched (for `SetActorValue`
+  and `.fos` AV2 imports), while `RestoreActorValue` and negative aid/need deltas drain
+  `av_damage` first and only reduce a non-zero `base` toward `0` once `av_damage` is
+  empty so older pre-fix saves still drain cleanly [design].
 - `DamageActorValue` on Health at 0 or less kills, or knocks out an essential actor
   [hypothesis: unconscious.md §2.2].
 - NVForever keeps the base override, the permanent modifier, the temporary modifier and

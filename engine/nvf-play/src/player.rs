@@ -656,7 +656,7 @@ fn grab_cursor(
     hud: Option<Res<crate::script_hud::ScriptHud>>,
     look: Option<Res<crate::dialogue::FreeLook>>,
     over_lock: Option<Res<crate::lockpick::PointerOverLock>>,
-    free_cam: Option<Res<crate::free_cam::FreeCam>>,
+    (free_cam, live_tool): (Option<Res<crate::free_cam::FreeCam>>, Option<Res<crate::live_tool::LiveTool>>),
     (intro, view, creator, panel, talk, tweaks, vats, photo): (
         Option<Res<crate::intro::Intro>>,
         Option<Res<ViewDriven>>,
@@ -686,8 +686,10 @@ fn grab_cursor(
     // kept through a loading screen: the player is back in the world after it.
     // And while the console's free camera flies, also when it holds the world.
     let creating = creator.is_some_and(|c| c.is_open());
-    // Photo mode turns its camera with the mouse, also while it holds the world.
-    let playing = !creating && (matches!(*state.get(), PlayState::Playing | PlayState::Loading) || look.is_some_and(|l| l.0) || free_cam.is_some_and(|f| f.active) || photo.is_some_and(|p| p.active));
+    // Photo mode turns its camera with the mouse, also while it holds the world. A live
+    // tool (`crate::live_tool`) has the pointer free over the running game.
+    let tool = live_tool.is_some_and(|t| t.holds());
+    let playing = !creating && !tool && (matches!(*state.get(), PlayState::Playing | PlayState::Loading) || look.is_some_and(|l| l.0) || free_cam.is_some_and(|f| f.active) || photo.is_some_and(|p| p.active));
     let film = intro.as_ref().is_some_and(|i| i.is_playing());
     let scene = view.is_some_and(|v| v.0) && *state.get() != PlayState::Menu && !boxed && !creating;
     // The classic VATS style's target screen has the pointer: its parts and arrows are
@@ -1150,7 +1152,7 @@ pub(crate) fn mouse_look(
     mut player: ResMut<Player>,
     mut seat: ResMut<crate::furniture::PlayerSeat>,
     driven: Option<Res<ViewDriven>>,
-    (free_cam, photo): (Option<Res<crate::free_cam::FreeCam>>, Option<Res<crate::photo_mode::PhotoMode>>),
+    (free_cam, photo, live_tool): (Option<Res<crate::free_cam::FreeCam>>, Option<Res<crate::photo_mode::PhotoMode>>, Option<Res<crate::live_tool::LiveTool>>),
     kill_cam: Option<Res<crate::kill_cam::KillCam>>,
     assist: Option<Res<crate::aim_assist::AimAssistState>>,
     (talk, switches, mut mouse_guard, gyro, platform, touch_switch, controller_aim, ads): LookContext<'_, '_>,
@@ -1176,8 +1178,9 @@ pub(crate) fn mouse_look(
     // The console's free camera takes the mouse (`crate::free_cam`), and so do photo mode
     // (`crate::photo_mode`) and the weapon wheel while it is open (`crate::weapon_wheel`);
     // a playing kill camera holds it (`crate::kill_cam`). A script's HUD cursor has the
-    // mouse too (ToggleHUDCursor, `crate::script_switches`).
-    if driven.is_some_and(|d| d.0) || free_cam.is_some_and(|f| f.on) || photo.is_some_and(|p| p.on) || control.wheel || kill_cam.is_some_and(|k| k.active()) || switches.as_deref().is_some_and(|s| s.hud_cursor) {
+    // mouse too (ToggleHUDCursor, `crate::script_switches`), and a live tool its panel
+    // (`crate::live_tool`; the right stick does not turn the view either).
+    if driven.is_some_and(|d| d.0) || free_cam.is_some_and(|f| f.on) || photo.is_some_and(|p| p.on) || live_tool.is_some_and(|t| t.holds()) || control.wheel || kill_cam.is_some_and(|k| k.active()) || switches.as_deref().is_some_and(|s| s.hud_cursor) {
         return;
     }
     // The right stick's turn this frame, as mouse counts of a thousandth of a radian

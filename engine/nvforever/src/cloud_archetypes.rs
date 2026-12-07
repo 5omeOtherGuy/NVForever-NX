@@ -1109,11 +1109,83 @@ struct MainCloudArchetype {
 pub(crate) struct ExtractedCloudArchetype {
     pub(crate) active: bool,
     pub(crate) uniform: CloudArchetypeUniform,
+    /// [`CloudMarch::Archetype`] this frame: the light volume is not swept (medium.rs `prepare_medium`).
+    pub(crate) march_draws: bool,
     archetype_array: Option<Handle<Image>>,
     height_lut: Option<Handle<Image>>,
     curl_map: Option<Handle<Image>>,
     shape: Option<Handle<Image>>,
     detail: Option<Handle<Image>>,
+}
+
+/// The least cloud amount the archetype march draws at: cloud_archetype_march.wesl
+/// `nvf_archetype_active` and cloud_ibl.wesl stop at `map_xform.w <= 0.002` [design, #6078].
+pub const MIN_DRAWN_AMOUNT: f32 = 0.002;
+
+/// Whether the archetype march draws anything at this cloud amount (not a number: no).
+pub fn drawn_amount(amount: f32) -> bool {
+    amount > MIN_DRAWN_AMOUNT
+}
+
+/// Which march draws the volumetric clouds under Physical lighting (main world, `PostUpdate`)
+/// [design, #6078]. One decision for every cloud shadow consumer: the light volume is swept for
+/// the refined march only (medium.rs `prepare_medium`), the cloud shadows take the archetype's
+/// ground map only under the archetype march (cloud_shadows.rs
+/// `override_archetype_cloud_shadows`, sun_visibility.rs `WeatherWhy::Archetype`), so the ground's
+/// shadows come from the clouds that are drawn. Logged when it changes.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CloudMarch {
+    /// No volumetric clouds are traced this frame (the Volumetric clouds row off, indoors, nothing
+    /// to trace).
+    #[default]
+    NotTraced,
+    /// The refined march (volumetric_clouds_march.wesl), lit by the light volume.
+    Refined,
+    /// The archetype march (cloud_archetype_march.wesl).
+    Archetype,
+}
+
+impl CloudMarch {
+    /// From the medium's request (`traced`), the archetype uniform (`active`, `amount`) and the
+    /// physical aerial LUT (`aerial`). medium_trace.wesl marches the archetypes only in its
+    /// `NVF_AERIAL_LUT` variant, which medium.rs draws only with both the aerial and the
+    /// archetype bind groups (`pick_trace_draw`, `lv_encode`), and only above
+    /// [`MIN_DRAWN_AMOUNT`]; otherwise the refined march draws.
+    pub fn decide(traced: bool, active: bool, amount: f32, aerial: bool) -> Self {
+        match (traced, active && aerial && drawn_amount(amount)) {
+            (false, _) => Self::NotTraced,
+            (true, false) => Self::Refined,
+            (true, true) => Self::Archetype,
+        }
+    }
+
+    pub fn archetype(self) -> bool {
+        self == Self::Archetype
+    }
+
+    /// The log line's words.
+    pub fn line(self) -> &'static str {
+        match self {
+            Self::NotTraced => "no march (nothing traced: the row off, indoors or no cover)",
+            Self::Refined => "the refined march (Physical lighting; the archetype march not ready: its bake, the cover or the aerial LUT); cloud shadows from the light volume and the weather's layers",
+            Self::Archetype => "the archetype march (Physical lighting); the light volume not swept, cloud shadows from the archetype ground map",
+        }
+    }
+}
+
+/// [`CloudMarch`] for this frame, named in the log when it changes.
+fn follow_cloud_march(
+    request: Option<Res<crate::medium::MediumRequest>>,
+    arch: Res<MainCloudArchetype>,
+    aerial: Option<Res<crate::physical_aerial::MainPhysicalAerial>>,
+    mut march: ResMut<CloudMarch>,
+) {
+    let traced = request.is_some_and(|r| r.trace.is_some());
+    let now = CloudMarch::decide(traced, arch.active, arch.uniform.map_xform.w, aerial.is_some_and(|a| a.active));
+    if *march != now {
+        info!("volumetric clouds: drawn by {}", now.line());
+        *march = now;
+    }
 }
 
 type ArchetypeBindKey = (
@@ -1189,6 +1261,7 @@ impl Plugin for CloudArchetypesPlugin {
         }
         app.init_resource::<MainCloudArchetype>()
             .init_resource::<CloudAtmosphereState>()
+            .init_resource::<CloudMarch>()
             .add_systems(Update, ensure_cloud_archetypes.run_if(not(resource_exists::<CloudArchetypeAssets>)))
             .add_systems(
                 Update,
@@ -1202,7 +1275,10 @@ impl Plugin for CloudArchetypesPlugin {
                     .after(crate::cloud_shadows::publish_cloud_cover)
                     .before(crate::cloud_shadows::override_archetype_cloud_shadows),
             )
-            .add_systems(PostUpdate, update_cloud_archetype_uniform);
+            .add_systems(
+                PostUpdate,
+                (update_cloud_archetype_uniform, follow_cloud_march.after(crate::physical_aerial::update_physical_aerial)).chain(),
+            );
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
@@ -2144,8 +2220,10 @@ fn init_cloud_archetype_gpu(
 
 fn extract_cloud_archetype(
     main: Extract<Option<Res<MainCloudArchetype>>>,
+    march: Extract<Option<Res<CloudMarch>>>,
     mut extracted: ResMut<ExtractedCloudArchetype>,
 ) {
+    extracted.march_draws = march.as_deref().is_some_and(|m| m.archetype());
     let Some(main) = main.as_deref() else {
         extracted.active = false;
         return;
@@ -2531,6 +2609,29 @@ mod tests {
         assert_eq!(wrap_unit(-1e-12), 0.0);
         assert_eq!(wrap_unit(1.0), 0.0);
         assert_eq!(wrap_unit(0.25), 0.25);
+    }
+
+    /// #6078: the archetype march draws only when traced, with the archetype uniform active, the
+    /// aerial LUT active (the trace's `NVF_AERIAL_LUT` variant) and an amount the shader draws;
+    /// every other traced frame is the refined march's. Each consumer follows this one decision:
+    /// the light volume is not swept and the cloud shadows take the archetype map only then.
+    #[test]
+    fn the_march_that_draws_decides_the_cloud_shadow_source() {
+        use CloudMarch::*;
+        assert_eq!(CloudMarch::decide(true, true, 0.289, true), Archetype, "Goodsprings at noon, NVWastelandClear");
+        assert_eq!(CloudMarch::decide(false, true, 0.289, true), NotTraced, "nothing traced: no march");
+        assert_eq!(CloudMarch::decide(true, false, 0.289, true), Refined, "bake pending or no cover");
+        assert_eq!(CloudMarch::decide(true, true, 0.289, false), Refined, "no aerial LUT: no archetype variant");
+        assert_eq!(CloudMarch::decide(true, true, MIN_DRAWN_AMOUNT, true), Refined, "at the shader's floor");
+        assert_eq!(CloudMarch::decide(true, true, f32::NAN, true), Refined, "an amount that is not a number");
+        assert!(Archetype.archetype() && !Refined.archetype() && !NotTraced.archetype());
+        assert_eq!(CloudMarch::default(), NotTraced);
+        for m in [NotTraced, Refined, Archetype] {
+            assert!(!m.line().is_empty());
+        }
+        // The shader's floor is this constant (cloud_archetype_march.wesl, cloud_ibl.wesl).
+        assert!(include_str!("cloud_archetype_march.wesl").contains("vc_arch.map_xform.w > 0.002"));
+        assert!(include_str!("cloud_ibl.wesl").contains("vc_arch.map_xform.w <= 0.002"));
     }
 
     #[test]

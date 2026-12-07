@@ -130,6 +130,14 @@
 //!   absolute cover and the plane are made as before; this module hands over only the strength and
 //!   the aid `NVF_PLAY_DEBUG_CLOUD_SHADOWS_SOURCE=weather|volume|auto|share|depth` ([`parse_source`];
 //!   dev_aids.rs: not in release builds).
+//!
+//! - **The archetype march's shadow** [design, #6078]: under Physical lighting the clouds may be
+//!   drawn by the archetype march instead of the refined one
+//!   ([`crate::cloud_archetypes::CloudMarch`], logged as "volumetric clouds: drawn by ..."). While it
+//!   draws, [`override_archetype_cloud_shadows`] puts the archetype's ground map in the layers' slot,
+//!   the light volume (the refined march's density) is dropped and not swept, and `Auto` reads the
+//!   slot alone, so the surfaces and the light in the air are shaded by the clouds that are drawn.
+//!   While the refined march draws (or nothing volumetric is), the slot holds the weather's layers.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
@@ -767,6 +775,18 @@ pub(crate) struct ArchetypeShadowCache {
     last_key: Option<([i32; 4], i32)>,
     /// The producer's plane height (without the fair-weather lift) last seen under this image.
     base_plane: Option<f32>,
+    /// The producer's own output last replaced, given back when the archetype march stops
+    /// drawing ([`override_published`]).
+    producer: Option<CloudShadowOutput>,
+}
+
+/// Whether the published output is the override's (`own`, its image). While the archetype march
+/// does not draw the clouds the weather's layers are the ground map, so such an output goes back
+/// to the producer's last one: the producer renews its own only when it differs from what is
+/// published or its composition moves, and a frame it publishes nothing would leave the archetype's
+/// map standing [design, #6078].
+fn override_published(published: Option<&CloudShadowOutput>, own: Option<&Handle<Image>>) -> bool {
+    own.is_some() && published.map(|p| &p.image) == own
 }
 
 /// The plane height the override lifts: the producer's. On a frame the producer published
@@ -781,14 +801,17 @@ fn unlifted_plane(own: bool, current: f32, remembered: Option<f32>) -> f32 {
     }
 }
 
-/// Under Physical lighting, replace the published cloud shadow output with a 512x512 R8Unorm
-/// map composed directly from the Phase 1 `cloud_archetypes` maps at `ARCHETYPE_WORLD_SPAN`
-/// and identical wind drift, so ground shadows register 1:1 under the overhead clouds.
+/// While the archetype march draws the clouds (Physical lighting,
+/// [`crate::cloud_archetypes::CloudMarch::Archetype`]), replace the published cloud shadow output
+/// with a 512x512 R8Unorm map composed directly from the Phase 1 `cloud_archetypes` maps at
+/// `ARCHETYPE_WORLD_SPAN` and identical wind drift, so ground shadows register 1:1 under the
+/// overhead clouds. While the refined march draws (or nothing volumetric does) the weather's
+/// layers stay the ground map, the producer's own output given back [design, #6078].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn override_archetype_cloud_shadows(
     sky: Option<Res<crate::sky::SkyState>>,
     archetypes: Option<Res<crate::cloud_archetypes::CloudArchetypeCpuMaps>>,
-    cover: Option<Res<CloudCoverPublished>>,
+    (cover, march): (Option<Res<CloudCoverPublished>>, Option<Res<crate::cloud_archetypes::CloudMarch>>),
     atmo: Option<Res<crate::cloud_archetypes::CloudAtmosphereState>>,
     work: Res<CloudShadowWork>,
     time: Res<Time>,
@@ -796,7 +819,13 @@ pub(crate) fn override_archetype_cloud_shadows(
     mut images: ResMut<Assets<Image>>,
     mut cache: Local<ArchetypeShadowCache>,
 ) {
-    if !nvf_assets::authored::physical_pbr() || crate::lights::display_clip() {
+    if !march.is_some_and(|m| m.archetype()) || !nvf_assets::authored::physical_pbr() || crate::lights::display_clip() {
+        // Written only when it changes (publish_cloud_shadows follows the change).
+        if override_published(published.0.as_ref(), cache.image.as_ref()) {
+            published.0 = cache.producer.take();
+        } else {
+            cache.producer = None;
+        }
         return;
     }
     let (Some(sky), Some(archetypes)) = (sky, archetypes) else { return };
@@ -804,6 +833,7 @@ pub(crate) fn override_archetype_cloud_shadows(
         return;
     }
     let Some(current) = published.0.as_ref() else {
+        cache.producer = None;
         return;
     };
 
@@ -849,6 +879,9 @@ pub(crate) fn override_archetype_cloud_shadows(
         (mean_cover * 64.0).round() as i32,
     );
     let own = cache.image.as_ref() == Some(&current.image);
+    if !own {
+        cache.producer = Some(current.clone());
+    }
     let base_plane = unlifted_plane(own, current.plane_height, cache.base_plane);
     cache.base_plane = Some(base_plane);
     let handle = match cache.image.clone() {
@@ -2893,6 +2926,23 @@ mod tests {
         // The override's own output of the frame before (already lifted): the remembered base.
         assert_eq!(unlifted_plane(true, 14_500.0, Some(9000.0)), 9000.0);
         assert_eq!(unlifted_plane(true, 14_500.0, None), 14_500.0, "nothing remembered: as read");
+    }
+
+    /// #6078: when the archetype march stops drawing, only an output of the override's still in the
+    /// slot is given back to the producer's; the producer's own, or nothing, is left alone.
+    #[test]
+    fn the_archetype_map_leaves_the_slot_with_the_archetype_march() {
+        let mut images = Assets::<Image>::default();
+        let (theirs, ours) = (images.add(new_image()), images.add(new_image()));
+        let out = |image: &Handle<Image>| CloudShadowOutput { image: image.clone(), uv_scale: Vec2::ONE, uv_offset: Vec2::ZERO, plane_height: 0.0, strength: STRENGTH };
+        assert!(override_published(Some(&out(&ours)), Some(&ours)), "the override's map: given back");
+        assert!(!override_published(Some(&out(&theirs)), Some(&ours)), "the producer's own: left");
+        assert!(!override_published(None, Some(&ours)), "nothing published: nothing to give back");
+        assert!(!override_published(Some(&out(&theirs)), None), "the override never ran");
+        // The override applies only under the archetype march.
+        let here = crate::lights::unix_lines(include_str!("cloud_shadows.rs"));
+        let body = &here[here.find("\npub(crate) fn override_archetype_cloud_shadows(").expect("the override")..];
+        assert!(body.find("m.archetype()").expect("asks the march") < body.find("compose_shadow_map").expect("composes"));
     }
 
     fn empty_composed() -> Composed {

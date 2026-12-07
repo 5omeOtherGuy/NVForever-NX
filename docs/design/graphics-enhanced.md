@@ -4585,7 +4585,10 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     the volumetric sky is shown (the medium's buffer written whole with its composing material
     ready, so the flat sky is hidden), its clouds are asked of the medium and a level is readable;
     otherwise the layers' K whole (sun_visibility.rs `AutoGate`, test
-    `auto_source_follows_the_sky_the_player_sees`). A level that becomes readable fades in over one
+    `auto_source_follows_the_sky_the_player_sees`). Under Physical lighting, while the archetype march
+    draws the clouds (below, "the weather archetype clouds"), the light volume is not swept at all and
+    the automatic source takes the layers' slot, which then holds the archetype's ground map [design,
+    #6078]. A level that becomes readable fades in over one
     real second (`LVR_ARRIVAL_SECS`; counted in frames first, which at the few frames a second of a
     start took many seconds), so a front's arrival is no pop; a dropped front (a teleport, a
     weather jump) falls back at once. With the volume not in use the uniform is the packed one and
@@ -4793,7 +4796,16 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
 - **Under Physical lighting: the weather archetype clouds** [design, #6078] (cloud_archetypes.rs,
   cloud_archetype_march.wesl, cloud_shadow_field.wesl, cloud_ibl.wesl, cloud_noise.rs `bake_volumes`).
   With `physical-pbr` on and the row on, the medium's trace calls this march in place of the lean model
-  (medium_trace.wesl, `nvf_trace_archetype_clouds`, whenever the archetype uniform is active); without
+  (medium_trace.wesl, `nvf_trace_archetype_clouds`) when three things hold: the archetype uniform is
+  active (the bake in, outdoors, a cover published), its cloud amount is over 0.002
+  (`MIN_DRAWN_AMOUNT`), and the physical aerial perspective LUT is active, for the march exists only in
+  the trace's `NVF_AERIAL_LUT` variant, which medium.rs draws only with both the aerial and the
+  archetype bind groups (`pick_trace_draw`). Otherwise the refined march of the lean model draws. The
+  Aerial perspective row plays no part, in play or the viewer. The choice is `CloudMarch`
+  (cloud_archetypes.rs, test `the_march_that_draws_decides_the_cloud_shadow_source`), logged when it
+  changes: `volumetric clouds: drawn by the archetype march (Physical lighting); ...`, `... drawn by the
+  refined march (...)`, or `... drawn by no march (...)` (the older line `volumetric clouds: march: the
+  refined march (...)` names the lean model's settings and appears with either march). Without
   Physical lighting nothing below is built, bound or read (`CloudArchetypesPlugin` returns early). An
   addition of NVForever's own like the rest of this section: the values below are looks tuned in
   NVForever, not facts about the original. The form follows Bauer ("Creating the Atmospheric World of
@@ -4950,17 +4962,32 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     (`GAME_HOUR_TO_CLOUD_SECS`, one game hour at the default time scale of 30), so the clouds have moved
     when the player looks up again. The maps drift with the weather's own drift plus a fixed 180 and 110
     units a second (`FIXED_DRIFT_*`); the same drift feeds the ground shadows.
-  - *Ground shadows* [design] (cloud_shadows.rs): under Physical lighting the published cloud shadow is a
-    512x512 R8 map composed from the archetype maps' level 0 R and G (kept on the CPU, 2 MiB) with the same
-    cut, lift and drift, so the shadows sit under the clouds; it is composed again only when a weight or the
-    mean cover moves by 1/64 or more.
+  - *Ground shadows* [design, #6078] (cloud_shadows.rs `override_archetype_cloud_shadows`): while the
+    archetype march draws, the published cloud shadow is a 512x512 R8 map composed from the archetype
+    maps' level 0 R and G (kept on the CPU, 2 MiB) with the same cut, lift and drift, so the shadows sit
+    under the clouds; it is composed again only when a weight or the mean cover moves by 1/64 or more.
+    Every consumer follows the march that draws, one decision (`CloudMarch`):
+
+    | Drawn by | Light volume | Surfaces (sun_visibility, `Auto`) | Light in the air (medium_air_grid) | Shadow field, sky IBL, water mirror |
+    |---|---|---|---|---|
+    | archetype march | dropped, not swept | the archetype ground map (the layers' slot; log `cloud shadows: source the weather's layers (the archetype march draws the clouds ...)`) | the same as the surfaces | the archetype maps |
+    | refined march | swept from the lean model | the light volume where it has data, the weather's layers elsewhere | the same as the surfaces | not made; the mirror traces the refined march |
+    | no march (row off, indoors, no cover) | off | the weather's layers | the same as the surfaces | not made |
+
+    Before #6078's fix the light volume was swept from the lean model while the archetype march drew,
+    and `Auto` read it near the camera, so the ground's shadows were not those of the drawn clouds; and
+    the archetype map took the layers' slot whenever its bake was in, also while the refined march or
+    the flat layers drew. The aids `volume`, `share` and `depth` read the light volume, which has nothing
+    under the archetype march (no shadow); `weather` reads the slot.
   - *Developer aid*: `NVF_CLOUD_LAB="key=value,..."` sets the look's values without a rebuild (`dens`,
     `light`, `shadow`, `phase`, the lobes and gains; cloud_archetypes.rs `CloudLab`). It is read only through
     `dev_aids::var`, so like the aids above it exists in tests, debug builds and a build with the
     `dev-aids` feature; a release build never reads it and draws with the values given here.
   - Log: `cloud archetypes: cloud amount <a>, weights fair .. broken .. overcast .. storm .., threshold t ..
     (map share above it ..), window ..` when the clouds first draw and whenever the amount moves by more
-    than 0.05. GPU spans `nvf_cloud_shadow_field`, `nvf_cloud_ibl` and the medium's `nvf_medium_trace`.
+    than 0.05; `volumetric clouds: drawn by ...` when the march that draws changes (above). GPU spans
+    `nvf_cloud_shadow_field`, `nvf_cloud_ibl` and the medium's `nvf_medium_trace` (under the archetype
+    march no `nvf_cloud_light_near` or `nvf_cloud_light_far`).
 - **Not done**: clouds in front of the world; the clouds' own texture colours (only their alpha reaches
   the CPU, so the PNAM colours alone colour the volume, as if the textures were white); the lightning
   flash (under Physical lighting the archetype clouds take it, above) and the sun's glare on the clouds (the flat layers drew the glare; the dome still does). Which

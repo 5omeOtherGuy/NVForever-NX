@@ -2293,7 +2293,7 @@ fn prepare_medium(
         let mut lv_clouds = crate::volumetric_clouds_lightvol::gpu::lv_prepare(
             &mut lv,
             &trace.clouds,
-            &crate::volumetric_clouds_lightvol::gpu::LvPrepare { device: &device, queue: &queue, cache: &cache, assets: &assets, fullscreen: &fullscreen, entry: trace_entry(mode), cam: uniform.origin.truncate(), noise: noise.is_some() },
+            &crate::volumetric_clouds_lightvol::gpu::LvPrepare { device: &device, queue: &queue, cache: &cache, assets: &assets, fullscreen: &fullscreen, entry: trace_entry(mode), cam: uniform.origin.truncate(), noise: noise.is_some(), archetype: arch_extracted.as_deref().is_some_and(|a| a.march_draws) },
         );
         // A cast covers the tile this frame, but the history reconstructs its individual texels.
         // The view filters cloud placement and material at that width. Reference mode casts every texel.

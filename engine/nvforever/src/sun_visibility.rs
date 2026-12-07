@@ -370,6 +370,10 @@ pub enum WeatherWhy {
     SkyNotShown,
     /// The light volume has no completed front.
     NoFront,
+    /// The archetype march draws the clouds (cloud_archetypes.rs `CloudMarch`, #6078): the light
+    /// volume is not swept, and the layers' slot holds the archetype's ground map
+    /// (cloud_shadows.rs `override_archetype_cloud_shadows`).
+    Archetype,
     /// The adapter's fragment stage has too few sampled textures for the light volume's two
     /// arrays: the views have the weather-only layout ([`CloudVolumeRoom`]), whatever was asked.
     NoRoom,
@@ -387,6 +391,8 @@ pub struct AutoGate {
     pub sky_shown: bool,
     /// The clouds are traced this frame.
     pub traced: bool,
+    /// The archetype march draws them ([`WeatherWhy::Archetype`]).
+    pub archetype: bool,
 }
 
 /// What the cloud shadows read in a frame (#3032 stage 2i M2), for the log and the uniform.
@@ -407,8 +413,9 @@ pub enum CloudSourceInUse {
 
 impl CloudSourceInUse {
     /// From the switch, the aid, the levels the shared reader has this frame and, for `Auto`, the
-    /// gate: the volume's shadows only while the volumetric sky is shown and traced and a level is readable;
-    /// else the weather's layers. The aids `volume`, `share` and `depth` take every readable level whether
+    /// gate: the volume's shadows only while the volumetric sky is shown and traced by the refined march
+    /// (under the archetype march the layers' slot, which then holds the archetype's ground map, #6078)
+    /// and a level is readable; else the weather's layers. The aids `volume`, `share` and `depth` take every readable level whether
     /// the sky is shown or not (for paired pictures and debugging). With the row off always the weather's
     /// layers.
     pub fn decide(cloud_on: bool, asked: CloudSource, ready: [bool; 2], gate: AutoGate) -> Self {
@@ -421,6 +428,8 @@ impl CloudSourceInUse {
             (true, CloudSource::Auto) => {
                 if !gate.sky_shown || !gate.traced {
                     Self::Weather { why: WeatherWhy::SkyNotShown }
+                } else if gate.archetype {
+                    Self::Weather { why: WeatherWhy::Archetype }
                 } else if !ready[0] && !ready[1] {
                     Self::Weather { why: WeatherWhy::NoFront }
                 } else {
@@ -435,7 +444,7 @@ impl CloudSourceInUse {
     /// layers instead; `Off` and the aid `weather` stay.
     pub fn without_room(self) -> Self {
         match self {
-            Self::Off | Self::Weather { why: WeatherWhy::Asked | WeatherWhy::RowOff } => self,
+            Self::Off | Self::Weather { why: WeatherWhy::Asked | WeatherWhy::RowOff | WeatherWhy::Archetype } => self,
             _ => Self::Weather { why: WeatherWhy::NoRoom },
         }
     }
@@ -465,6 +474,7 @@ impl CloudSourceInUse {
                     WeatherWhy::RowOff => "the Volumetric clouds row is off",
                     WeatherWhy::SkyNotShown => "the volumetric sky is not shown: nothing traced, or the flat layers still showing",
                     WeatherWhy::NoFront => "the light volume has no completed front: light volume off, or not swept yet",
+                    WeatherWhy::Archetype => "the archetype march draws the clouds: its ground map in the layers' slot, the light volume not swept",
                     WeatherWhy::NoRoom => "this adapter's fragment stage has too few sampled textures for the light volume's arrays: the weather-only layout",
                 }
             ),
@@ -1098,7 +1108,7 @@ fn extract_sun_visibility(
     mut gpu: ResMut<SunVisibilityGpu>,
     (device, queue, fallback): (Res<RenderDevice>, Res<RenderQueue>, Res<FallbackImage>),
     (medium_output, medium_request): (Extract<Option<Res<crate::medium::MediumOutput>>>, Extract<Option<Res<crate::medium::MediumRequest>>>),
-    (layouts, graphics): (Option<Res<MeshPipelineViewLayouts>>, Extract<Option<Res<crate::graphics::Graphics>>>),
+    (layouts, graphics, march): (Option<Res<MeshPipelineViewLayouts>>, Extract<Option<Res<crate::graphics::Graphics>>>, Extract<Option<Res<crate::cloud_archetypes::CloudMarch>>>),
 ) {
     if views.is_empty() {
         gpu.volume.leave();
@@ -1139,6 +1149,7 @@ fn extract_sun_visibility(
         row,
         sky_shown: wanted && medium_output.as_deref().is_some_and(|o| o.ready),
         traced: wanted && medium_request.as_deref().is_some_and(|r| r.trace.is_some()),
+        archetype: wanted && march.as_deref().is_some_and(|m| m.archetype()),
     };
     // The light volume's arrays only while the Volumetric clouds row is on and where the adapter
     // has room for them: measured once, constant for the run, so the key bit
@@ -1276,7 +1287,8 @@ fn prepare_sun_visibility(
     }
     if air.is_some_and(|gate| gate.is_open()) {
         let source = source.unwrap_or_else(|| CloudSourceInUse::decide(gpu.cloud_on, gpu.source, [false; 2], gpu.gate));
-        *shared = CloudVolumeFrame { source, expected: volume_expected(gpu.cloud_on, gpu.source, gpu.gate.traced, gpu.volume.on), uniform, levels: light.clone() };
+        // Under the archetype march the light volume is not swept: not expected for `Auto`.
+        *shared = CloudVolumeFrame { source, expected: volume_expected(gpu.cloud_on, gpu.source, gpu.gate.traced && !gpu.gate.archetype, gpu.volume.on), uniform, levels: light.clone() };
     } else {
         shared.clear();
     }
@@ -1940,7 +1952,7 @@ pub(crate) mod tests {
     }
 
     /// The automatic source's gate when the volumetric sky is shown.
-    const SHOWN: AutoGate = AutoGate { row: true, sky_shown: true, traced: true };
+    const SHOWN: AutoGate = AutoGate { row: true, sky_shown: true, traced: true, archetype: false };
 
     /// #3032 stage 2i M2: `Auto` takes the light volume's shadows only while the
     /// volumetric sky is what the player sees: the sky shown (row on, buffer written whole, composing
@@ -1976,9 +1988,26 @@ pub(crate) mod tests {
         let picked = CloudSourceInUse::decide(true, CloudSource::Auto, both, hidden);
         assert_eq!(with_cloud_volume(packed, picked, 0.6, window), packed, "the weather's layers: the old uniform");
         assert_eq!(picked.levels(), [false, false]);
-        for why in [WeatherWhy::RowOff, WeatherWhy::SkyNotShown, WeatherWhy::NoFront] {
+        for why in [WeatherWhy::RowOff, WeatherWhy::SkyNotShown, WeatherWhy::NoFront, WeatherWhy::Archetype] {
             assert!(CloudSourceInUse::Weather { why }.line().starts_with("the weather's layers ("), "{why:?}");
         }
+    }
+
+    /// #6078: while the archetype march draws the clouds the automatic source never reads the light
+    /// volume (it holds the refined march's density), even with both fronts left: the layers' slot,
+    /// which holds the archetype's ground map then. The reason survives the weather-only layout.
+    #[test]
+    fn under_the_archetype_march_the_cloud_shadows_are_the_archetypes_ground_map() {
+        let archetype = AutoGate { archetype: true, ..SHOWN };
+        let picked = CloudSourceInUse::decide(true, CloudSource::Auto, [true, true], archetype);
+        assert_eq!(picked, CloudSourceInUse::Weather { why: WeatherWhy::Archetype });
+        assert_eq!((picked.levels(), picked.without_room()), ([false; 2], picked));
+        assert!(picked.line().contains("archetype march"));
+        // The sky not shown still says so first; the aids keep their meaning.
+        assert_eq!(CloudSourceInUse::decide(true, CloudSource::Auto, [true, true], AutoGate { sky_shown: false, ..archetype }), CloudSourceInUse::Weather { why: WeatherWhy::SkyNotShown });
+        assert_eq!(CloudSourceInUse::decide(true, CloudSource::Weather, [true, true], archetype), CloudSourceInUse::Weather { why: WeatherWhy::Asked });
+        assert_eq!(CloudSourceInUse::decide(true, CloudSource::Volume, [false, false], archetype), CloudSourceInUse::Volume { near: false, far: false, only: true });
+        assert_eq!(CloudSourceInUse::decide(true, CloudSource::Auto, [true, true], AutoGate { row: false, ..archetype }), CloudSourceInUse::Weather { why: WeatherWhy::RowOff });
     }
 
     /// The Volumetric clouds row off: the weather's layers whatever the aid asks, in the layout
@@ -2066,13 +2095,14 @@ pub(crate) mod tests {
         for asked in [CloudSource::Auto, CloudSource::Weather, CloudSource::Volume, CloudSource::Share, CloudSource::Depth] {
             for cloud_on in [false, true] {
                 for (row, fits) in [(true, true), (true, false), (false, true), (false, false)] {
-                    for traced in [false, true] {
-                        let gate = AutoGate { row, sky_shown: true, traced };
+                    for (traced, archetype) in [(false, false), (true, false), (true, true)] {
+                        let gate = AutoGate { row, sky_shown: true, traced, archetype };
                         let room = volume_layout(cloud_on, row, || fits);
                         let use_ = CloudSourceInUse::decide(cloud_on, asked, [true, true], gate);
                         let use_ = if room { use_ } else { use_.without_room() };
                         let reads = matches!(use_, CloudSourceInUse::Volume { .. } | CloudSourceInUse::Debug { .. });
-                        assert_eq!(volume_expected(cloud_on, asked, traced, room), reads, "{asked:?} on {cloud_on} row {row} fits {fits} traced {traced}");
+                        // As prepare_sun_visibility asks it.
+                        assert_eq!(volume_expected(cloud_on, asked, traced && !archetype, room), reads, "{asked:?} on {cloud_on} row {row} fits {fits} traced {traced} archetype {archetype}");
                     }
                 }
             }

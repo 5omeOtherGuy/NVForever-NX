@@ -91,6 +91,7 @@ fn with_walk(top: f32, shell: f32, test: impl FnOnce(&mut Pilot, &mut Walk, &mut
         terminal_input: &mut terminal_input,
         travel: &mut travel,
         activated: &mut activated,
+        combat: None,
         object_hits: None,
         dt: 0.0,
     };

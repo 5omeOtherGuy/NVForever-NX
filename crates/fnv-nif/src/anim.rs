@@ -964,6 +964,39 @@ pub fn transform_track(dec: &Decoded, idx: i32, type_name: &str) -> Option<Trans
     }
 }
 
+/// A `BSTreadTransfInterpolator` (under a `BSTreadTransfController`) as one transform
+/// track per link it names: each link goes from its first transform to its second as its
+/// `NiFloatData` goes from 0 to 1, translation in a straight line and rotation by slerp
+/// [documented: nif.xml `BSTreadTransfInterpolator`, `BSTreadTransform` (a name and two
+/// NiQuatTransforms) and a data ref; observed: the Ripper's `1hmidle.kf` (both rigs,
+/// `sneak1hmidle.kf`), 36 links `##ripperTooth01`–`36` whose second transform is the
+/// first of the link two on, and NiFloatData 0 → 1 linear over the 0.333 s looping Idle;
+/// hypothesis: that the float blends the two transforms, from those places, which make
+/// each loop end where the next begins (issue #5805)]. The tracks have a key at each
+/// float key, so a linear float gives the blend exactly. A link without a usable
+/// transform, or a block without float keys, gives no track.
+pub fn tread_tracks(dec: &Decoded, idx: i32) -> Vec<(String, TransformTrack)> {
+    let Some(it) = dec.get(idx) else { return Vec::new() };
+    let Some(float) = it.block_ref("data").and_then(|r| dec.get(r)).and_then(|d| d.strukt("data")).and_then(Keys::<1>::from_group).filter(|k| !k.is_empty()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for link in it.list("tread_transforms").unwrap_or_default() {
+        let Value::Struct(link) = link else { continue };
+        let Some(name) = link.text("name").map(str::to_string) else { continue };
+        let ((Some(t1), Some(r1), _), (Some(t2), Some(r2), _)) = (quat_transform(link.strukt("transform_1")), quat_transform(link.strukt("transform_2"))) else { continue };
+        let translation = Keys { kind: KeyKind::Linear, keys: float.keys.iter().map(|k| linear_key(k.time, std::array::from_fn(|i| t1[i] + (t2[i] - t1[i]) * k.value[0]))).collect() };
+        let rotation = Keys { kind: KeyKind::Linear, keys: float.keys.iter().map(|k| linear_key(k.time, slerp(r1, r2, k.value[0]))).collect() };
+        out.push((name, TransformTrack { translation: Channel::Keys(translation), rotation: Channel::Keys(rotation), euler: None, scale: Channel::Static(None), per_cycle: None }));
+    }
+    out
+}
+
+/// A linear key at `time`.
+fn linear_key<const N: usize>(time: f32, value: [f32; N]) -> Key<N> {
+    Key { time, value, forward: [0.0; N], backward: [0.0; N], tbc: [0.0; 3] }
+}
+
 /// Every NiControllerSequence in a decoded file.
 pub fn sequences(file: &crate::NifFile, dec: &Decoded) -> Vec<Sequence> {
     let mut out = Vec::new();
@@ -984,6 +1017,20 @@ pub fn sequences(file: &crate::NifFile, dec: &Decoded) -> Vec<Sequence> {
         for cb in s.list("controlled_blocks").unwrap_or_default() {
             let Value::Struct(cb) = cb else { continue };
             let interp = cb.block_ref("interpolator").unwrap_or(-1);
+            // A chain's interpolator drives one node per link: a track for each.
+            if usize::try_from(interp).ok().and_then(|x| file.blocks.get(x)).is_some_and(|b| b.type_name == "BSTreadTransfInterpolator") {
+                tracks.extend(tread_tracks(dec, interp).into_iter().map(|(name, t)| Track {
+                    node_name: Some(name),
+                    controller_type: Some("NiTransformController".into()),
+                    priority: cb.int("priority"),
+                    data: TrackData::Transform(t),
+                    bools: None,
+                    controller_id: None,
+                    values: None,
+                    interpolator_id: None,
+                }));
+                continue;
+            }
             let data = match usize::try_from(interp).ok().and_then(|x| file.blocks.get(x)) {
                 None => TrackData::None,
                 Some(ib) => match transform_track(dec, interp, &ib.type_name) {
@@ -1875,5 +1922,53 @@ mod bspline_weight_tests {
                 assert_bits_eq(got[k], exp[k], &format!("degenerate span ({start}, {stop}) k={k}"));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tread_tests {
+    use super::*;
+    use crate::value::Struct;
+    use std::sync::Arc;
+
+    fn st(fields: Vec<(&str, Value)>) -> Struct {
+        Struct { fields: fields.into_iter().map(|(n, v)| (Arc::<str>::from(n), v)).collect() }
+    }
+
+    fn qt(t: [f32; 3], r: [f32; 4]) -> Value {
+        Value::Struct(st(vec![("translation", Value::Floats(t.to_vec())), ("rotation", Value::Floats(r.to_vec())), ("scale", Value::Float(-f32::MAX))]))
+    }
+
+    /// Issue #5805: a chain's interpolator gives each link a track from its first
+    /// transform to its second as the float goes 0 → 1 (the Ripper's teeth).
+    #[test]
+    fn a_tread_interpolator_moves_each_link_between_its_two_transforms() {
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        let link = |name: &str, a: [f32; 3], b: [f32; 3], rb: [f32; 4]| {
+            Value::Struct(st(vec![("name", Value::Str { index: None, text: Some(name.into()) }), ("transform_1", qt(a, [1.0, 0.0, 0.0, 0.0])), ("transform_2", qt(b, rb))]))
+        };
+        let interp = st(vec![
+            ("num_tread_transforms", Value::Int(2)),
+            ("tread_transforms", Value::List(vec![link("##tooth01", [0.0, 0.0, 0.0], [0.0, 2.0, 0.0], [half, 0.0, 0.0, half]), link("##tooth02", [0.0, 1.0, 0.0], [0.0, 3.0, 0.0], [1.0, 0.0, 0.0, 0.0])])),
+            ("data", Value::Ref(1)),
+        ]);
+        let key = |t: f32, v: f32| Value::Struct(st(vec![("time", Value::Float(t)), ("value", Value::Float(v))]));
+        let float = st(vec![("data", Value::Struct(st(vec![("num_keys", Value::Int(2)), ("interpolation", Value::Int(1)), ("keys", Value::List(vec![key(0.0, 0.0), key(0.4, 1.0)]))])))]);
+        let dec = Decoded { blocks: vec![Ok(interp), Ok(float)], lineage: vec![] };
+        let tracks = tread_tracks(&dec, 0);
+        assert_eq!(tracks.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["##tooth01", "##tooth02"]);
+        let (_, t) = &tracks[0];
+        let at = |t: &TransformTrack, s: f32| t.translation.sample(s).unwrap();
+        assert_eq!(at(t, 0.0), [0.0, 0.0, 0.0]);
+        assert!((at(t, 0.2)[1] - 1.0).abs() < 1e-5, "half way through the cycle, half way along");
+        assert_eq!(at(t, 0.4), [0.0, 2.0, 0.0]);
+        // Rotation by slerp: 45° about z half way.
+        let q = t.rotation_at(0.2).unwrap();
+        assert!((q[0] - (std::f32::consts::PI / 8.0).cos()).abs() < 1e-4, "{q:?}");
+        // The unused scale (-FLT_MAX) leaves the node's own.
+        assert_eq!(t.scale.sample(0.2), None);
+        // No float keys: nothing.
+        let empty = Decoded { blocks: vec![dec.blocks[0].clone(), Ok(st(vec![]))], lineage: vec![] };
+        assert!(tread_tracks(&empty, 0).is_empty());
     }
 }

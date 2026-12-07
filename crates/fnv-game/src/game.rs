@@ -434,6 +434,9 @@ pub struct RefExtra {
     /// part exploded, false when it was severed (docs/spec-notes/dismemberment.md §5).
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub limbs_gone: BTreeMap<i32, bool>,
+    /// Last script velocity requested per detached limb for this session.
+    #[serde(skip)]
+    pub dismembered_limb_velocity: BTreeMap<i32, [f32; 3]>,
     /// The actor it last hit (GetOwnerLastTarget, `crate::unconscious`).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub last_target: Option<FormId>,

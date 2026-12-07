@@ -141,6 +141,7 @@ const LOCAL_PATHS: MapPaths = MapPaths { name: "local map", clip: LOCAL_CLIP, pi
 /// original's code animates in it [documented: map_menu.xml `MM_WaveformRect`, `MM_Waveform`].
 const WAVE_RECT: &str = main_rect!("MM_WaveformRect");
 const WAVE_IMAGE: &str = main_rect!("MM_WaveformRect/MM_Waveform");
+const WAVE_CENTER_LINE: &str = main_rect!("MM_WaveformRect/MM_WaveformCenterLine");
 /// A note's text, its window and its scroll bar; a note's picture; an audio note's time and meter
 /// [documented: map_menu.xml `MM_DataRect`].
 const TEXT_RECT: &str = main_rect!("MM_DataRect/MM_DataTextRect");
@@ -1163,6 +1164,12 @@ fn keep_lists(ui: &mut Ui, s: &Shown) {
     }
     if let Some(t) = resolve_tile(ui, WAVE_IMAGE) {
         keep(ui, t, "visible", 0.0);
+    }
+    // Hide the XML center-line tile while the live trace overlay (`data::trace_over_tiles`)
+    // is active so Radio never draws two parallel horizontal lines [design].
+    if let Some(t) = resolve_tile(ui, WAVE_CENTER_LINE) {
+        let trace_active = matches!(s.pane, Pane::Wave { on: true, .. });
+        keep(ui, t, "visible", if trace_active { 0.0 } else { 1.0 });
     }
 }
 
@@ -4336,5 +4343,38 @@ mod tests {
         assert!(orig_piece.rect.width > 100.0, "expected measured text width, got {}", orig_piece.rect.width);
         assert!(orig_piece.rect.left < center_x - 50.0, "left half should extend left of center: left={}, center={}", orig_piece.rect.left, center_x);
         assert!(orig_piece.rect.left >= clip.left && orig_piece.rect.left + orig_piece.rect.width <= clip.left + clip.width);
+    }
+
+    #[test]
+    fn radio_waveform_center_line_hides_only_when_trace_is_active() {
+        let mut ui = Ui::new();
+        let src = fnv_ui::MemSource::default().with(
+            r"menus\main\map_menu.xml",
+            r#"<menu name="MapMenu">
+              <rect name="GLOW_BRANCH">
+                <rect name="MM_MainRect">
+                  <rect name="MM_WaveformRect">
+                    <visible>1</visible>
+                    <image name="MM_Waveform"><visible>1</visible></image>
+                    <image name="MM_WaveformCenterLine"><visible>1</visible></image>
+                  </rect>
+                </rect>
+              </rect>
+            </menu>"#,
+        );
+        ui.load_menu(&src, r"menus\main\map_menu.xml").unwrap();
+        ui.update();
+
+        let on = radio(2, 0, Some(0));
+        assert!(matches!(on.pane, Pane::Wave { on: true }));
+        keep_lists(&mut ui, &on);
+        ui.update();
+        assert_eq!(at(&ui, WAVE_CENTER_LINE, "visible"), 0.0, "center line hides while live trace is active");
+
+        let off = radio(2, 0, None);
+        assert!(matches!(off.pane, Pane::Wave { on: false }));
+        keep_lists(&mut ui, &off);
+        ui.update();
+        assert_eq!(at(&ui, WAVE_CENTER_LINE, "visible"), 1.0, "center line restores when radio trace is off");
     }
 }

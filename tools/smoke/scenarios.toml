@@ -13029,6 +13029,7 @@ expect = [
   "pause menu: Settings { selected: None } page for another menu",
   "main menu: New Game",
   "main menu: closed, the intro film plays",
+  { text = "intro: black cover up 0 frame(s) after New Game", count = 1, label = "the film's black cover is up in the frame the menu came down: no frame of the world between them (#6233)" },
   { re = 'intro: playing .*FNVIntro\.bik \(1280x720, \d+ frames\)', label = "the intro film plays" },
   { text = "pointer: hidden (the intro film)", label = "no mouse pointer over the intro film (owner 2026-10-16)" },
   "intro: screenshot intro.png",

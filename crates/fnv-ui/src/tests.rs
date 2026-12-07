@@ -1441,13 +1441,13 @@ fn unprefixed_game_string_entities_resolve_without_breaking_constants() {
     assert_eq!(ui.get_string("Popup/Buttons/Copied/string").as_deref(), Some("Cancel"));
     assert_eq!(ui.get_string("Popup/Buttons/Override/string").as_deref(), Some("Plugin Back"));
     assert_eq!(ui.get_string("Popup/Buttons/MissingPrefixed/string").as_deref(), Some(""));
-    // Constants and unknown unprefixed entities stay Value::Sym and do not pollute game_strings_read.
+    // Stock symbols keep their type. Unknown strings retain spelling without recording a GMST miss.
     assert_eq!(ui.get("Popup/class"), Some(&Value::Sym("startmenu".into())));
     assert_eq!(ui.get("Popup/Buttons/Ok/justify"), Some(&Value::Sym("center".into())));
     assert_eq!(ui.get("Popup/Buttons/Ok/visible"), Some(&Value::Sym("true".into())));
     assert_eq!(ui.get("Popup/Buttons/Cancel/visible"), Some(&Value::Sym("false".into())));
     assert_eq!(ui.get("Popup/Buttons/Icon/zoom"), Some(&Value::Sym("scale".into())));
-    assert_eq!(ui.get("Popup/Buttons/Unknown/string"), Some(&Value::Sym("snvfunknownplain".into())));
+    assert_eq!(ui.get("Popup/Buttons/Unknown/string"), Some(&Value::Str("&sNvfUnknownPlain;".into())));
     // Built-in label tracking distinguishes built-in labels from load-order overrides and compound text.
     let ok = ui.find_tile("Popup/Buttons/Ok").unwrap();
     let ov = ui.find_tile("Popup/Buttons/Override").unwrap();
@@ -2491,9 +2491,16 @@ fn missing_builtin_numeric_trait_target_matches_standard_omitted_traits_only() {
             ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/user7", count),
             Some((icon, "user7")),
         );
-        // Existing, unknown, non-ASCII UTF-8, visible, ambiguous, or pseudo-root paths are rejected.
+        assert_eq!(
+            ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/user23", count),
+            Some((icon, "user23")),
+        );
+        // Existing, unsourced/out-of-range, unknown, non-ASCII UTF-8, visible, ambiguous, or pseudo-root paths are rejected.
         assert_eq!(ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/width", count), None);
         assert_eq!(ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/bogus", count), None);
+        assert_eq!(ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/wraplines", count), None);
+        assert_eq!(ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/dragstartx", count), None);
+        assert_eq!(ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/user24", count), None);
         assert_eq!(ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/fooé", count), None);
         assert_eq!(ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/IM_ItemIcon/visible", count), None);
         assert_eq!(ui.missing_builtin_numeric_trait_target("InventoryMenu/IM_MainRect/Dup/alpha", count), None);

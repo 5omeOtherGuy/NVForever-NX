@@ -315,6 +315,8 @@ pub(super) fn host_rules(open: Open) -> Actions {
         },
         Box::new(Companions),
     );
+    // The shared blackjack table's asks (`super::tables`).
+    super::tables::register(&mut a);
     a
 }
 

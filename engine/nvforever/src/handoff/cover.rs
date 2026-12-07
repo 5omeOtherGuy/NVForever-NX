@@ -20,6 +20,14 @@
 //! - **What it leaves.** Before it goes, the new run's window is put at the top of the
 //!   windows that are not topmost ([`raise`]), where the old window was, so the cover never
 //!   goes to show another program.
+//! - **Physical pixels.** The cover reads the old window's place and copies the screen in
+//!   `before_gpu`, before winit makes the process DPI aware, so the program's manifest
+//!   declares per-monitor awareness (`build.rs`) and both are read in physical pixels: a
+//!   DPI-unaware process reads them scaled down on a scaled display, and the cover showed
+//!   the old picture shrunk (1707x960 over a 2560x1440 screen at 150 %, #6166). The cover's
+//!   log line says whether the process was DPI aware. Only a display above 100 % shows the
+//!   difference, so it is checked by hand there: a load from a full-screen game logs the
+//!   cover at the window's full size, with no shrunken picture.
 //!
 //! The cover belongs to the new run's process: if that run dies, the cover goes with it.
 //! Elsewhere than Windows there is no cover (the gap shows as before).
@@ -92,7 +100,7 @@ mod imp {
     use windows_sys::Win32::Storage::Xps::{PrintWindow, PW_CLIENTONLY};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, PostQuitMessage, RegisterClassW, SetWindowPos, ShowWindow, TranslateMessage, GWL_EXSTYLE, HWND_TOP, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, PW_RENDERFULLCONTENT, SW_SHOWNOACTIVATE, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsProcessDPIAware, IsWindowVisible, PostMessageW, PostQuitMessage, RegisterClassW, SetWindowPos, ShowWindow, TranslateMessage, GWL_EXSTYLE, HWND_TOP, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, PW_RENDERFULLCONTENT, SW_SHOWNOACTIVATE, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
         WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
@@ -271,7 +279,11 @@ mod imp {
             Ok(Some(h)) => {
                 COVER.store(h, std::sync::atomic::Ordering::Relaxed);
                 std::thread::sleep(COMPOSE_WAIT);
-                Ok(format!("{}x{} at {},{}", r.right - r.left, r.bottom - r.top, r.left, r.top))
+                // A DPI-unaware process reads the old window's place, and copies the screen,
+                // scaled down on a scaled display (#6166): say which, for a report's log.
+                // SAFETY: a plain query of this process's state.
+                let aware = if unsafe { IsProcessDPIAware() } != 0 { "DPI aware" } else { "not DPI aware: scaled coordinates" };
+                Ok(format!("{}x{} at {},{}, {aware}", r.right - r.left, r.bottom - r.top, r.left, r.top))
             }
             Ok(None) => Err("its window could not be made".into()),
             Err(_) => Err(format!("not painted within {} ms", PAINT_WAIT.as_millis())),

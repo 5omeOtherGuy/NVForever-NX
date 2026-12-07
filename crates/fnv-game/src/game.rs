@@ -4751,6 +4751,44 @@ impl<'a> Game<'a> {
         self.data.script(FormId(id)).or_else(|| self.compiled_slots.get(&id).and_then(|&i| self.compiled_files.get(i).copied()))
     }
 
+    /// Resolve a main-loop token using the dispatcher's numeric conversion [design].
+    /// A script key binds session registrations to the original callable.
+    pub(crate) fn main_loop_callable(&self, f: &fnv_script::vm::XVal) -> Result<Option<std::sync::Arc<str>>, &'static str> {
+        use fnv_script::vm::XVal;
+        let id = match f {
+            XVal::Ref(id) => *id,
+            XVal::Num(n) => *n as u32,
+            _ => return Err("non-callable token"),
+        };
+        if id == 0 {
+            return Err("zero callable token");
+        }
+        if let Some(&index) = self.lambda_slots.get(&id) {
+            let lambda = &self.lambdas[index];
+            return if lambda.unit.is_some() && matches!(&*lambda.lambda, fnv_script::ir::XExpr::Lambda { .. }) {
+                Ok(None)
+            } else {
+                Err("unavailable lambda token")
+            };
+        }
+        self.callable_script(id)
+            .filter(|unit| unit.has_block(fnv_script::ir::FUNCTION_BLOCK))
+            .map(|unit| Some(unit.shared_key().clone()))
+            .ok_or("unresolved or non-function callable token")
+    }
+
+    pub(crate) fn same_main_loop_script(&self, f: &fnv_script::vm::XVal, key: Option<&std::sync::Arc<str>>) -> bool {
+        use fnv_script::vm::XVal;
+        use std::sync::Arc;
+
+        let (XVal::Ref(id), Some(key), Ok(Some(current))) = (f, key, self.main_loop_callable(f)) else {
+            return false;
+        };
+        // Authored keys identify records across Game instances. CompileScript units
+        // share a synthetic key, so only the original allocation identifies the body.
+        Arc::ptr_eq(key, &current) || (key == &current && self.data.script(FormId(*id)).is_some())
+    }
+
     /// Human-readable identifier for a script callable (FormID-backed UDF, compiled-file
     /// UDF, or lambda) used to enrich runtime error units such as delayed calls [design].
     /// Returns `None` when `f` does not resolve to a known script unit so unresolved
@@ -5264,8 +5302,7 @@ impl<'a> Game<'a> {
     /// Take over what lasts for the session ([`Game::take_session`]).
     pub fn put_session(&mut self, s: Session) {
         self.handlers = s.handlers;
-        self.jip.main_loop = s.main_loop;
-        self.jip.restore_main_loop_registrars(s.main_loop_registrars, s.jip_seq);
+        self.put_main_loop(s.main_loop, s.main_loop_registrars, s.jip_seq);
         self.restarted_seen = s.restarted_seen;
         self.handler_seq = s.handler_seq;
         self.pp_put_session(s.pp);
@@ -7682,6 +7719,38 @@ impl<'a> Game<'a> {
             for (_, filter) in &handler.filters { self.ext.release(filter); }
         }
         value
+    }
+
+    /// Adjust combat-hit health damage using explicit numeric callback returns.
+    pub(crate) fn pre_hit_health_damage(
+        &mut self,
+        target: FormId,
+        info: &crate::combat::HitInfo,
+        damage: f64,
+    ) -> f64 {
+        use fnv_script::vm::XVal;
+        const EVENT: &str = "ITR:OnPreHitDamage";
+        // A callback's own hit follows ordinary damage rules without re-entering this event.
+        if self.event_names.iter().any(|name| name.eq_ignore_ascii_case(EVENT)) {
+            return damage;
+        }
+        let reported = f64::from(damage.min(f64::from(f32::MAX)) as f32);
+        self.dispatch_pre_value(
+            EVENT,
+            None,
+            None,
+            damage,
+            |_| vec![
+                XVal::Ref(target.0),
+                XVal::Ref(info.attacker.map_or(0, |r| r.0)),
+                XVal::Ref(info.weapon.map_or(0, |r| r.0)),
+                XVal::Num(reported),
+                XVal::Num(f64::from(info.location)),
+            ],
+            |current, scale| {
+                if scale.is_finite() { (current * scale.max(0.0)).min(f64::MAX) } else { current }
+            },
+        )
     }
 
     /// Regular activation only: after OnActivate observers and before a block or

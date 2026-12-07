@@ -2276,7 +2276,7 @@ fn equipped(sim: &SimState, world: &ActorWorld) -> (Vec<FormId>, Option<FormId>,
 
 /// Snapshot of the equipped pieces whose effective model differs from the authored
 /// one. The same snapshot is used as the rig key and by both appearance resolutions.
-fn equipped_biped_models<'a>(
+pub(crate) fn equipped_biped_models<'a>(
     actors: &fnv_actor::ActorForms,
     worn: &[FormId],
     overrides: impl Fn(FormId) -> [Option<&'a str>; 2],

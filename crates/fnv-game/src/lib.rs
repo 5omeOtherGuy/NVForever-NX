@@ -146,6 +146,7 @@ pub mod nvse_actor;
 pub mod nvse_items;
 pub mod nvse_amata;
 pub mod nvse_jip;
+pub mod nvse_jip_ccc;
 pub mod nvse_other;
 pub mod nvse_console;
 pub mod nvse_lists;

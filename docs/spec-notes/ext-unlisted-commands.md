@@ -238,13 +238,35 @@ and CCCRunResultScripts answer 0 [observed: cmd2.setfloat … runresult]. The mo
 pass them its HUD settings by index and its orders to the companions (its HUD file
 `cccHUD.xml` has traits such as `_NumHired` and `_Layout` that match the variables passed
 [hypothesis]). CCCLoadNCCS and CCCOnLoad were not called (they may expect the mod's data).
-NVForever answers 0 and changes nothing [decision: until the mod's plugin can be loaded in
-the original, see §6].
+
+NVForever implements a clean-room `CCC*` HUD bridge in `crates/fnv-game/src/nvse_jip_ccc.rs`
+(JIP LN and JIP CC&C DLLs and C++ source were not consulted):
+
+- `CCCSetFloat`, `CCCSetString`, `CCCSetTrait`, `CCCSetFollowState`, and `CCCOnLoad` map
+  the mod's numeric trait indices onto `HUDMainMenu\JIPCCCHUDDisplay` tiles, compute
+  companion health/distance/action indicators, and resolve portrait paths from
+  `config\ccc_avatars.ini` as `jazzisparis\ccc\avatar_<stem>.dds` (fallback
+  `jazzisparis\ccc\avatar_male.dds`) [hypothesis: trait indices, action codes, distance
+  threshold, INI grammar, and portrait paths inferred from public `JIP Companions Command
+  & Control 2.60` (Nexus mod 50468) archive files `menus\prefabs\jazzisparis\cccHUD.xml`,
+  `config\ccc_avatars.ini`, and GECK scripts; unprobed in the running original game with
+  the mod loaded].
+- On cold save loads directly into gameplay (bypassing the Main Menu startup stage that
+  injects the prefab), NVForever lazily injects `data\menus\prefabs\jazzisparis\cccHUD.xml`
+  when `HUDMainMenu\JIPCCCHUDDisplay` is absent and loads `config\ccc_avatars.ini` once per
+  session on the first `CCC*` bridge call, leaving unmodded vanilla sessions untouched
+  [design].
+- `CCCSavedForm` still answers 0, and `CCCSetEquipped`, `CCCSetNCCS`, `CCCSMS`,
+  `CCCSayTo`, `CCCRunResultScripts`, and `CCCLoadNCCS` remain no-ops answering 0 until
+  probed with the mod loaded in the original game (see §6).
 
 ## 6. Left open
 
-- The CCC functions with the mod loaded (§5.5): needs the mod in the original's load
-  order. The next step is an observer check on a game whose load order has the mod.
+- The CCC functions with the mod loaded (§5.5): the clean-room HUD bridge in
+  `crates/fnv-game/src/nvse_jip_ccc.rs` is `[hypothesis]`-tagged and the remaining order
+  commands (`CCCSetEquipped`, `CCCSetNCCS`, `CCCSMS`, `CCCSayTo`, `CCCRunResultScripts`,
+  `CCCLoadNCCS`, `CCCSavedForm`) still answer 0. Verifying the trait mappings and order
+  behaviour needs an observer probe on a game whose load order has the mod.
 - LockEquipment's reach beyond EquipItem, MoveAwayFromPlayer's move, KillActorAlt against
   KillActor, GetHitNode after a hit, DisableScriptedActivate, ToggleDetectionFix and
   ToggleIgnoreLockedDoors's effects.

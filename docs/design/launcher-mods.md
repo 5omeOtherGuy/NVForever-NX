@@ -45,6 +45,7 @@ come from MO2; its code does not. Only this page changes.
 - **Tabs.**
   - Plugins: the load order and backups.
   - Conflicts: which mod wins each file.
+  - Saves.
   - Profile: the name box and Add profile, then the profiles as a list: a left click picks
     one, a double click loads it, and Load, Open folder, Duplicate, Rename and Delete act on
     the picked one (right-click a profile for the same menu).

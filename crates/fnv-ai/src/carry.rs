@@ -1585,6 +1585,7 @@ impl Ai {
             && a.using.is_none()
             && a.waiting_at.is_none()
             && a.talk != Some(Talking::Speaking)
+            && !game.in_player_conversation(actor)
             && !matches!(a.search, Some(crate::alert::Search::Holding { .. } | crate::alert::Search::Closing { .. }))
     }
 
@@ -1929,7 +1930,13 @@ impl Ai {
             self.coast(game, actor, dt, open);
             return;
         }
-        let restrained = game.extra.get(&actor).is_some_and(|e| e.restrained);
+        // A co-op speaker the conversation holds stays where it is, as a restrained actor
+        // does, until the conversation closes (`Game::in_player_conversation`): the world
+        // does not stop behind a co-op conversation, so nothing walks it off meanwhile
+        // [design]. Its combat AI does not run meanwhile (`alert_step` is skipped) though its
+        // combat state starts as usual; that state breaks the conversation off after the line
+        // (`Game::break_off_for_combat`), which releases it to fight.
+        let restrained = game.extra.get(&actor).is_some_and(|e| e.restrained) || game.in_player_conversation(actor);
         // Released: its package begins again, now with the walk to its place. Not a
         // Dialogue package that has already started its conversation in place: it would
         // greet a second time (the line that releases the actor is said in that

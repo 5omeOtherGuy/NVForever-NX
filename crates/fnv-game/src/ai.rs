@@ -278,6 +278,10 @@ impl<'a> Game<'a> {
         let e = self.extra.entry(actor).or_default();
         let old = e.current_package;
         if old == package {
+            // Chosen again: what an earlier choice of the conversation asked for is no longer asked
+            // ([`Game::asked_package`] reads the current package again).
+            self.conversation_held.remove(&actor);
+            let e = self.extra.entry(actor).or_default();
             if e.package_invalidated && package.is_some_and(|p| self.package_conditions_pass(actor, p)) {
                 if let Some(e) = self.extra.get_mut(&actor).filter(|e| e.current_package == package && e.package_invalidated) {
                     e.package_invalidated = false;
@@ -289,6 +293,13 @@ impl<'a> Game<'a> {
             }
             return;
         }
+        // A speaker the conversation holds keeps the package it talks under until the
+        // conversation closes ([`Game::in_player_conversation`]).
+        if self.in_player_conversation(actor) {
+            self.conversation_held.insert(actor, package);
+            return;
+        }
+        let e = self.extra.entry(actor).or_default();
         e.current_package = package;
         e.package_invalidated = false;
         e.package_goal_met = false;
@@ -390,6 +401,59 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// Whether `actor` (or the actor that speaks for it) is held by a conversation with a
+    /// player in a co-op game, this game's own or another player's ([`Game::coop_talking`]).
+    /// Single player is as before: game time stands still behind the conversation. The
+    /// conversation holds the speaker where it stands while the world runs on behind it
+    /// (`Game::world_runs_in_menu`): a package change a line's script asks for (EvaluatePackage,
+    /// AddScriptPackage, ResetAI) takes effect once the conversation closes
+    /// ([`Game::release_conversation_packages`]) [design: a speaker walking off in the middle
+    /// of the line it is saying, a co-op host's world not being paused as a single-player
+    /// one is; the stage that script belongs to then goes on as in single player].
+    pub fn in_player_conversation(&self, actor: FormId) -> bool {
+        if !self.coop_game {
+            return false;
+        }
+        let who = self.talker(actor).0;
+        self.dialogue.as_ref().is_some_and(|c| self.talker(c.actor).0 == who) || self.in_another_players_talk(actor)
+    }
+
+    /// A package change asked of `actor` while a co-op conversation holds it: noted, to be
+    /// taken up by [`Game::release_conversation_packages`]. Returns whether it was held.
+    pub(crate) fn hold_for_talk(&mut self, actor: FormId, asked: Option<FormId>) -> bool {
+        let held = self.in_player_conversation(actor);
+        if held {
+            self.conversation_held.insert(actor, asked);
+        }
+        held
+    }
+
+    /// The package `actor` runs as a condition or script asks (GetIsCurrentPackage): the one a
+    /// conversation holds back, if it holds one back, else the current package. A later line of
+    /// the same conversation thus reads what an earlier line's script asked for, as in
+    /// single player [design].
+    pub fn asked_package(&mut self, actor: FormId) -> Option<FormId> {
+        match self.conversation_held.get(&actor) {
+            Some(p) => *p,
+            None => self.current_package(actor),
+        }
+    }
+
+    /// The actors held by a conversation whose conversation is over choose their package
+    /// again, as EvaluatePackage makes them ([`Game::in_player_conversation`]).
+    pub(crate) fn release_conversation_packages(&mut self) {
+        if self.conversation_held.is_empty() {
+            return;
+        }
+        let ready: Vec<FormId> = self.conversation_held.keys().copied().filter(|a| !self.in_player_conversation(*a)).collect();
+        for a in ready {
+            self.conversation_held.remove(&a);
+            if self.present(a) && !self.extra.get(&a).is_some_and(|e| e.dead) && !self.ai_off(a) {
+                self.evaluate_package(a);
+            }
+        }
+    }
+
     /// The layer that carries packages out reports that the actor's current package
     /// reached its goal (the destination, the target found, the patrol's last point):
     /// a Must Complete or Must Reach Location package may now be replaced, and, when
@@ -435,6 +499,10 @@ impl<'a> Game<'a> {
     /// invalidated errand asked for `actor`'s package to be taken up afresh
     /// (`RefExtra::ai_reset`). The request is cleared when read [design].
     pub fn take_ai_reset(&mut self, actor: FormId) -> bool {
+        // Held with the package while the actor is in a conversation with a player.
+        if self.in_player_conversation(actor) {
+            return false;
+        }
         self.extra.get_mut(&actor).is_some_and(|e| std::mem::take(&mut e.ai_reset))
     }
 

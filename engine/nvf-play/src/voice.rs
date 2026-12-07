@@ -557,7 +557,7 @@ fn play(
     (mut effects, mut by_actors): (MessageWriter<PlaySound>, MessageWriter<ActorSound>),
     (sfx, sfx_settings): (Option<Res<crate::sfx::Sfx>>, Option<Res<crate::sfx::SfxSettings>>),
     mut cut_sounds: Option<ResMut<Assets<Panned<PcmSound>>>>,
-    (mut cover, second): (Option<ResMut<crate::sound_cover::SoundCover>>, Option<Res<SecondListener>>),
+    (mut cover, second, mut occlusion): (Option<ResMut<crate::sound_cover::SoundCover>>, Option<Res<SecondListener>>, Option<ResMut<crate::occlusion::Occlusion>>),
 ) {
     let (player, second) = (player.as_deref(), second.as_deref());
     let st = &mut *state;
@@ -585,6 +585,13 @@ fn play(
     for (speaker, p) in st.playing.iter() {
         if let Some(pan) = &p.pan {
             pan.set(placed_gains(&sim, player, second, p.place, p.through));
+            // Muffled by what stands between (crate::occlusion); not a line said through a
+            // talking activator, heard from its speaker.
+            if let (Some(o), Some(pl), false) = (occlusion.as_deref_mut(), player, p.through) {
+                if let Some((at, _)) = hearing(&sim, pl, p.place) {
+                    o.track(pan, at);
+                }
+            }
             // Heard at the listener while it plays, by the voice's fall-off
             // (`crate::sound_cover`); a held line makes no sound.
             let heard = player.filter(|_| p.entity.is_some() && !p.held && now < p.ends_at && *speaker != FormId::PLAYER_REF).and_then(|pl| hearing(&sim, pl, p.place));
@@ -668,6 +675,9 @@ fn play(
             _ => None,
         };
         let pan = heard.map(|_| Pan::new(placed_gains(&sim, player, second, s.place, s.through)));
+        if let (Some(pan), Some(Some((at, _))), Some(o), false) = (&pan, heard, occlusion.as_deref_mut(), s.through) {
+            o.track(pan, at);
+        }
         // A response with a sound of its own plays it instead of the voice (creatures'
         // and robots' combat lines; docs/spec-notes/combat-dialogue.md §3).
         let own_sound = g.data.infos.get(&s.info).and_then(|d| d.responses.get(k)).and_then(|r| r.sound);

@@ -540,8 +540,11 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
   ships none). With the files there when the game starts, every choice takes effect at once;
   files put there later are found at the next start, so DLSS chosen until then reads DLSS
   (restart) (loading a save starts the game again). Sharpening controls FSR and SGSR 2 sharpening.
-  Frame generation works with FSR 3.1 and DLSS according to its own requirements.
-- Command-line switches: `--upscaler`, `--upscaler-quality`, `--fsr`
+  Frame generation works with FSR 3.1 and DLSS according to its own requirements. MetalFX, listed
+  last, has Apple's MetalFX Temporal scaler rebuild the picture at FSR's render sizes; it needs
+  macOS and the Metal renderer and is held out of reach with that reason elsewhere. Sharpening then
+  runs as the separate pass it is without an upscaler.
+- Command-line switches: `--upscaler` (`off`, `fsr`, `dlss`, `sgsr2`, `metalfx`), `--upscaler-quality`, `--fsr`
 - More: docs/dlss.md, docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md, docs/design/sgsr2-upscaling.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -979,6 +982,14 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
   world sounds. Conversations stay dry.
 - In full: What people say around you echoes in the place you are in, up to the end of each
   line, as Reverb does for world sounds. Conversations stay dry.
+- Registered in `engine/nvf-play/src/audio_out.rs`
+
+### `sound-occlusion`: Sound occlusion
+
+- On the page: Sounds behind walls, floors and closed doors are quieter and duller, as if
+  heard through them. Off: every sound is heard as if in plain view.
+- Off by default.
+- Command-line switches: `--sound-occlusion`
 - Registered in `engine/nvf-play/src/audio_out.rs`
 
 ## Controls › Input

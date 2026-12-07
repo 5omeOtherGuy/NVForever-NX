@@ -367,14 +367,22 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             XVal::Str(t.map(|t| t.strftime(fmt).to_string()).unwrap_or_default())
         }
         // The load order into SUPNVSE.log in the game's folder [documented: DumpLoadOrder]
-        // (NVForever's copy of it, appended to this session's lines): one line a plugin,
-        // its index in hex and its name (see docs/spec-notes/ext-sup5.md §3).
+        // (NVForever's copy, appended in blocks). The block markers, index formatting, and
+        // CRLF line endings match live SUP NVSE 855 output [observed 2026-12-07:
+        // wave6d14_sup_dump_load_order in docs/spec-notes/ext-sup5.md §3]; the leading
+        // CRLF separator guard is [design].
         "dumploadorder" => {
-            let old = g.mod_files.read_root_text("SUPNVSE.log").unwrap_or_default();
-            let mut out = old;
-            for (i, p) in g.data.load_order.iter().enumerate() {
-                out += &format!("{i:02X} {p}\r\n");
+            use std::fmt::Write as _;
+
+            let mut out = g.mod_files.read_root_text("SUPNVSE.log").unwrap_or_default();
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push_str("\r\n");
             }
+            out.push_str("---Load order---\r\n");
+            for (i, p) in g.data.load_order.iter().enumerate() {
+                let _ = write!(out, "{i:02X} ({i}):{p}\r\n");
+            }
+            out.push_str("---Load order end---\r\n");
             g.mod_files.write_root_text("SUPNVSE.log", out);
             zero
         }

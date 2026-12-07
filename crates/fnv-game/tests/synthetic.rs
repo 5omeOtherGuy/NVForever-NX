@@ -3513,6 +3513,48 @@ fn con_setgamesetting_resolves_gmst_form_ref_edid() {
 }
 
 #[test]
+fn get_actor_aggro_radius_violated_reports_violation_state() {
+    let f = udf_fixture();
+    let mut g = game(&f);
+    let actor = FormId::PLAYER_REF;
+    let make_ctx = |on: Option<FormId>| fnv_game::functions::Ctx {
+        unit: std::sync::Arc::from("test"),
+        opcode: 0x1076,
+        on,
+        self_ref: None,
+        action_ref: None,
+        quest: None,
+        inst: None,
+        in_condition: false,
+    };
+    let args = fnv_game::functions::Args(&[]);
+
+    // Registered in both fnv-game's dispatch table and fnv-script's FunctionTable catalogue.
+    assert!(fnv_game::functions::lookup(0x1076).is_some(), "GetActorAggroRadiusViolated (0x1076) must be registered");
+    assert_eq!(f.data.table.get(0x1076).map(|r| r.name.as_str()), Some("GetActorAggroRadiusViolated"));
+    assert_eq!(f.data.table.by_name("GetActorAggroRadiusViolated"), Some(0x1076));
+
+    // Clean state, missing subject, and null FormId(0) all return 0.
+    assert_eq!(fnv_game::aggro::get_actor_aggro_radius_violated(&mut g, &make_ctx(Some(actor)), &args).unwrap(), Value::ZERO);
+    assert_eq!(fnv_game::aggro::get_actor_aggro_radius_violated(&mut g, &make_ctx(None), &args).unwrap(), Value::ZERO);
+    assert_eq!(fnv_game::aggro::get_actor_aggro_radius_violated(&mut g, &make_ctx(Some(FormId(0))), &args).unwrap(), Value::ZERO);
+    assert_eq!(g.run_query("Begin Function {}\nSetFunctionValue (Player.GetActorAggroRadiusViolated)\nEnd\n", Default::default()).unwrap(), fnv_script::vm::XVal::Num(0.0));
+
+    // Active aggro_inside reports 1 (both direct handler and compiled script).
+    g.provocations.aggro_inside.insert(actor);
+    assert_eq!(fnv_game::aggro::get_actor_aggro_radius_violated(&mut g, &make_ctx(Some(actor)), &args).unwrap(), Value::Num(1.0));
+    assert_eq!(g.run_query("Begin Function {}\nSetFunctionValue (Player.GetActorAggroRadiusViolated)\nEnd\n", Default::default()).unwrap(), fnv_script::vm::XVal::Num(1.0));
+
+    // Active aggro_warnings alone also reports 1, while null/missing subjects still return 0.
+    g.provocations.aggro_inside.remove(&actor);
+    g.provocations.aggro_warnings.insert(actor, (1, 0.0));
+    assert_eq!(fnv_game::aggro::get_actor_aggro_radius_violated(&mut g, &make_ctx(Some(actor)), &args).unwrap(), Value::Num(1.0));
+    assert_eq!(g.run_query("Begin Function {}\nSetFunctionValue (Player.GetActorAggroRadiusViolated)\nEnd\n", Default::default()).unwrap(), fnv_script::vm::XVal::Num(1.0));
+    assert_eq!(fnv_game::aggro::get_actor_aggro_radius_violated(&mut g, &make_ctx(None), &args).unwrap(), Value::ZERO);
+    assert_eq!(fnv_game::aggro::get_actor_aggro_radius_violated(&mut g, &make_ctx(Some(FormId(0))), &args).unwrap(), Value::ZERO);
+}
+
+#[test]
 fn null_ref_queries_silently_return_zero_without_call_failed() {
     const GLOB: u32 = 0x0000_0800;
     const ACTI: u32 = 0x0000_0801;

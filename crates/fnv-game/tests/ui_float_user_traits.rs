@@ -239,6 +239,44 @@ fn compiled_numeric_setters_preserve_existing_pseudo_tile_traits_without_creatin
 }
 
 #[test]
+fn numeric_setters_materialize_omitted_builtin_depth_and_alpha_traits() {
+    let fixture = fixture();
+    let mut game = game(&fixture);
+    let source = MemSource::default().with("inv.xml", r#"
+        <menu name="InventoryMenu">
+            <class>&InventoryMenu;</class>
+            <rect name="GLOW_BRANCH">
+                <rect name="IM_MainRect">
+                    <rect name="IconWrap">
+                        <image name="IM_ItemIcon"><width>380</width><height>380</height></image>
+                    </rect>
+                </rect>
+            </rect>
+        </menu>
+    "#);
+    game.ui_tree.load_menu(&source, "inv.xml").unwrap();
+    game.open_menu(menus::INVENTORY);
+
+    let depth_path = r"InventoryMenu\GLOW_BRANCH\IM_MainRect\IconWrap\IM_ItemIcon\depth";
+    let alpha_path = r"InventoryMenu\GLOW_BRANCH\IM_MainRect\IconWrap\IM_ItemIcon\alpha";
+    let bogus_path = r"InventoryMenu\GLOW_BRANCH\IM_MainRect\IconWrap\IM_ItemIcon\bogus";
+
+    assert_eq!(call(&mut game, "GetUIFloat", &[path(depth_path)]), -999.0);
+    assert_eq!(call(&mut game, "GetUIFloat", &[path(alpha_path)]), -999.0);
+
+    assert_eq!(call(&mut game, "SetUIFloat", &[path(depth_path), XVal::Num(7.0)]), 1.0);
+    assert_eq!(call(&mut game, "SetUIFloat", &[path(alpha_path), XVal::Num(75.0)]), 1.0);
+    assert_eq!(call(&mut game, "SetUIFloat", &[path(bogus_path), XVal::Num(1.0)]), 0.0);
+
+    assert_eq!(call(&mut game, "GetUIFloat", &[path(depth_path)]), 7.0);
+    assert_eq!(call(&mut game, "GetUIFloat", &[path(alpha_path)]), 75.0);
+    assert_eq!(call(&mut game, "GetUIFloat", &[path(bogus_path)]), -999.0);
+
+    assert_eq!(call(&mut game, "SetUIFloatAlt", &[path(alpha_path), XVal::Num(255.0)]), 1.0);
+    assert_eq!(call(&mut game, "GetUIFloatAlt", &[path(alpha_path)]), 255.0);
+}
+
+#[test]
 fn omitted_visibility_respects_uniqueness_and_close_callbacks() {
     let fixture = fixture();
     let mut game = game(&fixture);

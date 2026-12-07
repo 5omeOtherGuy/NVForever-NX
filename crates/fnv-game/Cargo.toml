@@ -121,6 +121,11 @@ path = "tests/jip_handler_context.rs"
 name = "jip_registration_provenance"
 path = "tests/jip_registration_provenance.rs"
 
+# Drivables pack fixtures own the process-wide Data read roots.
+[[test]]
+name = "drivables_registry"
+path = "tests/drivables_registry.rs"
+
 # File enumeration controls own and restore the process-wide Data read roots.
 [[test]]
 name = "get_files_data_roots"

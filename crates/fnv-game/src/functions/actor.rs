@@ -1465,6 +1465,7 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
     // still runs changes nothing, so a script adding it every frame does not restart it.
     if e.current_package == Some(p) && e.package_goal_met {
         e.package_goal_met = false;
+        e.package_reached = false;
         e.ai_reset = true;
     }
     e.script_package = Some(p);
@@ -1482,7 +1483,9 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
 pub fn remove_script_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     if let Some(e) = g.extra.get_mut(&r) {
-        e.script_package = None;
+        if let Some(p) = e.script_package.take() {
+            g.package_idle_stops.push((r, p));
+        }
         if !g.runs_packages() {
             g.extra.entry(r).or_default().current_package = None;
         } else {

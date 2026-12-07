@@ -3066,6 +3066,13 @@ pub(crate) fn run_scripts(
                     note.text = crate::lockpick::help::expand_keys(&note.text, b);
                 }
                 info!("on screen: {}", note.text.trim().replace('\n', " / "));
+                if !note.already_queued {
+                    rt.game.notify_corner_message(
+                        &note.text,
+                        note.icon.as_deref().unwrap_or(""),
+                        f64::from(note.seconds.unwrap_or(2.0)),
+                    );
+                }
                 corner.push(note);
             }
             ScriptEffect::Quest(n) if guest && !matches!(n, crate::script_events::QuestNotice::Discovered(_)) => {

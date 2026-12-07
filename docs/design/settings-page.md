@@ -54,12 +54,10 @@ one is broken. Read §1–§4 for how the page works.
    rows hidden so far, where the owner asked: the upscaler's own rows (Upscaling Mode, DLSS
    Model, FSR Library, Anti-Aliasing), Generated Frames, the colour channels unless Custom,
    the controller rows, and Advanced Movement's categories while its Global Toggle is off.
-   Two rows are Lobby-only [design]: `kill-in-conversation` and
-   `extra-coop-games` are the host's choices for the session, so they are on the pause menu's
-   Lobby page (`lobby.rs`) and not on the game's Settings page (`set_shown_when(.., |_| false)`
-   in `coop_talk.rs` and `extra_games.rs`). `SHOWN_WITH` hides a row by another list row's
-   choice and cannot say "never", so the launcher keeps listing both (greyed without Co-op,
-   by `NEEDS`): that is intended, not drift, and the layout check counts them as shown there.
+   The host's co-op choices (friendly fire, extra co-op games, killing NPCs in conversation,
+   asking before players join, sharing quest progress) are not rows of this page or of the launcher:
+   they are rows of the Lobby menu (`lobby_settings.rs`: a table, three tabs, a file of its own,
+   `coop-lobby.ini`), opened by the pause menu's Lobby entry (between Co-op and Photo Mode, with Co-op on).
 7. **Words**: write the label in sentence case; the page shows it in Title Case in English,
    and so in another language until its file has a line for it (`pause::on_page`: the short words a, an, the, and, but, or, nor, for, so, yet, as,
    at, by, in, of, off, on, per, to, via stay lower case inside a label). A word written with

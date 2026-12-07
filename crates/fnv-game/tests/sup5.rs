@@ -490,3 +490,29 @@ fn write_to_json_append_on_null_root_creates_array_while_object_pointer_creates_
     let obj_val: serde_json::Value = serde_json::from_slice(&std::fs::read(&obj_path).unwrap()).unwrap();
     assert_eq!(obj_val, serde_json::json!({ "key": 42.0 }));
 }
+
+#[test]
+fn file_exists_observes_game_root_data_writes_in_session_and_after_reload() {
+    let f = fixture();
+    let mut g = game(&f);
+    let (_game_dir, layer) = folders();
+
+    // Missing file and path-traversal attempts return 0.
+    assert_eq!(n(&mut g, r#"FileExists "Config\file_exists_probe.json""#), 0.0);
+    assert_eq!(n(&mut g, r#"FileExists "..\nvac.log""#), 0.0);
+    assert_eq!(n(&mut g, r#"FileExists "..\..\nvac.log""#), 0.0);
+
+    // WriteToJSON persists under <write_layer>\GameRoot\Data\... and records `<root>\data\...`.
+    assert_eq!(n(&mut g, r#"WriteToJSON 7 "Data\Config\file_exists_probe.json" "/v" 0 0 1"#), 1.0);
+    assert!(layer.join("GameRoot").join("Data").join("Config").join("file_exists_probe.json").exists());
+    assert_eq!(n(&mut g, r#"FileExists "Config\file_exists_probe.json""#), 1.0);
+    assert_eq!(n(&mut g, r#"FileExists "Config" 1"#), 1.0);
+
+    // Cold reload: fresh Game has an empty in-session written map, but GameRoot\Data on disk
+    // still satisfies FileExists while rejecting missing files and path traversal.
+    let mut reloaded = game(&f);
+    assert_eq!(n(&mut reloaded, r#"FileExists "Config\file_exists_probe.json""#), 1.0);
+    assert_eq!(n(&mut reloaded, r#"FileExists "Config" 1"#), 1.0);
+    assert_eq!(n(&mut reloaded, r#"FileExists "Config\does_not_exist.json""#), 0.0);
+    assert_eq!(n(&mut reloaded, r#"FileExists "..\nvac.log""#), 0.0);
+}

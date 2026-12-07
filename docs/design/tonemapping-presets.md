@@ -171,8 +171,8 @@ period in `[lighting.exterior.day]`, `[lighting.exterior.sunset]`,
 | Value | Range | Default | What it does |
 |---|---|---|---|
 | `sun` | 0 … 3 | 1 | Direct sun/moon (or interior directional) illuminance multiplier |
-| `sky` | 0 … 3 | 1 | Sky dome brightness (including physical sky), aligned horizon fog & aerial perspective, the plain cloud layers and the volumetric clouds' light from above, and exterior physical IBL multiplier *(unused in `[lighting.interior]`, where the dome is hidden and IBL reads `ambient` only; water and reflection sky consumers stay unscaled; when an authored PBR pack mounts `ReflectionCube`, `sky` still scales the dome while reflection-cube IBL intensity stays fixed; the rest that does not follow: "What the stage 2 values reach")* |
-| `ambient` | 0 … 3 | 1 | Ambient light brightness and physical IBL multiplier *(combined `sky × ambient` IBL multiplier is capped at `4.0`; when an authored PBR pack mounts `ReflectionCube`, reflection-cube IBL intensity stays fixed)* |
+| `sky` | 0 … 3 | 1 | Sky dome brightness (including physical sky), aligned horizon fog & aerial perspective, the plain cloud layers and the volumetric clouds' light from above, and exterior physical IBL multiplier *(unused in `[lighting.interior]`, where the dome is hidden and IBL reads `ambient` only; water and reflection sky consumers stay unscaled; when an authored PBR pack mounts `ReflectionCube`, `sky` still scales the dome while the IBL intensity of the camera carrying the cube stays fixed at the cube's unit, for the sky's diffuse cube as for the reflection cube, which share Bevy's one intensity (`physical_ibl.rs` `view_ibl_intensity`); the rest that does not follow: "What the stage 2 values reach")* |
+| `ambient` | 0 … 3 | 1 | Ambient light brightness and physical IBL multiplier *(combined `sky × ambient` IBL multiplier is capped at `4.0`; when an authored PBR pack mounts `ReflectionCube`, the IBL intensity of the camera carrying the cube stays fixed, as under `sky`)* |
 | `ao` | 0 … 2 | 1 | Ambient occlusion strength multiplier (respects AO off switch) |
 
 ### `[adaptation]`
@@ -215,7 +215,7 @@ period in `[lighting.exterior.day]`, `[lighting.exterior.sunset]`,
   effects. What stage 2 changes in shared state reaches every view that draws the world with
   it: the sun light and the ambient light are global, the physical IBL intensity is written
   to the 3D scope's lens camera and the water reflection camera as to the main camera
-  (`physical_ibl.rs`), and the lens and the reflection camera copy the main camera's fog
+  (`physical_ibl.rs`; the main camera excepted while it carries a paired reflection cube), and the lens and the reflection camera copy the main camera's fog
   (`scope_view.rs` `sync_lens_fog`, `reflection.rs`). Inside the character creator studio
   every stage 2 value is neutral.
 

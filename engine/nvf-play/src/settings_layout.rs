@@ -531,13 +531,10 @@ mod shared_table_tests {
         ("name-tags", "Gameplay"),
         ("name-tag-near", "Gameplay"),
         ("name-tag-far", "Gameplay"),
-        ("kill-in-conversation", "Gameplay"),
-        ("extra-coop-games", "Gameplay"),
         // The co-op connection rows (nvforever `coop/net_settings.rs`).
         ("coop-connection", "Gameplay"),
         ("coop-router-port", "Gameplay"),
         ("coop-relay", "Gameplay"),
-        ("coop-ask", "Gameplay"),
         // #3280's flashlight rows, as on the desktop page.
         ("flashlight-shadows", "Flashlight"),
         ("flashlight-type", "Flashlight"),

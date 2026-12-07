@@ -46,6 +46,7 @@ mod dead_on_spawn;
 mod delayed_calls;
 mod death_items;
 mod destruction_stage_blocks;
+mod drivables_lifecycle;
 mod dialogue_data;
 mod dialogue_hold_data;
 mod dialogue;

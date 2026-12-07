@@ -702,6 +702,44 @@ PAGELESS += [
 # page title is the function's name [documented: each page's title and its example,
 # e.g. "GetConditionFormOneFloat HitReactionIdles 0 1"; the template says
 # GetConditionFormOneInt / SetConditionFormOneInt].
+
+# Drivables 1.0.2 runtime opcode probes and the author guide's script signatures.
+DRIVABLES_LIFECYCLE = (
+    ("DrvRepairVehicle", 0x42E1, "int", "v"),
+    ("DrvRefuel", 0x42E2, "int", "v"),
+    ("DrvSetFuel", 0x42E6, "int", "fv"),
+    ("DrvSpawnVehicle", 0x42E7, "ref", "ba"),
+    ("DrvMount", 0x42E8, "int", "v"),
+    ("DrvDismount", 0x42E9, "int", ""),
+    ("DrvRecoverVehicle", 0x42EA, "int", "v"),
+    ("DrvDamageVehicle", 0x42EB, "int", "fv"),
+    ("DrvPopTyre", 0x42EC, "int", "iv"),
+    ("DrvSetVehicleLocked", 0x42ED, "int", "iv"),
+    ("DrvSetVehicleFault", 0x42F2, "int", "sv"),
+    ("DrvSetVehicleRestoration", 0x42F4, "int", "civ"),
+    ("DrvRestoreVehicle", 0x42F5, "int", "v"),
+)
+for name, opcode, returns, signature in DRIVABLES_LIFECYCLE:
+    optional_vehicle = [_R("vehicle", True)]
+    params = {
+        "": [],
+        "v": optional_vehicle,
+        "fv": [_F("value"), *optional_vehicle],
+        "iv": [_I("value"), *optional_vehicle],
+        "sv": [_S("reason"), *optional_vehicle],
+        "civ": [_p("component", "form", "ObjectID"), _I("repair skill"), *optional_vehicle],
+        "ba": [_p("vehicle base", "form", "AnyForm"), _R("at", True)],
+    }[signature]
+    receiver = "vehicle" if signature.endswith("v") else ("anchor" if signature == "ba" else None)
+    record = _x(name, "Drivables", returns, params, ref=receiver)
+    record.update(opcodes=[f"0x{opcode:04X}"], opcode_evidence="observed",
+                  wiki=f"https://into-the-rough.github.io/new-vegas-drivables/modders.html#{name}")
+    # [design] Signatures support our source compiler. Opcode probes establish registration.
+    if params:
+        record["native_decode_deferred"] = True
+    PAGELESS.append(record)
+
+
 NAME_FIXES = {
     # The template's name has a space for the underscore, so only "Ar" was kept
     # [documented: the page's link, Ar_SortEditor; observed 2026-11-08: a variable aR

@@ -1569,7 +1569,7 @@ fn toggle_visual_preset(
         format!("Visual preset: {name}")
     };
     if let Some(m) = messages.as_mut() {
-        m.push(nvf_play::script_events::Note { text, icon: None, seconds: Some(2.5) });
+        m.push(nvf_play::script_events::Note { text, seconds: Some(2.5), ..Default::default() });
     }
 }
 
@@ -1602,8 +1602,8 @@ fn watch_active_preset(
             if let Some(m) = messages.as_mut() {
                 m.push(nvf_play::script_events::Note {
                     text: format!("Visual preset reloaded: {name}"),
-                    icon: None,
                     seconds: Some(2.5),
+                    ..Default::default()
                 });
             }
         }

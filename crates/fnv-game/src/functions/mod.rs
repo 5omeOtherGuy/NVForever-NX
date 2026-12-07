@@ -575,6 +575,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x10A0, "GetFurnitureMarkerID", Impl(furniture::get_furniture_marker_id)),
             (0x1187, "GetHitLocation", Impl(actor::get_hit_location)),
             (0x106E, "GetCurrentAIPackage", Impl(ai_state::get_current_ai_package)),
+            (0x108E, "GetWalkSpeed", Impl(actor::get_walk_speed)),
             (0x108F, "GetCurrentAIProcedure", Impl(ai_state::get_current_ai_procedure)),
             (0x10A1, "GetIsCurrentPackage", Impl(actor::get_is_current_package)),
             (0x10FE, "GetIsPlayableRace", Impl(actor::get_is_playable_race)),

@@ -3488,6 +3488,31 @@ let TestGlobal := 9"), 9.0);
 }
 
 #[test]
+fn con_setgamesetting_resolves_gmst_form_ref_edid() {
+    let gmst = record(
+        b"GMST",
+        0,
+        0x0003_3BC2,
+        &[sub(b"EDID", z("fSneakBaseValue")), sub(b"DATA", (-25.0f32).to_le_bytes().to_vec())],
+    );
+    let plugin = [tes4(), top(b"GMST", &gmst)].concat();
+    let plugins = vec![Plugin::parse(&plugin, "Gmst.esm".into()).unwrap()];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let schema = schema();
+    let (table, j) = catalogue();
+    let forms = FormStore::build(&lo, &schema);
+    let refs = RefTable::build(&lo, &schema);
+    let data = GameData::build(&lo, &schema, table, &j, &refs);
+    let f = Fixture { data, forms, refs };
+    let mut g = game(&f);
+    g.cfg.strict = false;
+    g.run_source("con_SetGameSetting fSneakBaseValue -10", Default::default()).expect("compiles");
+    assert_eq!(g.world.setting_f32("fSneakBaseValue"), Some(-10.0));
+    let errs: Vec<_> = g.events.iter().filter(|e| matches!(e.kind, EventKind::ScriptError { .. })).collect();
+    assert!(errs.is_empty(), "expected zero script errors, got: {errs:?}");
+}
+
+#[test]
 fn deeper_than_thirty_calls_is_refused() {
     let f = udf_fixture();
     let mut g = game(&f);
@@ -4947,6 +4972,33 @@ fn console_functions_run_their_commands() {
     assert_eq!(g.console_out, ["fDefaultFOV:Display = 80"]);
     q(&mut g, "con_RefreshINI\ncon_SaveINI").unwrap();
     assert_eq!(num(&mut g), Ok(XVal::Num(75.0)), "the files' value again");
+}
+
+/// #6144: a script that shows a menu and closes every menu in the same frame (the Pip-Boy
+/// 2500 mod's `ShowRepairMenu`, `EquipItem`, `con_CloseAllMenus`) leaves no menu for the
+/// engine to draw.
+#[test]
+fn a_menu_shown_and_closed_in_the_same_script_is_never_drawn() {
+    use fnv_game::functions::console::ConsoleRequest;
+    let f = fixture();
+    let mut g = game(&f);
+    let run = |g: &mut fnv_game::Game, body: &str| g.run_query(&format!("Begin Function {{ }}
+{body}
+End
+"), Default::default());
+    run(&mut g, "player.ShowRepairMenu
+con_CloseAllMenus").unwrap();
+    assert!(g.repair_requests.is_empty(), "no repair menu left to draw");
+    assert_eq!(g.menu, None, "MenuMode 0");
+    assert_eq!(g.console_requests, [ConsoleRequest::CloseMenus]);
+    // Shown alone, the request waits for the engine as before.
+    run(&mut g, "player.ShowRepairMenu").unwrap();
+    assert_eq!(g.repair_requests.len(), 1);
+    assert_eq!(g.menu, Some(fnv_game::repair::REPAIR_SERVICES_MENU));
+    // JIP's CloseActiveMenu closes it the same way.
+    run(&mut g, "CloseActiveMenu").unwrap();
+    assert!(g.repair_requests.is_empty());
+    assert_eq!(g.menu, None);
 }
 
 #[test]

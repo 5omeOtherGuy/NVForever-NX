@@ -93,7 +93,11 @@ const AHEAD: usize = 8;
 
 /// Play the intro, then start the game (sent by the main menu's New Game).
 #[derive(Message, Debug, Clone, Copy)]
-pub struct PlayIntro;
+pub struct PlayIntro {
+    /// The frame New Game was chosen, the main menu taken down in it: the film's black
+    /// cover goes up in the same frame, so no frame of the world behind shows (#6233).
+    pub asked_frame: u32,
+}
 
 /// What the decoder thread shares: the sound queue, its format, and stop / done flags.
 struct Shared {
@@ -287,7 +291,9 @@ impl Plugin for IntroPlugin {
         app.insert_resource(Intro { skip_after: aid("NVF_PLAY_TEST_INTRO_SKIP"), shot_at: aid("NVF_PLAY_TEST_INTRO_SHOT"), script_films, film, ..default() })
             .add_message::<PlayIntro>()
             .add_audio_source::<IntroSound>()
-            .add_systems(Update, (take_films, start, play).chain().in_set(PlaySet::Ui));
+            // After the main menu's choice, so New Game's PlayIntro is read and the film's
+            // black cover spawned in the frame the menu is taken down (#6233).
+            .add_systems(Update, (take_films, start, play).chain().in_set(PlaySet::Ui).after(crate::main_menu::MenuChoice));
     }
 }
 
@@ -367,12 +373,13 @@ fn start(
     mut commands: Commands,
     mut paused: ResMut<Paused>,
     mut next: ResMut<NextState<PlayState>>,
-    (state, loading): (Res<State<PlayState>>, Res<crate::loading::Loading>),
+    (state, loading, frame): (Res<State<PlayState>>, Res<crate::loading::Loading>, Res<bevy::diagnostic::FrameCount>),
 ) {
     if intro.playing.is_some() {
         return;
     }
-    let (film, opened) = if asked.read().last().is_some() {
+    let asked = asked.read().last().copied();
+    let (film, opened) = if asked.is_some() {
         intro.intro_shown = true;
         let Some(file) = intro.film.clone() else {
             info!("intro: none ({} is empty)", crate::game_start::INTRO_KEY);
@@ -464,6 +471,12 @@ fn start(
             r.spawn((IntroPicture, ImageNode { image_mode: NodeImageMode::Stretch, ..ImageNode::new(image.clone()) }, Node { position_type: PositionType::Absolute, ..default() }));
         })
         .id();
+    // The main menu came down in the frame New Game was chosen; the film's black cover
+    // goes up in this one (ordered after the menu's choice): 0 when no frame of the world
+    // showed between them (#6233).
+    if let Some(asked) = asked {
+        info!("intro: black cover up {} frame(s) after New Game", frame.0.wrapping_sub(asked.asked_frame));
+    }
     intro.playing = Some(Playing { frames: Mutex::new(rx), shared, image, size: Vec2::new(w as f32, h as f32), frame_secs: frame_us.max(1) as f64 / 1e6, frame_uploaded: false, started: None, waiting: None, sound: None, root, film });
 }
 

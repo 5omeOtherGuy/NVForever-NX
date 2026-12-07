@@ -494,8 +494,10 @@ impl MenuInputs<'_, '_> {
     /// [design] Act on a click on the container or barter menu's tiles (see the module doc). `None` when
     /// the click is not for it, so the other menus' rules see it. `row_acted` is set by the
     /// row click that acts: the commands are applied later in the frame, so a second row
-    /// click would be on rows the first may change.
-    fn follow_item_menu(&mut self, ui: &fnv_ui::Ui, c: &fnv_ui::input::Click, at: Option<(f64, f64)>, inputs: Pressed<'_>, row_acted: &mut bool) -> Option<()> {
+    /// click would be on rows the first may change. `filter_already_applied` is set when a
+    /// script click (`ClickMenuButton` / `ClickMenuTile`) on a category heading or filter arrow
+    /// already synchronously stepped JIP filter state and queued its model command.
+    fn follow_item_menu(&mut self, ui: &fnv_ui::Ui, c: &fnv_ui::input::Click, at: Option<(f64, f64)>, inputs: Pressed<'_>, row_acted: &mut bool, filter_already_applied: bool) -> Option<()> {
         use super::container_menu::{row_commands_with, ContainerTile};
         use crate::menu::{model::Command, MenuInput};
         use fnv_ui::input::By;
@@ -526,8 +528,18 @@ impl MenuInputs<'_, '_> {
                 guard = st.guard(m.mode, side, index, on_it, commands.len() as u8);
                 commands
             }
-            ContainerTile::Arrow(side, by) => vec![Command::Category(side, by)],
-            ContainerTile::Title(side) => vec![Command::Category(side, 1)],
+            ContainerTile::Arrow(side, by) => {
+                if filter_already_applied {
+                    return Some(());
+                }
+                vec![Command::Category(side, by)]
+            }
+            ContainerTile::Title(side) => {
+                if filter_already_applied {
+                    return Some(());
+                }
+                vec![Command::Category(side, 1)]
+            }
             ContainerTile::TakeAll => vec![Command::TakeAll],
             ContainerTile::Accept => vec![Command::Accept],
             ContainerTile::Exit => vec![Command::Close],
@@ -670,7 +682,7 @@ impl MenuInputs<'_, '_> {
     /// down, `physical` the keys from the keyboard (or a controller standing in for them)
     /// this frame.
     #[allow(clippy::too_many_arguments)]
-    fn follow(&mut self, ui: &fnv_ui::Ui, report: &fnv_ui::input::Report, at: Option<(f64, f64)>, over: Option<fnv_ui::TileId>, held: bool, shift: bool, ctrl: bool, physical: &[&str], tutorial: Option<fnv_ui::TileId>) -> Option<u32> {
+    fn follow(&mut self, ui: &fnv_ui::Ui, report: &fnv_ui::input::Report, consumed_filter_clicks: &[bool], at: Option<(f64, f64)>, over: Option<fnv_ui::TileId>, held: bool, shift: bool, ctrl: bool, physical: &[&str], tutorial: Option<fnv_ui::TileId>) -> Option<u32> {
         use super::menus::{chosen_row, key_click_acts, message_pick, nav_by_hand, quantity_tile, row_button, QuantityTile, QUANTITY_MENU};
         use crate::menu::{model::Command, MenuInput};
         use fnv_ui::input::By;
@@ -696,7 +708,11 @@ impl MenuInputs<'_, '_> {
         let mut row_acted = false;
         let moved = at != *self.last_at;
         *self.last_at = at;
-        for c in report.clicks.iter().filter(|c| ui.is_live(c.tile)) {
+        for (idx, c) in report.clicks.iter().enumerate() {
+            if !ui.is_live(c.tile) {
+                continue;
+            }
+            let filter_already_applied = consumed_filter_clicks.get(idx).copied().unwrap_or(false);
             if self.follow_tutorial(ui, c, at, held, physical, tutorial).is_some() {
                 continue;
             }
@@ -709,7 +725,7 @@ impl MenuInputs<'_, '_> {
             if self.tags.as_mut().filter(|t| t.menu.is_some()).is_some_and(|t| super::selection_menu::follow_click(t, ui, c, at, held, physical).is_some()) {
                 continue;
             }
-            if self.follow_item_menu(ui, c, at, Pressed { held, shift, ctrl, physical }, &mut row_acted).is_some() {
+            if self.follow_item_menu(ui, c, at, Pressed { held, shift, ctrl, physical }, &mut row_acted, filter_already_applied).is_some() {
                 continue;
             }
             if self.follow_recipe(ui, c, at, Pressed { held, shift, ctrl, physical }, &mut row_acted).is_some() {
@@ -1158,10 +1174,15 @@ pub(crate) fn feed(
     // A frame's own clicks are for the screen up now; a script's kept theirs when queued.
     rt.game.ui_pointer.stamp = crate::dialogue::stamp_now(&rt.game);
     let report = fnv_game::ui_input::step(&mut rt.game, &taking, &input, &no_measure);
+    let consumed_filter_clicks: Vec<bool> = report
+        .clicks
+        .iter()
+        .map(|c| matches!(c.by, fnv_ui::input::By::Script) && rt.game.take_consumed_script_filter_click(c.tile))
+        .collect();
     let over = rt.game.ui_pointer.active(&rt.game.ui_tree);
     let ui = &rt.game.ui_tree;
     let ctrl = devices.keys.pressed(KeyCode::ControlLeft) || devices.keys.pressed(KeyCode::ControlRight);
-    let slider = inputs.follow(ui, &report, at, over, held, input.shift, ctrl, &physical, tutorial);
+    let slider = inputs.follow(ui, &report, &consumed_filter_clicks, at, over, held, input.shift, ctrl, &physical, tutorial);
     if let Some(n)=*inputs.normal_event {
         if let Some(state)=inputs.normal.as_mut() {
             state.finish_native(n.token,*inputs.normal_emitted);
@@ -1626,5 +1647,293 @@ End"#
         let y = game.run_query("Begin Function {}\nSetFunctionValue (GetCursorPos Y 1)\nEnd", RunCtx::default()).unwrap();
         assert_eq!(x, XVal::Num(400.0));
         assert_eq!(y, XVal::Num(320.0));
+    }
+
+    fn item_menu_app(barter: bool, sync_categories: bool) -> App {
+        use crate::menu::model::{MenuModel, Mode, Side};
+        use crate::menu::{install_test_tile_filter_pipeline, ActiveMenu, FreshMenu, MenuInput, PromptKeys, WheelHold};
+        use crate::sim::SimState;
+        use crate::{ItemUsed, PlayState, RefChanged};
+        use bevy::input::mouse::MouseWheel;
+        use fnv_sim::FormId;
+        use fnv_ui::MemSource;
+
+        let mut script = crate::script::ScriptState::over_no_plugins();
+        let (sim, menu_id) = {
+            let rt = script.rt.as_mut().unwrap();
+            let game = &mut rt.game;
+            game.tweaks.sync_categories = sync_categories;
+            let (menu_name, prefix, menu_code, class_name) = if barter {
+                ("BarterMenu", "BM", crate::script::MENU_BARTER, "BarterMenu")
+            } else {
+                ("ContainerMenu", "CM", crate::script::MENU_CONTAINER, "ContainerMenu")
+            };
+            let xml = format!(
+                r#"<menu name="{menu_name}">
+                    <class>&{class_name};</class>
+                    <_ActiveCategoryID>100</_ActiveCategoryID>
+                    <_BC_YPos>-13</_BC_YPos>
+                    <_ActiveYPadding>3</_ActiveYPadding>
+                    <_TitleClicks>0</_TitleClicks>
+                    <rect name="NOGLOW_BRANCH">
+                        <rect name="{prefix}_ItemsRect">
+                            <x>0</x><y>0</y><width>320</width><height>120</height>
+                            <image name="{prefix}_Items_LeftFilterArrow"><id>2</id><target>1</target><x>0</x><y>0</y><width>20</width><height>20</height></image>
+                            <text name="{prefix}_ItemsTitle"><id>3</id><target>1</target><x>30</x><y>0</y><width>100</width><height>20</height></text>
+                            <image name="{prefix}_Items_RightFilterArrow"><id>4</id><target>1</target><x>140</x><y>0</y><width>20</width><height>20</height></image>
+                            <rect name="BarterCategories">
+                                <x>0</x><y>30</y><width>220</width><height>40</height>
+                                <image name="BC_CategoryAll">
+                                    <id>100</id><target>1</target><x>0</x><y><copy src="io" trait="_BC_YPos"/><sub><copy src="io" trait="_ActiveYPadding"/><onlyif><copy src="io" trait="_ActiveCategoryID"/><eq><copy src="me" trait="id"/></eq></onlyif></sub></y>
+                                    <width>30</width><height>30</height>
+                                    <alpha><copy>155</copy><add><copy>100</copy><onlyif><copy src="io" trait="_ActiveCategoryID"/><eq><copy src="me" trait="id"/></eq><or src="me" trait="mouseover"/></onlyif></add></alpha>
+                                </image>
+                                <image name="BC_CategoryWeapons">
+                                    <id>101</id><target>1</target><x>35</x><y><copy src="io" trait="_BC_YPos"/><sub><copy src="io" trait="_ActiveYPadding"/><onlyif><copy src="io" trait="_ActiveCategoryID"/><eq><copy src="me" trait="id"/></eq></onlyif></sub></y>
+                                    <width>30</width><height>30</height>
+                                    <alpha><copy>155</copy><add><copy>100</copy><onlyif><copy src="io" trait="_ActiveCategoryID"/><eq><copy src="me" trait="id"/></eq><or src="me" trait="mouseover"/></onlyif></add></alpha>
+                                </image>
+                                <image name="BC_CategoryAid">
+                                    <id>103</id><target>1</target><x>105</x><y><copy src="io" trait="_BC_YPos"/><sub><copy src="io" trait="_ActiveYPadding"/><onlyif><copy src="io" trait="_ActiveCategoryID"/><eq><copy src="me" trait="id"/></eq></onlyif></sub></y>
+                                    <width>30</width><height>30</height>
+                                    <alpha><copy>155</copy><add><copy>100</copy><onlyif><copy src="io" trait="_ActiveCategoryID"/><eq><copy src="me" trait="id"/></eq><or src="me" trait="mouseover"/></onlyif></add></alpha>
+                                </image>
+                            </rect>
+                        </rect>
+                        <rect name="{prefix}_ContainerRect">
+                            <x>400</x><y>0</y><width>320</width><height>120</height>
+                            <image name="{prefix}_Container_LeftFilterArrow"><id>7</id><target>1</target><x>0</x><y>0</y><width>20</width><height>20</height></image>
+                            <text name="{prefix}_ContainerTitle"><id>8</id><target>1</target><x>30</x><y>0</y><width>100</width><height>20</height></text>
+                            <image name="{prefix}_Container_RightFilterArrow"><id>9</id><target>1</target><x>140</x><y>0</y><width>20</width><height>20</height></image>
+                        </rect>
+                    </rect>
+                </menu>"#
+            );
+            let file = if barter { "menus/barter_menu.xml" } else { "menus/container_menu.xml" };
+            let src = MemSource::default().with(file, &xml);
+            let menu_id = game.ui_tree.load_menu(&src, file).expect("menu xml loaded");
+            game.ui_tree.update();
+            game.ui_files = Some(Box::new(src));
+            game.open_menu(menu_code);
+
+            let forms = game.world.forms;
+            let refs = game.world.placed;
+            let sim = SimState {
+                forms,
+                refs,
+                world: std::mem::replace(&mut game.world, fnv_sim::World::new(forms, refs, Default::default())),
+            };
+            (sim, menu_id)
+        };
+
+        let mut model = MenuModel::test_empty(if barter { Mode::Barter(FormId(0x100)) } else { Mode::Container(FormId(0x100)) });
+        model.sync_categories = sync_categories;
+        model.focus = Side::Player;
+
+        let mut container_tiles = super::super::container_menu::ContainerTiles::default();
+        let mut barter_tiles = super::super::barter_menu::BarterTiles::default();
+        if barter {
+            barter_tiles.view.menu = Some(menu_id);
+        } else {
+            container_tiles.menu = Some(menu_id);
+        }
+
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<crate::pause::PlayClock>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .insert_resource(State::new(PlayState::Menu))
+            .init_resource::<NextState<PlayState>>()
+            .insert_resource(ActiveMenu(Some(model)))
+            .init_resource::<FreshMenu>()
+            .init_resource::<PromptKeys>()
+            .init_resource::<WheelHold>()
+            .init_resource::<MessageClick>()
+            .init_resource::<WaitSliderCheck>()
+            .init_resource::<PointerAid>()
+            .insert_resource(container_tiles)
+            .insert_resource(barter_tiles)
+            .init_resource::<super::super::container_menu::TileWheelTitle>()
+            .insert_resource(super::super::vanilla::TileMenus { container: !barter, barter, ..Default::default() })
+            .insert_resource(script)
+            .insert_resource(sim)
+            .add_message::<MouseWheel>()
+            .add_message::<MenuInput>()
+            .add_message::<RefChanged>()
+            .add_message::<ItemUsed>()
+            .add_message::<crate::ui_sounds::UiSound>()
+            .add_message::<crate::crime::ItemsTaken>()
+            .add_message::<crate::pickpocket::Pickpocketed>()
+            .add_message::<crate::wait::WaitInput>()
+            .add_message::<crate::tutorial_menu::TutorialInput>()
+            .add_message::<crate::crafting::RecipeInput>()
+            .add_message::<crate::repair::RepairServicesInput>();
+        install_test_tile_filter_pipeline(&mut app);
+        // Initial frame publishes the opening ItemMenuView ([0, 0]).
+        app.update();
+        app
+    }
+
+    fn pointer_click(app: &mut App, x: f64, y: f64) {
+        app.world_mut().resource_mut::<PointerAid>().due.push((0.0, AidPointer::At { x, y, click: true }));
+    }
+
+    fn pointer_off(app: &mut App) {
+        app.world_mut().resource_mut::<PointerAid>().due.push((0.0, AidPointer::Off));
+    }
+
+    #[test]
+    fn barter_categories_click_syncs_active_highlight_and_model_without_double_advance() {
+        use crate::menu::model::Category;
+        use crate::menu::ActiveMenu;
+        use fnv_game::game::RunCtx;
+
+        for (barter, menu_name, prefix, code) in [
+            (false, "ContainerMenu", "CM", crate::script::MENU_CONTAINER),
+            (true, "BarterMenu", "BM", crate::script::MENU_BARTER),
+        ] {
+            let mut app = item_menu_app(barter, true);
+            {
+                let mut st = app.world_mut().resource_mut::<crate::script::ScriptState>();
+                let game = &mut st.rt.as_mut().unwrap().game;
+                let script = format!(
+                    r#"Begin Function {{}}
+                        SetUIStringAlt "{menu_name}/NOGLOW_BRANCH/{prefix}_ItemsRect/{prefix}_ItemsTitle/visible" "&false"
+                        let ref fnUpdate := (Begin Function {{}}
+                            let int mm := GetActiveMenuMode
+                            if mm == {code}
+                                let int f := GetMenuItemFilter mm
+                                SetUIFloatAlt "{menu_name}/_ActiveCategoryID" (f + 100)
+                            endif
+                        End)
+                        let ref fnClick := (Begin Function {{int iMenu, int iTile, string_var sName}}
+                            let int cur := GetMenuItemFilter iMenu 0
+                            let int steps := 6 - cur + iTile - 100
+                            ClickMenuButton "{menu_name}/NOGLOW_BRANCH/{prefix}_ItemsRect/{prefix}_ItemsTitle" steps
+                            call fnUpdate
+                        End)
+                        SetOnMenuClickEventHandler (Begin Function {{int iMenu, int iTile, string_var sName}}
+                            ModUIFloat "{menu_name}/_TitleClicks" 1
+                        End) 1 "{menu_name}/NOGLOW_BRANCH/{prefix}_ItemsRect/{prefix}_ItemsTitle"
+                        SetOnMenuClickEventHandler fnClick 1 "{menu_name}/NOGLOW_BRANCH/{prefix}_ItemsRect/BarterCategories/BC_CategoryAll"
+                        SetOnMenuClickEventHandler fnClick 1 "{menu_name}/NOGLOW_BRANCH/{prefix}_ItemsRect/BarterCategories/BC_CategoryWeapons"
+                        SetOnMenuClickEventHandler fnClick 1 "{menu_name}/NOGLOW_BRANCH/{prefix}_ItemsRect/BarterCategories/BC_CategoryAid"
+                    End"#
+                );
+                game.run_query(&script, RunCtx::default()).unwrap();
+                game.ui_tree.update();
+            }
+
+            // Frame 1: click BC_CategoryAid (x=105..135, y=17..47 -> center (120, 32)).
+            // The click handler queues 9 ClickMenuButton steps on hidden *_ItemsTitle and
+            // reads GetMenuItemFilter immediately in the same handler.
+            pointer_click(&mut app, 120.0, 32.0);
+            app.update();
+            {
+                let m = app.world().resource::<ActiveMenu>().0.as_ref().unwrap();
+                assert_eq!(m.category, [Category::Aid, Category::Aid], "{menu_name}: model must switch to Aid on the click frame");
+                let mut st = app.world_mut().resource_mut::<crate::script::ScriptState>();
+                let game = &mut st.rt.as_mut().unwrap().game;
+                game.ui_tree.update();
+                assert_eq!(game.ui_tree.get_float(&format!("{menu_name}/_ActiveCategoryID")), Some(103.0), "{menu_name}: active ID must update immediately to 103");
+                assert_eq!(game.other.jip12.item_menus.get(&code).map(|v| v.filter), Some([3, 3]));
+            }
+
+            // Frame 2: move pointer off so mouseover clears, and drain the 9 queued script clicks.
+            // Must NOT double-advance (3 + 9 = 12 == 0 would snap back to All if double-applied!).
+            pointer_off(&mut app);
+            app.update();
+            {
+                let m = app.world().resource::<ActiveMenu>().0.as_ref().unwrap();
+                assert_eq!(m.category, [Category::Aid, Category::Aid], "{menu_name}: draining queued ClickMenuButton clicks must not double-advance");
+                let mut st = app.world_mut().resource_mut::<crate::script::ScriptState>();
+                let game = &mut st.rt.as_mut().unwrap().game;
+                game.ui_tree.update();
+                assert_eq!(game.ui_tree.get_float(&format!("{menu_name}/_TitleClicks")), Some(9.0), "{menu_name}: title click event still fired 9 times");
+                assert_eq!(game.ui_tree.get_float(&format!("{menu_name}/_ActiveCategoryID")), Some(103.0));
+                assert_eq!(game.ui_tree.get_float(&format!("{menu_name}/NOGLOW_BRANCH/{prefix}_ItemsRect/BarterCategories/BC_CategoryAid/alpha")), Some(255.0));
+                assert_eq!(game.ui_tree.get_float(&format!("{menu_name}/NOGLOW_BRANCH/{prefix}_ItemsRect/BarterCategories/BC_CategoryAid/y")), Some(-16.0));
+                assert_eq!(game.ui_tree.get_float(&format!("{menu_name}/NOGLOW_BRANCH/{prefix}_ItemsRect/BarterCategories/BC_CategoryAll/alpha")), Some(155.0));
+                assert_eq!(game.ui_tree.get_float(&format!("{menu_name}/NOGLOW_BRANCH/{prefix}_ItemsRect/BarterCategories/BC_CategoryAll/y")), Some(-13.0));
+            }
+
+            // Frame 3: click BC_CategoryWeapons (x=35..65, y=17..47 -> center (50, 32)); steps = 6 - 3 + 1 = 4.
+            pointer_click(&mut app, 50.0, 32.0);
+            app.update();
+            pointer_off(&mut app);
+            app.update();
+            {
+                let m = app.world().resource::<ActiveMenu>().0.as_ref().unwrap();
+                assert_eq!(m.category, [Category::Weapons, Category::Weapons], "{menu_name}: second click must land cleanly on Weapons");
+                let mut st = app.world_mut().resource_mut::<crate::script::ScriptState>();
+                let game = &mut st.rt.as_mut().unwrap().game;
+                game.ui_tree.update();
+                assert_eq!(game.ui_tree.get_float(&format!("{menu_name}/_ActiveCategoryID")), Some(101.0));
+                assert_eq!(game.ui_tree.get_float(&format!("{menu_name}/_TitleClicks")), Some(13.0));
+                assert_eq!(game.other.jip12.item_menus.get(&code).map(|v| v.filter), Some([1, 1]));
+            }
+        }
+    }
+
+    #[test]
+    fn stock_container_and_barter_pointer_and_keyboard_category_cycling_unchanged() {
+        use crate::menu::model::{Category, Side};
+        use crate::menu::ActiveMenu;
+
+        for (barter, menu_name, code) in [
+            (false, "ContainerMenu", crate::script::MENU_CONTAINER),
+            (true, "BarterMenu", crate::script::MENU_BARTER),
+        ] {
+            let mut app = item_menu_app(barter, false);
+
+            // Stock pointer click on left-pane title (x=30..130, y=0..20) advances ONLY player side (+1 -> Weapons)
+            // and publishes the updated JIP filter at the end of the same frame.
+            pointer_click(&mut app, 60.0, 10.0);
+            app.update();
+            {
+                let m = app.world().resource::<ActiveMenu>().0.as_ref().unwrap();
+                assert_eq!(m.category[Side::Player as usize], Category::Weapons, "{menu_name}: title click -> Weapons");
+                assert_eq!(m.category[Side::Container as usize], Category::All, "{menu_name}: right side unchanged when sync_categories is off");
+                let game = &app.world().resource::<crate::script::ScriptState>().rt.as_ref().unwrap().game;
+                assert_eq!(game.other.jip12.item_menus.get(&code).map(|v| v.filter), Some([1, 0]));
+            }
+
+            // Pointer click on right-pane right arrow (x=540..560, y=0..20) advances ONLY container/merchant side (+1 -> Weapons).
+            pointer_click(&mut app, 550.0, 10.0);
+            app.update();
+            {
+                let m = app.world().resource::<ActiveMenu>().0.as_ref().unwrap();
+                assert_eq!(m.category[Side::Player as usize], Category::Weapons);
+                assert_eq!(m.category[Side::Container as usize], Category::Weapons);
+                let game = &app.world().resource::<crate::script::ScriptState>().rt.as_ref().unwrap().game;
+                assert_eq!(game.other.jip12.item_menus.get(&code).map(|v| v.filter), Some([1, 1]));
+            }
+
+            // Keyboard BracketRight on focused Player pane steps Player (Weapons -> Apparel) and publishes immediately on same frame.
+            pointer_off(&mut app);
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::BracketRight);
+            app.update();
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear_just_pressed(KeyCode::BracketRight);
+            {
+                let m = app.world().resource::<ActiveMenu>().0.as_ref().unwrap();
+                assert_eq!(m.category[Side::Player as usize], Category::Apparel, "{menu_name}: BracketRight -> Apparel");
+                assert_eq!(m.category[Side::Container as usize], Category::Weapons);
+                let game = &app.world().resource::<crate::script::ScriptState>().rt.as_ref().unwrap().game;
+                assert_eq!(game.other.jip12.item_menus.get(&code).map(|v| v.filter), Some([2, 1]), "{menu_name}: JIP filter published on same frame as keyboard category switch");
+            }
+
+            // Keyboard BracketLeft steps Player back (Apparel -> Weapons) and publishes immediately on same frame.
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::BracketLeft);
+            app.update();
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear_just_pressed(KeyCode::BracketLeft);
+            {
+                let m = app.world().resource::<ActiveMenu>().0.as_ref().unwrap();
+                assert_eq!(m.category[Side::Player as usize], Category::Weapons, "{menu_name}: BracketLeft -> Weapons");
+                assert_eq!(m.category[Side::Container as usize], Category::Weapons);
+                let game = &app.world().resource::<crate::script::ScriptState>().rt.as_ref().unwrap().game;
+                assert_eq!(game.other.jip12.item_menus.get(&code).map(|v| v.filter), Some([1, 1]));
+            }
+        }
     }
 }

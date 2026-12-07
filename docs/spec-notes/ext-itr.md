@@ -76,6 +76,29 @@ itr-nvse.dll and plugin implementation source code were not consulted.
 dialogue camera (NVForever's dialogue view has no ITR camera yet), eye meshes, contact
 events.
 
+### VATS playback events
+
+Sources: [Nexus Mods #96922](https://www.nexusmods.com/newvegas/mods/96922),
+[ITR:OnVATSEnter](https://geckwiki.com/index.php?title=ITR:OnVATSEnter), and
+[ITR:OnVATSLeave](https://geckwiki.com/index.php?title=ITR:OnVATSLeave).
+No itr-nvse.dll or C++ source code was consulted for these events.
+
+- [hypothesis] Emit Enter once on committed firing playback with the first queued
+  target reference, or reference zero when unavailable. Opening targeting and
+  cancelling before playback emit neither event.
+- [documented] The [Nexus Mods #96922 v1.0.7 changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+  lists “Added ITR:OnVATSEnter (req. by Roy)” and “Added ITR:OnVATSLeave (req. by Roy)”.
+  The [GECK Wiki](https://geckwiki.com/index.php?title=ITR:OnVATSLeave) documents the
+  single integer kill-count argument, denoted `(iKillCount)` here. Its examples use `iKills`.
+- [observed, operator report] `tools/capture/jip-probes/itr230.steps.json` (#5722), 2026-12-04, Fallout: New Vegas 1.4.0.525 (`0x040020D0`), xNVSE 6.4.9 (`0x06040090`), ITR NVSE 2.3.0 (`20300`):
+  SetEventHandler returned 1.0 for both events. The registration check did not
+  measure the payload.
+- [design] Emit Leave once when firing playback ends, including interruptions.
+  Send the player's kill count minus the baseline captured at firing start,
+  as a nonnegative integer. A missing baseline yields zero.
+- [hypothesis] Use NVForever's firing state as the transition boundary and
+  dispatch these as global events without an implicit calling reference.
+
 ## 4. Records (batch 1)
 
 | Function | NVForever |

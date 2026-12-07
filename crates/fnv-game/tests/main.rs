@@ -47,6 +47,7 @@ mod delayed_calls;
 mod death_items;
 mod destruction_stage_blocks;
 mod dialogue_data;
+mod dialogue_hold_data;
 mod dialogue;
 mod coop_encounters;
 mod coop_kills;

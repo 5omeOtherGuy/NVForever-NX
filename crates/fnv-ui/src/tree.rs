@@ -1030,6 +1030,21 @@ impl Ui {
                 self.fill(src, target, &[node], 0, &origin);
                 self.uio.decisions[i].applied += 1;
                 self.uio.decisions[i].reason = "applied".into();
+            } else if let Some(ref tile_name) = entry.tile {
+                if let Some((owner, tmpl_idx)) = self.template_containing_tile(id, tile_name) {
+                    // [design] Mirror Target::Prefab's template-body patching for
+                    // Target::Menu: expand includes and append into the named tile inside
+                    // the template body so later instantiations inherit the injection.
+                    let node = uio_include(&entry.include);
+                    let expanded = self.expand_includes(src, &[node], 0);
+                    let slot = self.slot(owner).expect("a loaded tile");
+                    if let Some(nodes) = named_nodes(&mut self.tiles[slot].templates[tmpl_idx].body, tile_name) {
+                        nodes.extend(expanded);
+                        self.bump_shape(owner);
+                        self.uio.decisions[i].applied += 1;
+                        self.uio.decisions[i].reason = "applied".into();
+                    }
+                }
             }
         }
         Ok(id)
@@ -1042,6 +1057,18 @@ impl Ui {
                 return Some(id);
             }
             stack.extend(self.tile(id).children.iter().rev().copied());
+        }
+        None
+    }
+
+    fn template_containing_tile(&self, root: TileId, name: &str) -> Option<(TileId, usize)> {
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            let tile = self.tile(id);
+            if let Some(idx) = tile.templates.iter().position(|tp| has_named_node(&tp.body, name)) {
+                return Some((id, idx));
+            }
+            stack.extend(tile.children.iter().rev().copied());
         }
         None
     }
@@ -1163,10 +1190,14 @@ impl Ui {
             text
         };
         let mut warns = Vec::new();
+        let string_trait = e.is("string");
         let (value, expr) = if expr::has_ops(e) {
-            (Value::default(), Some(expr::ops_of_with(&e.children, &string, &mut |w| warns.push(w))))
+            (Value::default(), Some(expr::ops_of_with(&e.children, &string, &mut |w| warns.push(w), string_trait)))
         } else {
-            (expr::literal_with(&e.children, &string), None)
+            match expr::literal_arg(&e.children, &string, string_trait) {
+                Arg::Const(value) => (value, None),
+                arg => (Value::default(), Some(vec![Op { kind: OpKind::Copy, arg }])),
+            }
         };
         let asked = asked.into_inner();
         let built_in_label = match asked.as_slice() {
@@ -1693,6 +1724,16 @@ impl Ui {
         }
         let k = self.trait_or_new(tile, name);
         self.set_at(tile, k, v);
+    }
+
+    /// Publish the player character strings used by XML text expressions.
+    pub fn set_player_text(&mut self, texts: [&str; expr::PLAYER_TEXT_CODES.len()]) {
+        let Some(strings) = self.strings else { return };
+        for (name, text) in expr::PLAYER_TEXT_CODES.into_iter().zip(texts) {
+            if !matches!(self.tile(strings).get(name), Some(Value::Str(old)) if old == text) {
+                self.set_trait_str(strings, name, text);
+            }
+        }
     }
 
     /// Sets a tile's string trait without allocating a new `String` when the trait
@@ -2591,7 +2632,11 @@ impl Ui {
             None => {
                 let tile = self.tile(t);
                 Self::record_dep(&mut struct_deps, StructDep::MissingTrait { tile: t, seen_traits: tile.traits_shape });
-                Value::default()
+                if *src == Src::Strings && name.starts_with('&') && expr::PLAYER_TEXT_CODES.contains(&name) {
+                    Value::Str(name.into())
+                } else {
+                    Value::default()
+                }
             }
         }
     }
@@ -2655,6 +2700,20 @@ fn uio_include(file: &str) -> Node {
         attrs: vec![("src".into(), file.into()), ("nvf_uio".into(), "true".into())],
         ..Element::default()
     })
+}
+
+fn has_named_node(nodes: &[Node], name: &str) -> bool {
+    for node in nodes {
+        if let Node::Element(e) = node {
+            if is_tile(e) && e.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(name)) {
+                return true;
+            }
+            if has_named_node(&e.children, name) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn named_nodes<'a>(nodes: &'a mut [Node], name: &str) -> Option<&'a mut Vec<Node>> {
@@ -2775,6 +2834,11 @@ fn apply(kind: OpKind, acc: Value, a: Value, me: TileId, k: usize) -> Value {
     let num = Value::Num;
     match kind {
         OpKind::Copy | OpKind::Ref => a,
+        OpKind::AppendText => {
+            let mut text = acc.text();
+            text.push_str(&a.text());
+            Value::Str(text)
+        }
         OpKind::Add => num(x + y),
         OpKind::Sub => num(x - y),
         OpKind::Mul => num(x * y),

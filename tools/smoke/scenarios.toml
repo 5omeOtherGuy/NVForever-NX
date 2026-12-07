@@ -15349,7 +15349,7 @@ expect = [
   "settings layout: resolution -> Display > Screen",
   "settings layout: hud-colour -> Display > Colours",
   "settings layout: hud-red -> Display > Colours",
-  "settings layout: crosshair-style -> Display > Interface",
+  "settings layout: crosshair-style -> Display > Crosshair",
   "settings layout: language -> Display > Interface",
   "settings layout: fps-counter -> Display > Performance Overlay",
   "settings layout: music -> Audio > Sound",

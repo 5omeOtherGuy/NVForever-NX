@@ -534,6 +534,72 @@ fn remove_item_of_none_is_a_no_op() {
     assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::ItemRemoved { .. })));
 }
 
+/// `[actor.]SkipAnim` resolves via named source dispatch (unnumbered catalogue entry) and
+/// clears active and pending object-animation/idle state, `idle_picks`, and queues
+/// `g.gaps.idle_stops` for the calling reference without disturbing other actors.
+#[test]
+fn skip_anim_clears_active_and_pending_animations() {
+    use fnv_game::idles::{IdleRequest, IdleSource};
+
+    let f = fixture();
+    assert_eq!(f.data.table.by_name("SkipAnim"), None, "native opcode is unmeasured");
+    assert!(f.data.table.unnumbered.contains_key("skipanim"));
+
+    let mut g = game(&f);
+    let adult = FormId(ADULT_REF);
+    let player = FormId(PLAYER);
+    g.anims.driven = true;
+    call(&mut g, 0x1013, Some(ADULT_REF), &[ArgValue::Enum(2), n(1.0)]);
+    call(&mut g, 0x1013, Some(PLAYER), &[ArgValue::Enum(2), n(1.0)]);
+    g.set_idle_playing(adult, Some(FormId(0x9999)));
+    g.set_idle_playing(player, Some(FormId(0x9998)));
+    g.idle_requests.push(IdleRequest { actor: adult, idle: FormId(0x9999), source: IdleSource::Script, pov: None });
+    g.idle_requests.push(IdleRequest { actor: player, idle: FormId(0x9998), source: IdleSource::Script, pov: None });
+    g.idle_picks.push(adult);
+    g.idle_picks.push(player);
+
+    // Calling SkipAnim without a calling reference fails cleanly (both source & console).
+    assert!(
+        g.run_query("Begin Function { }\nSkipAnim\nEnd\n", fnv_game::game::RunCtx::default()).is_err(),
+        "SkipAnim without a calling reference must fail"
+    );
+    assert!(
+        fnv_game::functions::console::skip_anim(&mut g, &fnv_game::functions::console::ConsoleCtx::default(), &[]).is_err(),
+        "console SkipAnim without a calling reference must fail"
+    );
+    assert!(g.gaps.idle_stops.is_empty());
+
+    // Implicit self_ref named source dispatch clears only `adult`'s animation/idle state
+    // and queues `adult` in `g.gaps.idle_stops`.
+    g.run_source("SkipAnim\n", fnv_game::game::RunCtx { self_ref: Some(adult), ..fnv_game::game::RunCtx::default() })
+        .expect("SkipAnim with self_ref must succeed");
+    assert_eq!(g.anims.playing(adult), None);
+    assert!(!g.anims.requests.iter().any(|r| r.on == adult));
+    assert_eq!(g.idle_playing(adult), None);
+    assert!(!g.idle_requests.iter().any(|r| r.actor == adult));
+    assert!(!g.idle_picks.contains(&adult));
+    assert!(g.gaps.idle_stops.contains(&adult));
+
+    // Another actor's queued animation, idle request, and idle pick remain untouched.
+    assert_eq!(g.anims.playing(player), Some(2));
+    assert!(g.anims.requests.iter().any(|r| r.on == player));
+    assert_eq!(g.idle_playing(player), Some(FormId(0x9998)));
+    assert!(g.idle_requests.iter().any(|r| r.actor == player));
+    assert!(g.idle_picks.contains(&player));
+
+    // Explicit `ref.SkipAnim` source-compiled invocation runs through named source dispatch.
+    assert_eq!(
+        g.run_query("Begin Function { }\nplayer.SkipAnim\nSetFunctionValue 7\nEnd\n", fnv_game::game::RunCtx::default()),
+        Ok(fnv_script::vm::XVal::Num(7.0))
+    );
+    assert_eq!(g.anims.playing(player), None);
+    assert!(!g.anims.requests.iter().any(|r| r.on == player));
+    assert_eq!(g.idle_playing(player), None);
+    assert!(!g.idle_requests.iter().any(|r| r.actor == player));
+    assert!(!g.idle_picks.contains(&player));
+    assert!(g.gaps.idle_stops.contains(&player));
+}
+
 /// 0-arg `Activate` (`0x100D`) with no `ActionRef` is a silent no-op (no failed call and
 /// no `Activated` event), while providing an explicit activator still activates normally.
 #[test]

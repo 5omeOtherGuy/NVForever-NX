@@ -99,12 +99,17 @@ struct Solved {
 
 /// Main world: the volume the player's view is to have. Not there by default.
 #[derive(Resource, Clone)]
-struct RtgiRequest {
+pub(crate) struct RtgiRequest {
     place: Place,
     /// Counts the results of a place: an older one than the one shown is not shown.
     revision: u64,
     /// None: the empty texture, with the stock light's uniform.
     solved: Option<Solved>,
+}
+
+/// Whether an interior RTGI probe volume is currently solved and contributing bounce light.
+pub(crate) fn is_active(req: Option<&RtgiRequest>) -> bool {
+    req.is_some_and(|r| r.solved.as_ref().is_some_and(|s| s.share > 0.01))
 }
 
 /// The sides of the empty texture: one point and its shell.

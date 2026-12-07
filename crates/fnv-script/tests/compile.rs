@@ -2563,3 +2563,32 @@ fn inline_declarations_in_if_testexpr_and_typed_colon_equals() {
     assert!(warnings(&c, "unknown_function").is_empty(), "{:?}", c.diags);
     assert!(c.variables.iter().any(|v| v.name == "iElem"), "{:?}", c.variables);
 }
+
+#[test]
+fn reload_and_pipboy_anim_group_names_have_documented_codes() {
+    // [documented: https://geckwiki.com/index.php?title=AnimGroups].
+    let t = table();
+    for (group, code) in [
+        ("ReloadWStart", 173u16),
+        ("ReloadZStart", 176),
+        ("ReloadA", 177),
+        ("ReloadB", 178),
+        ("ReloadC", 179),
+        ("ReloadS", 195),
+        ("ReloadW", 196),
+        ("ReloadZ", 199),
+        ("JamA", 200),
+        ("PipBoy", 226),
+        ("JumpLand", 229),
+        ("PipBoyChild", 240),
+    ] {
+        let play = compile(&format!("begin GameMode\nPlayGroup {group} 1\nend"), &t, &World, None);
+        assert_eq!(play.errors().count(), 0, "{group}: {:?}", play.diags);
+        assert!(warnings(&play, "unknown_enum_name").is_empty(), "{group}: {:?}", play.diags);
+        assert!(play.bytes.windows(8).any(|w| w[..2] == 0x1013u16.to_le_bytes() && w[6..8] == code.to_le_bytes()), "{group}: {:02X?}", play.bytes);
+        let check = compile(&format!("begin GameMode\nif IsAnimPlaying {group}\nendif\nend"), &t, &World, None);
+        assert_eq!(check.errors().count(), 0, "{group}: {:?}", check.diags);
+        assert!(warnings(&check, "unknown_enum_name").is_empty(), "{group}: {:?}", check.diags);
+        assert!(check.bytes.windows(8).any(|w| w[..2] == 0x1128u16.to_le_bytes() && w[6..8] == code.to_le_bytes()), "{group}: {:02X?}", check.bytes);
+    }
+}

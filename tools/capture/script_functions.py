@@ -562,7 +562,9 @@ PAGELESS += [
     # ITR 2.3.0 opcode 0x40DE [observed: itr230.steps.json]; Nexus changelog states only
     # "a temporary particle NIF at a world position aligned to a surface normal".
     # Parameter list (nifPath x y z nx ny nz scale duration [opt]) is [hypothesis]
-    # pending a live call probe (ext-itr.md, #5737).
+    # pending a live call probe (ext-itr.md, #5737). Specifically, `scale`, `duration`,
+    # and the optional 10th numeric argument (and parameter order) are our own guess
+    # ([hypothesis]) awaiting a live call probe.
     dict(_x("SpawnTempParticle", _IT, "int",
             [_S("nifPath")] + [_F(n) for n in ("x", "y", "z", "nx", "ny", "nz", "scale", "duration")]
             + [_p("opt", "float", "float/int", True)], ref="reference"),

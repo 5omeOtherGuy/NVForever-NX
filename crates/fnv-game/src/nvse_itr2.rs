@@ -52,7 +52,9 @@ pub struct TempParticleRequest {
 // Only opcode 0x40DE is observed in tools/capture/jip-probes/itr230.steps.json and the
 // Nexus changelog states only "a temporary particle NIF at a world position aligned to a
 // surface normal"; the parameter list (nifPath x y z nx ny nz scale duration [opt]) is
-// [hypothesis] pending a live call probe.
+// [hypothesis] pending a live call probe. Specifically, `scale`, `duration`, and the
+// optional 10th numeric argument (and parameter order) are our own guess ([hypothesis])
+// awaiting a live call probe.
 const TEMP_PARTICLE_CALLER_ERROR: &str = "SpawnTempParticle: missing or null calling reference";
 
 fn spawn_temp_particle(

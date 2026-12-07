@@ -624,9 +624,12 @@ No plugin DLL or C++ source code was consulted.
   `nifPath x y z nx ny nz scale duration [opt]` is a hypothesis (only opcode
   `0x40DE` is observed in `tools/capture/jip-probes/itr230.steps.json` and the
   Nexus changelog states only “a temporary particle NIF at a world position
-  aligned to a surface normal”). The calling-reference requirement, parameter
-  order, unresolved-path result (`0`), optional argument's native type, and
-  native operand encoding all await a live call probe.
+  aligned to a surface normal”). Specifically, `scale`, `duration`, and the
+  optional 10th numeric argument (and parameter order) are our own guess
+  (`[hypothesis]`) awaiting a live call probe. The calling-reference
+  requirement, parameter order, unresolved-path result (`0`), optional
+  argument's native type, and native operand encoding all await a live call
+  probe.
 - [design] Compile `ref.SpawnTempParticle nifPath x y z nx ny nz scale duration [opt]`
   by name. Accept an optional numeric argument with no rendering effect.
   Defer native opcode argument decoding pending capture evidence.

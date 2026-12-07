@@ -860,6 +860,23 @@ pub fn get_is_playable_race(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value,
 #[cfg(test)]
 mod playable_race_tests;
 
+/// Calling actor's walk speed in units per second [documented: schemas/script/functions.json;
+/// <https://geckwiki.com/index.php?title=GetWalkSpeed>; hypothesis: docs/spec-notes/get-walk-speed.md].
+pub fn get_walk_speed(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let Some(actor) = ctx.subject().ok().filter(|&r| {
+        r == FormId::PLAYER_REF || (r.0 != 0 && g.def_following(r, |_| false).is_some())
+    }) else {
+        return Ok(Value::Num(0.0));
+    };
+    let base = crate::combat::setting(g, "fMoveBaseSpeed", 77.0);
+    let base = if base.is_finite() { base.max(0.0) } else { 0.0 };
+    let speed = base * g.move_speed_mult(actor) * g.leg_speed_mult(actor);
+    Ok(Value::Num(if speed.is_finite() && speed > 0.0 { speed } else { 0.0 }))
+}
+
+#[cfg(test)]
+mod walk_speed_tests;
+
 pub fn get_is_class(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     yes(g.traits_class(r) == Some(a.form(0)?))
@@ -1479,9 +1496,17 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
 
 /// The script package is dropped and the actor chooses from its own list again: with
 /// one slot, a package added before the last AddScriptPackage does not come back
-/// [observed: od_08_script_packages, owner-decision-captures.md item 8].
+/// [observed: od_08_script_packages, owner-decision-captures.md item 8]. It also ends a
+/// flight a function started (`ForceFlee`), with or without a script package, and the
+/// actor chooses its package again; the combat AI's own morale flights stay [documented:
+/// GECK wiki RemoveScriptPackage, schemas/script/notes.json: "it cancels one a function
+/// started"; that morale flights stay is [design]].
 pub fn remove_script_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
+    let ended_flee = g.awareness.tactics.flights.get(&r).is_some_and(|f| f.forced);
+    if ended_flee {
+        g.end_flight(r);
+    }
     if let Some(e) = g.extra.get_mut(&r) {
         if let Some(p) = e.script_package.take() {
             g.package_idle_stops.push((r, p));
@@ -1491,6 +1516,9 @@ pub fn remove_script_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value
         } else {
             g.evaluate_package(r);
         }
+    } else if ended_flee && g.runs_packages() {
+        // No extra entry yet (ForceFlee without AddScriptPackage): still choose again.
+        g.evaluate_package(r);
     }
     none()
 }

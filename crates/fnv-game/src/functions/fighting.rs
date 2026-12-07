@@ -105,6 +105,11 @@ pub fn force_flee(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
         .unwrap_or(FormId::PLAYER_REF);
     let at = position(g, from).unwrap_or_default();
     g.start_flight(r, from, at);
+    // Marked as a function's flight, so `RemoveScriptPackage` can end it (and only it)
+    // [documented: schemas/script/notes.json, RemoveScriptPackage].
+    if let Some(f) = g.awareness.tactics.flights.get_mut(&r) {
+        f.forced = true;
+    }
     if let Some(spot) = a.opt_form(1).and_then(|d| position(g, d)) {
         if let Some(f) = g.awareness.tactics.flights.get_mut(&r) {
             f.spot = Some((spot, crate::combat_group::FleeBy::Away));

@@ -57,25 +57,58 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     ("fSandboxDurationMultWandering", Setting::Float(0.5)),
     ("iMinSandboxRescanSeconds", Setting::Int(3)),
     ("iMaxSandboxRescanSeconds", Setting::Int(6)),
-    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings;
-    // hypothesis: unprobed in running original]
-    // Weapon condition jam curve slots 5..10 (slots 1..4 are in FalloutNV.esm) and
-    // reload-jam curve slots 1..10 omitted from FalloutNV.esm.
+    // Weapon condition jam curve slots 5..10 (slots 1..4 are in FalloutNV.esm,
+    // docs/spec-notes/combat-rules.md §17; 4 fWeaponConditionJam1..4 and 0
+    // fWeaponConditionJam5..10 / fWeaponConditionReloadJam1..10 GMST records
+    // [observed: 2026-12-07, fnvtool esm inventory FalloutNV.esm]). These 16
+    // defaults were not live-probed in the running original [hypothesis].
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionJam5, 0.000000"].
     ("fWeaponConditionJam5", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionJam6, 0.000000"].
     ("fWeaponConditionJam6", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionJam7, 0.000000"].
     ("fWeaponConditionJam7", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionJam8, 0.000000"].
     ("fWeaponConditionJam8", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionJam9, 0.000000"].
     ("fWeaponConditionJam9", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionJam10, 0.000000"].
     ("fWeaponConditionJam10", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam1, 1.000000"].
     ("fWeaponConditionReloadJam1", Setting::Float(1.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam2, 0.750000"].
     ("fWeaponConditionReloadJam2", Setting::Float(0.75)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam3, 0.500000"].
     ("fWeaponConditionReloadJam3", Setting::Float(0.5)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam4, 0.250000"].
     ("fWeaponConditionReloadJam4", Setting::Float(0.25)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam5, 0.100000"].
     ("fWeaponConditionReloadJam5", Setting::Float(0.1)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam6, 0.000000"].
     ("fWeaponConditionReloadJam6", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam7, 0.000000"].
     ("fWeaponConditionReloadJam7", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam8, 0.000000"].
     ("fWeaponConditionReloadJam8", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam9, 0.000000"].
     ("fWeaponConditionReloadJam9", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam10, 0.000000"].
     ("fWeaponConditionReloadJam10", Setting::Float(0.0)),
 ];
 

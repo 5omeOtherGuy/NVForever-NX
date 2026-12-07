@@ -769,13 +769,15 @@ pub fn show_variable(g: &mut Game, _ctx: &ConsoleCtx, a: &[String]) -> Result<Ve
 }
 
 /// `PersistentRefCount` (`prc`): how many persistent references there are [documented:
-/// the catalogue's summary]: placed references flagged persistent or stored in a cell's
-/// persistent group, and the player, those removed for good left out; references made
-/// while playing (PlaceAtMe) are not persistent [hypothesis].
+/// the catalogue's summary]. Count persistent placed references, the player when
+/// persistent, and live persistent references created during play [design, #3705].
 pub fn persistent_ref_count(g: &mut Game, _ctx: &ConsoleCtx, _a: &[String]) -> Result<Vec<String>, String> {
-    let placed = g.world.placed;
-    let n = placed.refs.keys().filter(|&&r| g.persistent(r) && !g.extra.get(&r).is_some_and(|e| e.marked_for_delete)).count();
-    Ok(vec![format!("Persistent references: {}", n + 1)])
+    let counts = |r| g.persistent(r) && !g.extra.get(&r).is_some_and(|e| e.marked_for_delete);
+    let placed = g.world.placed.refs.keys().copied()
+        .filter(|&r| r != FormId::PLAYER_REF && counts(r)).count();
+    let created = g.world.created().filter(|(r, state)| !state.deleted() && counts(*r)).count();
+    let player = usize::from(counts(FormId::PLAYER_REF));
+    Ok(vec![format!("Persistent references: {}", placed + created + player)])
 }
 
 /// `TestRaceSexTerimnal` (the catalogue's spelling): the race menu, as ShowRaceMenu
@@ -796,8 +798,11 @@ pub fn clear_screen_blood(g: &mut Game, _ctx: &ConsoleCtx, _a: &[String]) -> Res
     Ok(vec!["Screen blood cleared".into()])
 }
 
-/// `CloseAllMenus` (`cam`): every open menu closes, the console too.
+/// `CloseAllMenus` (`cam`): every open menu closes, the console too. A menu a script
+/// asked for that the engine has not drawn yet never opens ([`Game::drop_undrawn_menus`],
+/// #6144).
 pub fn close_all_menus(g: &mut Game, _ctx: &ConsoleCtx, _a: &[String]) -> Result<Vec<String>, String> {
+    g.drop_undrawn_menus();
     g.console_requests.push(ConsoleRequest::CloseMenus);
     Ok(Vec::new())
 }
@@ -931,13 +936,7 @@ pub fn call_words(g: &mut Game, on: Option<FormId>, func: &str, args: &[String],
         values.push(v);
     }
     let ctx = crate::functions::Ctx { unit: unit.into(), opcode, on, self_ref: on, action_ref: None, quest: None, inst: None, in_condition: false };
-    let from = g.events.len();
-    let value = g.call_function(&ctx, &values);
-    if let Some(crate::trace::EventKind::CallFailed { error, .. }) =
-        g.events[from..].iter().map(|e| &e.kind).find(|k| matches!(k, crate::trace::EventKind::CallFailed { .. }))
-    {
-        return Err(format!("{fname}: {error}"));
-    }
+    let value = g.dispatch_function(&ctx, &values, None).map_err(|error| format!("{fname}: {error}"))?;
     let stub = match crate::functions::lookup(opcode).or_else(|| crate::functions::lookup_console(&fname)) {
         Some(crate::functions::Kind::Stub(why)) => Some(*why),
         _ => None,
@@ -1100,7 +1099,12 @@ mod tests {
         let (console, other) = unhandled_unused(&j);
         eprintln!("unhandled console functions: {console:?}
 unhandled other vanilla functions: {other:?}");
-        assert_eq!((console.len(), other.len()), (33, 75), "docs/design/console.md, What the console does not handle, sorts them");
+        // #5258, #5444, and #6306 land as independent registrations. Account for whichever are present.
+        let implemented = ["GetWindSpeed", "GetIsPlayableRace", "GetArmorRatingUpperBody", "GetWalkSpeed"]
+            .into_iter()
+            .filter(|name| super::super::lookup_name(name).is_some())
+            .count();
+        assert_eq!((console.len(), other.len()), (33, 74 - implemented), "docs/design/console.md, What the console does not handle, sorts them");
         // `killall` reaches KillAllActors by its alias.
         assert_eq!(lookup_word(&t, "killall").map(|r| r.0).as_deref(), Some("KillAllActors"));
         assert_eq!(lookup_word(&t, "cam").map(|r| r.0).as_deref(), Some("CloseAllMenus"));

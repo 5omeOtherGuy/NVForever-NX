@@ -1510,6 +1510,31 @@ fn a_broken_weapon_is_not_equipped() {
     w.equip(p, id(SUIT)).unwrap();
 }
 
+/// A script that holsters a weapon by its base form and equips it again (UnequipItem then
+/// EquipItem, as a handheld Pip-Boy mod does) gets a plain copy of the weapon, not the
+/// modded one it took off, as the original does (#6145; captures o36c_equip_6145,
+/// o36g_equip2_6145); from nothing in hand too.
+#[test]
+fn a_scripted_re_equip_takes_a_plain_copy_first() {
+    use fnv_sim::inventory::{Extra, Pick};
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let p = FormId::PLAYER_REF;
+    let gun = id(PISTOL);
+    w.add_item_extra(p, gun, 1, Extra { mods: 2, ..Extra::default() }).unwrap();
+    w.add_item(p, gun, 1).unwrap();
+    let mods = |w: &mut World| w.peek(p).unwrap().inventory.as_ref().unwrap().equipped_mods(gun);
+    w.equip_at(p, gun, Pick::row(None, 2)).unwrap();
+    assert_eq!(mods(&mut w), 2);
+    assert!(w.unequip(p, gun).unwrap());
+    w.equip_scripted(p, gun).unwrap();
+    assert_eq!(mods(&mut w), 0, "the plain copy, not the scoped one taken off");
+    assert!(w.unequip(p, gun).unwrap());
+    w.equip_scripted(p, gun).unwrap();
+    assert_eq!(mods(&mut w), 0);
+    assert_eq!(w.item_count(p, gun).unwrap(), 2);
+}
+
 /// A live unit (a planted explosive, `Extra::live`, #1640) stays with its holder: no
 /// equip, removal, drop or transfer takes it, while the ordinary units of the same item
 /// are used as usual; it is kept in snapshots.
@@ -2247,6 +2272,28 @@ fn an_npc_given_an_item_equips_its_best_weapon_and_armour() {
     assert_eq!(changed.len(), 2);
     // Nothing more to change: a second review does nothing.
     assert!(w.review_equipment(g).is_empty());
+}
+
+#[test]
+fn an_npc_whose_armour_is_taken_puts_on_the_next_best_it_carries() {
+    // #6092: the player takes a companion's armour in his trade screen; once it closes he
+    // reviews his inventory as AddItem makes him (fnv_game review_after_trade) and wears
+    // what is left, not nothing. The guard wears the helmet (Head|Hair) over the hat (Hair).
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let g = w.place(id(GUARD), None, [0.0; 3], [0.0; 3], 1).unwrap();
+    assert!(w.inventory_mut(g).unwrap().is_equipped(id(HELMET)));
+    assert!(!w.inventory_mut(g).unwrap().is_equipped(id(HAT)));
+    assert_eq!(w.transfer(g, FormId::PLAYER_REF, id(HELMET), 1).unwrap(), 1);
+    let changed = w.review_equipment(g);
+    assert_eq!(changed, vec![(id(HAT), vec![])]);
+    assert!(w.inventory_mut(g).unwrap().is_equipped(id(HAT)));
+    // Given the helmet back, he wears it again, the hat coming off under it.
+    w.transfer(FormId::PLAYER_REF, g, id(HELMET), 1).unwrap();
+    let changed = w.review_equipment(g);
+    assert_eq!(changed, vec![(id(HELMET), vec![id(HAT)])]);
+    let inv = w.inventory_mut(g).unwrap();
+    assert!(inv.is_equipped(id(HELMET)) && !inv.is_equipped(id(HAT)) && inv.is_equipped(id(SUIT)));
 }
 
 #[test]

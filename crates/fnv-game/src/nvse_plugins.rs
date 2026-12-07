@@ -686,6 +686,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         }
         // The special idle stops (the engine takes it at its next frame); optional
         // `playerPOV` 1/2 scopes `ForceStopIdle` to one player rig [documented: ForceStopIdle].
+        // StopIdle accepts an optional idle form and queues the same actor-wide stop [design].
         "stopidle" | "forcestopidle" => {
             if let Some(a) = subject {
                 let pov = if name == "forcestopidle" {
@@ -723,9 +724,19 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             let jump = group.starts_with("Jump");
             let flags = num(args, 2, 0.0) as i64;
             let variation = (flags & 1 == 0 || group.starts_with("Fast")) && flags & 2 == 0 && (flags & 4 == 0 || group.starts_with("Turn"));
+            // Miscellaneous (category 1): sub-type 0 any, 1 Idle, 2 (Un-)Equip/Holster,
+            // 3 Block, 4 Handgrip [documented: GECK wiki IsAnimPlayingEx].
+            let equipping = st.action.is_some_and(|x| matches!(x, AnimAction::Equip | AnimAction::Unequip))
+                || group.starts_with("Equip")
+                || group.starts_with("Unequip")
+                || group.starts_with("Holster");
+            let blocking = st.action == Some(AnimAction::Block);
             yes(match (num(args, 0, -1.0) as i64, num(args, 1, 0.0) as i64) {
                 (1, 0) => true,
-                (1, _) => !moving,
+                (1, 1) => !moving,
+                (1, 2) => equipping,
+                (1, 3) => blocking,
+                (1, _) => false,
                 (2, 0) => (moving || jump) && variation,
                 (2, 5) => jump,
                 (2, s) => variation && st.moving == [MoveDir::None, MoveDir::Forward, MoveDir::Backward, MoveDir::Left, MoveDir::Right].get(s.clamp(0, 4) as usize).copied().unwrap_or(MoveDir::None) && moving,
@@ -751,7 +762,18 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         }
         // A weapon of a gun skill [observed: plugins1, the pistol 1, the knife 0].
         "isweaponranged" => {
-            let w = form(args, 0).or_else(|| subject.and_then(|a| crate::functions::items::equipped_weapon(g, a))).unwrap_or(FormId(0));
+            // An item reference (GetEquippedItemRef's), given or calling, is its base
+            // weapon, as GetDamage and GetWeaponType read it; an actor calling, its
+            // equipped weapon [design: Forced Entry calls `rWeaponInvRef.IsWeaponRanged`
+            // on the player's weapon reference; ext-showoff.md §2a].
+            let weapon = |g: &Game, f: FormId| {
+                let base = crate::functions::base_of(g, f).unwrap_or(f);
+                [base, f].into_iter().find(|w| g.data.weapon_skills.contains_key(w))
+            };
+            let w = match form(args, 0) {
+                Some(f) => weapon(g, f).unwrap_or(f),
+                None => subject.and_then(|s| weapon(g, s).or_else(|| crate::functions::items::equipped_weapon(g, s))).unwrap_or(FormId(0)),
+            };
             let s = g.data.weapon_skills.get(&w).map(|&s| s as u16);
             yes(s.is_some_and(|s| s != crate::actor_values::MELEE_WEAPONS && s != crate::actor_values::UNARMED))
         }

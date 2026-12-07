@@ -54,7 +54,7 @@ use crate::game::Game;
 use fnv_sim::refs::RefTable;
 use fnv_sim::FormId;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// The highest Rad Resistance that counts, percent [hypothesis: as Damage Resistance's
 /// 85 % cap].
@@ -398,29 +398,58 @@ impl Game<'_> {
             let (m, _) = marker_level(&list, pos, |id| world.is_enabled(id).unwrap_or(true));
             let (z, _) = zone_level(&self.senses.rad_zones, space, pos);
             let level = m.max(z);
-            if level <= 0.0 {
-                continue;
+            let rate = if level > 0.0 {
+                let resist = fa::actor_value(self, a, RAD_RESISTANCE).unwrap_or(0.0);
+                taken(level, resist, accumulation)
+            } else {
+                0.0
+            };
+            if rate > 0.0 {
+                let _ = fa::shift_base(self, a, RAD_LEVEL, rate * dt);
             }
-            let resist = fa::actor_value(self, a, RAD_RESISTANCE).unwrap_or(0.0);
-            let rate = taken(level, resist, accumulation);
-            if rate <= 0.0 {
-                continue;
-            }
-            let _ = fa::shift_base(self, a, RAD_LEVEL, rate * dt);
             if self.tweaks.character_radiation_stages {
-                self.actor_radiation_stage(a);
+                self.actor_radiation_stage(a, rate > 0.0);
+            }
+        }
+
+        if self.tweaks.character_radiation_stages && self.time >= self.idle_rad_stage_check_due {
+            self.idle_rad_stage_check_due = self.time + 1.0;
+            self.check_idle_radiation_stages();
+        }
+    }
+
+    /// Awareness drops idle actors. Recheck their stages once per game second
+    /// using the authored actor index and current-cell actor buckets.
+    fn check_idle_radiation_stages(&mut self) {
+        let mut actors: BTreeSet<_> = self.loaded_cells.iter()
+            .filter_map(|cell| self.data.placed_actors_by_cell.get(cell))
+            .flatten()
+            .copied()
+            .collect();
+        actors.extend(self.relocated_and_created_actors_in_loaded_cells());
+        for actor in actors {
+            if actor != FormId::PLAYER_REF && !self.awareness.actors.contains_key(&actor)
+                && self.effects_loaded(actor) && self.def_following(actor, |_| false).is_some()
+                && !self.is_dead(actor)
+            {
+                self.actor_radiation_stage(actor, false);
             }
         }
     }
 
     /// The radiation stage effect `actor`'s Rads call for, on it alone (the tweak's stages
-    /// option): the masters' stages by their thresholds, as the player's (`crate::needs`).
-    fn actor_radiation_stage(&mut self, actor: FormId) {
+    /// option). Existing stages and threshold overrides are evaluated even at zero
+    /// exposure [design: docs/spec-notes/ext-spells-and-need-stages.md].
+    fn actor_radiation_stage(&mut self, actor: FormId, exposed: bool) {
         let Some(stages) = self.data.need_stages.get(&RAD_LEVEL) else { return };
+        let has: Vec<FormId> = self.extra.get(&actor)
+            .map(|e| e.spells.iter().copied().filter(|spell| stages.iter().any(|s| s.spell == *spell)).collect())
+            .unwrap_or_default();
+        if !exposed && has.is_empty() && !stages.iter().any(|s| self.jip2.stage_thresholds.contains_key(&s.stage)) {
+            return;
+        }
         let rads = fa::actor_value(self, actor, RAD_LEVEL).unwrap_or(0.0);
-        let want = stages.iter().rev().find(|s| rads >= s.threshold as f64).map(|s| s.spell);
-        let all: Vec<FormId> = stages.iter().map(|s| s.spell).collect();
-        let has: Vec<FormId> = self.extra.get(&actor).map(|e| e.spells.iter().copied().filter(|s| all.contains(s)).collect()).unwrap_or_default();
+        let want = stages.iter().rev().find(|s| rads >= f64::from(self.stage_threshold(s.stage, s.threshold))).map(|s| s.spell);
         if has.len() == usize::from(want.is_some()) && want.is_none_or(|w| has.contains(&w)) {
             return;
         }

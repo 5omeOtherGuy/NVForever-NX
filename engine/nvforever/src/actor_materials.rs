@@ -175,11 +175,11 @@ impl Posing<'_, '_> {
             // Installing it also tells the top layer to derive its cloak again.
             let handle = if fading || slot.mine.as_ref() == Some(source) {
                 if let Some(mut m) = self.materials.get_mut(source) {
-                    pose_actor_material(&mut m, &look, write, driven, |path| self.glow.load(path));
+                    pose_actor_material(&mut m, &look, stored.0.mult, write, driven, |path| self.glow.load(path));
                 }
                 source.clone()
             } else if let Some(mut m) = self.materials.get(source).cloned() {
-                pose_actor_material(&mut m, &look, write, driven, |path| self.glow.load(path));
+                pose_actor_material(&mut m, &look, stored.0.mult, write, driven, |path| self.glow.load(path));
                 let h = self.materials.add(m);
                 slot.mine = Some(h.clone());
                 h
@@ -207,7 +207,7 @@ impl Posing<'_, '_> {
 pub fn pose(mut actors: Query<(Entity, &BlendPlayer, Option<&mut ActorMaterials>)>, mut posing: Posing) {
     let look_again = posing.tick();
     for (actor, player, am) in &mut actors {
-        if am.is_none() && player.layers.iter().flatten().all(|l| l.weight <= 0.0 || l.clip.clip.materials.is_empty()) {
+        if am.is_none() && !nvf_assets::material_anim::drives_materials(player) {
             continue;
         }
         let mut values = Vec::new();

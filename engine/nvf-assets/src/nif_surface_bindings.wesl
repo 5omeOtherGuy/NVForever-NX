@@ -759,7 +759,7 @@ struct NifSurface {
     triangle: i32,
 }
 @if(MESH_TERRAIN_BLEND) fn terrain_square(local: vec2<f32>, grid: i32) -> TerrainSquare {
-    let square = min(vec2<i32>(floor(local)), vec2(grid - 1));
+    let square = clamp(vec2<i32>(floor(local)), vec2(0), vec2(grid - 1));
     let f = local - vec2<f32>(square);
     return TerrainSquare(square, f, select(0, 1, f.y > f.x));
 }
@@ -846,7 +846,7 @@ struct NifSurface {
     let slot = cell - vec2<i32>(s.mesh_terrain_origin.xy);
     if any(slot < vec2(0)) || any(slot >= vec2(3)) { return r; }
     let local = game.xy / SPACING - vec2<f32>(cell) * f32(GRID);
-    let square = min(vec2<i32>(floor(local)), vec2(GRID - 1));
+    let square = clamp(vec2<i32>(floor(local)), vec2(0), vec2(GRID - 1));
     let f = local - vec2<f32>(square);
     let triangle = select(0, 1, f.y > f.x);
     // [design] #2149/#2661: the ground's own square, SUB per LAND square and side: the drawn

@@ -648,6 +648,21 @@ fn effective_grade_base(base: fnv_world::imagespace::Cinematic, physical: bool, 
     }
 }
 
+/// Combine a visual preset's `[post]` finish (`[warmth, vignette, film_grain]`) with Photo
+/// Mode's finish (`[warmth, vignette, film_grain, letterbox]`) for `ImageSpaceGrade.photo`.
+/// Zero inputs stay exact zero so Default is bit-identical.
+fn combine_post_look(preset: [f32; 3], photo: [f32; 4]) -> Vec4 {
+    if preset == [0.0; 3] {
+        return Vec4::from_array(photo);
+    }
+    Vec4::new(
+        (preset[0] + photo[0]).clamp(-1.0, 1.0),
+        (preset[1] + photo[1]).clamp(0.0, 1.0),
+        (preset[2] + photo[2]).clamp(0.0, 1.0),
+        photo[3],
+    )
+}
+
 /// Copy the sky's grade, with the modifiers on the screen, onto every graded camera.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn update_grade(
@@ -664,7 +679,15 @@ pub(crate) fn update_grade(
         Option<Res<crate::death_cam::DeathCam>>,
         Option<Res<nvf_play::vats_mode::VatsMode>>,
     ),
-    (sim, aim, wheel, talk, creator, photo): (Option<Res<nvf_play::sim::SimState>>, Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::weapon_wheel::WeaponWheel>>, Option<Res<nvf_play::dialogue_zoom::DialogueZoom>>, Option<Res<nvf_play::creator::CreatorMenu>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
+    (sim, aim, wheel, talk, creator, photo, tone_presets): (
+        Option<Res<nvf_play::sim::SimState>>,
+        Option<Res<nvf_play::aim_zoom::AimZoom>>,
+        Option<Res<nvf_play::weapon_wheel::WeaponWheel>>,
+        Option<Res<nvf_play::dialogue_zoom::DialogueZoom>>,
+        Option<Res<nvf_play::creator::CreatorMenu>>,
+        Option<Res<nvf_play::photo_mode::PhotoMode>>,
+        Option<Res<crate::tone_presets::TonePresets>>,
+    ),
     mut mods: ResMut<ScreenModifiers>,
     mut grades: Query<(&mut ImageSpaceGrade, Has<LensGrade>)>,
     sounds: Option<ResMut<Messages<nvf_play::sfx::PlaySound>>>,
@@ -791,7 +814,12 @@ pub(crate) fn update_grade(
         dof_mode: Vec4::new(if dof.use_target { 1.0 } else { 0.0 }, f32::from(dof.flags), near.unwrap_or(1.0), 0.0),
         motion: Vec4::new(motion, near.map_or(0.0, |n| n / MOTION_SHARP), MOTION_MAX_REACH, 0.0),
         reproject: Mat4::IDENTITY,
-        photo: Vec4::from_array(photo.as_deref().map_or([0.0; 4], |p| p.finish())),
+        photo: combine_post_look(
+            tone_presets.as_deref().map_or([0.0; 3], |t| {
+                t.effective_values(creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio)).post.finish()
+            }),
+            photo.as_deref().map_or([0.0; 4], |p| p.finish()),
+        ),
         bokeh,
     };
     // A 3D scope's lens: a neutral grade with only the lens's modifiers on it.
@@ -1210,6 +1238,20 @@ mod tests {
         let vanilla = effective_grade_base(base, false, false);
         assert_eq!(vanilla.tint_amount, 0.35);
         assert_eq!(vanilla.brightness, 1.12);
+    }
+
+    #[test]
+    fn combine_post_look_keeps_default_exact_and_layers_with_photo_mode() {
+        use super::combine_post_look;
+        assert_eq!(combine_post_look([0.0; 3], [0.0; 4]), Vec4::ZERO);
+        assert_eq!(combine_post_look([0.0; 3], [0.2, 0.3, 0.1, 2.39]), Vec4::new(0.2, 0.3, 0.1, 2.39));
+        let out = combine_post_look([0.15, 0.12, 0.04], [0.2, 0.1, 0.05, 1.85]);
+        assert!((out.x - 0.35).abs() < 1e-6);
+        assert!((out.y - 0.22).abs() < 1e-6);
+        assert!((out.z - 0.09).abs() < 1e-6);
+        assert_eq!(out.w, 1.85);
+        // Clamps to valid shader bounds.
+        assert_eq!(combine_post_look([0.8, 0.8, 0.8], [0.8, 0.8, 0.8, 0.0]), Vec4::new(1.0, 1.0, 1.0, 0.0));
     }
 }
 

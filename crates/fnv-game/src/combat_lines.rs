@@ -227,7 +227,7 @@ impl Game<'_> {
     /// speaking, and no conversation or menu holds the game (as Detection lines,
     /// `Game::detection_bark`). Returns the line said.
     pub fn combat_line(&mut self, actor: FormId, about: Option<FormId>, topic: &'static str) -> Option<FormId> {
-        if self.menu.is_some() || self.dialogue.is_some() || self.is_talking(actor) || self.is_dead(actor) {
+        if self.time_held() || self.talks_with_player(actor) || self.is_talking(actor) || self.is_dead(actor) {
             return None;
         }
         // The player's Remove Follower Topics tweak: companions keep their hurts and wants
@@ -339,7 +339,7 @@ impl Game<'_> {
         // The attack's effort cuts the actor's own Hit grunt: a blow taken just before the
         // swing would silence it otherwise (combat-dialogue.md §2).
         let cuts_hit = self.saying_topic(actor, "Hit");
-        if self.menu.is_some() || self.dialogue.is_some() || (self.is_talking(actor) && !cuts_hit) || self.is_dead(actor) {
+        if self.time_held() || self.talks_with_player(actor) || (self.is_talking(actor) && !cuts_hit) || self.is_dead(actor) {
             return None;
         }
         let t = self.combat_timing();
@@ -441,7 +441,7 @@ impl Game<'_> {
     pub(crate) fn death_line(&mut self, actor: FormId, killer: Option<FormId>) {
         self.combat_lines.next_attack.remove(&actor);
         self.combat_lines.marks.remove(&actor);
-        if self.loading || self.menu.is_some() || self.dialogue.is_some() {
+        if self.loading || self.time_held() {
             return;
         }
         self.cut_line(actor);

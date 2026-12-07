@@ -156,6 +156,24 @@ apart and the last row/column coincides with the neighbour's first.
   The mismatching pairs lie mostly outside the playable map area (e.g. y = −55..−64 and
   y = 63, where the map spans x −35..25, y −25..35 per WRLD MNAM); the few inside differ
   by one step (8 units).
+- **A LAND without VHGT** [observed: `fnvtool esm survey`, `world cells` / `heights`]: 407
+  of FalloutNV.esm's 29,363 LANDs have no `VHGT` (and no `VNML`), with DATA flag bit 0
+  clear and texture layers. Nearly all lie in the small worldspaces: FreesideWorld 65 of
+  108 LANDs, FreesideNorthWorld 62, FreesideFortWorld 65, GamorrahWorld 33,
+  BoulderCityWorld 13, GreenhouseWorld01 5 of 15, TestMap01 162; WastelandNV has 2, off
+  the map at (23, −65) and (24, −65). NVForever reads such a LAND as flat at its
+  worldspace's default land height (`DNAM`), normals straight up (`fnv_world::land::load_land`,
+  #5681) [hypothesis: GreenhouseWorld01's (−1, −2) and (−1, −3) lie under greenhouse rooms
+  whose every reference stands at z 1000, its default land height, and players of the
+  original walk on ground there; with no ground drawn or collided with, a player saw the
+  water plane far below]. The height is confirmed [observed: capture o36a_ground_5681,
+  2026-12-06]: in FreesideWorld's cell (−5, −3) the player, dropped from z 3000 at the
+  cell's centre and 60 units inside its east and north edges, came to rest at z 1003.8
+  each time; in GreenhouseWorld01 `cow … −1 −2` put the player at z 1003.4 (both worlds'
+  DNAM default land height is 1000). Drops from z 3000 inside the greenhouse landed on its
+  structures (z 1205 and 2626), not on the ground. Whether the original draws textured
+  ground there is still open (the screenshots failed: the game window was not in front):
+  observer check 5681-ground-without-heights.
 - **Normals (VNML)** [observed]: 33 × 33 × (x, y, z) **signed** bytes, same layout as the
   heights (the xEdit layout names them as unsigned). Against normals computed from the
   heights by central differences, the mean angle is 1.06° read as signed, 59.9° as
@@ -618,9 +636,27 @@ byte, not needed yet) and 8 WATR records whose DATA holds an older 186-byte layo
     transition is at most 30 s) while the game clock runs, and is at once at the start, on
     a worldspace change and without a clock.
   - A script's weather (SetWeather, ForceWeather) shows until the next roll; with the
-    override flag until ReleaseWeatherOverride and then until the next roll [documented:
-    GECK wiki SetWeather/ForceWeather "the weather will change back in the normal fashion
+    override flag until ReleaseWeatherOverride [documented: GECK wiki
+    SetWeather/ForceWeather "the weather will change back in the normal fashion
     according to the weather system"; hypothesis: that is the next roll].
+    ReleaseWeatherOverride ends a held script weather, and the list's last pick fades in
+    at once; a script's weather that is not held it leaves as it is, to the next roll
+    (sky.rs `release_script_weather`, #6097) [observed: captures o36b_weather_6097 and
+    o36f_weather2_6097, Goodsprings at noon, 2026-12-06; `GetIsCurrentWeather` and JIP
+    `GetCurrentWeather` read every 30-60 loops]. In the original, after `ForceWeather
+    NVHooverDamWeather` without the flag, ReleaseWeatherOverride changed nothing: the
+    forced weather was still current 2.3 game hours later (TimeScale raised to 900 to
+    pass the time). Forced **with** the flag, the release ended it within 30 loops
+    (NVWastelandClear 0x000FFC88 current; `GetCurrentWeatherPercent` read 1.000
+    throughout, so no fade was measured). A weather forced without the flag ended when
+    the player was moved with `MoveTo` to the Freeside gate (ExteriorGateToFreesideRef
+    0x00116420, same worldspace, another weather region): within 300 loops the region's
+    weather, NVUrbanClear 0x00173564, was current, with no release; NVForever's roll on
+    entering a region does the same. Forced without the flag at the gate and taken
+    through it, it did not follow into FreesideNorthWorld (NVUrbanClear there), as
+    `carry_weather_from` has it. Whether a MoveTo inside one region ends it is not
+    known. Lonesome Road's finale (#6097) forces NVDLC04WastelandClear without the flag
+    in the Divide, whose climate it does not cross into the Mojave.
   - A held script weather survives a door into another worldspace, even when that
     world's lists do not include it [hypothesis, #1997; observer check 209 in
     `docs/handoff/observer-checks.md`]. The lifetime follows the wording of both

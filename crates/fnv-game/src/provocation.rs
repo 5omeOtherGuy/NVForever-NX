@@ -318,21 +318,24 @@ impl Game<'_> {
 
     /// How `actor` stands to `other` for friendly fire and assistance: its faction combat
     /// reaction, the player's teammates being allies of the player [hypothesis], and
-    /// actors sharing a faction or a base form allies [engineering choice].
+    /// actors sharing a faction or a base form allies [engineering choice]. A Frenzied
+    /// actor (`Aggression >= 3`) has no Friend or Ally relations [documented: GECK wiki
+    /// AI Data Tab; observed: npc-behaviour-compare.md §16.7].
     pub fn reaction_to(&self, actor: FormId, other: FormId) -> i64 {
         // Another co-op player's actor stands where the player does (`Game::as_player`).
         let (actor, other) = (self.as_player(actor), self.as_player(other));
-        if other == FormId::PLAYER_REF && self.extra.get(&actor).is_some_and(|e| e.teammate) {
+        let frenzied = self.is_frenzied(actor) || self.is_frenzied(other);
+        if !frenzied && other == FormId::PLAYER_REF && self.extra.get(&actor).is_some_and(|e| e.teammate) {
             return ALLY;
         }
-        if actor == FormId::PLAYER_REF && self.extra.get(&other).is_some_and(|e| e.teammate) {
+        if !frenzied && actor == FormId::PLAYER_REF && self.extra.get(&other).is_some_and(|e| e.teammate) {
             return ALLY;
         }
         let relation = faction_relation(self, actor, other);
         if relation != NEUTRAL || actor == FormId::PLAYER_REF || other == FormId::PLAYER_REF {
-            return relation;
+            return if frenzied && matches!(relation, ALLY | FRIEND) { NEUTRAL } else { relation };
         }
-        if self.kin(actor, other) {
+        if !frenzied && self.kin(actor, other) {
             return ALLY;
         }
         NEUTRAL
@@ -537,7 +540,7 @@ impl Game<'_> {
             .awareness
             .actors
             .iter()
-            .filter(|(id, a)| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF) && !self.is_teammate(**id))
+            .filter(|(id, a)| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF) && self.present(**id) && !self.is_teammate(**id))
             .filter_map(|(id, _)| pos(self, *id).map(|p| (*id, p)))
             .collect();
         if !player_foes.is_empty() {
@@ -662,7 +665,7 @@ impl Game<'_> {
             .collect();
         let mut joined = 0;
         for (escort, charge) in escorts {
-            if escort == FormId::PLAYER_REF || self.is_dead(escort) || !self.present(escort) || self.is_dead(charge) || self.is_teammate(escort) || self.combat_disabled(escort) {
+            if escort == FormId::PLAYER_REF || self.is_dead(escort) || !self.present(escort) || self.is_dead(charge) || self.is_teammate(escort) || self.combat_disabled(escort) || self.is_frenzied(escort) {
                 continue;
             }
             // It must at least notice its charge [hypothesis: an escort keeps track of the

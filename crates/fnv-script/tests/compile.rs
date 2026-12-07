@@ -2632,8 +2632,9 @@ fn inline_declarations_in_if_testexpr_and_typed_colon_equals() {
 }
 
 #[test]
-fn reload_and_pipboy_anim_group_names_have_documented_codes() {
-    // [documented: https://geckwiki.com/index.php?title=AnimGroups].
+fn reload_and_pipboy_anim_group_names_compile_with_expected_codes() {
+    // [hypothesis: GECK Wiki AnimGroups numbering anchored on observed 201 JamB,
+    // 227 JumpStart, 228 JumpLoop; see docs/spec-notes/scripts.md §2.4].
     let t = table();
     for (group, code) in [
         ("ReloadWStart", 173u16),

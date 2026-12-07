@@ -1300,35 +1300,20 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             let a = if which >= 2 { extrinsic_angles(&m) } else { extrinsic_angles(&transpose(&m)) };
             outputs(g, 1.0, &a.map(f64::from))
         }
-        // `form block [pcModel]`: the form's model has a node of that exact name [observed:
+        // `form block` (formatted by the VM): the form's model has a node of that exact name [observed:
         // "projectilenode" 0 where "ProjectileNode" is 1].
         "modelhasblock" => {
             let (Some(f), want) = (form(args, 0), text(args, 1)) else { return Some(Ok(zero)) };
             // A published reference tree includes instance-only nodes absent from
             // MODL. Its exact-name answer, even for an empty tree, is authoritative
-            // (nif-player-model-selection.md, ModelHasBlock). Keep the third-person
-            // mirror default when `pcModel` is omitted; an explicit `pcModel` (1 = 3P,
-            // 2 = 1P) selects that player rig [design]. Keep file fallback (plus
+            // (nif-player-model-selection.md, ModelHasBlock). Keep file fallback (plus
             // base-form InsertNode entries) for base forms and references awaiting their
             // first publication.
             let reference = f == FormId::PLAYER_REF
                 || crate::nvse_jg_nif::is_camera_overlay_ref(f)
                 || g.world.placed.get(f).is_some()
                 || g.world.peek(f).is_some();
-            let published = if reference {
-                let tree = if f == FormId::PLAYER_REF && g.scene.uses_separate_player_models() {
-                    match num(args, 2, 0.0) as i64 {
-                        1 => g.scene.tree_for(f, ModelView::ThirdPerson),
-                        2 => g.scene.tree_for(f, ModelView::FirstPerson),
-                        _ => g.scene.tree(f),
-                    }
-                } else {
-                    g.scene.tree(f)
-                };
-                tree.map(|nodes| !want.is_empty() && nodes.iter().any(|node| node.name == want))
-            } else {
-                None
-            };
+            let published = if reference { g.scene.tree(f).map(|nodes| !want.is_empty() && nodes.iter().any(|node| node.name == want)) } else { None };
             let found = published.unwrap_or_else(|| {
                 (!want.is_empty() && g.jippp.has_inserted_node(f, &want))
                     || model_of(g, f)

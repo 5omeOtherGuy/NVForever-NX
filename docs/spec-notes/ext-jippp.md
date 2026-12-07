@@ -44,9 +44,14 @@ apart].
 
 The reference AttachModel producer applies suffixes to its own source nodes and
 implements modes 0/1/2/3 with exact instance ownership
-([nif-attachments](nif-attachments.md)). Base-form-wide replay,
-CopyRuntimeNodes/ClearRuntimeNodes attachment ownership, and AttachFormModel
-removal/replay remain follow-ups; list operations alone do not qualify drawing.
+([nif-attachments](nif-attachments.md)). When `InsertNode` is recorded on the
+base form of the player's currently equipped weapon, NVForever also replays that
+base form's `InsertNode` entries onto the player's drawn models (`PLAYER_REF`,
+both third and first person) immediately and on `Game::insert_runtime_nodes`
+[design]. General base-form-wide replay (for non-equipped weapons or other base
+forms), CopyRuntimeNodes/ClearRuntimeNodes attachment ownership, and
+AttachFormModel removal/replay remain follow-ups; list operations alone do not
+qualify drawing.
 
 ## 2. The rest
 

@@ -141,7 +141,7 @@ pub fn describe(sim: &SimState, index: &fnv_world::WorldIndex, form_id: u32) -> 
         return None;
     }
     let id = FormId(form_id);
-    let base = sim.forms.get(sim.base_of(form_id)?)?;
+    let base = sim.world.activation_base(sim.base_of(form_id)?)?;
     let name = sim.name(base.id)?.to_string();
     let state = sim.world.peek(id);
     let placed = sim.refs.get(id);
@@ -416,7 +416,13 @@ impl TargetPicker<'_,'_,'_>{
         }
         // GetCrosshairRef: what is in activation reach; GetCrosshairRefEx: at any range.
         let now = hit.as_ref().and_then(|h| h.form_id).map(FormId);
-        rt.game.set_crosshair_ref(now);
+        // Use the event's collision reference, even when the prompt picker below
+        // promotes a different reference. Avoid formatting on steady frames.
+        let figures = now.filter(|_| now != rt.game.senses.crosshair_ref).and_then(|id| {
+            let (_, action) = describe(sim, play.index, id.0)?;
+            crate::reticle::item_figures(sim, id.0, &action)
+        });
+        rt.game.set_crosshair_ref_with_item_figures(now, figures.as_ref());
         rt.game.senses.crosshair_far = far_ref.map(FormId);
     }
     // Beds an actor lies on among the candidates, and who (`pick::to_occupant`, #3231):
@@ -430,7 +436,7 @@ impl TargetPicker<'_,'_,'_>{
     // to an item lying in their box (the note on a radio, #3937), nothing else
     // (`pick::choose_inside`).
     let of_kind = |kind: fn(&BaseData) -> bool| -> std::collections::HashSet<u32> {
-        bounds.iter().map(|b| b.0).chain(hit.and_then(|h| h.form_id)).filter(|&id| sim.base_of(id).and_then(|b| sim.forms.get(b)).is_some_and(|f| kind(&f.data))).collect()
+        bounds.iter().map(|b| b.0).chain(hit.and_then(|h| h.form_id)).filter(|&id| sim.base_of(id).and_then(|b| sim.world.activation_base(b)).is_some_and(|f| kind(&f.data))).collect()
     };
     let containers = of_kind(|d| matches!(d, BaseData::Container(_)));
     let activators = of_kind(|d| matches!(d, BaseData::Activator));
@@ -704,6 +710,13 @@ fn terminal_action(rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, 
 /// Whether acting on the target is a crime: an item to take, a container to open or a
 /// lock to pick (a terminal to hack among them) that someone other than the player owns
 /// (`fnv_game::crime`). A dead actor's inventory is not [hypothesis].
+///
+/// A water source to drink from (`Action::Drink`) shows as owned when its own owner, not its
+/// cell's, is someone other than the player (#5911; `Game::own_owner_in`): the case seen in
+/// the original (the Kings' valve), and the one the engine judges as a theft
+/// (`Game::player_drinks_owned_water`). Every other activator (Activate, talk, doors,
+/// furniture, terminals, bodies) is not marked, as using it is no crime in the engine;
+/// whether the original shows them red is open [hypothesis, observer check 5911].
 pub(crate) fn owned_by_other(game: Option<&fnv_game::Game>, sim: &SimState, form_id: u32, action: &Action) -> bool {
     // Picking a pocket is theft: the prompt shows as a crime's does [design: the
     // original's steal prompt is red].
@@ -711,6 +724,9 @@ pub(crate) fn owned_by_other(game: Option<&fnv_game::Game>, sim: &SimState, form
         return true;
     }
     let Some(g) = game else { return false };
+    if *action == Action::Drink {
+        return g.own_owner_in(&sim.world, FormId(form_id)).is_some();
+    }
     let container = sim.base_of(form_id).and_then(|b| sim.forms.get(b)).is_some_and(|b| matches!(b.data, BaseData::Container(_)));
     let judged = match action {
         Action::Take { .. } | Action::Locked { .. } => true,
@@ -782,6 +798,50 @@ pub fn water_label(name: &str, h2o: Option<f64>) -> String {
 /// How long E is held to act under the player's Hold to Activate tweak, seconds [design].
 pub const HOLD_ACTIVATE: f32 = 0.5;
 
+/// Seconds between two sips from a water source (#5896) [hypothesis: the original paces
+/// drinking, about one sip a second; observer check 5896-drinking-pace].
+pub const SIP_SECONDS: f32 = 1.0;
+
+/// The pace of drinking from water sources (#5896): a press drinks once, and no sooner
+/// than [`SIP_SECONDS`] after the last sip, so tapping faster drinks no faster; Activate
+/// held on the same water source drinks again every [`SIP_SECONDS`]. Before, every press
+/// was a whole drink (presses 0.09 s apart in a report) and holding did nothing.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct SipPace {
+    /// The water source of the last sip and when it was taken (seconds of `Time`).
+    last: Option<(u32, f32)>,
+}
+
+impl SipPace {
+    /// Whether the player drinks from `source` now: `pressed` Activate was pressed this
+    /// frame, `down` it is held; `now` in seconds. A sip taken is remembered.
+    pub fn sip(&mut self, source: u32, pressed: bool, down: bool, now: f32) -> bool {
+        let ready = self.last.is_none_or(|(_, at)| now - at >= SIP_SECONDS);
+        let held_on = down && self.last.is_some_and(|(id, _)| id == source);
+        let drink = ready && (pressed || held_on);
+        if drink {
+            self.last = Some((source, now));
+        }
+        drink
+    }
+
+    /// Activate let go or the crosshair off the water: a hold no longer goes on drinking.
+    pub fn release(&mut self) {
+        if let Some((_, at)) = self.last {
+            // Keeps the time, so a fresh press waits out the sip in progress.
+            self.last = Some((u32::MAX, at));
+        }
+    }
+}
+
+/// Starts the next hold of Activate on water: the drink crime of the hold that ended counts
+/// no more (`Game::end_drink_hold`, #5911).
+fn end_drink_hold(script: &mut Option<bevy::prelude::ResMut<crate::script::ScriptState>>) {
+    if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
+        rt.game.end_drink_hold();
+    }
+}
+
 /// The kinds of target the player's Hold to Activate tweak asks E to be held on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HoldKinds {
@@ -839,7 +899,7 @@ pub(crate) fn activate(
     script: Option<ResMut<crate::script::ScriptState>>,
     locks: Option<Res<crate::control::ControlLocks>>,
     stats: Option<ResMut<crate::control::LockStats>>,
-    (mut mines, mut disarm_rolls, mut hold, mut used): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>),
+    (mut mines, mut disarm_rolls, mut hold, mut used, (match_tables, match_extra), mut sips): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, (Option<Res<crate::coop_tables::Tables>>, Option<Res<crate::extra_games::ExtraGames>>), Local<SipPace>),
 ) {
     // A reference queued by a lock just opened, or by the perks' choice list answered
     // with the default action: activated as if E were pressed on it.
@@ -857,6 +917,7 @@ pub(crate) fn activate(
     let tapped = grab.as_mut().and_then(|g| g.released_tap(input.pressed(crate::bindings::Control::Activate)));
     let queued = queued.or(tapped);
     let hold_dt = time.as_ref().map_or(0.0, |t| t.delta_secs());
+    let elapsed = time.as_ref().map_or(0.0, |t| t.elapsed_secs());
     let fired = match (auto, time) {
         // The aids' clock goes on while a menu holds the picture (`crate::pause`); a world
         // aid, it waits for the scripts with NVF_PLAY_AIDS_FROM_SCRIPTS (`WorldAidClock`).
@@ -889,6 +950,32 @@ pub(crate) fn activate(
         }
     } else {
         *hold = None;
+    }
+    // Drinking is paced, and goes on while Activate is held on the water ([`SipPace`],
+    // #5896). After the Hold to Activate tweak: its completed hold is the press.
+    match target.0.as_ref().filter(|t| t.action == Action::Drink && queued.is_none() && touched.is_none() && !fired) {
+        Some(t) => {
+            let down = input.pressed(crate::bindings::Control::Activate);
+            let now = elapsed;
+            let pressed = pressed_now;
+            pressed_now = sips.sip(t.form_id, pressed, down && needs_hold.is_none(), now);
+            if pressed && !pressed_now {
+                debug!("activate 0x{:08X} {}: still drinking ({SIP_SECONDS} s a sip)", t.form_id, t.name);
+            } else if pressed_now && !pressed {
+                info!("activate 0x{:08X} {}: Activate held, the player drinks again", t.form_id, t.name);
+            }
+            // A new press, or Activate let go, ends the hold whose crime was counted.
+            if pressed || !down {
+                end_drink_hold(&mut script);
+            }
+            if !down {
+                sips.release();
+            }
+        }
+        None => {
+            end_drink_hold(&mut script);
+            sips.release();
+        }
     }
     // Quick Loot has Activate while its list shows (it takes); its Wait asks for the
     // full menu, activated here as Activate would (`crate::quick_loot`) [design,
@@ -970,13 +1057,13 @@ pub(crate) fn activate(
                     Ok(crate::script::ByHand::Refused) => {
                         info!("activate 0x{:08X} {}: destroyed or prevented, it cannot be activated", t.form_id, t.name);
                     }
-                    Ok(crate::script::ByHand::Talk) => {
+                    Ok(crate::script::ByHand::Talk(_)) => {
                         info!("activate 0x{:08X} {} ({}): a conversation started", t.form_id, t.name, t.action.label());
                     }
                     Ok(crate::script::ByHand::Greeted) => {
                         info!("activate 0x{:08X} {} ({}): it said its greeting, no conversation", t.form_id, t.name, t.action.label());
                     }
-                    Ok(crate::script::ByHand::Woken) => {
+                    Ok(crate::script::ByHand::Woken(_)) => {
                         info!("activate 0x{:08X} {} ({}): asleep, it wakes and gets up before talking", t.form_id, t.name, t.action.label());
                     }
                     Ok(crate::script::ByHand::Wheel) => {
@@ -1012,6 +1099,14 @@ pub(crate) fn activate(
     }
     if t.action == Action::Inaccessible {
         info!("activate 0x{:08X} {}: nothing to do (an inaccessible door)", t.form_id, t.name);
+        return;
+    }
+    // A darts board, a Five Finger Fillet knife or a pool table in a co-op session with the
+    // extra games on: the co-op match opens on the activation (`crate::minigames`,
+    // `crate::pool`), the mod's own script is left alone. Single player never gets here.
+    if crate::coop_tables::native_on(match_tables.as_deref(), match_extra.as_deref()) && crate::minigames::claims(&sim, t.form_id) {
+        sounds.write(crate::world_sounds::Activated { reference: t.form_id });
+        info!("activate 0x{:08X} {}: a co-op match table, played natively", t.form_id, t.name);
         return;
     }
     // The player's tweak: a Stimpak gets a knocked-out companion up [design: docs/design/tweaks.md].
@@ -1065,7 +1160,7 @@ pub(crate) fn activate(
     // conversation; no OnActivate block, perks' choices, companion wheel or waking.
     if let Some(bars) = t.through {
         match crate::script::talk_by_hand(script.map(|s| s.into_inner()), &mut sim, t.form_id) {
-            Ok(crate::script::ByHand::Talk) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): a conversation started", t.form_id, t.name),
+            Ok(crate::script::ByHand::Talk(_)) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): a conversation started", t.form_id, t.name),
             Ok(crate::script::ByHand::Greeted) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): it said its greeting, no conversation", t.form_id, t.name),
             Ok(_) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): no conversation", t.form_id, t.name),
             Err(e) => {
@@ -1089,12 +1184,12 @@ pub(crate) fn activate(
             info!("activate 0x{:08X} {} ({}): its script's OnActivate ran", t.form_id, t.name, t.action.label());
             return;
         }
-        Ok(crate::script::ByHand::Talk) => {
+        Ok(crate::script::ByHand::Talk(_)) => {
             // The dialogue screen opens (`crate::dialogue`).
             info!("activate 0x{:08X} {} ({}): a conversation started", t.form_id, t.name, t.action.label());
             return;
         }
-        Ok(crate::script::ByHand::Woken) => {
+        Ok(crate::script::ByHand::Woken(_)) => {
             info!("activate 0x{:08X} {} ({}): asleep, it wakes and gets up before talking", t.form_id, t.name, t.action.label());
             return;
         }
@@ -1132,7 +1227,7 @@ pub(crate) fn activate(
                 None => true,
             };
             if allowed {
-                let r = crate::hotkeys::use_slot(&mut sim.world, Some(crate::hotkeys::Slot { item: item.0, mods: 0 }));
+                let r = crate::hotkeys::use_slot(&mut sim.world, Some(crate::hotkeys::Slot::new(item.0, 0)));
                 if let crate::hotkeys::Used::UsedUp(u) = r {
                     if let Some(m) = used.as_mut() {
                         m.write(crate::ItemUsed { item: u.0, limb: None });
@@ -1169,7 +1264,10 @@ pub(crate) fn activate(
         return;
     }
     let name_of = |id: FormId| sim.name(id).map_or_else(|| id.to_string(), str::to_string);
-    let effects = outcome::effects(&a, t.form_id, &t.name, play.index, name_of);
+    let mut effects = outcome::effects(&a, t.form_id, &t.name, play.index, name_of);
+    if t.action == Action::Drink {
+        outcome::drank(&mut effects);
+    }
     let travels = effects.iter().any(|e| matches!(e, Effect::Travel { .. }));
     if matches!(a.outcome, Outcome::Teleported { .. }) && !travels {
         if let (Some((cell, pos, rot)), Ok(p)) = (before, sim.world.get(FormId::PLAYER_REF)) {
@@ -1215,7 +1313,7 @@ type AllVisuals<'w, 's> = Query<'w, 's, (&'static RefVisual, &'static mut Visibi
 /// hidden actor has no hit volume (`crate::hitvol`) and its corpse leaves the physics world
 /// (nvforever `ragdoll.rs`): "cull its 3D, and remove its Havok data" [documented: GECK
 /// wiki SetCriticalStage].
-pub(crate) fn drawn(sim: &SimState, script: Option<&crate::script::ScriptState>, id: u32) -> bool {
+pub fn drawn(sim: &SimState, script: Option<&crate::script::ScriptState>, id: u32) -> bool {
     sim.present(id) && !script.and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.culled(FormId(id)))
 }
 

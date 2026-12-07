@@ -404,10 +404,21 @@ fn quality_chosen(world: &World) -> String {
 /// the page would (logged `settings: <key> <value>`, kept in the INI, a renderer row's
 /// pipelines waited for on resume). False: not a preset offered (Custom is not taken).
 pub fn pick_quality(world: &mut World, name: &str) -> bool {
-    let Some(p) = world.get_resource::<QualityPresets>() else { return false };
-    let Some(preset) = p.presets.iter().find(|p| p.label.eq_ignore_ascii_case(name.trim())).cloned() else { return false };
+    apply_preset(world, name, |_, _| false, false).is_some()
+}
+
+/// [`pick_quality`]'s work, with the rows `keep` names left as they are (a benchmark's
+/// command-line switches, `--benchmark-quality` [design: #5085]): each other row of preset
+/// `name` set as a change on the page would, the preset's rows that need another
+/// (`NEEDS`) first and twice over, then NVForever's own rows ([`OWN`]). `this_run`: the
+/// run's smooth terrain is fixed after this (a benchmark's start), so the log does not say
+/// the next start takes it. The rows kept, by key; `None`: not a preset offered.
+pub fn apply_preset(world: &mut World, name: &str, keep: impl Fn(&World, &str) -> bool, this_run: bool) -> Option<Vec<&'static str>> {
+    let p = world.get_resource::<QualityPresets>()?;
+    let preset = p.presets.iter().find(|p| p.label.eq_ignore_ascii_case(name.trim())).cloned()?;
     let dir = p.dir.clone();
     let mut set = 0;
+    let mut kept = Vec::new();
     // A row that needs another (`nvf_play::settings_layout::NEEDS`: Shadow Filtering needs
     // Sun Shadows) before it, so it takes its value while its parent is still on; and twice
     // over, so one whose parent was off takes it once the parent is on.
@@ -416,6 +427,12 @@ pub fn pick_quality(world: &mut World, name: &str) -> bool {
     for pass in 0..2 {
         for (key, v) in &rows {
             let Some(i) = world.resource::<Settings>().index(key) else { continue };
+            if keep(world, key) {
+                if pass == 0 {
+                    kept.push(*key);
+                }
+                continue;
+            }
             let s = world.resource::<Settings>().list()[i];
             if let Some(c) = world.resource::<Settings>().choices(i) {
                 let names = (c.names)(world);
@@ -435,13 +452,21 @@ pub fn pick_quality(world: &mut World, name: &str) -> bool {
     // NVForever's own rows ([`OWN`]): each takes its choice as a pick on the page would.
     for (key, name) in &preset.choices {
         let Some(i) = world.resource::<Settings>().index(key) else { continue };
+        if keep(world, key) {
+            kept.push(*key);
+            continue;
+        }
         set += 1;
         if settings::pick(world, i, name) && *key == nvf_play::smooth_terrain::KEY {
-            info!("quality presets: {}: Smooth terrain {name}, from the next start", preset.label);
+            if this_run {
+                info!("quality presets: {}: Smooth terrain {name}, for this run", preset.label);
+            } else {
+                info!("quality presets: {}: Smooth terrain {name}, from the next start", preset.label);
+            }
         }
     }
     info!("quality presets: {} from {}: {set} row(s) set", preset.label, dir.display());
-    true
+    Some(kept)
 }
 
 /// A stored name: one the row can read is taken as it is and sets nothing (the rows are
@@ -497,6 +522,12 @@ fn given_for(world: &World, settings: &Settings, key: &str) -> bool {
     let Some(i) = settings.index(key) else { return false };
     let Some(given) = world.get_resource::<settings::GivenSwitches>() else { return false };
     settings.list()[i].switches.split(',').map(str::trim).filter(|s| !s.is_empty()).any(|s| given.given.iter().any(|g| g == s))
+}
+
+/// Whether the run's command line names a switch of row `key` ([`given_for`]): a benchmark's
+/// quality preset leaves that row at the command line's state (#1382's rule) [design: #5085].
+pub fn given(world: &World, key: &str) -> bool {
+    world.get_resource::<Settings>().is_some_and(|settings| given_for(world, settings, key))
 }
 
 /// Whether this start is the first with the INI at `path`: there is none yet, or it is
@@ -578,12 +609,23 @@ fn take_deck_settings(world: &mut World, path: &Path, first: bool, marked: bool)
     info!("steam deck: first start ({why}): {}", if took.is_empty() { "nothing taken".to_string() } else { took.join(" and ") });
 }
 
+/// The test aid's folder ([`PRESETS_ENV`]), when it is set.
+pub fn aid_folder() -> Option<PathBuf> {
+    std::env::var_os(PRESETS_ENV).filter(|d| !d.is_empty()).map(PathBuf::from)
+}
+
+/// The folder a benchmark's driver reads the presets from (`--benchmark-quality`): the test
+/// aid's, else the game folder `root` (the install's root) [design: #5085].
+pub fn preset_folder(root: &Path) -> PathBuf {
+    aid_folder().unwrap_or_else(|| root.to_path_buf())
+}
+
 /// The folder the presets are read from: the test aid's, else the game folder (the
 /// install's root, `--data`'s parent).
 fn presets_dir(args: &Args) -> PathBuf {
-    if let Some(d) = std::env::var_os(PRESETS_ENV).filter(|d| !d.is_empty()) {
-        info!("test aid {PRESETS_ENV}: the quality presets from {}", Path::new(&d).display());
-        return PathBuf::from(d);
+    if let Some(d) = aid_folder() {
+        info!("test aid {PRESETS_ENV}: the quality presets from {}", d.display());
+        return d;
     }
     let data = args.data();
     fnv_install::GameInstall::open(data).map(|g| g.root).unwrap_or_else(|_| data.parent().unwrap_or(data).to_path_buf())
@@ -644,7 +686,7 @@ pub fn register(app: &mut App, group: &'static str) {
             key: QUALITY_KEY,
             group,
             label: "Quality preset",
-            note: "Sets the rows the quality presets cover to the game folder's low.ini to VeryHigh.ini, and Smooth terrain (Off at Low and Medium). Steam Deck: High, no sun shadows or smoothing. Custom: none match.",
+            note: "Uses the game folder's low.ini to VeryHigh.ini, plus Smooth terrain (Off at Low, Medium, Deck). Steam Deck: High, no sun shadows. Custom: none match.",
             switches: "",
             get: |_| false,
             set: |_, _| {},
@@ -890,6 +932,32 @@ mod tests {
         assert_eq!(w.resource::<Rows>().parts, [1.0; 5]);
         assert_eq!(quality_reading(w), "Very High");
         assert!(!settings::pick(w, row, "Medium"), "a preset without its file is not offered");
+    }
+
+    /// #5085: a benchmark's preset leaves the rows its `keep` names (the command line's
+    /// switches) as they are and sets the rest; with nothing kept it is `pick_quality`.
+    #[test]
+    fn a_preset_applied_with_kept_rows_leaves_them_and_sets_the_rest() {
+        let mut kept_app = app(&[("Low", LOW), ("Very High", HIGH)]);
+        let w = kept_app.world_mut();
+        let kept = apply_preset(w, "Low", |_, key| key == "sun-shadows" || key == nvf_play::smooth_terrain::KEY, true);
+        assert_eq!(kept, Some(vec!["sun-shadows", nvf_play::smooth_terrain::KEY]));
+        let r = w.resource::<Rows>();
+        assert!(r.shadows, "kept at the command line's state");
+        assert_eq!((r.glow, r.mirror, r.filter), (false, false, 0.0), "the others take Low's values");
+        assert_eq!(r.parts, [0.25, 0.25, 1.0, 0.25, 0.1]);
+        assert_eq!(w.resource::<Smooth>().0, "4 x 4", "kept too");
+        assert_eq!(apply_preset(w, "Medium", |_, _| false, true), None, "not a preset offered");
+        // Nothing kept: what the Quality row's pick does.
+        let mut picked = app(&[("Low", LOW), ("Very High", HIGH)]);
+        let p = picked.world_mut();
+        assert!(pick_quality(p, "Low"));
+        let mut applied = app(&[("Low", LOW), ("Very High", HIGH)]);
+        let a = applied.world_mut();
+        assert_eq!(apply_preset(a, "Low", |_, _| false, true), Some(Vec::new()));
+        let (rp, ra) = (p.resource::<Rows>(), a.resource::<Rows>());
+        assert_eq!((rp.shadows, rp.glow, rp.mirror, rp.filter, rp.parts), (ra.shadows, ra.glow, ra.mirror, ra.filter, ra.parts));
+        assert_eq!(p.resource::<Smooth>().0, a.resource::<Smooth>().0);
     }
 
     /// #3909: Steam Deck is High with sun shadows and smooth terrain off, offered only with

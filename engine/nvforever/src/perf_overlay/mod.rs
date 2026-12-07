@@ -16,10 +16,14 @@
 //!
 //! The settings page's Frame rate counter switch and `--fps` show it (off by default);
 //! the rows are its own
-//! switches. [design, #2249] Missing CPU/GPU readings say `Not available`; other rows
+//! switches. Every benchmark scene process shows it with the FPS row and the graph alone,
+//! whatever those say (`benchmark::install`, `--benchmark-overlay off` to leave it out)
+//! [design: #5086]. [design, #2249] Missing CPU/GPU readings say `Not available`; other rows
 //! with nothing to read are left out. Nothing is read while the overlay is hidden: the
 //! frame times are kept only while the FPS or the graph row is on, the split's spans
-//! taken only while its row is on, the counts read only at a reading of their row. The
+//! taken only while its row is on, the [`usage`] sampler thread started only once a CPU,
+//! GPU or RAM row shows (and idle while none does) [design: #5086], the counts read only at
+//! a reading of their row. The
 //! upscaling row is read every frame while it is on (a lock and a few resources), so it
 //! follows a switch or a fallback within a frame or two; the log says each new text
 //! (`fps counter: upscaling …`).
@@ -91,7 +95,8 @@ struct Overlay {
     /// Real seconds since the readings were last taken ([`Overlay::step`]).
     since: f32,
     readings: Readings,
-    /// The sampler, started the first time the overlay shows.
+    /// The sampler, started the first time the overlay shows a row that reads it
+    /// ([`wants_usage`]).
     usage: Option<Arc<usage::Shared>>,
     logged: bool,
     usage_logged: bool,
@@ -265,11 +270,22 @@ fn sample(
         return;
     }
     let rows = counter.rows;
-    let u = overlay.usage.get_or_insert_with(usage::start).clone();
-    u.show();
-    // The CPU row reads the machine's counter and the game's processor time, the RAM row
-    // the game's working set: each asked for on its own.
-    u.set_want(rows.cpu, rows.gpu, rows.cpu, rows.ram);
+    // The sampler thread only while a row reads it, started the first time one does; with
+    // none on (a benchmark's rows), no thread and no system counters opened [design: #5086].
+    let u = if wants_usage(&rows) {
+        let u = overlay.usage.get_or_insert_with(usage::start).clone();
+        u.show();
+        // The CPU row reads the machine's counter and the game's processor time, the RAM row
+        // the game's working set: each asked for on its own.
+        u.set_want(rows.cpu, rows.gpu, rows.cpu, rows.ram);
+        Some(u)
+    } else {
+        // A sampler started for rows since turned off stops collecting.
+        if let Some(u) = &overlay.usage {
+            u.hide();
+        }
+        None
+    };
     let due = overlay.step(&rows, time.delta_secs());
     overlay.frames.note_generated(generated);
     // The upscaling row every frame, outside the half-second window.
@@ -278,7 +294,7 @@ fn sample(
         return;
     }
     let frame = overlay.frames.take();
-    let got = u.read();
+    let got = u.map_or_else(usage::Usage::default, |u| u.read());
     let split = (rows.split && !timing.for_benchmark()).then(|| timing.read()).flatten();
     let loaded = rows.loaded.then(|| counts.read());
     let vram_mb = budget.as_ref().and_then(|b| b.vram_use_mb);
@@ -337,6 +353,12 @@ fn sample(
         o.loaded_logged = true;
         info!("fps counter: first loaded reading {} cells, {} references drawn, {} actors, {} entities", l.cells, l.refs, l.actors, l.entities);
     }
+}
+
+/// Whether a row switched on reads the sampler thread ([`usage`]): the CPU, GPU and RAM
+/// rows. The VRAM row reads `memory_budget.rs`, the others the frames or the schedules.
+fn wants_usage(rows: &Rows) -> bool {
+    rows.cpu || rows.gpu || rows.ram
 }
 
 /// The readings (half a second each) the split's first line waits for a GPU time that is
@@ -495,6 +517,17 @@ mod tests {
         // The graph alone keeps the frames too.
         o.step(&Rows { graph: true, ..no_fps }, 0.125);
         assert!(!o.frames.is_empty());
+    }
+
+    #[test]
+    fn only_the_cpu_gpu_and_ram_rows_start_the_sampler() {
+        assert!(wants_usage(&Rows::default()), "the play mode's default rows read it");
+        let none = Rows { cpu: false, gpu: false, ram: false, ..Rows::default() };
+        assert!(!wants_usage(&none), "frame rate and VRAM alone: no sampler");
+        assert!(!wants_usage(&Rows { graph: true, split: true, loaded: true, upscale: true, ..none }));
+        for one in [Rows { cpu: true, ..none }, Rows { gpu: true, ..none }, Rows { ram: true, ..none }] {
+            assert!(wants_usage(&one), "{one:?}");
+        }
     }
 
     #[test]

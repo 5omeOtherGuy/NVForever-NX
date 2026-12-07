@@ -976,6 +976,8 @@ pub use crate::package::PackageDef;
 pub struct GameData {
     pub table: FunctionTable,
     pub param_types: ParamTypes,
+    pub(crate) itr_cover_source: crate::itr_cover::CoverMeshSource,
+    pub(crate) itr_cover_meshes: std::sync::OnceLock<crate::itr_cover::CoverMeshes>,
     pub load_order: Vec<String>,
     /// The plugins (load-order indices) that hold each form more than one plugin
     /// defines or overrides, in load order (LU's GetFormMods, [`GameData::form_plugins`]).
@@ -2071,6 +2073,8 @@ impl GameData {
         let mut d = GameData {
             table,
             param_types: param_types.clone(),
+            itr_cover_source: crate::itr_cover::CoverMeshSource::default(),
+            itr_cover_meshes: std::sync::OnceLock::new(),
             load_order: lo.plugins.iter().map(|p| p.name.clone()).collect(),
             form_overrides: lo.index.iter().filter(|(_, d)| d.len() > 1).map(|(&id, d)| (FormId(id), d.iter().map(|x| x.plugin).collect())).collect(),
             plugin_versions: lo.plugins.iter().map(|p| p.header.version).collect(),
@@ -2531,7 +2535,11 @@ impl GameData {
         }
         d.idle_children = idle_children(&d.idles);
         clock.lap("need stages, idle children");
-        let (mut lines, order, first_plugin) = topic_lines(lo);
+        let (mut lines, order, first_plugin, cover_navms) = topic_lines(lo);
+        d.itr_cover_source = crate::itr_cover::CoverMeshSource::new(
+            (0..lo.plugins.len()).map(|pi| lo.master_map(pi).to_vec()).collect(),
+            cover_navms,
+        );
         clock.lap("dialogue lines listed");
         for list in lines.values_mut() {
             d.lines_moved_by_previous += follow_previous(list, &first_plugin, &d.infos);
@@ -2915,7 +2923,12 @@ fn linked_from(defs: &HashMap<FormId, TopicDef>, infos: &HashMap<FormId, InfoDef
 /// Every topic's dialogue lines in file order (first-defining plugin, then place in that
 /// file), where each topic (DIAL) is first defined (plugin, record ordinal), and the
 /// plugin that first defines each line.
-type TopicLines = (HashMap<FormId, Vec<FormId>>, HashMap<FormId, (usize, usize)>, HashMap<FormId, usize>);
+type TopicLines = (
+    HashMap<FormId, Vec<FormId>>,
+    HashMap<FormId, (usize, usize)>,
+    HashMap<FormId, usize>,
+    Vec<crate::itr_cover::RawCoverMesh>,
+);
 
 /// Puts the lines a later plugin adds to a topic where their Previous INFO (PNAM) says:
 /// walking the file order, a line goes straight behind the line its winning PNAM names
@@ -2957,10 +2970,22 @@ fn topic_lines(lo: &LoadOrder) -> TopicLines {
     // Line -> (topic, plugin, ordinal) of its first definition.
     let mut first: HashMap<u32, (u32, usize, usize)> = HashMap::new();
     let mut dial: HashMap<FormId, (usize, usize)> = HashMap::new();
+    let mut cover_navms: Vec<crate::itr_cover::RawCoverMesh> = Vec::new();
     for (pi, p) in lo.plugins.iter().enumerate() {
         let mut ord = 0usize;
         visit_records(p.nodes.get(1..).unwrap_or_default(), &mut |r, groups| {
             ord += 1;
+            if &r.header.sig == b"NAVM" {
+                if let Some(form) = lo.to_global(pi, r.header.form_id).filter(|&id| {
+                    lo.winner(id).is_some_and(|(_, winner)| std::ptr::eq(r, winner))
+                }) {
+                    let cell = fnv_nav::load::navm_containing_cell(lo, pi, groups).map(FormId);
+                    if let Some(entry) = crate::itr_cover::CoverMeshSource::raw_entry(FormId(form), pi, cell, r) {
+                        cover_navms.push(entry);
+                    }
+                }
+                return;
+            }
             if &r.header.sig == b"DIAL" {
                 if let Some(t) = lo.to_global(pi, r.header.form_id) {
                     dial.entry(FormId(t)).or_insert((pi, ord));
@@ -2987,7 +3012,7 @@ fn topic_lines(lo: &LoadOrder) -> TopicLines {
             (t, v.into_iter().map(|x| x.2).collect())
         })
         .collect();
-    (lines, dial, first_plugin)
+    (lines, dial, first_plugin, cover_navms)
 }
 
 fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usize, r: &Record) -> Read {

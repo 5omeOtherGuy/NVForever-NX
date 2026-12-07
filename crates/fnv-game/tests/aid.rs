@@ -70,6 +70,8 @@ const RAD2: u32 = 0x882;
 const RAD_CHILD: u32 = 0x893;
 const DRBAG: u32 = 0x86F;
 const HYDRA: u32 = 0x874;
+const STIM_ETYP11: u32 = 0x87A;
+const FOOD_ETYP_NONE: u32 = 0x87B;
 
 const P: FormId = FormId::PLAYER_REF;
 const STRENGTH: u16 = 5;
@@ -139,12 +141,16 @@ fn effect_if(base: u32, magnitude: u32, duration: u32, av: i32, conds: Vec<fnv_e
     e
 }
 
-/// ALCH with ETYP, DATA, ENIT (value, flags, withdrawal, addiction chance, sound) and effects.
-fn alch(fid: u32, edid: &str, flags: u8, withdrawal: u32, chance: f32, effects: Vec<Vec<fnv_esm::raw::Subrecord>>) -> Vec<u8> {
+fn alch_etyp(fid: u32, edid: &str, etyp: i32, flags: u8, withdrawal: u32, chance: f32, effects: Vec<Vec<fnv_esm::raw::Subrecord>>) -> Vec<u8> {
     let enit = [u32s(&[1]), vec![flags, 0, 0, 0], u32s(&[withdrawal]), f32b(chance), u32s(&[0])].concat();
-    let mut subs = vec![sub(b"EDID", z(edid)), sub(b"ETYP", 10i32.to_le_bytes().to_vec()), sub(b"DATA", f32b(0.0)), sub(b"ENIT", enit)];
+    let mut subs = vec![sub(b"EDID", z(edid)), sub(b"ETYP", etyp.to_le_bytes().to_vec()), sub(b"DATA", f32b(0.0)), sub(b"ENIT", enit)];
     subs.extend(effects.into_iter().flatten());
     record(b"ALCH", 0, fid, &subs)
+}
+
+/// ALCH with ETYP 10 (Chems), DATA, ENIT (value, flags, withdrawal, addiction chance, sound) and effects.
+fn alch(fid: u32, edid: &str, flags: u8, withdrawal: u32, chance: f32, effects: Vec<Vec<fnv_esm::raw::Subrecord>>) -> Vec<u8> {
+    alch_etyp(fid, edid, 10, flags, withdrawal, chance, effects)
 }
 
 /// SPEL with SPIT (type, cost, level, flags) and effects.
@@ -227,6 +233,21 @@ fn plugin_bytes() -> Vec<u8> {
         alch(PSYCHO, "Psycho", 0, 0, 0.0, vec![effect(NAMED_FX, 0, 240, -1), effect(SCRIPT_FX, 0, 240, -1), effect(MOD_STR, 1, 240, 5)]),
         alch(DRBAG, "DrBag", 4, 0, 0.0, vec![effect(LIMB_COND_FX, 36, 0, -1)]),
         alch(HYDRA, "Hydra", 0, 0, 0.0, vec![effect(LIMB_COND_FX, 10, 6, -1)]),
+        // Authentic FalloutNV.esm Stimpak equip type (`ETYP 11` = EQUIP_STIMPAK).
+        alch_etyp(
+            STIM_ETYP11,
+            "StimEtyp11",
+            11,
+            4,
+            0,
+            0.0,
+            vec![
+                effect_if(PARTS, 30, 0, 16, vec![is_hardcore(0.0)]),
+                effect_if(RESTORE_HEALTH, 5, 6, 16, vec![is_hardcore(1.0)]),
+            ],
+        ),
+        // Non-chem food/drink (`ETYP -1`, FoodItem flag) HoT negative control.
+        alch_etyp(FOOD_ETYP_NONE, "FoodEtypNone", -1, 2, 0, 0.0, vec![effect(RESTORE_HEALTH, 5, 6, 16)]),
     ]
     .concat();
     let spels = [
@@ -1385,4 +1406,49 @@ fn temp_effects_hide_usage_monitor_and_inactive_and_report_scaled_magnitude() {
     assert_eq!(run_q(&mut g, "SetFunctionValue (ar_Size (Player.GetTempEffects))"), 1.0, "one active HC stimpak effect");
     let mag = run_q(&mut g, "array_var t\narray_var r\nlet t := Player.GetTempEffects\nlet r := t[0]\nSetFunctionValue (r[2])");
     assert_eq!(mag, 15.0, "GetTempEffects reports scaled magnitude");
+}
+
+#[test]
+fn chemist_doubles_hardcore_stimpak_etyp11_duration_without_changing_non_hardcore() {
+    let f = fixture();
+    let mut g = game(&f);
+    set_actor_value_current(&mut g, P, MEDICINE, 0.0).unwrap();
+    set_actor_value_current(&mut g, P, SURVIVAL, 0.0).unwrap();
+    g.player.perks.insert(FormId(CHEMIST), 1);
+
+    // 1. Non-Hardcore: instant Stimpak (duration 0) stays 30 HP once.
+    g.set_hardcore(false);
+    assert_eq!(g.aid_preview(P, FormId(STIM_ETYP11)), vec![(HEALTH, 30.0)]);
+    add_actor_value_damage(&mut g, P, HEALTH, 80.0);
+    let before = av(&mut g, HEALTH);
+    let instant = g.ingest(P, FormId(STIM_ETYP11));
+    assert_eq!(instant.applied.len(), 1);
+    assert_eq!(instant.applied[0].duration, 0.0);
+    assert!(near(av(&mut g, HEALTH) - before, 30.0));
+
+    // 2. Hardcore: Chemist doubles the 6s HoT on ETYP 11 Stimpak to 12s (5 HP/s * 12s = 60 HP).
+    g.dispel(P, None, |_| true);
+    g.set_hardcore(true);
+    assert_eq!(g.aid_preview(P, FormId(STIM_ETYP11)), vec![(HEALTH, 60.0)]);
+    add_actor_value_damage(&mut g, P, HEALTH, 80.0);
+    let before_hc = av(&mut g, HEALTH);
+    let hc = g.ingest(P, FormId(STIM_ETYP11));
+    assert_eq!(hc.applied.len(), 1);
+    assert_eq!(hc.applied[0].duration, 12.0);
+    assert!(hc.perks.contains(&(FormId(CHEMIST), 25)));
+    g.frames(12 * 60 + 1);
+    assert!(near(av(&mut g, HEALTH) - before_hc, 60.0));
+
+    // 3. Negative control: non-chem food/drink (`ETYP -1`) HoT stays 6s (30 HP) under Chemist
+    // in both `aid_preview` and `ingest`.
+    g.dispel(P, None, |_| true);
+    assert_eq!(g.aid_preview(P, FormId(FOOD_ETYP_NONE)), vec![(HEALTH, 30.0)]);
+    add_actor_value_damage(&mut g, P, HEALTH, 80.0);
+    let before_food = av(&mut g, HEALTH);
+    let food = g.ingest(P, FormId(FOOD_ETYP_NONE));
+    assert_eq!(food.applied.len(), 1);
+    assert_eq!(food.applied[0].duration, 6.0);
+    assert!(!food.perks.contains(&(FormId(CHEMIST), 25)));
+    g.frames(12 * 60 + 1);
+    assert!(near(av(&mut g, HEALTH) - before_food, 30.0));
 }

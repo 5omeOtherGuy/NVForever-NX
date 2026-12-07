@@ -12,7 +12,12 @@ pub(super) fn install(render: &mut SubApp) {
         .init_resource::<MirrorGpu>()
         .add_systems(ExtractSchedule, extract)
         .add_systems(Render, prepare.in_set(RenderSystems::PrepareBindGroups))
-        .add_systems(Core3d, draw.after(Core3dSystems::Prepass).before(Core3dSystems::MainPass))
+        .add_systems(
+            Core3d,
+            draw.after(Core3dSystems::Prepass)
+                .after(crate::cloud_archetypes::compute_cloud_shadow_field)
+                .before(Core3dSystems::MainPass),
+        )
         .add_systems(Render, report.in_set(RenderSystems::Cleanup));
 }
 
@@ -42,6 +47,8 @@ struct MirrorPass {
     distance: CachedTexture,
     pipeline: RenderPipeline,
     group: BindGroup,
+    group1: Option<BindGroup>,
+    group2: Option<BindGroup>,
 }
 
 #[derive(Default)]
@@ -57,6 +64,9 @@ struct MirrorGpu {
     // The regular reference pipeline is shared with the main view. This variant
     // adds the read-only fronts published for this frame to that same layout.
     volume: Option<(BindGroupLayoutDescriptor, CachedRenderPipelineId)>,
+    // Physical-lighting archetype cloud mirror pipeline (Bauer 2019 slides 71-72):
+    // binds @group(1) physical aerial + @group(2) cloud archetypes & blurred shadow field.
+    archetype: Option<CachedRenderPipelineId>,
 }
 
 fn mirror_trace_matrices(pose: &GlobalTransform, projection: &PerspectiveProjection) -> (Mat4, Mat4) {
@@ -112,6 +122,8 @@ fn prepare(
     (device, queue, cache, fullscreen, assets): (Res<RenderDevice>, Res<RenderQueue>, Res<PipelineCache>, Res<FullscreenShader>, Res<AssetServer>),
     (images, materials, specialized): (Res<RenderAssets<GpuImage>>, Option<Res<ErasedRenderAssets<PreparedMaterial>>>, Option<Res<SpecializedMaterialPipelineCache>>),
     reader: Option<Res<LightVolumeReader>>,
+    aerial_gpu: Option<Res<crate::physical_aerial::PhysicalAerialGpu>>,
+    arch_gpu: Option<Res<crate::cloud_archetypes::CloudArchetypeGpu>>,
     mut textures: ResMut<TextureCache>,
     views: Query<&ExtractedView>,
 ) {
@@ -132,8 +144,34 @@ fn prepare(
     u.flags.z = 0.0; // Reflected water always uses the lit cloud material.
     u.dshape.w = 1.0; // One reflected ray per texel; no tile reconstruction.
     let mut fronts = None;
-    // Use completed sets guaranteed not to be overwritten during either camera.
+    let mut physical_groups: Option<(RenderPipeline, BindGroup, BindGroup)> = None;
+    if nvf_assets::authored::physical_pbr() {
+        if let (Some(bg1), Some(bg2)) = (
+            aerial_gpu.as_deref().and_then(|g| g.cloud_trace_bind_group()),
+            arch_gpu.as_deref().and_then(|g| g.trace_bind_group()),
+        ) {
+            let id = *mirror.archetype.get_or_insert_with(|| {
+                let desc = with_aerial_trace(
+                    trace_pipeline(
+                        &pl.trace_layout,
+                        assets.load("embedded://nvforever/medium_trace.wesl"),
+                        "mirror_cloud_archetype",
+                        entry,
+                        &fullscreen,
+                        false,
+                    ),
+                    &crate::physical_aerial::cloud_aerial_layout(),
+                );
+                cache.queue_render_pipeline(desc)
+            });
+            if let Some(pipeline) = cache.get_render_pipeline(id) {
+                physical_groups = Some((pipeline.clone(), bg1.clone(), bg2.clone()));
+            }
+        }
+    }
+    // Use completed sets guaranteed not to be overwritten during either camera (non-archetype path).
     // Both eyes have the same xz. Their bent heights use their own world y.
+    if physical_groups.is_none() {
     if let Some(reader) = reader.as_deref().filter(|r| r.ready().contains(&true) && r.cam.xz() == target.world_from_view.w_axis.xz()) {
         let (layout, id) = mirror.volume.get_or_insert_with(|| {
             let layout = lightvol::trace_layout();
@@ -159,11 +197,13 @@ fn prepare(
             }
         }
     }
-    let (layout, pipeline, levels) = match fronts {
-        Some((layout, pipeline, near, far)) => (layout, pipeline, Some([near, far])),
-        None => {
+    }
+    let (layout, pipeline, levels, group1, group2) = match (physical_groups, fronts) {
+        (Some((pipeline, bg1, bg2)), _) => (pl.trace_layout.clone(), pipeline, None, Some(bg1), Some(bg2)),
+        (None, Some((layout, pipeline, near, far))) => (layout, pipeline, Some([near, far]), None, None),
+        (None, None) => {
             let Some(pipeline) = cache.get_render_pipeline(legacy) else { return };
-            (pl.trace_layout.clone(), pipeline.clone(), None)
+            (pl.trace_layout.clone(), pipeline.clone(), None, None, None)
         }
     };
     let prepared = materials.as_ref().is_some_and(|m| m.get(target.material).is_some());
@@ -200,7 +240,13 @@ fn prepare(
         format: DISTANCE_FORMAT, usage: TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
     });
     commands.entity(target.view).insert(MirrorPass {
-        image: target.image, far: image.texture_view.clone(), distance, pipeline, group: buf.group.as_ref().unwrap().1.clone(),
+        image: target.image,
+        far: image.texture_view.clone(),
+        distance,
+        pipeline,
+        group: buf.group.as_ref().unwrap().1.clone(),
+        group1,
+        group2,
     });
 }
 
@@ -209,7 +255,12 @@ fn draw(view: ViewQuery<&MirrorPass>, mut frame: ResMut<MirrorFrame>, mut ctx: R
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_mirror_clouds");
-    fullscreen_pass(&mut ctx, "mirror_cloud_trace", &[(&p.far, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_DISTANCE)], Some((&p.pipeline, &p.group)));
+    fullscreen_pass_with_groups(
+        &mut ctx,
+        "mirror_cloud_trace",
+        &[(&p.far, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_DISTANCE)],
+        Some((&p.pipeline, &p.group, p.group1.as_ref(), p.group2.as_ref())),
+    );
     span.end(ctx.command_encoder());
     frame.written = Some(p.image);
 }

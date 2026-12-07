@@ -1207,12 +1207,6 @@ fn keeps<'a>(g: &'a Game) -> impl Iterator<Item = &'a FactionKeep> {
     g.detection_round.as_ref().map(|round| &round.kept).into_iter().chain(g.faction_frame.as_ref())
 }
 
-/// Whether `id` (or its uncloned original) is an actor base form (`NPC_` / `CREA` / player).
-fn is_actor_base(g: &Game, id: FormId) -> bool {
-    let orig = g.unclone(id);
-    orig == FormId::PLAYER_BASE || g.data.actors.contains_key(&orig)
-}
-
 /// The actor base that supplies `r`'s factions (its template chain's "Factions" source).
 fn factions_source(g: &Game, r: FormId) -> Option<FormId> {
     if g.other.jip11.base_ranks.is_empty() && g.forms.base_faction_ranks.is_empty() {
@@ -1309,6 +1303,12 @@ pub(crate) fn forget_relations(g: &Game) {
             k.clear();
         }
     }
+}
+
+/// Whether `id` (or its uncloned original) is an actor base form (`NPC_` / `CREA` / player).
+pub(crate) fn is_actor_base(g: &Game, id: FormId) -> bool {
+    let orig = g.unclone(id);
+    orig == FormId::PLAYER_BASE || g.data.actors.contains_key(&orig)
 }
 
 /// How the factions `mine` together stand towards actor `o`, combined as

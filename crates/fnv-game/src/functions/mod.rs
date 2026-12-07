@@ -672,6 +672,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x1091, "IsTrespassing", Impl(crate::crime::is_trespassing)),
             (0x103D, "GetAlarmed", Impl(crate::crime::get_alarmed)),
             (0x1075, "GetMajorCrimeCount", Impl(crate::crime::get_major_crime_count)),
+            (0x1076, "GetActorAggroRadiusViolated", Impl(crate::aggro::get_actor_aggro_radius_violated)),
             (0x1074, "GetMinorCrimeCount", Impl(crate::crime::get_minor_crime_count)),
             (0x11CB, "GetActorCrimePlayerEnemy", Impl(crate::crime::get_actor_crime_player_enemy)),
             (0x113A, "IsActorAVictim", Impl(crate::crime::is_actor_a_victim)),

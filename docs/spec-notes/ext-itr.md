@@ -81,6 +81,24 @@ itr-nvse.dll and plugin implementation source code were not consulted.
   unit, loaded scripted trigger overlaps, and corpse volumes within one
   extra capsule radius of the controller. These engine rules are unprobed.
 
+### Jump initiation
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] ITR NVSE 2.3.0 lists ITR:OnJumpStart. The event dispatches the
+  actor reference when a jump begins. Walking off a ledge does not trigger it.
+  [ITR NVSE event list](https://www.nexusmods.com/newvegas/mods/96922)
+
+  > Ref: the actor that started jumping.
+
+  [GECK Wiki OnJumpStart](https://geckwiki.com/index.php?title=ITR%3AOnJumpStart)
+- [design] Record an upward jump impulse accepted by the character controller,
+  including a jump out of water. Report it after the physics steps, before the
+  frame's scripted updates, with the actor as the calling reference. Player jumps
+  and scripted jumps by simulated NPCs are covered. The event adds no NPC jump
+  behavior. Check for listeners before queuing and building arguments. Reports are
+  consumed in their frame and have no saved state.
+
 ## 3. Camera, keys, eyes (batch 1)
 
 | Function | NVForever |

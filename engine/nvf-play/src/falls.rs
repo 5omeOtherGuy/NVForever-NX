@@ -392,7 +392,7 @@ mod tests {
     const DT: f32 = 1.0 / 60.0;
 
     fn step(z: f32, grounded: bool, landed: Option<f32>, swimming: bool) -> CharacterStep {
-        CharacterStep { feet: [0.0, 0.0, z], grounded, sliding: false, landed_speed: landed, gap: 0.0, swimming, touched: Vec::new() }
+        CharacterStep { feet: [0.0, 0.0, z], grounded, sliding: false, landed_speed: landed, jump_started: false, gap: 0.0, swimming, touched: Vec::new() }
     }
 
     #[test]

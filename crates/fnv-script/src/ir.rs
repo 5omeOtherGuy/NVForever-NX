@@ -403,6 +403,8 @@ pub enum XUnary {
     /// `&`: a one-element array.
     Box,
     Not,
+    /// `~`: bitwise NOT.
+    BitNot,
 }
 
 /// `:=` and the compound assignments.

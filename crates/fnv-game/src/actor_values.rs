@@ -49,6 +49,7 @@ pub const LUCK: u16 = 11;
 pub const ACTION_POINTS: u16 = 12;
 pub const CARRY_WEIGHT: u16 = 13;
 pub const CRITICAL_CHANCE: u16 = 14;
+pub const HEAL_RATE: u16 = 15;
 pub const DAMAGE_RESISTANCE: u16 = 18;
 pub const HEALTH: u16 = 16;
 pub const MELEE_DAMAGE: u16 = 17;
@@ -478,6 +479,23 @@ impl<'a> Game<'a> {
             CARRY_WEIGHT => setting(self, "fAVDCarryWeightsBase", 150.0) + setting(self, "fAVDCarryWeightMult", 10.0) * self.formula_input(r, STRENGTH),
             // [documented: GECK wiki Critical Hit Chance Formula.]
             CRITICAL_CHANCE => setting(self, "fAVDCritLuckBase", 0.0) + setting(self, "fAVDCritLuckMult", 1.0) * self.formula_input(r, LUCK),
+            // [observed: FalloutNV.esm holds `fAVDHealRateEndurance6Bonus` to `…10Bonus`
+            // (5, 5, 5, 10, 10); documented: `fAVDHealRateBase`, GECK wiki
+            // Complete_List_of_GameSettings; hypothesis: tier form `fAVDHealRateBase` +
+            // tier bonus (0 for END 1–5, 6–10+ via `…6Bonus`–`…10Bonus`),
+            // docs/spec-notes/actor-values.md §4.]
+            HEAL_RATE => {
+                let end = self.formula_input(r, ENDURANCE).trunc() as i32;
+                let bonus = match end {
+                    6 => setting(self, "fAVDHealRateEndurance6Bonus", 5.0),
+                    7 => setting(self, "fAVDHealRateEndurance7Bonus", 5.0),
+                    8 => setting(self, "fAVDHealRateEndurance8Bonus", 5.0),
+                    9 => setting(self, "fAVDHealRateEndurance9Bonus", 10.0),
+                    10.. => setting(self, "fAVDHealRateEndurance10Bonus", 10.0),
+                    _ => 0.0,
+                };
+                setting(self, "fAVDHealRateBase", 0.0) + bonus
+            }
             // [documented: GECK wiki Weapon Damage Formula.]
             MELEE_DAMAGE => {
                 setting(self, "fAVDMeleeDamageStrengthMult", 0.5) * (setting(self, "fAVDMeleeDamageStrengthOffset", 0.0) + self.formula_input(r, STRENGTH))

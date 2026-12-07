@@ -41,7 +41,7 @@ pub mod ui;
 
 pub use reputation::{change as reputation_change, crime_infamy, hide as reputation_hide, real as reputation_real, reputations_of, store as reputation_store, tiers as reputation_tiers};
 pub use actor::{actor_value, actor_value_capped, actor_value_parts, temporary as actor_value_temporary, add_damage as add_actor_value_damage, restore as restore_actor_value_damage, av_by_name, av_code, set_current as set_actor_value_current, weapon_anim_code, AV_NAMES};
-pub use actor::{faction_rank, faction_relation, factions_of, factions_relation, mine_spares};
+pub use actor::{essential, faction_rank, faction_relation, factions_of, factions_relation, mine_spares};
 pub use misc::clock_now;
 pub use objects::scale_of;
 pub use player::refuse_power_armor;
@@ -575,6 +575,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x10A0, "GetFurnitureMarkerID", Impl(furniture::get_furniture_marker_id)),
             (0x1187, "GetHitLocation", Impl(actor::get_hit_location)),
             (0x106E, "GetCurrentAIPackage", Impl(ai_state::get_current_ai_package)),
+            (0x108E, "GetWalkSpeed", Impl(actor::get_walk_speed)),
             (0x108F, "GetCurrentAIProcedure", Impl(ai_state::get_current_ai_procedure)),
             (0x10A1, "GetIsCurrentPackage", Impl(actor::get_is_current_package)),
             (0x10FE, "GetIsPlayableRace", Impl(actor::get_is_playable_race)),

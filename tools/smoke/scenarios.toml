@@ -4596,6 +4596,20 @@ order = [[
 ]]
 
 [[scenario]]
+name = "guard-must-reach-lets-go"
+source = "issue #6045: a Guard package with Must Reach Location (TrudyRef's GSTrudyGunfightPackage) holds only until she reaches its location; once its condition fails the periodic choice moves her on (Game::package_held, package_reached; docs/spec-notes/packages.md)"
+note = "Goodsprings at noon, only Trudy's packages run. She is enabled and put 300 units from TrudyPositionMarker; VMS16's bTrudyHelp and bGunFightStart are set to 1 (the package's conditions) and EvaluatePackage gives her the gunfight package, which walks her to the marker. VFreeformGoodsprings.TrudyToBar 1 makes her bar package valid. At 12 s bGunFightStart goes to 0, as VMS16 stage 100 does; before the fix she stayed on the gunfight package for good"
+areas = ["ai", "packages"]
+paths = ["crates/fnv-game/src/ai.rs", "crates/fnv-ai/src/carry.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "2:var:VFreeformGoodsprings:TrudyToBar:1,2:enable:TrudyRef,2.5:call:TrudyRef:MoveTo:TrudyPositionMarker:300:0:0,3:var:VMS16:bTrudyHelp:1,3:var:VMS16:bGunFightStart:1,3.5:call:TrudyRef:EvaluatePackage,12:var:VMS16:bGunFightStart:0,34:call:TrudyRef:GetCurrentPackage" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-68375,4800,8700", "--hour", "12", "--npc-packages", "TrudyRef", "--no-voice", "--no-messages"]
+run_seconds = 36
+order = [[
+  { re = 'TrudyRef: package GSTrudyGunfightPackage', label = "EvaluatePackage gives her the gunfight package" },
+  { re = 'TrudyRef: package (?!GSTrudyGunfightPackage)\S', label = "once its condition fails she leaves it at the next periodic choice" },
+]]
+
+[[scenario]]
 name = "wake-to-talk"
 source = "owner's playtest list 7 item 38: talking to a sleeping actor wakes it; it gets up, then talks (Runtime::talk_when_awake, Game::wake)"
 note = "Easy Pete is put by his bed (00176ACE) at 2:00 and his Sleep package lays him on it; at 30 s the player talks to him"
@@ -7480,19 +7494,23 @@ expect = [
 
 [[scenario]]
 name = "dialogue-zoom-no-look"
-source = "docs/design/dialogue-play.md §8.8: the close-up does not need dialogue-look; with the turning off the renderer still says where the head is (nvforever dialogue_look.rs)"
-note = "As dialogue-zoom with --no-dialogue-look: nobody turns, and the view narrows where it looks, from the head's distance and not the hit volume's"
+source = "docs/design/dialogue-play.md §8.8: the close-up does not need dialogue-look; with the turning off the renderer still says where the head is (nvforever dialogue_look.rs), and the view still turns onto the speaker's face (#6134)"
+note = "As dialogue-zoom with --no-dialogue-look: the actor does not turn, the view does, onto the face, and narrows there, from the head's distance and not the hit volume's. Until 2026-11-30 the view stayed where it looked and this scenario expected no view turn"
 areas = ["dialogue", "camera"]
-paths = ["engine/nvf-play/src/dialogue_zoom.rs", "engine/nvforever/src/dialogue_look.rs"]
+paths = ["engine/nvf-play/src/dialogue_zoom.rs", "engine/nvf-play/src/dialogue_look.rs", "engine/nvforever/src/dialogue_look.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_TALK = "11:GSChetRef=", NVF_PLAY_TEST_TALK_DELAY = "4" }
 args = ["--cell", "GSGeneralStore", "--play", "--no-voice", "--no-messages", "--size", "1280x720", "--no-dialogue-look", "--fov", "75"]
 run_seconds = 40
 order = [[
+  { re = 'dialogue look: the view turns to GSChetRef \(', label = "the view turns onto the speaker with the turning off" },
   { re = 'dialogue zoom: in on \S+ \(its head as drawn\)', label = "the close-up finds the drawn head with the turning off" },
+  { re = 'dialogue look: the conversation with GSChetRef is over', label = "the view is the player's own again after the conversation" },
   { re = 'dialogue zoom: out from \d+ units: the view is back at vertical (?P<n>[\d.]+)°', range = [59.8, 59.8], label = "the field of view is given back" },
 ]]
 expect = [
-  { re = 'dialogue look: the view turns to', count = 0, label = "nobody turns" },
+  { re = 'dialogue look: the view turns to', count = 1, label = "the view turns once, at the start" },
+  { re = 'dialogue look: GSChetRef (faces the player|lies down|does not turn|stops facing)', count = 0, label = "the actor does not turn" },
+  { text = "dialogue look: the view was moved", count = 0, label = "the zoom's lock holds the view on the speaker" },
 ]
 
 [[scenario]]
@@ -7512,6 +7530,50 @@ order = [[
   { text = "crosshair: the third-person camera's line", label = "third person again" },
   { re = 'dialogue zoom: out from \d+ units: the view is back at vertical (?P<n>[\d.]+)°', range = [59.8, 59.8], label = "the field of view is given back" },
 ]]
+
+[[scenario]]
+name = "dialogue-zoom-own-body"
+source = "docs/design/dialogue-play.md §8.8 (the player's own body and view): the body drawn in first person (--first-person-body) is not seen in the close-up, from the frame the zoom is wanted until it has eased out (#6134)"
+note = "As dialogue-zoom with --first-person-body, in first person. The hide line comes in the zoom's first frame, so before the ease in ends; the line giving the body back comes in the frame the zoom is all the way out, the same frame as the field of view's line, so the two are not ordered. Shot own_body_settled.png: no chest, arms or legs of the player in the close-up"
+areas = ["dialogue", "camera", "player-body"]
+paths = ["engine/nvforever/src/player_body.rs", "engine/nvf-play/src/dialogue_zoom.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_TALK = "11:GSChetRef=", NVF_PLAY_TEST_TALK_DELAY = "4", NVF_PLAY_TEST_SHOTS = "14:own_body_settled.png" }
+args = ["--cell", "GSGeneralStore", "--play", "--no-voice", "--no-messages", "--size", "1280x720", "--fov", "75", "--first-person-body"]
+run_seconds = 40
+order = [[
+  { text = "player body: the dialogue zoom hides the body drawn in first person", label = "the body drawn in first person goes as the close-up starts" },
+  { re = 'dialogue zoom: in on \S+ \(its head as drawn\)', label = "the close-up is in, the body hidden" },
+  { re = 'dialogue: conversation with GSChetRef ended', label = "the conversation ends" },
+  { text = "player body: the dialogue zoom no longer hides the body drawn in first person", label = "the body is drawn again once the zoom is out" },
+], [
+  { re = 'dialogue: conversation with GSChetRef ended', label = "the conversation with Chet ends" },
+  { re = 'dialogue zoom: out from \d+ units: the view is back at vertical (?P<n>[\d.]+)°', range = [59.8, 59.8], label = "the field of view is given back" },
+]]
+expect = [
+  { text = "player body: the dialogue zoom hides the body drawn in first person", count = 1, label = "hidden once in the one conversation, without flicker" },
+  { text = "player body: the dialogue zoom no longer hides the body drawn in first person", count = 1, label = "given back once" },
+]
+
+[[scenario]]
+name = "dialogue-zoom-own-body-third"
+source = "docs/design/dialogue-play.md §8.8 (the player's own body and view): from third person the camera reaching the eye (TALK_CAMERA_CLOSE) used to turn on the body drawn in first person (--first-person-body) in the close-up; it stays hidden there (#6134)"
+note = "As dialogue-zoom-third with --first-person-body. The body is hidden when the camera comes close enough to the eye that the view counts as first person, and given back when it has gone back far enough to be third person again, before the crosshair's line says so (that line comes a frame later). Shots: own_body_third_settled.png has no body, own_body_third_after.png has it again"
+areas = ["dialogue", "camera", "player-body"]
+paths = ["engine/nvforever/src/player_body.rs", "engine/nvf-play/src/dialogue_zoom.rs", "engine/nvf-play/src/control.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONTROL = "6:view", NVF_PLAY_TEST_TALK = "11:GSChetRef=", NVF_PLAY_TEST_TALK_DELAY = "4", NVF_PLAY_TEST_SHOTS = "14:own_body_third_settled.png,38:own_body_third_after.png" }
+args = ["--cell", "GSGeneralStore", "--play", "--no-voice", "--no-messages", "--size", "1280x720", "--fov", "75", "--first-person-body"]
+run_seconds = 40
+order = [[
+  { text = "crosshair: the third-person camera's line", label = "third person before the conversation" },
+  { text = "player body: the dialogue zoom hides the body drawn in first person", label = "the body drawn in first person stays hidden as the camera reaches the eye" },
+  { re = 'dialogue zoom: in on .*third person: the camera at the eye, no body', label = "in the same close-up, with the body hidden" },
+  { re = 'dialogue: conversation with GSChetRef ended', label = "the conversation with Chet ends" },
+  { text = "player body: the dialogue zoom no longer hides the body drawn in first person", label = "given back as the camera leaves the eye" },
+  { text = "crosshair: the third-person camera's line", label = "third person again" },
+]]
+expect = [
+  { text = "player body: the dialogue zoom hides the body drawn in first person", count = 1, label = "hidden once in the one conversation, without flicker" },
+]
 
 [[scenario]]
 name = "dialogue-zoom-frozen"
@@ -8080,6 +8142,25 @@ forbid = [
 ]
 
 [[scenario]]
+name = "pipboy-raise-rig-out"
+source = "#6141 (report R-DTPCLD9A): with --menu-pause original the picture stands still under the full Pip-Boy, and the arms' sway and the first-person head bob, switched off there, never faded (their clock was the game's, 0): the raise ended in another place each time, after how the player was turning and moving. They now fade on the Pip-Boy clip's clock (player_body.rs `rig_dt`)"
+note = "First person on the Goodsprings road at noon: W held from 5 s and the view turning (LOOK) while walking; the Pip-Boy opens at 7 s while still walking and turning. Before the fix the 'out' line never came while the Pip-Boy was up"
+areas = ["pipboy"]
+paths = ["engine/nvforever/src/player_body.rs", "engine/nvforever/src/view_sway.rs", "engine/nvforever/src/head_bob.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_KEYS = "5:w:3", NVF_PLAY_TEST_LOOK = "5:0:0,5.5:30:10,6:60:-10,6.5:90:10,7:120:-10", NVF_PLAY_TEST_PIPBOY = "7:open,11:close" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12", "--size", "1280x720", "--menu-pause", "original"]
+run_seconds = 13
+order = [[
+  "pipboy: up, page ITEMS tab Weapons",
+  "menu pause: the picture stands still (--menu-pause original)",
+  "pipboy: the arms' sway and bob are out",
+  "pipboy: down",
+]]
+expect = [
+  { re = 'pipboy: the arms. sway and bob are out (\d+\.\d+) s after it came up', range = [0.0, 2.0], count = 1, label = "the sway and bob fade out under the frozen picture, within 2 s" },
+]
+
+[[scenario]]
 name = "pipboy-menu-pause"
 source = "issue #1330: with menu pause on (--menu-pause original) the inventory stops the virtual clock; the Pip-Boy still comes up, on the menus' clock"
 areas = ["pipboy"]
@@ -8562,6 +8643,24 @@ expect = [
   "ui sounds: lockpick lock opened: UILockpickingUnlock",
   { re = 'lockpick view: the lock drawn .*the pin moved Vec3\(-?[0-9.]+, 0\.0, -?[0-9.]+\) onto its axis', label = "the pin's keyhole end on the cylinder's axis (item 63)" },
   "lockpick summary: 2 asked, 1 opened (1 refused); 1 picked, 0 forced, 0 broken by forcing; 2 torque tries, 1 pins broken, 0 times out of pins; 0 left before the end",
+]
+
+[[scenario]]
+name = "lockpick-scripted-door"
+source = "#6146: a locked door whose OnActivate ends in `Activate` opens the lockpicking menu as pressing E on an unscripted one does (docs/spec-notes/lockpicking.md §4); before, it only said it was locked"
+note = "AerotechOfficeInterior01: door 0x000F81B4 (IndDoorSmAnim01, Easy lock, level 25, no key) has SCPT 0x001777EC, `begin OnActivate player` / `Activate` [observed: fnvtool script decompile; the door of player report R-X2QYUFGT]. The player stands by it with 3 bobby pins and Lockpick 30 and activates it at 12 s"
+areas = ["lockpick"]
+paths = ["engine/nvf-play/src/script_events.rs", "engine/nvf-play/src/lockpick.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_NEAR = "000F81B4", NVF_PLAY_TEST_GIVE = "0000000A:3", NVF_PLAY_TEST_ACTIVATE = "12", NVF_PLAY_TEST_LOCKPICK = "1:skill:30" }
+args = ["--cell", "AerotechOfficeInterior01", "--play", "--no-voice", "--no-messages"]
+run_seconds = 20
+order = [[
+  { re = 'its script.s OnActivate ran', label = "the door's script runs its OnActivate" },
+  { re = 'script: lock of 000F81B4: the lockpicking menu is asked for', label = "the script's Activate asks for the lockpicking menu" },
+  { re = 'lockpick: open 0x000F81B4 \S+: Easy lock', label = "the lockpicking menu opens on the door" },
+]]
+expect = [
+  { re = 'on screen: .*is locked \(Easy\)', count = 0, label = "not the bare locked line" },
 ]
 
 [[scenario]]
@@ -11415,11 +11514,11 @@ expect = [
 [[scenario]]
 name = "falling-loading"
 source = "playtest list 4 items 8, 9, 10, 2-3 (physics.md §6.4.2, docs/design/loading-screen.md §1): leaving the Goodsprings gas station the loading screen waits for the arrival's own cells and the player stands (no jump loop or landing after it); running down the owner's steep road at heading 150 keeps the ground; walking residents are drawn between physics steps"
-note = "Ringo greets at about 4 s and the door at 5 s waits for that conversation to end; --no-dialogue-look keeps the view on the door whether the greeting comes before or after the 4 s face aid (with the view turned to Ringo the door was behind the player and never used, run 2026-10-16); the hill run is at 40-50 s (heading 150 left the ground for 22 steps before the fix, `fnvtool phys walk`) The gas station's outside door GSGasStationDoorRef 0x00109040 carries XLOC level 255 and its inside door 0x0010903F none [observed: fnvtool esm decode]; since #2538 the inside door takes its partner's lock. In play a Goodsprings trigger script runs `0x00109040.unlock` before the player can enter [observed: fnvtool script decompile]; the --cell start skips it, so the run unlocks the door at 1 s."
+note = "Ringo greets at about 4 s and the door at 5 s waits for that conversation to end; --no-dialogue-look --no-dialogue-zoom keep the view on the door whether the greeting comes before or after the 4 s face aid (with the view turned to Ringo the door was behind the player and never used, run 2026-10-16; since 2026-11-30 the close-up turns the view to the speaker with the turning off too, hence --no-dialogue-zoom); the hill run is at 40-50 s (heading 150 left the ground for 22 steps before the fix, `fnvtool phys walk`) The gas station's outside door GSGasStationDoorRef 0x00109040 carries XLOC level 255 and its inside door 0x0010903F none [observed: fnvtool esm decode]; since #2538 the inside door takes its partner's lock. In play a Goodsprings trigger script runs `0x00109040.unlock` before the player can enter [observed: fnvtool script decompile]; the --cell start skips it, so the run unlocks the door at 1 s."
 areas = ["physics", "loading", "player-body", "ai"]
 paths = ["crates/fnv-phys/src/character.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/world.rs", "engine/nvf-play/src/loading.rs", "engine/nvf-play/src/phys.rs", "engine/nvforever/src/nav.rs"]
 env = { NVF_PLAY_TEST_SCRIPT = "1:call:0x00109040:Unlock", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_FACE = "4:0010903F", NVF_PLAY_TEST_ACTIVATE = "5", NVF_PLAY_TEST_GOTO = "40:-64168:-8679:7737", NVF_PLAY_TEST_LOOK = "40.5:150:0,44:150:0", NVF_PLAY_TEST_MOVE = "45:1:0,50:0:0" }
-args = ["--cell", "GSGasStation", "--play", "--no-voice", "--hour", "9", "--npc-packages", "all", "--no-dialogue-look"]
+args = ["--cell", "GSGasStation", "--play", "--no-voice", "--hour", "9", "--npc-packages", "all", "--no-dialogue-look", "--no-dialogue-zoom"]
 run_seconds = 53
 order = [[
   "travel to worldspace 000DA726 (WastelandNV)",
@@ -11439,7 +11538,7 @@ note = "The emblem reads once a run though two screens come up, the start's and 
 areas = ["loading"]
 paths = ["engine/nvf-play/src/loading.rs", "engine/nvf-play/src/loading_look.rs", "engine/nvf-play/src/hud_breath.rs", "crates/fnv-world/src/loadscreen.rs"]
 env = { NVF_PLAY_TEST_SCRIPT = "1:call:0x00109040:Unlock", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_FACE = "4:0010903F", NVF_PLAY_TEST_ACTIVATE = "5", NVF_PLAY_TEST_LOADING_SHOT = "loading-screen-look.png" }
-args = ["--cell", "GSGasStation", "--play", "--no-voice", "--hour", "9", "--no-dialogue-look"]
+args = ["--cell", "GSGasStation", "--play", "--no-voice", "--hour", "9", "--no-dialogue-look", "--no-dialogue-zoom"]
 run_seconds = 20
 order = [[
   "loading screen: the start is held until the world can be played",
@@ -12997,6 +13096,7 @@ expect = [
   "pause menu: Settings { selected: None } page for another menu",
   "main menu: New Game",
   "main menu: closed, the intro film plays",
+  { text = "intro: black cover up 0 frame(s) after New Game", count = 1, label = "the film's black cover is up in the frame the menu came down: no frame of the world between them (#6233)" },
   { re = 'intro: playing .*FNVIntro\.bik \(1280x720, \d+ frames\)', label = "the intro film plays" },
   { text = "pointer: hidden (the intro film)", label = "no mouse pointer over the intro film (owner 2026-10-16)" },
   "intro: screenshot intro.png",
@@ -39988,6 +40088,41 @@ expect = [
   { text = "lobby: ExtraGames", label = "the host's Extra co-op games row is taken" },
   { text = "co-op: extra games on", label = "off by default, turned on by the host, kept in the settings" },
 ]
+
+[[scenario]]
+name = "coop-darts-board-hosted"
+source = "co-op matches [design, 2026-12-01]: with the host's Extra Co-op Games on, a darts board in a co-op session opens NVForever's own co-op darts (engine/nvf-play/src/minigames.rs, coop_tables/matches.rs) instead of the mod's script; with no guest the host is alone at the board (the Challenge page offers the modes greyed until enough players are near, Practice plays alone)"
+areas = ["coop", "menus"]
+data_files = ["Darts Minigame.esp"]
+paths = ["engine/nvf-play/src/minigames.rs", "engine/nvf-play/src/match_lobby.rs", "engine/nvf-play/src/darts_foes.rs", "engine/nvf-play/src/coop_tables/matches.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvforever/src/coop/matches.rs", "engine/nvforever/src/darts_world.rs", "crates/fnv-game/src/darts.rs"]
+note = "Written 2026-12-01 beside the code; passed 2026-12-03 on a release build of 7b3f935e2 with the lobby aid setting the row explicitly (72 s). Needs the Darts Minigame plugin in the load order (the board is found by its editor id, so its index does not matter); the host's Extra Co-op Games row turned on by the lobby aid before the board is used at 30 s. Runs in its own NVFOREVER_HOME (coop-darts-home), so the Extra Co-op Games row it keeps is not the runner's."
+env = { NVFOREVER_HOME = "coop-darts-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27993", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,14:extra-games=on,16:back", NVF_PLAY_TEST_NEAR = "zzDartBoartMinigame", NVF_PLAY_TEST_ACTIVATE = "30", NVF_PLAY_TEST_KEYS = "50:tab" }
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--no-voice", "--no-messages", "--plugins", "FalloutNV.esm", "Darts Minigame.esp"]
+run_seconds = 60
+order = [[
+  "co-op: hosting on UDP port 27993",
+  "co-op: extra games on",
+  "darts: open at 0x",
+]]
+forbid = [
+  { text = "camera projection failed", label = "the mod's own script did not run at the board (the native game took the activation)" },
+]
+
+[[scenario]]
+name = "coop-pool-base-table-hosted"
+source = "co-op matches [design, 2026-12-03]: with the host's Extra Co-op Games on, a base-game pool table (the Prospector Saloon's, a PoolTableRuin01 static found by its editor id in the load order) plays as the Pool Table Minigame mod's table in NVForever's own co-op pool (engine/nvf-play/src/pool.rs stand_in, crates/fnv-sim/src/forms.rs editor ids of statics) instead of the mod's script"
+areas = ["coop", "menus"]
+data_files = ["Pool Table Minigame.esp"]
+paths = ["engine/nvf-play/src/pool.rs", "engine/nvf-play/src/coop_tables/matches.rs", "engine/nvf-play/src/extra_games.rs", "crates/fnv-sim/src/forms.rs"]
+note = "Written 2026-12-03 beside the code. Needs the Pool Table Minigame plugin in the load order; the host's Extra Co-op Games row is set on by the lobby aid before the table is used at 30 s. The table is a reference of the base game, so this fails if the form store does not name its static. Runs in its own NVFOREVER_HOME (coop-pool-home), so the Extra Co-op Games row it keeps is not the runner's."
+env = { NVFOREVER_HOME = "coop-pool-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27999", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,14:extra-games=on,16:back", NVF_PLAY_TEST_NEAR = "00107D7B", NVF_PLAY_TEST_ACTIVATE = "30", NVF_PLAY_TEST_KEYS = "50:tab" }
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--no-voice", "--no-messages", "--plugins", "FalloutNV.esm", "Pool Table Minigame.esp"]
+run_seconds = 60
+order = [[
+  "co-op: hosting on UDP port 27999",
+  "co-op: extra games on",
+  "pool: open at 0x00107D7B",
+]]
 
 [[scenario]]
 name = "greenhouse-flat-land"

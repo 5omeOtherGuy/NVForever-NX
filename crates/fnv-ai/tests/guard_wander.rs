@@ -701,7 +701,7 @@ fn fled_through_the_door_and_back(actor: u32) {
     a.settle(guard, now, &t, true);
     assert_eq!(a.state, State::Combat);
     a.combat_began = Some(now - fnv_ai::alert::COMBAT_REACTION_SECONDS - 1.0);
-    s.game.awareness.tactics.flights.insert(guard, Flight { from: FormId::PLAYER_REF, from_at: threat, since: now, spot: None, arrived: None });
+    s.game.awareness.tactics.flights.insert(guard, Flight { from: FormId::PLAYER_REF, from_at: threat, since: now, spot: None, arrived: None, forced: false });
     s.run(15.0);
     assert!(s.events(actor).iter().any(|e| matches!(e, AiEvent::Flee { how: FleeBy::Door { door }, .. } if door.0 == DOOR_YARD)), "{actor:X}: {:?}", s.events(actor));
     assert_eq!(s.ai.agents[&guard].walker.space, Space::Interior(SHED), "{actor:X} fled into the shed: {:?}", s.events(actor));

@@ -450,10 +450,10 @@ pub struct VatsMode {
     blow_lands: bool,
     /// The helper in the world, if one came (§18.2).
     helper: Option<ActiveHelper>,
-    /// The player's kills when the marks began to be fired, and the same once the mode
-    /// ended after firing, for Grim Reaper's Sprint (§18.3).
+    /// The player's kills when the marks began to be fired.
     kills_at_fire: Option<f64>,
-    reward_due: Option<f64>,
+    /// A firing exit, possibly recorded by read_keys before update runs.
+    firing_exit: Option<FiringExit>,
     /// The AP regeneration factor last applied (Nerves of Steel, §18.4), for the log.
     regen_mult: Option<f64>,
     /// SOUN FormIDs by Editor ID, found on first use.
@@ -1447,6 +1447,7 @@ fn update(
 ) {
     let ClassicIn { style, slowdown, kill_cam } = settings;
     let v = &mut *vats;
+    let was_firing = v.phase == Phase::Firing;
     v.now = real.elapsed_secs_f64();
     v.player_rate = kill_cam.as_deref().and_then(|k| k.player_scale()).unwrap_or(1.0);
     v.shot = None;
@@ -1668,10 +1669,12 @@ fn update(
         }
     }
     tick_helper(v, time.delta_secs(), script.as_deref_mut(), &mut sim, &phys, &mut sounds);
-    if let Some(before) = v.reward_due.take() {
+    let exit = v.firing_exit.take();
+    if let Some(before) = exit.as_ref().and_then(|exit| exit.kill_baseline) {
         kill_reward(v, before, script.as_deref_mut(), &mut sim);
     }
     tell_scripts(v, script.as_deref_mut(), &player, combat.rules.vats_classic.player_damage_mult);
+    tell_itr_playback(v, was_firing, exit, script.as_deref_mut(), &mut sim);
 }
 
 /// Spent AP comes back outside the mode (§7.2), faster with the Action Point Regen perks
@@ -1787,13 +1790,17 @@ fn try_enter(v: &mut VatsMode, combat: &Combat, mut script: Option<&mut ScriptSt
     sounds.looping(v, true);
 }
 
+struct FiringExit {
+    kill_baseline: Option<f64>,
+}
+
 /// Leave the mode (§2): marks dropped, reservations freed, the look fading out.
 fn end(v: &mut VatsMode, why: &str, sounds: &mut Sounds) {
     let was = v.phase;
     v.phase = Phase::Off;
     v.put_away = std::mem::take(&mut v.drew_weapon) && v.fired == 0;
     if was == Phase::Firing {
-        v.reward_due = v.kills_at_fire.take();
+        v.firing_exit = Some(FiringExit { kill_baseline: v.kills_at_fire.take() });
     }
     v.run = None;
     v.shot = None;
@@ -3157,6 +3164,27 @@ fn kill_reward(v: &mut VatsMode, before: f64, script: Option<&mut ScriptState>, 
         info!("vats mode: {kills:.0} killed: the Player Kill AP Reward perks give {reward:.0} AP back ({back:.0} restored)");
     }
 }
+
+fn tell_itr_playback(v: &VatsMode, was_firing: bool, exit: Option<FiringExit>, script: Option<&mut ScriptState>, sim: &mut SimState) {
+    let firing = v.phase == Phase::Firing;
+    let edge = match exit {
+        Some(_) => fnv_game::vats::itr_playback_event(true, false),
+        None => fnv_game::vats::itr_playback_event(was_firing, firing).filter(|_| firing),
+    };
+    let Some((key, event)) = edge else { return };
+    let Some(rt) = script.and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.handled(key)) else { return };
+    let arg = if let Some(exit) = exit {
+        let kills = exit.kill_baseline.map_or(0.0, |before| (rt.game.player_kill_count() - before).max(0.0).trunc());
+        fnv_script::vm::XVal::Num(kills)
+    } else {
+        fnv_script::vm::XVal::Ref(v.queue.marks().first().map_or(0, |mark| mark.target.0))
+    };
+    with_world(rt, sim, |rt| rt.game.dispatch_event(event, vec![arg], None));
+}
+
+#[cfg(test)]
+#[path = "vats_mode/itr_playback_tests.rs"]
+mod itr_playback_tests;
 
 /// GetVATSMode and GetVATSValue's view of the mode (§12).
 fn tell_scripts(v: &VatsMode, script: Option<&mut ScriptState>, player: &Player, damage_mult: f32) {

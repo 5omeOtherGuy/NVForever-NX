@@ -1,10 +1,22 @@
 // Tests the sole wrapper reader, not a second test Bridge or direct core event call.
-use nvf_play::pipboy::{self as map_pip, data::{self as map_data, touch_map::TouchMap, travel::{FastTravelAsk,FastTravelGo}},touch_items::TouchItems};
+use nvf_play::pipboy::{self as map_pip, data::{self as map_data, touch_map::TouchMap, travel::{FastTravelAsk,FastTravelConfirmed,FastTravelGo}},touch_items::TouchItems};
 
 #[derive(Resource,Default)]
-struct MapParentSeen {asks:Vec<u32>,go:Vec<u32>}
-fn observe_map_parent(mut ask:MessageReader<FastTravelAsk>,mut go:MessageReader<FastTravelGo>,mut seen:ResMut<MapParentSeen>) {
-    seen.asks.extend(ask.read().map(|m|m.0));seen.go.extend(go.read().map(|m|m.0));
+struct MapParentSeen {
+    asks: Vec<u32>,
+    confirmations: Vec<u32>,
+    go: Vec<u32>,
+}
+
+fn observe_map_parent(
+    mut ask: MessageReader<FastTravelAsk>,
+    mut confirmed: MessageReader<FastTravelConfirmed>,
+    mut go: MessageReader<FastTravelGo>,
+    mut seen: ResMut<MapParentSeen>,
+) {
+    seen.asks.extend(ask.read().map(|m| m.0));
+    seen.confirmations.extend(confirmed.read().map(|m| m.0));
+    seen.go.extend(go.read().map(|m| m.0));
 }
 fn map_parent_scene(enabled:bool)->(App,Entity) {
     use fnv_esm::raw::{write_subrecords,Subrecord};
@@ -43,7 +55,7 @@ fn map_parent_scene(enabled:bool)->(App,Entity) {
         .init_resource::<nvf_play::pad::PadGlyphs>().init_resource::<MapParentSeen>()
         // PlayPlugin normally gets this real DATA Input.menu stream from MenuPlugin.
         .add_message::<nvf_play::menu::MenuInput>()
-        .add_message::<FastTravelAsk>().add_message::<FastTravelGo>()
+        .add_message::<FastTravelAsk>().add_message::<FastTravelConfirmed>().add_message::<FastTravelGo>()
         .add_message::<map_data::SummonCompanions>()
         .add_systems(Update,map_data::draw.after(map_pip::flat_screen))
         .add_systems(Update,observe_map_parent.after(map_data::draw));
@@ -83,7 +95,7 @@ fn sole_parent_raw_map_pan_and_pinch_precede_default_off_and_enabled_bar_generic
         touch(&mut app,w,2100,TouchPhase::Ended,moved.x,moved.y);
         if pinch {touch(&mut app,w,2101,TouchPhase::Ended,b.x,b.y);}
         app.update();for _ in 0..5 {app.update();}
-        let seen=app.world().resource::<MapParentSeen>();assert!(seen.asks.is_empty()&&seen.go.is_empty());
+        let seen=app.world().resource::<MapParentSeen>();assert!(seen.asks.is_empty() && seen.confirmations.is_empty() && seen.go.is_empty());
         let seen=app.world().resource::<DefaultMenuTouchSeen>();assert_eq!((seen.presses,seen.releases,seen.scrolls),(0,0,0));
         assert!(app.world().resource::<nvf_play::hotkeys::Hotkeys>().0.iter().all(Option::is_none));
         assert!(!app.world().resource::<TouchMap>().captures());
@@ -96,6 +108,7 @@ fn sole_parent_raw_marker_tap_uses_real_record_and_existing_travel_request_once_
         touch(&mut app,w,2200,TouchPhase::Started,p.x,p.y);app.update();assert_map_parent_owner(&app,2200);
         touch(&mut app,w,2200,TouchPhase::Ended,p.x,p.y);app.update();for _ in 0..5 {app.update();}
         assert_eq!(app.world().resource::<MapParentSeen>().asks,[0xF811]);
+        assert!(app.world().resource::<MapParentSeen>().confirmations.is_empty());
         assert!(app.world().resource::<MapParentSeen>().go.is_empty(),"touch only asks; legal travel still owns confirmation");
         let seen=app.world().resource::<DefaultMenuTouchSeen>();assert_eq!((seen.presses,seen.releases,seen.scrolls),(0,0,0));
         assert!(app.world().resource::<TouchState>().contacts.is_empty());
@@ -133,6 +146,7 @@ fn actual_device_map_consumer_rejects_same_sized_target_switch_after_raw_end_but
         assert_eq!(app.world().resource::<MapParentSeen>().asks,
             if target_case=="same-window" {vec![0xF811]}else{vec![]},
             "late consumer admission must validate the actual render destination, not just camera dimensions");
+        assert!(app.world().resource::<MapParentSeen>().confirmations.is_empty());
         assert!(app.world().resource::<MapParentSeen>().go.is_empty());
         let camera={let world=app.world_mut();let mut q=world.query_filtered::<Entity,With<nvf_play::PlayerCamera>>();q.single(world).unwrap()};
         let info=app.world().get::<Camera>(camera).unwrap().computed.target_info.as_ref().unwrap();

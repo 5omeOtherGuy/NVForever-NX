@@ -40,7 +40,7 @@
 
 use crate::combat::{apply_hit, ActorHit, CombatStats, HitFeedback};
 use crate::activate::HudMessage;
-use crate::script::ScriptState;
+use crate::script::{with_world, ScriptState};
 use crate::sfx::{PlaySound, Sfx};
 use crate::sim::SimState;
 use crate::PlaySet;
@@ -106,11 +106,16 @@ impl FallRules {
     }
 }
 
+struct Airborne {
+    apex: f32,
+    last: f32,
+    seconds: f32,
+}
+
 /// The falls in progress, by character.
 #[derive(Resource, Default)]
 pub struct Falls {
-    /// By character id: the highest feet height of the fall, and where the last step ended.
-    open: HashMap<u32, (f32, f32)>,
+    open: HashMap<u32, Airborne>,
     rules: Option<FallRules>,
     /// By worldspace: whether it is flagged "Don't Allow NPC Fall Damage".
     no_npc_damage: HashMap<u32, bool>,
@@ -134,6 +139,8 @@ pub const WORLD_NO_NPC_FALL_DAMAGE: u8 = 0x40;
 pub struct Fell {
     pub actor: FormId,
     pub height: f32,
+    /// Simulation seconds elapsed before the landing step.
+    pub air_time: f32,
     /// The feet where it landed (game space).
     pub feet: [f32; 3],
 }
@@ -153,9 +160,9 @@ pub fn leg_hit(leg: u16, damage: f32) -> fnv_game::combat::LimbHit {
 }
 
 impl Falls {
-    /// One physics step of character `id` that started with the feet at `start_z`; the
-    /// fall's height when the step landed it on land.
-    pub fn step(&mut self, id: u32, start_z: f32, s: &CharacterStep) -> Option<f32> {
+    /// One physics step of character `id`. A ground contact ends the tracked fall
+    /// and returns its height and airborne seconds.
+    pub fn step(&mut self, id: u32, start_z: f32, s: &CharacterStep, dt: f32) -> Option<(f32, f32)> {
         // The loaded save's fall top goes with the player's first step after the load.
         let loaded = if self.player == Some(id) { self.loaded_top.take() } else { None };
         if s.swimming {
@@ -165,23 +172,27 @@ impl Falls {
         let end = s.feet[2];
         if s.grounded {
             let fall = self.open.remove(&id);
-            return s.landed_speed.and(fall).map(|(apex, last)| {
-                let apex = if (start_z - last).abs() > PLACED_JUMP { start_z } else { apex.max(start_z) };
-                (apex.max(loaded.unwrap_or(f32::MIN)) - end).max(0.0)
+            return s.landed_speed.and(fall).map(|fall| {
+                let placed = (start_z - fall.last).abs() > PLACED_JUMP;
+                let apex = if placed { start_z } else { fall.apex.max(start_z) };
+                let height = (apex.max(loaded.unwrap_or(f32::MIN)) - end).max(0.0);
+                (height, if placed { 0.0 } else { fall.seconds })
             });
         }
-        let e = self.open.entry(id).or_insert((start_z, start_z));
-        if (start_z - e.1).abs() > PLACED_JUMP {
-            e.0 = start_z;
+        let fall = self.open.entry(id).or_insert(Airborne { apex: start_z, last: start_z, seconds: 0.0 });
+        if (start_z - fall.last).abs() > PLACED_JUMP {
+            fall.apex = start_z;
+            fall.seconds = 0.0;
         }
-        e.0 = e.0.max(start_z).max(end).max(loaded.unwrap_or(f32::MIN));
-        e.1 = end;
+        fall.apex = fall.apex.max(start_z).max(end).max(loaded.unwrap_or(f32::MIN));
+        fall.last = end;
+        fall.seconds += dt;
         None
     }
 
     /// The top of the player's fall now, when the player is in the air.
     pub fn player_top(&self) -> Option<f32> {
-        self.player.and_then(|id| self.open.get(&id)).map(|e| e.0)
+        self.player.and_then(|id| self.open.get(&id)).map(|e| e.apex)
     }
 
     /// The player's character id, for ResetFallTime.
@@ -194,7 +205,14 @@ impl Falls {
     pub fn reset(&mut self, actor: FormId) {
         let id = if actor == FormId::PLAYER_REF { self.player } else { Some(actor.0) };
         if let Some(e) = id.and_then(|id| self.open.get_mut(&id)) {
-            e.0 = e.1;
+            e.apex = e.last;
+        }
+    }
+
+    /// End the landing event's airborne intervals at a save load.
+    pub(crate) fn reset_landing_airtime(&mut self) {
+        for fall in self.open.values_mut() {
+            fall.seconds = 0.0;
         }
     }
 
@@ -209,7 +227,9 @@ pub struct FallsPlugin;
 impl Plugin for FallsPlugin {
     fn build(&self, app: &mut App) {
         crate::save::add_save_hook(app, FALL_SAVE_HOOK);
-        app.init_resource::<Falls>().add_message::<Fell>().add_systems(Update, hurt.in_set(PlaySet::Activation).run_if(resource_exists::<SimState>).run_if(resource_exists::<CombatStats>).run_if(resource_exists::<HitFeedback>));
+        app.init_resource::<Falls>().add_message::<Fell>()
+            .add_systems(Update, report_landings.in_set(PlaySet::Activation).before(hurt))
+            .add_systems(Update, hurt.in_set(PlaySet::Activation).run_if(resource_exists::<SimState>).run_if(resource_exists::<CombatStats>).run_if(resource_exists::<HitFeedback>));
     }
 }
 
@@ -229,6 +249,16 @@ pub const FALL_SAVE_HOOK: crate::save::SaveHook = crate::save::SaveHook {
     },
     remap: None,
 };
+
+fn report_landings(mut fell: MessageReader<Fell>, mut sim: Option<ResMut<SimState>>, mut script: Option<ResMut<ScriptState>>) {
+    let Some((rt, sim)) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.has_itr_actor_landed_handlers()).zip(sim.as_deref_mut()) else {
+        fell.clear();
+        return;
+    };
+    for landing in fell.read().filter(|landing| landing.air_time > 0.0) {
+        with_world(rt, sim, |rt| rt.game.itr_actor_landed(landing.actor, landing.air_time));
+    }
+}
 
 /// The body part locations a deadly fall takes off with the Fall Deaths Cause
 /// Dismemberment tweak: Left Leg 1 and Right Leg 1 (`fnv_combat::data` part types) [design: docs/design/tweaks.md].
@@ -354,10 +384,15 @@ fn crippled_leg(g: &mut fnv_game::Game) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[path = "itr_actor_landed.rs"]
+    mod itr_actor_landed;
+
     use super::*;
 
+    const DT: f32 = 1.0 / 60.0;
+
     fn step(z: f32, grounded: bool, landed: Option<f32>, swimming: bool) -> CharacterStep {
-        CharacterStep { feet: [0.0, 0.0, z], grounded, sliding: false, landed_speed: landed, gap: 0.0, swimming, touched: Vec::new() }
+        CharacterStep { feet: [0.0, 0.0, z], grounded, sliding: false, landed_speed: landed, jump_started: false, gap: 0.0, swimming, touched: Vec::new() }
     }
 
     #[test]
@@ -389,13 +424,13 @@ mod tests {
     fn height_is_from_the_top_of_the_fall() {
         let mut f = Falls::default();
         // A jump: up 60 from 100, then down to 0 (a ledge 100 below).
-        assert_eq!(f.step(1, 100.0, &step(130.0, false, None, false)), None);
-        assert_eq!(f.step(1, 130.0, &step(160.0, false, None, false)), None);
-        assert_eq!(f.step(1, 160.0, &step(80.0, false, None, false)), None);
-        let h = f.step(1, 80.0, &step(0.0, true, Some(500.0), false)).expect("landed");
+        assert_eq!(f.step(1, 100.0, &step(130.0, false, None, false), DT), None);
+        assert_eq!(f.step(1, 130.0, &step(160.0, false, None, false), DT), None);
+        assert_eq!(f.step(1, 160.0, &step(80.0, false, None, false), DT), None);
+        let (h, _) = f.step(1, 80.0, &step(0.0, true, Some(500.0), false), DT).expect("landed");
         assert!((h - 160.0).abs() < 1e-3);
         // Walking on: no fall.
-        assert_eq!(f.step(1, 0.0, &step(0.0, true, None, false)), None);
+        assert_eq!(f.step(1, 0.0, &step(0.0, true, None, false), DT), None);
     }
 
     #[test]
@@ -404,33 +439,33 @@ mod tests {
         f.note_player(14);
         // Saved falling from 900; loaded, the player is put at 500 in the air.
         f.loaded_top = Some(900.0);
-        f.step(14, 500.0, &step(490.0, false, None, false));
+        f.step(14, 500.0, &step(490.0, false, None, false), DT);
         assert_eq!(f.player_top(), Some(900.0));
-        let h = f.step(14, 490.0, &step(0.0, true, Some(800.0), false)).expect("landed");
+        let (h, _) = f.step(14, 490.0, &step(0.0, true, Some(800.0), false), DT).expect("landed");
         assert!((h - 900.0).abs() < 1e-3);
         // Only once, and only for the player.
         f.loaded_top = Some(900.0);
-        f.step(5, 500.0, &step(490.0, false, None, false));
+        f.step(5, 500.0, &step(490.0, false, None, false), DT);
         assert_eq!(f.loaded_top, Some(900.0));
-        f.step(14, 100.0, &step(90.0, false, None, false));
-        f.step(14, 90.0, &step(80.0, false, None, false));
+        f.step(14, 100.0, &step(90.0, false, None, false), DT);
+        f.step(14, 90.0, &step(80.0, false, None, false), DT);
         assert_eq!(f.player_top(), Some(900.0));
-        f.step(14, 80.0, &step(0.0, true, Some(10.0), false));
-        f.step(14, 100.0, &step(90.0, false, None, false));
+        f.step(14, 80.0, &step(0.0, true, Some(10.0), false), DT);
+        f.step(14, 100.0, &step(90.0, false, None, false), DT);
         assert_eq!(f.player_top(), Some(100.0));
     }
 
     #[test]
     fn water_and_placement() {
         let mut f = Falls::default();
-        f.step(2, 2000.0, &step(1990.0, false, None, false));
+        f.step(2, 2000.0, &step(1990.0, false, None, false), DT);
         // Into the water: forgotten.
-        assert_eq!(f.step(2, 1990.0, &step(0.0, false, None, true)), None);
-        assert_eq!(f.step(2, 0.0, &step(0.0, true, Some(10.0), false)), None);
+        assert_eq!(f.step(2, 1990.0, &step(0.0, false, None, true), DT), None);
+        assert_eq!(f.step(2, 0.0, &step(0.0, true, Some(10.0), false), DT), None);
         // Falling from 3000, put at 700 mid-air: the fall counts from 700.
-        f.step(3, 3000.0, &step(2990.0, false, None, false));
-        f.step(3, 700.0, &step(690.0, false, None, false));
-        let h = f.step(3, 690.0, &step(0.0, true, Some(900.0), false)).expect("landed");
+        f.step(3, 3000.0, &step(2990.0, false, None, false), DT);
+        f.step(3, 700.0, &step(690.0, false, None, false), DT);
+        let (h, _) = f.step(3, 690.0, &step(0.0, true, Some(900.0), false), DT).expect("landed");
         assert!((h - 700.0).abs() < 1e-3);
     }
 }

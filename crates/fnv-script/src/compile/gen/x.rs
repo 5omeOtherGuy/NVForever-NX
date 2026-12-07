@@ -9,7 +9,9 @@
 //! and `&&` binds tighter than `||` [documented; observed in the bytes the GECK with xNVSE
 //! wrote, docs/spec-notes/ext-bytecode.md]; the other binary operators group left to right
 //! and the compound assignments right to left [hypothesis, probes in
-//! tools/capture/ext-probes/expressions].
+//! tools/capture/ext-probes/expressions]. Unary bitwise NOT `~` is parsed as a
+//! right-associative prefix operator at precedence 12 [hypothesis/design: not listed in
+//! the GECK wiki NVSE Expressions table; see docs/spec-notes/ext-syntax.md].
 //!
 //! A function inside an expression takes up to as many arguments as it has parameters. An
 //! argument is an operand: `Player.GetActorValue Health + 50` is `(GetAV Health) + 50`
@@ -122,6 +124,7 @@ fn prefix(t: &XTok) -> Option<(XUnary, u8)> {
         "#" => (XUnary::Numericize, 25),
         "*" => (XUnary::Unbox, 25),
         "&" => (XUnary::Box, 25),
+        "~" => (XUnary::BitNot, 25),
         "!" => (XUnary::Not, 27),
         _ => return None,
     })
@@ -144,7 +147,7 @@ fn starts_operand(t: Option<&XTok>) -> bool {
     match t {
         Some(t) => match t.kind {
             XKind::Word | XKind::Num | XKind::Str | XKind::Open => true,
-            XKind::Op => matches!(t.text.as_str(), "$" | "#" | "!"),
+            XKind::Op => matches!(t.text.as_str(), "$" | "#" | "!" | "~"),
             _ => false,
         },
         None => false,

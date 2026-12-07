@@ -1696,6 +1696,13 @@ impl Vm<'_, '_> {
                 match op {
                     XUnary::Neg => XVal::Num(-v.num()?),
                     XUnary::Not => unreachable!(),
+                    // [design] 64-bit signed truncating complement alongside `&`, `|`, `<<`, `>>`,
+                    // mapping non-finite (`NaN`/`±Inf`) operands to `0` (`~0 = -1`).
+                    XUnary::BitNot => {
+                        let n = v.num()?;
+                        let bits = if n.is_finite() { n.trunc() as i64 } else { 0 };
+                        XVal::Num((!bits) as f64)
+                    }
                     XUnary::Stringize => XVal::Str(match v {
                         XVal::Array(id) => self.stringize_array(id)?,
                         other => self.text_of(&other)?,

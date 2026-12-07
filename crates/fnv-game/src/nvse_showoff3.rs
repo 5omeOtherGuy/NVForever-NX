@@ -243,7 +243,7 @@ impl Game<'_> {
         let mut due: Vec<(FormId, String, f64)> = Vec::new();
         for (k, t) in &self.jip2.timers {
             let flags = self.showoff.countdowns.get(k).map_or(7, |c| c.1);
-            if t.2 || flags & 256 == 0 {
+            if t.paused || flags & 256 == 0 {
                 continue;
             }
             due.push((k.0, k.1.clone(), if flags & 4 == 0 { 1.0 } else { dt }));

@@ -171,7 +171,7 @@ Settings]. A tagged skill gains `fAVDTagSkillBonus` (15) [documented].
 | 12 | Action Points | `fAVDActionPointsBase` (65) + `fAVDActionPointsMult` (3) × Agility | names [documented: Settings]; values [observed: masters]; the form [hypothesis] |
 | 13 | Carry Weight | `fAVDCarryWeightsBase` (150) + `fAVDCarryWeightMult` (10) × Strength | [observed in game: 200 at Strength 5, 160 at Strength 1, simulation.md §3] |
 | 14 | Critical Chance | `fAVDCritLuckBase` (0) + `fAVDCritLuckMult` (1) × Luck | [documented: Critical Hit Chance Formula] |
-| 15 | Heal Rate | 0 | [hypothesis]; the masters hold `fAVDHealRateEndurance6Bonus` to `…10Bonus` (5, 5, 5, 10, 10) [observed], unread |
+| 15 | Heal Rate | `fAVDHealRateBase` (0) + `fAVDHealRateEndurance<6..10>Bonus` (0 for END 1–5; 5 for END 6–8; 10 for END 9–10) | values [observed: `FalloutNV.esm` holds `fAVDHealRateEndurance6Bonus` to `…10Bonus` (5, 5, 5, 10, 10)]; `fAVDHealRateBase` [documented: Complete_List_of_GameSettings]; the form [hypothesis] |
 | 16 | Health | the maximum health of combat-rules.md §9 | as there |
 | 17 | Melee Damage | `fAVDMeleeDamageStrengthMult` (0.5) × (`fAVDMeleeDamageStrengthOffset` (0) + Strength) | [documented: Weapon Damage Formula] |
 | 56 | Unarmed Damage | `fAVDUnarmedDamageBase` (0.5) + `fAVDUnarmedDamageMult` (0.05) × Unarmed | [documented: Weapon Damage Formula] |

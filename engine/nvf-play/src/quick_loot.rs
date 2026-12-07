@@ -892,7 +892,7 @@ pub(crate) fn follow(
     // A body's dropped weapon taken: picked up from the world (`menu::model::Row::reference`).
     for id in &a.picked {
         info!("quick loot: picked up reference {id} lying beside 0x{:08X}", s.target);
-        changed.write(RefChanged::new(id.0));
+        changed.write(RefChanged::picked_up(id.0, FormId::PLAYER_REF.0));
     }
     if cmd == Command::TakeAll && !a.taken.is_empty() {
         sounds.write(crate::ui_sounds::UiSound { menu: crate::ui_sounds::UiMenu::Container, event: crate::ui_sounds::UiEvent::TakeAll });

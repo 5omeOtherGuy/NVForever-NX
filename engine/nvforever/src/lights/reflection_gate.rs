@@ -22,6 +22,9 @@
 //!
 //! Without `NVF_PBR_REFLECT` the edited text compiles to what it compiled to without
 //! `ENVIRONMENT_MAP`: nothing of the environment map is read, whatever the view has.
+//!
+//! Under Physical lighting the view's diffuse cube is the sky's and stays on every surface;
+//! only the specular cube is paired (#5367, [`PHYSICAL_PAIR_EDITS`]).
 
 /// The edits [documented: engine/vendor/bevy_pbr/src/render/pbr_functions.wesl, bevy_pbr
 /// 0.20.1, after lights/display_shader.rs `DISPLAY_EDITS`, the sun visibility's and the
@@ -76,66 +79,61 @@ pub const GATE_EDITS: [(&str, &str); 4] = [
 /// `@if(ENVIRONMENT_MAP)` afterwards (a new block in a later Bevy would leak the cube to
 /// every lit shader).
 pub fn gate_patched(source: &str) -> Option<String> {
-    let out = apply_edits(source, &GATE_EDITS).or_else(|| physical_gated(source))?;
+    let out = apply_edits(source, &GATE_EDITS)?;
     ungated_blocks(&out).is_empty().then_some(out)
 }
 
-/// [`GATE_EDITS`] on the physical light loop (display_shader.rs `PHYSICAL_EDITS`; Physical
-/// lighting in a run whose world camera gets the reflection cube, lights.rs `gating`): the
-/// specular line takes the physical weight, and the two ambient paths become one. The view's
-/// environment map is then always the reflection cube, whose diffuse light is black by design
-/// (nvf_assets reflection_cube.rs), never the sky's image-based light (physical_ibl.rs makes
-/// none in such a run), so every fragment, a NIF with the opt-in (every NIF main pass has it)
-/// or not, takes the flat ambient that the no-environment-map path gives: Bevy's ambient call
-/// with the diffuse share left to the display weights' block, and that block's flat diffuse
-/// ambient. A fragment that reads the cube (the opt-in and a weight above 0: an authored
-/// material) takes its highlight from the cube, not from the ambient call as well [design,
-/// graphics-enhanced.md §3.25].
-pub const PHYSICAL_GATE_EDITS: [(&str, &str); 6] = [
-    GATE_EDITS[0],
-    (
-        "        indirect_light += environment_light.specular * nvf_ibl_spec_ao;\n    }\n}\n",
-        "        indirect_light += environment_light.specular * nvf_ibl_spec_ao;\n    }\n    }\n}\n",
-    ),
-    (
-        "@if(ENVIRONMENT_MAP)
-    if (enable_ambient && !nvf_display) {
-        indirect_light += ambient::ambient_light(in.world_position, in.N, in.V, NdotV, diffuse_color, F0, perceptual_roughness, diffuse_occlusion);
+/// The reflection pairing on the physical light loop (display_shader.rs `PHYSICAL_EDITS`
+/// with the ambient occlusion's physical hook; Physical lighting in a run whose world camera
+/// gets the reflection cube, lights.rs `pairing`; #5367) [design, graphics-enhanced.md §3.25].
+/// The world camera's `EnvironmentMapLight` then holds the sky's linear diffuse cube and the
+/// reflection cube as its specular cube (physical_ibl.rs `select_specular_map`); one view
+/// binds one specular cube, so the sky's own specular cube is not bound there. Every
+/// fragment keeps the sky's diffuse light. Only a fragment that opts in (`NVF_PBR_REFLECT`,
+/// every NIF main pass in such a run) with a weight above 0 (`specular_occlusion`, which
+/// nif_material.wesl sets to 0 for a material that is not authored, as under display-value
+/// lighting) reads the cube's specular. Every other fragment (terrain, trees, grass, water,
+/// a NIF that is not authored) takes its reflection from the sky's linear diffuse cube read
+/// along the reflected direction: the sky's light averaged over a cosine lobe, which stands
+/// for the sky's specular light at full roughness, with Bevy's split-sum weight (as
+/// environment_map.wesl `environment_map_light`'s `FssEss`) and the occlusion the sky's
+/// light takes. Rough surfaces lose little by it; smooth ones that are not authored reflect
+/// a blurred sky.
+pub const PHYSICAL_PAIR_EDITS: [(&str, &str); 1] = [(
+    "    if (!use_ssr) {
+        indirect_light += environment_light.specular * nvf_ibl_spec_ao;
     }
-@if(!ENVIRONMENT_MAP)
-    if (enable_ambient) {
-        indirect_light += ambient::ambient_light(in.world_position, in.N, in.V, NdotV, select(diffuse_color, vec3(0.0), nvf_display), F0,",
-        "    // NVForever reflection gate under Physical lighting (nvforever lights/reflection_gate.rs):
-    // the view's environment map is the reflection cube, whose diffuse light is black, so
-    // every fragment takes the flat ambient, as without an environment map; one that reads
-    // the cube takes its highlight from the cube alone.
-    var nvf_ambient_f0 = F0;
-@if(ENVIRONMENT_MAP && NVF_PBR_REFLECT)
-    if specular_occlusion > 0.0 { nvf_ambient_f0 = vec3(0.0); }
-    if (enable_ambient) {
-        indirect_light += ambient::ambient_light(in.world_position, in.N, in.V, NdotV, select(diffuse_color, vec3(0.0), nvf_display), nvf_ambient_f0,",
-    ),
-    GATE_EDITS[2],
-    GATE_EDITS[3],
-    (
-        "        @if(ENVIRONMENT_MAP) {
-            indirect_light *= nvf_w.x;
-            if (view_bindings::light_probes.view_cubemap_index < 0) {
-                let nvf_env_fallback_lin = lighting::nvf_srgb_to_linear_hdr(view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure) * diffuse_occlusion;
-                indirect_light += diffuse_color * nvf_env_fallback_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6);
-            }
+",
+    "    if (!use_ssr) {
+        // NVForever reflection pairing under Physical lighting (nvforever lights/reflection_gate.rs):
+        // the view's specular cube is the reflection cube, made for authored materials. An
+        // opted-in fragment with a weight above 0 reads it; every other one takes the sky's
+        // linear diffuse cube along its reflection instead.
+        var nvf_reads_cube = false;
+        @if(NVF_PBR_REFLECT)
+        nvf_reads_cube = specular_occlusion > 0.0;
+        if nvf_reads_cube {
+            indirect_light += environment_light.specular * nvf_ibl_spec_ao;
+        } else {
+            var nvf_sky_layer = lighting_input.layers[LAYER_BASE];
+            nvf_sky_layer.N = R;
+            let nvf_sky_r = environment_map::compute_radiances(nvf_sky_layer, &clusterable_object_index_ranges, in.world_position.xyz, false).irradiance;
+            var nvf_sky_spec_ao = diffuse_occlusion.x;
+            @if(NVF_AMBIENT_OCCLUSION)
+            nvf_sky_spec_ao = nvf_sky_spec_ao * nvf_specular_ao(NdotV, nvf_ao_ambient * nvf_ibl_sky_factor, roughness);
+            let nvf_sky_fss = (F0 * F_ab.x + F_ab.y) * saturate(dot(F0, vec3(50.0 * 0.33)));
+            indirect_light += nvf_sky_fss * nvf_sky_r * nvf_sky_spec_ao; // nvf_physical_sky_specular
         }
-        @if(!ENVIRONMENT_MAP) {
+    }
 ",
-        "        // NVForever reflection gate under Physical lighting: the flat diffuse ambient,
-        // whatever the view's environment map (the reflection cube, black diffuse light).
-        {
-",
-    ),
-];
+)];
 
-fn physical_gated(source: &str) -> Option<String> {
-    apply_edits(source, &PHYSICAL_GATE_EDITS)
+/// `source` (lights.rs's patched physical `pbr_functions`) with [`PHYSICAL_PAIR_EDITS`];
+/// `None` when the anchor is missing (Bevy or an earlier patch changed), and the caller
+/// keeps `source` and leaves reflections off (no cube is attached, so every surface keeps
+/// the sky's light).
+pub fn physical_pair_patched(source: &str) -> Option<String> {
+    apply_edits(source, &PHYSICAL_PAIR_EDITS)
 }
 
 /// `source` with `edits`, each at the first occurrence of its anchor after the last edit.

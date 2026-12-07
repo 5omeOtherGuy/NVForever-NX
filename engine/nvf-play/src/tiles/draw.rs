@@ -1023,6 +1023,25 @@ pub fn pieces(ui: &Ui, menu: TileId, measure: &layout::Measure<'_>, select: Sele
     pieces_with_fonts(ui, menu, measure, &font_number, select, t15)
 }
 
+/// [design, #5837] Show focus at an empty inventory search tile while its script-visible
+/// string remains the empty query.
+pub(super) fn inventory_search_caret(ui: &Ui, bar: TileId, fonts: &mut FontKit<'_>) -> Option<Piece> {
+    let tile = ui.tile(bar);
+    if tile.get("string").is_some_and(|query| !query.text().is_empty()) {
+        return None;
+    }
+    let font = tile.get("font").map_or(0.0, fnv_ui::Value::num);
+    let number = fonts.font_number(font);
+    let measure = fonts.menu_measure(&[font]);
+    let mut item = layout::layout_visible(ui, bar, &measure, true).into_iter().next()?;
+    let Kind::Text(text) = &mut item.kind else { return None };
+    text.string.push('|');
+    let (width, height) = measure(font, &text.string, text.wrapwidth);
+    item.rect.width = width;
+    item.rect.height = height;
+    piece_from_item(ui, &item, true, false, &|_| number)
+}
+
 /// [`pieces`] with an explicit font-ID resolver (`resolve_font`), used when `xfonts`
 /// extended slots may be loaded [design: fonts.md §4.1].
 pub fn pieces_with_fonts(

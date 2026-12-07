@@ -11,8 +11,8 @@
 //! play, in every menu, on the main menu and while loading. The combination's keys reach
 //! nothing else:
 //! - its Enter is not pressed for the menus (no row or button acts on it), and holding it
-//!   does not switch again (its press is taken, the key stays down, so its repeats press
-//!   nothing);
+//!   does not switch again while the key stays down. Menu Search resets captured keys,
+//!   so repeats for those keys cannot trigger the combination either;
 //! - its Alt is let go for the rest of the game until it is lifted (or pressed afresh), so
 //!   Left Alt's Block stops once Enter goes down and its repeats do not start it again.
 //!   Alt alone before Enter does block as it always has: Alt cannot be told apart from a
@@ -30,6 +30,7 @@
 //! such combination. The switch is logged ("full screen key: Alt+Enter: full screen on"),
 //! and nvforever's `window_mode` logs the mode the window takes.
 
+use crate::tiles::inventory_menu::InventorySearch;
 use bevy::input::keyboard::{KeyboardFocusLost, KeyboardInput};
 use bevy::input::ButtonState;
 use bevy::prelude::*;
@@ -54,6 +55,12 @@ pub(crate) struct Alts {
 /// Alt+Enter asked for this frame, for [`switch`].
 #[derive(Resource, Default)]
 pub(crate) struct Asked(bool);
+
+impl Asked {
+    pub(crate) fn consumed_enter(&self) -> bool {
+        self.0
+    }
+}
 
 /// What one frame's keys do to [`Alts`] and whether they make the combination, for each
 /// Alt: `pressed` (as the game's keys have it now), `struck` and `lifted` (the keyboard's
@@ -106,11 +113,20 @@ pub(crate) fn read(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut alts: ResMut<Alts>,
     mut asked: ResMut<Asked>,
+    search: Option<Res<InventorySearch>>,
 ) {
     // Read both readers in full (`|`, not `||`).
     let focus = (focused.read().count() > 0) | (lost.read().count() > 0);
     let (mut repeated, mut lifted, mut struck) = ([false; 2], [false; 2], [false; 2]);
+    let captured = ENTERS.map(|key| search.as_ref().is_some_and(|s| s.holds_key(key)));
+    let (mut enter_event, mut enter_struck) = ([false; 2], [false; 2]);
     for e in events.read() {
+        if let Some(i) = ENTERS.iter().position(|k| *k == e.key_code).filter(|&i| captured[i]) {
+            enter_event[i] = true;
+            enter_struck[i] |= e.state.is_pressed() && !e.repeat
+                && switching.as_ref().is_none_or(|s| s.allows(e));
+            continue;
+        }
         let Some(i) = ALTS.iter().position(|k| *k == e.key_code) else { continue };
         // The shared filter always allows releases [design, #2200].
         if e.state.is_pressed() && switching.as_ref().is_some_and(|s| !s.allows(e)) {
@@ -126,7 +142,11 @@ pub(crate) fn read(
     let pressed = ALTS.map(|k| view.pressed(k));
     // A fresh press: the keyboard's own, or the test aid's (it sends no keyboard event).
     let fresh = [0, 1].map(|i| struck[i] || (view.just_pressed(ALTS[i]) && !repeated[i]));
-    let enter = view.any_just_pressed(ENTERS);
+    // Search can reset a held Enter, so Bevy's next edge may come from an OS repeat.
+    // Without a keyboard event for this key, accept the test aid's raw edge.
+    let enter = ENTERS.into_iter().enumerate().any(|(i, key)| {
+        view.just_pressed(key) && (!captured[i] || enter_struck[i] || !enter_event[i])
+    });
     drop(view);
     let os = if enter { alts_down() } else { None };
     if step(&mut alts, pressed, (struck, lifted), fresh, enter, focus, os) {
@@ -257,5 +277,34 @@ mod tests {
         assert!(step(&mut b, NO, (NO, NO), NO, true, false, Some(LEFT)));
         // The game's own keys hold it (the test aid's press): the keyboard is not asked.
         assert!(step(&mut Alts::default(), LEFT, (NO, NO), LEFT, true, false, Some(NO)));
+    }
+
+    #[test]
+    fn enter_repeat_after_a_non_search_reset_keeps_the_raw_fullscreen_edge() {
+        for enter in ENTERS {
+            let mut app = App::new();
+            app.add_plugins(bevy::input::InputPlugin)
+                .init_resource::<InventorySearch>();
+            setup(&mut app);
+            for repeat in [false, true] {
+                for key_code in [KeyCode::AltLeft, enter] {
+                    app.world_mut().write_message(KeyboardInput {
+                        key_code,
+                        state: ButtonState::Pressed,
+                        repeat,
+                        logical_key: bevy::input::keyboard::Key::Unidentified(
+                            bevy::input::keyboard::NativeKey::Unidentified,
+                        ),
+                        text: None,
+                        window: Entity::PLACEHOLDER,
+                    });
+                }
+                app.world_mut().run_schedule(PreUpdate);
+                assert!(app.world().resource::<Asked>().consumed_enter());
+                switch(app.world_mut());
+                // Like the loading screen, clear the keys without giving Search ownership.
+                app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+            }
+        }
     }
 }

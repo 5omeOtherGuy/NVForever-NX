@@ -115,7 +115,7 @@ impl Fixture {
         let mut data = empty_world_data();
         data.lo = Box::leak(Box::new(fnv_esm::LoadOrder::new(plugins).unwrap()));
         data.index = Box::leak(Box::new(fnv_world::WorldIndex::build(data.lo, data.schema)));
-        let mut residents = Residents::build(&data, &[], Clock { hour: 12.0, days_passed: 0.0, rate: 0.0 }, 80.0, false).unwrap();
+        let mut residents = Residents::build(&data, &[], Clock { hour: Some(12.0), days_passed: Some(0.0), rate: 0.0 }, 80.0, false).unwrap();
         let g = residents.own_game().unwrap();
         assert_eq!(g.data.idles.get(&FormId(MOVEMENT)).unwrap().section, 1);
         assert_eq!(g.data.idles.get(&FormId(CINEMATIC)).unwrap().section, 7);
@@ -156,7 +156,7 @@ impl Fixture {
             assert!(camera.tracks.iter().any(|(name, _)| name == "Camera1st"));
             assert!(ctx.clip("meshes/OwnedThird.kf").is_some());
             Body {
-                worn: Vec::new(), look: None, change: Default::default(), female: false, scale: 1.0,
+                worn: Vec::new(), biped_models: Default::default(), look: None, change: Default::default(), female: false, scale: 1.0,
                 third: build_rig(&mut commands, parent, &world, &mut ctx, &a, View::Third, None).unwrap(),
                 first: Some(build_rig(&mut commands, parent, &world, &mut ctx, &a, View::First, None).unwrap()),
                 first_addons: Vec::new(),

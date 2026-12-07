@@ -726,6 +726,7 @@ impl Game<'_> {
 
     /// The host's quest view and ended quests are forgotten: this game is no guest now.
     pub fn coop_forget_host_quests(&mut self) {
+        self.guest_wrote.clear();
         self.coop_host_quest = None;
         self.coop_host_ended.clear();
         self.coop_host_objectives.clear();
@@ -881,6 +882,31 @@ impl Game<'_> {
         let lines = self.guest_lines();
         let leaves = |c: &crate::dialogue::Choice| Some(c.topic) == goodbye || data.infos.get(&c.info).is_some_and(|d| only_takes_leave(data, d));
         out.retain(|c| lines.contains(&c.info) || leaves(c));
+        // The companion's own lines the host offers this guest (`crate::coop_companions`):
+        // its hire line where the host's world has it available, its fire line when this
+        // guest leads it. Said by the host, not here.
+        if let Some(infos) = self.coop_view.offers.get(&actor).cloned() {
+            let dv = self.dialogue_view();
+            for info in infos {
+                let Some(def) = dv
+                    .info(&info)
+                    .filter(|_| !out.iter().any(|c| c.info == info))
+                else {
+                    continue;
+                };
+                let Some(topic) = def.topic else { continue };
+                out.push(crate::dialogue::Choice {
+                    topic,
+                    info,
+                    chars: dv.choice_text(topic, info).chars().count(),
+                    prompt: def.prompt.is_some(),
+                    goodbye: self.ends_conversation(actor, topic, def),
+                    darkened: false,
+                    challenge: None,
+                    dumb: false,
+                });
+            }
+        }
         if let Some(bye) = goodbye.filter(|_| !out.iter().any(leaves)) {
             out.extend(self.offer_topic(actor, bye));
         }
@@ -934,9 +960,16 @@ impl Game<'_> {
 
     /// Where `r` is: its cell's space (worldspace or interior) and position.
     pub(crate) fn space_pos(&self, r: FormId) -> Option<(FormId, [f32; 3])> {
-        let s = self.world.peek(r)?;
-        let c = s.cell?;
-        Some((self.world.placed.world_of(c).unwrap_or(c), s.pos))
+        // A reference nothing has changed (a seated NPC on its furniture, one on its
+        // package's spot) has no state of its own yet: it is where the plugin placed it.
+        let (c, pos) = match self.world.peek(r) {
+            Some(s) => (s.cell?, s.pos),
+            None => {
+                let p = self.world.placed.get(r)?;
+                (p.cell?, p.pos)
+            }
+        };
+        Some((self.world.placed.world_of(c).unwrap_or(c), pos))
     }
 
     /// The player nearest `t`, the host's own or another player's actor, and its
@@ -1373,7 +1406,13 @@ mod tests {
     #[test]
     fn the_hosts_stages_done_are_read_from_what_came() {
         use super::{HostQuestState, HOST_STAGES_DONE};
-        let few = HostQuestState { stage: 20, running: true, ended: false, done: vec![10, 20], ..Default::default() };
+        let few = HostQuestState {
+            stage: 20,
+            running: true,
+            ended: false,
+            done: vec![10, 20],
+            ..Default::default()
+        };
         assert!(few.stage_done(10) && few.stage_done(20));
         assert!(!few.stage_done(5) && !few.stage_done(30));
         // A quest of more stages than came: the ones below the lowest carried were done.

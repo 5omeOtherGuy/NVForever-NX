@@ -1003,7 +1003,7 @@ fn write_container(
         if forms.is_none() {
             *forms = play.as_ref().map(|p| crate::pipboy::stats::read::Forms::new(p.lo, p.schema));
         }
-        let note = crate::menu::note(m, &sim);
+        let note = crate::menu::note(m);
         let info = m.selected_row(m.focus).map(|r| crate::pipboy::items::info_of(r, combat.as_deref(), sim.bypass_change_detection(), forms.as_mut(), Some(script.bypass_change_detection())));
         container_menu::Snapshot::of(m, info.as_ref(), note, hint)
     });

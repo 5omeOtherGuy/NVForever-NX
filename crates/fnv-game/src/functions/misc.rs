@@ -482,6 +482,16 @@ pub fn show_recipe_menu(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
     }
     let station = ctx.subject().ok();
     g.recipe_requests.push(crate::crafting::RecipeRequest { station, category });
+    // Sync the recipe menu category before `open_menu` fires `OnMenuOpen 1077` so
+    // handlers calling `GetRecipeMenuCategory` see the opening category immediately,
+    // preserving any existing selection when re-opening the same category [design].
+    let selection = g
+        .other
+        .jip12
+        .recipe_menu
+        .and_then(|(cat, sel)| (cat == Some(category)).then_some(sel))
+        .flatten();
+    g.set_recipe_menu(Some((Some(category), selection)));
     open(g, crate::crafting::RECIPE_MENU)
 }
 
@@ -917,6 +927,20 @@ impl ScriptLooks {
         self.shaders.retain(|p| !(p.on == on && p.shader == shader));
         self.hologram_fallbacks.retain(|f| !(f.on == on && f.neutral == shader));
         self.generation += 1;
+    }
+
+    /// Every shader scripts play on `on` stops, the neutral colours held back under a
+    /// threat colour too: a dead actor brought back by ResurrectActor (#6104). Whether any
+    /// was playing.
+    pub fn stop_all(&mut self, on: fnv_sim::FormId) -> bool {
+        let before = self.shaders.len() + self.hologram_fallbacks.len();
+        self.shaders.retain(|p| p.on != on);
+        self.hologram_fallbacks.retain(|f| f.on != on);
+        let stopped = self.shaders.len() + self.hologram_fallbacks.len() != before;
+        if stopped {
+            self.generation += 1;
+        }
+        stopped
     }
 
     /// Hold `neutral` back on `on` under the threat colour `under` (one per set).

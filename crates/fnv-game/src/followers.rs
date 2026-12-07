@@ -150,12 +150,13 @@ impl Game<'_> {
         if self.world.peek(FormId::PLAYER_REF).and_then(|p| p.cell).is_none() {
             return Vec::new();
         }
-        let mut who: Vec<FormId> = self.teammates().into_iter().filter(|&t| self.present(t) && !self.told_to_wait(t)).collect();
+        // A companion a co-op guest leads goes with its leader, not with the host.
+        let mut who: Vec<FormId> = self.teammates().into_iter().filter(|&t| self.present(t) && !self.coop_led(t) && !self.told_to_wait(t)).collect();
         if let Some((from_cell, from_pos)) = from {
             let candidates: Vec<FormId> = self
                 .extra
                 .iter()
-                .filter(|(r, e)| **r != FormId::PLAYER_REF && e.current_package.is_some() && !e.dead && !e.teammate)
+                .filter(|(r, e)| **r != FormId::PLAYER_REF && e.current_package.is_some() && !e.dead && !e.teammate && !self.coop_led(**r))
                 .map(|(r, _)| *r)
                 .collect();
             for r in candidates {
@@ -207,7 +208,16 @@ impl Game<'_> {
     /// Put `who` beside the player: to its left (as observed), then right, one step further
     /// for each, in the player's cell, facing the player's way.
     fn place_beside_player(&mut self, who: Vec<FormId>) -> Vec<FormId> {
-        let Some((Some(cell), pos, rot)) = self.world.peek(FormId::PLAYER_REF).map(|p| (p.cell, p.pos, p.rot)) else { return Vec::new() };
+        self.place_beside(FormId::PLAYER_REF, who)
+    }
+
+    /// [`Game::place_beside_player`] for the actor `anchor`: a co-op guest's stand-in that
+    /// changed space brings the companions it leads (`crate::coop_companions`).
+    pub(crate) fn place_beside(&mut self, anchor: FormId, who: Vec<FormId>) -> Vec<FormId> {
+        let Some((Some(cell), pos, rot)) = self.world.peek(anchor).map(|p| (p.cell, p.pos, p.rot))
+        else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         for t in who {
             // To the player's left (as observed), then right, one step further for each.
@@ -280,7 +290,16 @@ impl Game<'_> {
         let mates: Vec<FormId> = self
             .teammates()
             .into_iter()
-            .filter(|&t| self.present(t) && self.detection.pairs.get(&(t, FormId::PLAYER_REF)).is_some_and(|(d, _)| d.band == Band::Detected))
+            .filter(|&t| {
+                // A guest's companion perceives its leader's stand-in (`crate::coop_companions`).
+                let leader = self.follow_target(t);
+                self.present(t)
+                    && self
+                        .detection
+                        .pairs
+                        .get(&(t, leader))
+                        .is_some_and(|(d, _)| d.band == Band::Detected)
+            })
             .collect();
         if mates.is_empty() {
             return 0;
@@ -289,8 +308,20 @@ impl Game<'_> {
             .awareness
             .actors
             .iter()
-            .filter(|(id, a)| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF) && !self.is_teammate(**id))
-            .filter_map(|(id, _)| self.world.peek(*id).map(|s| s.pos).or_else(|| self.world.placed.get(*id).map(|p| p.pos)).map(|p| (*id, p)))
+            .filter(|(id, a)| {
+                a.state.in_combat()
+                    && (a.targets.contains_key(&FormId::PLAYER_REF)
+                        || self.coop_actors.keys().any(|p| a.targets.contains_key(p)))
+                    && self.present(**id)
+                    && !self.is_teammate(**id)
+            })
+            .filter_map(|(id, _)| {
+                self.world
+                    .peek(*id)
+                    .map(|s| s.pos)
+                    .or_else(|| self.world.placed.get(*id).map(|p| p.pos))
+                    .map(|p| (*id, p))
+            })
             .collect();
         let pos = |g: &Self, r: FormId| g.world.peek(r).map(|s| s.pos).or_else(|| g.world.placed.get(r).map(|p| p.pos));
         let within = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[1] - b[1]) <= ALARM_RADIUS;

@@ -215,6 +215,18 @@ class EndToEnd(unittest.TestCase):
         mystery = by_name["MysteryCall"]
         self.assertEqual(mystery["origin"], "observed-only")
         self.assertEqual(mystery["opcodes"], ["0x1200"])
+        for name, opcode, params in (
+            ("IsDrivable", 0x4300, []),
+            ("CanUseVehicle", 0x430B, ["ptActor"]),
+            ("DrvGetVehicleUseFailure", 0x430C, ["ptActor"]),
+        ):
+            row = by_name[name]
+            self.assertEqual(row["family"], "extender")
+            self.assertEqual(row["observed_native_opcode"], f"0x{opcode:04X}")
+            self.assertNotIn("opcodes", row)
+            self.assertEqual(row["condition_index"], opcode - 0x1000)
+            self.assertEqual(row["xedit_param_types"], params)
+            self.assertEqual([p["kind"] for p in row.get("params", [])], ["reference"] if params else [])
         self.assertEqual(doc["anomalies"], [])
         self.assertIn("| ref.[FrobWidget]", sf.render_md(doc))
 

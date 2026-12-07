@@ -41,9 +41,9 @@ use crate::game::Game;
 use crate::package::{PackageType, TargetKind};
 
 /// The creature type Robot [documented: xEdit wbCreatureTypeEnum, 6].
-const ROBOT: i64 = 6;
+pub(crate) const ROBOT: i64 = 6;
 /// The master's Scrap Metal and Robotics Expert, by Editor ID [observed: FalloutNV.esm].
-const SCRAP_METAL: &str = "SpareParts";
+pub(crate) const SCRAP_METAL: &str = "SpareParts";
 const ROBOTICS_EXPERT: &str = "RoboticsExpert";
 
 /// The wheel's menu code [hypothesis: the GECK wiki's MenuMode list as remembered: 1075
@@ -134,22 +134,26 @@ impl Command {
         })
     }
 
-    /// The button's words: what it does now [design: NVForever's own short words for each
-    /// command, #2984; a plugin's sCWheelUseStimPack is not read here].
+    /// The button's words: what picking it does now. The original's words where its screen
+    /// was seen showing them [observed: docs/spec-notes/screen-strings-observed.md, companion wheel, #5566]: Be Aggressive,
+    /// Use Stimpak, Wait Here, Talk To, Back Up, Keep Distance, Open Inventory, Use Melee.
+    /// The other states' words are NVForever's, by analogy [design]. FalloutNV.esm's
+    /// `sCWheelUseStimPack` reads "Use StimPak" but the screen shows "Use Stimpak", so the
+    /// setting is not read here [observed].
     pub fn label(self, alt: bool) -> &'static str {
         match (self, alt) {
-            (Command::AggressivePassive, false) => "Aggressive",
-            (Command::AggressivePassive, true) => "Passive",
-            (Command::UseStimpak, _) => "Heal",
-            (Command::StayFollow, false) => "Wait",
+            (Command::AggressivePassive, false) => "Be Aggressive",
+            (Command::AggressivePassive, true) => "Be Passive",
+            (Command::UseStimpak, _) => "Use Stimpak",
+            (Command::StayFollow, false) => "Wait Here",
             (Command::StayFollow, true) => "Follow",
-            (Command::Talk, _) => "Talk",
-            (Command::BackUp, _) => "Step Back",
-            (Command::NearFar, false) => "Far",
-            (Command::NearFar, true) => "Near",
-            (Command::OpenInventory, _) => "Inventory",
-            (Command::RangedMelee, false) => "Ranged",
-            (Command::RangedMelee, true) => "Melee",
+            (Command::Talk, _) => "Talk To",
+            (Command::BackUp, _) => "Back Up",
+            (Command::NearFar, false) => "Keep Distance",
+            (Command::NearFar, true) => "Stay Close",
+            (Command::OpenInventory, _) => "Open Inventory",
+            (Command::RangedMelee, false) => "Use Ranged",
+            (Command::RangedMelee, true) => "Use Melee",
         }
     }
 }
@@ -168,11 +172,10 @@ pub struct State {
     /// hurt [hypothesis for both].
     pub enabled: bool,
     pub label: &'static str,
-    /// The lines under the wheel (the file's `CWM_ButtonContextText`): Heal's are the
-    /// companion's health and the stimpaks carried, "HP 94/285" and "Stimpak 84" (HP as the
-    /// built-in label of `sHitPointsShort`, Stimpak the item's own name); Inventory's the
-    /// companion's carry weight, "Weight 95/100" [design: our own words, #2984; the figures
-    /// what the owner asked for on 2026-10-19]; the others have none [hypothesis].
+    /// The lines under the wheel (the file's `CWM_ButtonContextText`): Use Stimpak's are the
+    /// companion's health and the stimpaks carried, "HP 94/285" and "Stimpak 84"; Open
+    /// Inventory's the companion's carry weight, "Wg 95/100" [observed: docs/spec-notes/screen-strings-observed.md: "HP 230/230",
+    /// "Stimpak 9", "Wg 17/145"]; the others have none [hypothesis].
     pub context: Option<String>,
 }
 
@@ -191,6 +194,9 @@ pub enum Outcome {
     BackUp,
     /// The command cannot be used now (its button is not enabled).
     Refused,
+    /// A co-op guest's command on its companion went to the host, which runs it
+    /// (`crate::coop_companions`).
+    Asked,
 }
 
 /// The companions' state of this module, not saved: the open wheel, the back-up orders and
@@ -223,7 +229,15 @@ impl Game<'_> {
         // SetWheelDisabled switches it off [documented: GetWheelDisabled, "whether the
         // companion command wheel is disabled"; hypothesis: activating such a teammate
         // talks to it] (`crate::nvse_jip12`).
-        self.is_teammate(actor) && !self.wheel_disabled(actor)
+        // The host's own wheel is not for a companion a guest leads: its hire and fire run
+        // with the host's limit variables and would leave the guest's link behind.
+        ((self.is_teammate(actor) && !self.coop_led(actor)) || self.coop_guest_leads(actor)) && !self.wheel_disabled(actor)
+    }
+
+    /// A co-op guest's: the host's world has this guest leading `actor`
+    /// (`crate::coop_companions`; the guest's own game has no teammates of the host's).
+    pub(crate) fn coop_guest_leads(&self, actor: FormId) -> bool {
+        self.coop_guest && self.coop_view.led.contains_key(&actor)
     }
 
     /// Open the wheel on `companion`: the open menu from now on. False when it has none or
@@ -300,7 +314,7 @@ impl Game<'_> {
     /// The health one Scrap Metal gives a robot companion: the tweak's base, its share of
     /// the player's Repair, and its bonus with Robotics Expert [design: the readme's three
     /// figures, our defaults].
-    fn scrap_heal(&mut self) -> f64 {
+    pub(crate) fn scrap_heal(&mut self) -> f64 {
         let (base, per, bonus) = (self.tweaks.robot_heal_base, self.tweaks.robot_heal_per_repair, self.tweaks.robot_heal_expert);
         let repair = crate::functions::actor_value(self, FormId::PLAYER_REF, crate::actor_values::REPAIR).unwrap_or(0.0);
         let expert = self.data.by_edid(ROBOTICS_EXPERT).is_some_and(|p| self.player.perks.contains_key(&p));
@@ -318,6 +332,10 @@ impl Game<'_> {
     /// The wheel's buttons for `companion`, in the file's order.
     pub fn wheel_buttons(&mut self, companion: FormId) -> Vec<State> {
         let mut out = Vec::new();
+        // A guest's companion is the host's actor: the guest gives the commands that only set
+        // its variables (`crate::coop_companions::GUEST_COMMANDS`), and talks to it; its
+        // healing and trading use items the host's game cannot take from the guest.
+        let guest_led = self.coop_guest_leads(companion);
         for c in Command::ALL {
             let alt = match c {
                 Command::AggressivePassive => self.var_on(companion, var::AGGRESSIVE),
@@ -331,7 +349,7 @@ impl Game<'_> {
                 Command::Talk | Command::BackUp => true,
                 Command::OpenInventory => {
                     if let Ok(e) = self.world.encumbrance(companion) {
-                        context = Some(format!("Weight {:.0}/{:.0}", e.weight.floor(), e.capacity));
+                        context = Some(format!("Wg {:.0}/{:.0}", e.weight.floor(), e.capacity));
                     }
                     c.topic(alt).is_some_and(|t| self.can_say_topic(companion, t))
                 }
@@ -350,7 +368,19 @@ Stimpak {}", now.max(0.0).ceil(), full, carried.map_or(0, |(_, n)| n)));
                 }
                 _ => c.topic(alt).is_some_and(|t| self.can_say_topic(companion, t)),
             };
-            out.push(State { command: c, alt, enabled, label: c.label(alt), context });
+            let enabled = if guest_led {
+                // The guest's stimpak is taken from its own items and given on the host.
+                c == Command::Talk || c == Command::OpenInventory || c == Command::UseStimpak && enabled || crate::coop_companions::GUEST_COMMANDS.contains(&c)
+            } else {
+                enabled
+            };
+            out.push(State {
+                command: c,
+                alt,
+                enabled,
+                label: c.label(alt),
+                context,
+            });
         }
         out
     }
@@ -407,6 +437,47 @@ Stimpak {}", now.max(0.0).ceil(), full, carried.map_or(0, |(_, n)| n)));
     pub fn wheel_command(&mut self, command: Command) -> Result<Outcome, String> {
         let c = self.wheel_companion().ok_or("the companion wheel is not open")?;
         let state = self.wheel_buttons(c).into_iter().find(|s| s.command == command).ok_or("no such button")?;
+        if !state.enabled {
+            return Ok(Outcome::Refused);
+        }
+        // A guest's command on its companion is the host's to run (`crate::coop_companions`).
+        if self.coop_guest_leads(c) && command == Command::UseStimpak {
+            // The guest's own stimpak (or scrap): the host checks and has this game spend it
+            // (`Game::coop_spend_item`) before it heals.
+            let (item, _) = self.wheel_scrap(c).filter(|(_, n)| *n > 0).or_else(|| self.wheel_stimpak()).ok_or("the player carries no stimpak")?;
+            self.coop_view.out.push(crate::coop_companions::Request::Stimpak { actor: c, item });
+            return Ok(Outcome::Asked);
+        }
+        if self.coop_guest_leads(c) && command == Command::OpenInventory {
+            // The companion's items are the host's: its list comes back and opens the menu.
+            self.close_companion_wheel();
+            self.coop_view.out.push(crate::coop_companions::Request::Inventory { actor: c });
+            return Ok(Outcome::Asked);
+        }
+        if self.coop_guest_leads(c) && command != Command::Talk {
+            self.coop_view
+                .out
+                .push(crate::coop_companions::Request::Wheel {
+                    actor: c,
+                    command: command.id() as u8,
+                });
+            return Ok(Outcome::Asked);
+        }
+        self.wheel_command_on(c, command)
+    }
+
+    /// The command `command` on the companion `c`, whose wheel is not necessarily open
+    /// (the host runs a guest's: `Game::coop_wheel_command`).
+    pub(crate) fn wheel_command_on(
+        &mut self,
+        c: FormId,
+        command: Command,
+    ) -> Result<Outcome, String> {
+        let state = self
+            .wheel_buttons(c)
+            .into_iter()
+            .find(|s| s.command == command)
+            .ok_or("no such button")?;
         if !state.enabled {
             return Ok(Outcome::Refused);
         }

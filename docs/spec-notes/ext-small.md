@@ -61,7 +61,23 @@ game except AnhNVSE (`GetCameraFOV` below), so nothing else here is `[observed]`
 | SetWorldspaceMapBounds `world nwX nwY seX seY` | the WRLD MNAM cells, read by every reader of the record (`Game::world_map_bounds`) [documented; follow-up: the engine's map reads its bounds once] |
 | ySIGetTrait / ySISetTrait `"tag"\|"string"\|"icon"\|"filename" [value] [form]` | ySI's sorting tag (`"tag"` / `"string"` exact bidirectional alias) and icon texture path (`"icon"` / `"filename"` share the exact same non-aborting path and tag-scoped override store; `(trait, value, form)` arg order returning `1` on `"tag"`/`"string"`/`"icon"`/`"filename"` and `0` on rejected metadata/unknown names); dot-receiver calls unwrap a placed world reference to its base form, whereas explicit form arguments are not unwrapped; when `menus/ySI/*.json` packs are loaded, unmatched/untagged/non-item `"icon"` and `"filename"` queries return `"interface\\icons\\Misc_Unknown.dds"` (and `""` when no ySI JSON packs are loaded); metadata trait names (`"template"`, `"systemcolor"`, `"category"`, `"name"`, `"tab"`, `"count"`) return `""` on `ySIGetTrait` and `0` (no-op) on `ySISetTrait` [documented: GECK wiki `YSIGetTrait`, `YSISetTrait`; observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + yUI v1.4d (`140`), 2026-11-24, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (read-only `PrintToConsole` probes; zero writes to game install or Saves), `w4e_01_ysi_string_alias`, `w4e_02_ysi_metadata_traits`, `w4e_03_ysi_unmatched_icon_fallback`, `w4e_04_ysi_worldref_arg_vs_dot`, `w4e_c01_ysi_armordt_sibling_formlist2` (`tools/capture/nvse/catalogs/wave4e_mods.json`, #3803) and `w4c_b4_15b_ysi_no_json_fallback` (`tools/capture/nvse/catalogs/wave4c_extenders.json`, #3679): `PROBE\|w4c_b4_15b_ysi_no_json_fallback\|st=[](0)\|wp=[](0)\|pl=[](0)`, and `w6t2_26_ysi_traits_set_get_and_metadata` (`tools/capture/nvse/catalogs/wave6_t2_observed_matches.json`): `PROBE\|w6t2_26_ysi_traits_set_get_and_metadata\|set(str=1,ic=1,tpl=0,cat=0,unk=0)\|g1=W6T2Tag,fn=w6t2_ic.dds\|meta(,,,,,)`; zero DLL, PDB, or third-party source consulted] |
 
+[design, #5483] NVForever's `GetOutgoingWeather` returns a null reference before
+there is a previous displayed sky. The first exterior report of a different
+weather can make the seeded `NVDefaultWeather` outgoing (`weather.rs` cold start
+and its regression test). `w4g_04_weather_cold_start` [observed] establishes
+the initial cold-start weather. The outgoing value follows NVForever's
+reported-form tracking [design]. A request or another report of the same
+form leaves the previous form alone. [hypothesis] The previous form remains available after the fade settles.
+The named and runtime-compiled calls share this behavior. The original command
+opcode, the settled return, and weather progression during interior visits are
+open in observer check `5483-climate-control-weather`.
+
 ### Live inventory settings
+
+[observed: w4h_08_stewie_get_value_whitespace] Padded queries with ASCII
+spaces at the start or end of the name or next to either side of the colon
+return 0. [hypothesis] The same rejection applies to Unicode whitespace
+in those positions.
 
 [documented: Stewie's Tweaks readme and generated `nvse_stewie_tweaks.ini` (see
 [tweaks](../design/tweaks.md#sources-and-clean-room)), `bHardcoreTweaks`, `bAmmoWeight`
@@ -72,7 +88,7 @@ Individual item figures show one item's weight and value for a stack.
 [design] After the engine hands its authoritative settings to the game,
 `StewieGetValue` and `StewVal` return the existing choices below as numeric 0 or 1.
 Both functions use the same read-only path; names take `Key:Section` and do NOT trim
-leading, trailing, or around-colon whitespace (`Section:Key` and bare keys also return 0)
+leading, trailing, or around-colon ASCII spaces (`Section:Key` and bare keys also return 0)
 [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + lStewieAl's Tweaks 1005 + JIP LN
 57.30, 2026-11-24, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated
 clean-room staging copy (read-only `PrintToConsole` probe; zero writes to game install or

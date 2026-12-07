@@ -611,6 +611,7 @@ impl Plugin for PipBoyPlugin {
             .add_message::<data::SummonCompanions>()
             .add_systems(Update, data::summon_companions.in_set(crate::PlaySet::Sync))
             .add_message::<data::travel::FastTravelGo>()
+            .add_message::<data::travel::FastTravelConfirmed>()
             .init_resource::<data::travel::Pending>()
             .init_resource::<data::travel::WeatherHold>()
             .init_resource::<data::WaveScope>()
@@ -618,7 +619,9 @@ impl Plugin for PipBoyPlugin {
             .add_systems(Startup, setup_screen)
             .add_systems(First, clear_keys_taken)
             // Before the menus open this frame's requests (`crate::menu::open_menus`).
-            .add_systems(Update, script_toggle::scripts_toggle.before(crate::menu::MenuSystems))
+            // The scripts' requests in the frame they were made, before the menus act on
+            // them: unordered, it could run before the scripts and act a frame late (#6113).
+            .add_systems(Update, script_toggle::scripts_toggle.after(crate::script::run_scripts).before(crate::menu::MenuSystems))
             .add_systems(Update, hotkey_panel::controller.before(crate::tiles::inventory_menu::feed).before(PlaySet::Activation))
             .add_systems(
                 Update,
@@ -643,7 +646,7 @@ impl Plugin for PipBoyPlugin {
                     (stats::draw, items::draw, data::draw),
                     (hotkey_panel::draw_over_tiles, data::trace_over_tiles, data::popup_over_tiles, data::wave_moves).chain(),
                     stats::use_hints,
-                    (data::travel::answer, data::travel::go, data::travel::depart),
+                    data::travel::systems(),
                     (frame::hover_boxes, sounds::play),
                 )
                     .chain()
@@ -1059,7 +1062,7 @@ fn camera_on(pip: Res<PipBoy>, screen: Option<Res<PipBoyScreen>>, fx: Res<device
 /// Keys of the Pip-Boy: Tab, Esc and E close it; F1–F3 the pages; A/D and Left/Right
 /// the tabs; none while the menus' "How many?" prompt is open. The ITEMS page's own keys
 /// are in [`items`].
-fn close_keys(
+pub(crate) fn close_keys(
     keys: crate::pad::PageKeys,
     prompt: Res<crate::menu::PromptKeys>,
     active: Res<crate::menu::ActiveMenu>,
@@ -1081,7 +1084,7 @@ fn close_keys(
     }
 }
 
-fn keys(keys: crate::pad::PageKeys, prompt: Res<crate::menu::PromptKeys>, active: Res<ActiveMenu>, pip: Res<PipBoy>, stats: Option<Res<stats::StatsView>>, taken: Res<KeysTaken>, mut out: MessageWriter<PipBoyInput>) {
+pub(crate) fn keys(keys: crate::pad::PageKeys, prompt: Res<crate::menu::PromptKeys>, active: Res<ActiveMenu>, pip: Res<PipBoy>, stats: Option<Res<stats::StatsView>>, taken: Res<KeysTaken>, mut out: MessageWriter<PipBoyInput>) {
     let keys = keys.snapshot();
     use KeyCode::*;
     if taken.taken() || prompt.held(&active) || keys.any_just_pressed([Tab, Escape]) {

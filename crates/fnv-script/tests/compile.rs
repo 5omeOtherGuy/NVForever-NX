@@ -694,6 +694,73 @@ fn array_functions() {
 }
 
 #[test]
+fn ar_find_erase_unique_handle_uninitialized_and_null_arrays() {
+    let h = run(
+        "array_var uninit\n\
+         array_var nul\n\
+         array_var u1\n\
+         array_var u2\n\
+         array_var live\n\
+         array_var dedup\n\
+         float f1\n\
+         float f2\n\
+         float f3\n\
+         float e1\n\
+         float e2\n\
+         float e3\n\
+         float e4\n\
+         float s1\n\
+         float s2\n\
+         float s3\n\
+         begin GameMode\n\
+         let nul := Ar_Null\n\
+         let f1 := Ar_Find 1, uninit\n\
+         let f2 := Ar_Find \"x\", nul\n\
+         let f3 := Ar_Find 1, nul, 0:5\n\
+         let e1 := Ar_Erase uninit\n\
+         let e2 := Ar_Erase uninit, 0\n\
+         let e3 := Ar_Erase nul, 0:999\n\
+         let u1 := Ar_Unique uninit\n\
+         let u2 := Ar_Unique nul\n\
+         let s1 := Ar_Size u1\n\
+         let s2 := Ar_Size u2\n\
+         let live := Ar_List 10, 20, 10, 30\n\
+         let e4 := Ar_Erase live, (Ar_Find 999, live)\n\
+         let dedup := Ar_Unique live\n\
+         let s3 := Ar_Size dedup\n\
+         end",
+    );
+    assert_eq!(h.0[&7], Value::Num(fnv_script::vm::BAD_NUMERIC_INDEX));
+    assert_eq!(h.0[&8], Value::Num(fnv_script::vm::BAD_NUMERIC_INDEX));
+    assert_eq!(h.0[&9], Value::Num(fnv_script::vm::BAD_NUMERIC_INDEX));
+    assert_eq!(h.0[&10], Value::Num(0.0));
+    assert_eq!(h.0[&11], Value::Num(0.0));
+    assert_eq!(h.0[&12], Value::Num(0.0));
+    assert_eq!(h.0[&13], Value::Num(0.0), "Ar_Erase with Ar_BadNumericIndex erases 0");
+    assert_eq!(h.0[&14], Value::Num(-1.0), "Ar_Unique on uninit returns Ar_Null");
+    assert_eq!(h.0[&15], Value::Num(-1.0), "Ar_Unique on Ar_Null returns Ar_Null");
+    assert_eq!(h.0[&16], Value::Num(3.0), "Ar_Unique on [10, 20, 10, 30] keeps 3 unique items");
+}
+
+#[test]
+fn ar_find_erase_unique_reject_non_array_non_zero_values() {
+    let t = table();
+    for src in [
+        "float f\nbegin GameMode\nlet f := Ar_Find 1, \"not_an_array\"\nend",
+        "float f\nbegin GameMode\nlet f := Ar_Find 1, 42\nend",
+        "float f\nbegin GameMode\nlet f := Ar_Erase \"not_an_array\", 0\nend",
+        "float f\nbegin GameMode\nlet f := Ar_Erase 42, 0:5\nend",
+        "array_var a\nbegin GameMode\nlet a := Ar_Unique \"not_an_array\"\nend",
+        "array_var a\nbegin GameMode\nlet a := Ar_Unique 42\nend",
+    ] {
+        let (c, p) = build(src);
+        let mut h = host_for(&c);
+        let r = Vm::new(&t, &mut h, RunOpts { strict: true, ..RunOpts::default() }).run(&p.blocks[0].body);
+        assert!(matches!(r, Err(fnv_script::vm::VmError::Type(_))), "expected VmError::Type for {src}, got {r:?}");
+    }
+}
+
+#[test]
 fn temporary_arrays_are_freed() {
     let h = run("array_var a\nfloat n\nbegin GameMode\nlet n := Ar_Size (Ar_List 1, 2, 3)\nlet a := Ar_List (Ar_List 1), 2\nlet a := Ar_Null\nend");
     assert_eq!(h.0[&2], Value::Num(3.0));
@@ -2562,4 +2629,67 @@ fn inline_declarations_in_if_testexpr_and_typed_colon_equals() {
     assert!(warnings(&c, "assignment_to_a_value").is_empty(), "{:?}", c.diags);
     assert!(warnings(&c, "unknown_function").is_empty(), "{:?}", c.diags);
     assert!(c.variables.iter().any(|v| v.name == "iElem"), "{:?}", c.variables);
+}
+
+#[test]
+fn computed_goto_variable_and_expression_targets() {
+    // Literal `GoTo n` and bare `GoTo` keep emitting `Stmt::GoTo`, while non-literal
+    // targets emit `Stmt::GoToExpr`.
+    let (_, p) = build(
+        "int dst\nbegin GameMode\nLabel 0\nGoTo\nGoTo 1\nGoTo dst\nLabel 1\nend",
+    );
+    let b = body(&p);
+    assert!(matches!(b[1], Stmt::GoTo { n: 0 }), "{:?}", b[1]);
+    assert!(matches!(b[2], Stmt::GoTo { n: 1 }), "{:?}", b[2]);
+    assert!(matches!(b[3], Stmt::GoToExpr { .. }), "{:?}", b[3]);
+
+    // Computed trampoline jump via a variable target (`goTo iStackPointer`).
+    let src = "int iStackPointer
+int iStack
+int iOut
+begin GameMode
+  set iStackPointer to 10
+  label 1
+  if iStackPointer
+    set iStack to iStack + 1
+    goTo iStackPointer
+  endif
+  return
+  label 10
+    set iOut to iOut + 10
+    set iStackPointer to 20
+    goTo 1
+  label 20
+    set iOut to iOut + 20
+    set iStackPointer to 0
+    goTo 1
+end";
+    let h = run(src);
+    assert_eq!(h.0[&1], Value::Num(0.0), "iStackPointer");
+    assert_eq!(h.0[&2], Value::Num(2.0), "iStack");
+    assert_eq!(h.0[&3], Value::Num(30.0), "iOut");
+
+    // Arithmetic expression target `GoTo (idx + 1)` with float truncation (`9.9 + 1` -> 10).
+    let expr_src = "float idx
+int hit
+begin GameMode
+  let idx := 9.9
+  GoTo (idx + 1)
+  let hit := 999
+  Label 10
+  let hit := 42
+end";
+    let h = run(expr_src);
+    assert_eq!(h.0[&2], Value::Num(42.0));
+
+    // Unmatched computed target exits cleanly.
+    let miss_src = "int dst
+int after
+begin GameMode
+  let dst := -7
+  GoTo dst
+  let after := 1
+end";
+    let h = run(miss_src);
+    assert_eq!(h.0.get(&2).copied().unwrap_or(Value::Num(0.0)), Value::Num(0.0));
 }

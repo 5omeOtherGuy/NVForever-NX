@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::clock::{self, Calendar};
 use crate::form::{FormId, FormMap};
-use crate::forms::{BaseData, FormStore, ItemKind, LeveledEntry, SPECIAL};
+use crate::forms::{BaseData, BaseForm, FormStore, ItemKind, LeveledEntry, SPECIAL};
 use crate::inventory::{unequipped, Extra, Inventory, Pick};
 use crate::leveled::{self, LeveledError};
 use crate::refs::{PlacedRef, RefTable};
@@ -552,6 +552,13 @@ struct TimeGlobalIds {
 pub struct TemporarySceneBase {
     pub original: FormId,
     pub model_override: Option<String>,
+}
+
+impl TemporarySceneBase {
+    /// The authored types admitted to this preview.
+    pub fn supports_kind(sig: [u8; 4]) -> bool {
+        matches!(&sig, b"STAT" | b"MSTT" | b"PROJ" | b"MISC")
+    }
 }
 
 /// Lazy incremental cell -> materialised-refs index so `GetFirstRef`/`GetRefs` cell
@@ -1662,7 +1669,9 @@ impl<'a> World<'a> {
         if count <= 0 {
             return Err(SimError::BadCount(count));
         }
-        Ok(self.inventory(from)?.remove(item, count))
+        let n = self.inventory(from)?.remove(item, count);
+        self.prune_equip_locks(from);
+        Ok(n)
     }
 
     /// Move up to `count` from one inventory to another; returns how many moved. Quest
@@ -1680,6 +1689,7 @@ impl<'a> World<'a> {
         }
         self.inventory(to)?;
         let groups = unequipped(self.inventory(from)?.take_at(item, count, at));
+        self.prune_equip_locks(from);
         let dest = self.inventory(to)?;
         let mut n = 0;
         for (e, c) in groups {
@@ -1723,6 +1733,7 @@ impl<'a> World<'a> {
                 dest.add_extra(item, c, e);
             }
         }
+        self.prune_equip_locks(from);
         Ok(stacks)
     }
 
@@ -1743,6 +1754,7 @@ impl<'a> World<'a> {
         }
         let stacks: Vec<_> = inv.iter().map(|(i, n)| (i, n - kept.count(i))).filter(|&(_, n)| n > 0).collect();
         *inv = kept;
+        self.prune_equip_locks(from);
         Ok(stacks)
     }
 
@@ -1844,6 +1856,7 @@ impl<'a> World<'a> {
             return Err(SimError::BadCount(count));
         }
         let groups = unequipped(self.inventory(from)?.take_at(item, count, Pick::ANY));
+        self.prune_equip_locks(from);
         let groups = groups.into_iter().map(|(e, n)| (Extra { owner: e.owner, ..Extra::default() }, n)).collect();
         self.drop_groups(from, item, groups, Placing::Ahead)
     }
@@ -1854,6 +1867,7 @@ impl<'a> World<'a> {
             return Err(SimError::BadCount(count));
         }
         let groups = unequipped(self.inventory(from)?.take_at(item, count, at));
+        self.prune_equip_locks(from);
         self.drop_groups(from, item, groups, Placing::Ahead)
     }
 
@@ -1862,6 +1876,7 @@ impl<'a> World<'a> {
     /// when none is equipped.
     pub fn drop_equipped(&mut self, from: FormId, item: FormId) -> Result<Vec<FormId>, SimError> {
         let groups = unequipped(self.inventory(from)?.take_equipped(item));
+        self.prune_equip_locks(from);
         self.drop_groups(from, item, groups, Placing::Ahead)
     }
 
@@ -1938,6 +1953,7 @@ impl<'a> World<'a> {
         }
         let from = FormId::PLAYER_REF;
         let groups = unequipped(self.inventory(from)?.take_at(item, count, at));
+        self.prune_equip_locks(from);
         self.drop_groups(from, item, groups, Placing::Ring)
     }
 
@@ -1973,6 +1989,11 @@ impl<'a> World<'a> {
 
     /// Scripted `EquipItem`: allows equipping a 0%-condition broken weapon [observed
     /// 2026-11-25: w6d7p2_28_equip_pa_broken_unowned_settled, brk(s=2,eq=1)].
+    ///
+    /// Of several units of `item` it takes any, plain units first, also right after a
+    /// script took a modded unit off: the original put the plain 9mm Pistol on after
+    /// `UnequipItem` of the scoped one, from fists, and in every order the copies came in
+    /// [observed: captures o36c_equip_6145, o36g_equip2_6145; #6145, jip-get-no-unequip.md].
     pub fn equip_scripted(&mut self, actor: FormId, item: FormId) -> Result<Equip, SimError> {
         self.equip_at_inner(actor, item, Pick::ANY, true)
     }
@@ -2101,6 +2122,25 @@ impl<'a> World<'a> {
         Ok(())
     }
 
+    /// Take away the script locks `actor` no longer has the item for: a NoUnequip lock
+    /// once no unit of the item is worn, a NoEquip lock once none is carried. The
+    /// original keeps the flag on the inventory entry (the `.fos` 0x3E extra,
+    /// `fnv_save::fos`), so it goes with the unit [hypothesis: drawn from where the save
+    /// keeps it, not captured]; keyed by base form here, a lock would otherwise outlive
+    /// the item and lock the next one picked up for good (#6184). Called by every method
+    /// that takes items out of an inventory, and on load.
+    pub fn prune_equip_locks(&mut self, actor: FormId) {
+        let Some(r) = self.refs.get_mut(&actor) else { return };
+        if r.equip_locks.is_empty() {
+            return;
+        }
+        let inv = r.inventory.as_ref();
+        r.equip_locks.retain(|&item, lock| match lock {
+            EquipLock::NoUnequip => inv.is_some_and(|i| i.is_equipped(item)),
+            EquipLock::NoEquip => inv.is_some_and(|i| i.count(item) > 0),
+        });
+    }
+
     /// An actor value: S.P.E.C.I.A.L. from the base NPC_ record unless changed at run
     /// time. (Template NPCs take stats from their template: not followed yet.)
     /// Reading never materialises the reference, so it rolls no leveled list and leaves
@@ -2184,9 +2224,13 @@ impl<'a> World<'a> {
     /// The capacity also holds the game layer's bonus ([`World::set_carry_bonus`]).
     fn inventory_totals(&mut self, actor: FormId) -> Result<crate::inventory::Totals, SimError> {
         self.inventory(actor)?;
+        self.inspect_inventory_totals(actor)
+    }
+
+    fn inspect_inventory_totals(&self, actor: FormId) -> Result<crate::inventory::Totals, SimError> {
         let (forms, hardcore) = (self.forms, self.cfg.hardcore);
         let rules = self.weight_rules(actor);
-        let inv = self.refs.get(&actor).and_then(|s| s.inventory.as_ref()).ok_or(SimError::NoInventory(actor))?;
+        let inv = self.inspect_inventory(actor)?;
         Ok(inv.totals_with_overrides(forms, hardcore, &rules, |id| {
             let it = self.resolve_item(id)?;
             Some((it, self.item_override(id).and_then(|o| o.weight), self.effective_power_armor(id)))
@@ -2224,6 +2268,23 @@ impl<'a> World<'a> {
     /// The weight a reference carries, as [`World::encumbrance`] counts it.
     pub fn carried_weight(&mut self, actor: FormId) -> Result<f64, SimError> {
         Ok(self.inventory_totals(actor)?.weight)
+    }
+
+    /// An existing inventory, without materializing its reference or exposing a deleted one.
+    pub fn inspect_inventory(&self, holder: FormId) -> Result<&Inventory, SimError> {
+        if self.deleted_created.contains_key(&holder) {
+            return Err(SimError::Deleted(holder));
+        }
+        let state = self.peek(holder).ok_or(SimError::NoInventory(holder))?;
+        if state.deleted() {
+            return Err(SimError::Deleted(holder));
+        }
+        state.inventory.as_ref().ok_or(SimError::NoInventory(holder))
+    }
+
+    /// The weight already present in memory, without initializing an inventory.
+    pub fn inspect_carried_weight(&self, actor: FormId) -> Result<f64, SimError> {
+        Ok(self.inspect_inventory_totals(actor)?.weight)
     }
 
     /// What a carrier's perks do to the weight it carries (none: every item its own weight).
@@ -2806,11 +2867,11 @@ impl<'a> World<'a> {
     }
 
     /// Admit a known original's direct temporary alias without losing its identity.
-    /// Inventory/actor/clone chains and changed descriptors are outside this preview.
+    /// Other item types, actors, clone chains and changed descriptors are outside this preview.
     pub fn place_temporary_scene_base(&mut self, alias: FormId, descriptor: TemporarySceneBase, cell: Option<FormId>, pos: [f32; 3], rot: [f32; 3], count: i32) -> Result<FormId, SimError> {
-        // Inert model admission only. Doors, furniture, activators and actors need
-        // additional interaction/script contracts beyond a selected model path.
-        let supported = self.forms.sig(descriptor.original).is_some_and(|sig| matches!(&sig, b"STAT" | b"MSTT" | b"PROJ"));
+        // Model-only scene bases and pickup-capable MISC. Other interactive types
+        // need their own behavior before they can be placed as clones.
+        let supported = self.forms.sig(descriptor.original).is_some_and(TemporarySceneBase::supports_kind);
         if !supported || self.forms.sig(alias).is_some() || self.temporary_scene_bases.get(&alias).is_some_and(|old| old != &descriptor) {
             return Err(SimError::UnsupportedTemporaryBase(alias));
         }
@@ -2822,6 +2883,16 @@ impl<'a> World<'a> {
 
     pub fn temporary_scene_base(&self, base: FormId) -> Option<&TemporarySceneBase> {
         self.temporary_scene_bases.get(&base)
+    }
+
+    /// Definition used for activation and targeting. An admitted MISC alias borrows
+    /// its original's item metadata while the reference keeps the alias as its base.
+    pub fn activation_base(&self, base: FormId) -> Option<&BaseForm> {
+        self.forms.get(self.activation_base_id(base))
+    }
+
+    fn activation_base_id(&self, base: FormId) -> FormId {
+        self.temporary_scene_base(base).map(|d| d.original).filter(|&original| self.forms.sig(original) == Some(*b"MISC")).unwrap_or(base)
     }
 
     /// The preview freezes both a placed alias and the original it inherits from.
@@ -2993,7 +3064,7 @@ impl<'a> World<'a> {
     fn activate_as(&mut self, actor: FormId, target: FormId, scripted: bool) -> Result<Activation, SimError> {
         self.get(actor)?;
         let t = self.get(target)?.clone();
-        let base = self.forms.get(t.base);
+        let base = self.forms.get(self.activation_base_id(t.base));
         let script = base.and_then(|b| b.script);
         let done = |outcome, unlocked_with| Activation { outcome, unlocked_with, script };
         // Scripted activation of an item gives its stack on every call, whether the
@@ -3120,6 +3191,11 @@ impl<'a> World<'a> {
         self.deleted_created.get(&id).copied()
     }
 
+    /// Seed, stream and word position of the simulation RNG, without drawing from it.
+    pub fn simulation_rng_state(&self) -> ([u8; 32], u64, u128) {
+        (self.rng.get_seed(), self.rng.get_stream(), self.rng.get_word_pos())
+    }
+
     /// The world's state for a save. A created reference that was deleted (picked up, a
     /// shot that is over) is kept as its FormID and base form only, not its whole state,
     /// so saves do not grow with every item dropped and picked up (#1002) [hypothesis: the
@@ -3209,6 +3285,11 @@ impl<'a> World<'a> {
         w.weight_rules = s.weight_rules.clone();
         w.default_open = s.default_open.clone();
         w.made_at_from_saved_place();
+        // A save may carry a lock on an item its actor has since lost (#6184).
+        let locked: Vec<FormId> = w.refs.iter().filter(|(_, r)| !r.equip_locks.is_empty()).map(|(&k, _)| k).collect();
+        for a in locked {
+            w.prune_equip_locks(a);
+        }
         Ok(w)
     }
 

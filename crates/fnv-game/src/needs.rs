@@ -235,9 +235,9 @@ impl Game<'_> {
         d
     }
 
-    /// Threshold for a player radiation or Hardcore need stage: `SetHardcoreStageThreshold`
+    /// Threshold for a radiation or Hardcore need stage: `SetHardcoreStageThreshold`
     /// override when present, else the authored stage threshold.
-    fn stage_threshold(&self, stage: FormId, authored: u32) -> u32 {
+    pub(crate) fn stage_threshold(&self, stage: FormId, authored: u32) -> u32 {
         self.jip2.stage_thresholds.get(&stage).copied().unwrap_or(authored)
     }
 

@@ -13,6 +13,27 @@ use fnv_sim::FormId;
 use fnv_ui::TileId;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
+// The defaults published for ITR NVSE's [Events] settings (ext-itr.md §3).
+const DOUBLE_TAP_SECONDS: f64 = 0.30;
+const KEY_HELD_SECONDS: f64 = 0.50;
+const KEY_HELD_REPEAT_SECONDS: f64 = 0.25;
+// Avoid missing an exact threshold due to floating-point frame sums.
+const INPUT_TIME_EPSILON: f64 = 1e-9;
+
+#[derive(Debug, Clone, Default)]
+struct KeyGesture {
+    pressed_at: f64,
+    down: bool,
+    tap_pending: bool,
+    next_hold_at: f64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct KeyGestures {
+    now: f64,
+    keys: BTreeMap<u16, KeyGesture>,
+}
+
 /// What lasts across a load: the plugin keeps it "in static memory" until the game is
 /// restarted [documented: SetFallDamageMult, SetNoWeaponSearch, SetPreventWeaponSwitch].
 #[derive(Debug, Clone, Default)]
@@ -98,6 +119,7 @@ pub struct ItrState {
     pub crouch: BTreeMap<FormId, bool>,
     /// SetOnContactWatch's references.
     pub contact_watch: BTreeSet<FormId>,
+    pub(crate) active_contacts: BTreeSet<crate::itr_contacts::Contact>,
     /// SetAlertNS's alerts: the game time it ends, `None` for no timer.
     pub alerts: BTreeMap<FormId, Option<f64>>,
     /// SetAimZoomFirstPersonOnly; `None` never set (the INI's value: off, NVForever reads
@@ -108,8 +130,11 @@ pub struct ItrState {
     pub dialogue_camera: DialogueCamera,
     /// DisableKeyEx's mask groups by key: a key stays disabled while one is left.
     pub key_masks: BTreeMap<u16, BTreeSet<i64>>,
+    key_gestures: KeyGestures,
     /// SetEyeMesh's meshes by eyes form: left, right.
     pub eye_meshes: HashMap<FormId, (String, String)>,
+    /// Last audible track sent to ITR listeners, independent of broadcast scripts.
+    radio_track_event: Option<(FormId, FormId, String, bool)>,
     /// The injected radio queue (paths under Data\Sound\), at most 8, and its loop switch.
     pub radio_queue: VecDeque<String>,
     pub radio_loop: bool,
@@ -117,6 +142,7 @@ pub struct ItrState {
     pub radio_play_now: Option<String>,
     pub radio_skips: u32,
     pub radio_playing: Option<RadioPlaying>,
+    pub(crate) casino_bans: Vec<FormId>,
     pub tile_watches: Vec<TileWatch>,
     pub next_watch: u32,
     /// SetUIAlphaMap's textures (as the script names them) and SetUITexOffset's offsets
@@ -131,6 +157,59 @@ pub struct ItrState {
     pub(crate) tile_tex_gen: u64,
     /// SetWeaponEmissiveColor's red, green, blue and multiplier while it holds.
     pub emissive: Option<[f64; 4]>,
+}
+
+impl Game<'_> {
+    /// Sample the same physical keyboard state as the JIP key edges. Timings and
+    /// dispatch are dormant unless an ITR input event has a listener.
+    pub(crate) fn itr_key_gestures(&mut self) {
+        let taps = self.handled("itr:ondoubletap");
+        let holds = self.handled("itr:onkeyheld");
+        let state = &mut self.other.itr.key_gestures;
+        if !taps && !holds {
+            if state.now != 0.0 || !state.keys.is_empty() {
+                *state = KeyGestures::default();
+            }
+            return;
+        }
+
+        state.now += self.cfg.frame_seconds;
+        let now = state.now;
+        let physical = &self.input.held;
+        state.keys.retain(|code, key| {
+            key.down &= physical.contains(code);
+            key.tap_pending &= taps && now - key.pressed_at <= DOUBLE_TAP_SECONDS + INPUT_TIME_EPSILON;
+            key.down || key.tap_pending
+        });
+        // Capture this frame's events before a callback can change the input state.
+        let mut events = Vec::new();
+        for &code in physical.range(..crate::script_input::MOUSE_BASE) {
+            let key = state.keys.entry(code).or_default();
+            if !key.down {
+                let double_tap = key.tap_pending;
+                *key = KeyGesture {
+                    pressed_at: now,
+                    down: true,
+                    tap_pending: taps && !double_tap,
+                    next_hold_at: now + KEY_HELD_SECONDS,
+                };
+                if double_tap {
+                    events.push(("ITR:OnDoubleTap", code, None));
+                }
+            } else if holds && now + INPUT_TIME_EPSILON >= key.next_hold_at {
+                // Keep the repeat cadence anchored to the press. A delayed sample
+                // reports elapsed time once and skips deadlines already missed.
+                let intervals = ((now + INPUT_TIME_EPSILON - key.next_hold_at) / KEY_HELD_REPEAT_SECONDS).floor() + 1.0;
+                key.next_hold_at += intervals * KEY_HELD_REPEAT_SECONDS;
+                events.push(("ITR:OnKeyHeld", code, Some(now - key.pressed_at)));
+            }
+        }
+        for (event, code, elapsed) in events {
+            let mut args = vec![XVal::Num(f64::from(code))];
+            args.extend(elapsed.map(XVal::Num));
+            self.dispatch_event(event, args, None);
+        }
+    }
 }
 
 impl ItrState {
@@ -220,11 +299,35 @@ impl Game<'_> {
         r == FormId::PLAYER_REF || (r != b && matches!(self.data.sig(b).as_ref(), Some(b"NPC_" | b"CREA")))
     }
 
+    /// Whether any ITR handlers are listening for jump starts.
+    pub fn has_itr_jump_start_handlers(&self) -> bool {
+        self.handled("itr:onjumpstart")
+    }
+
+    /// Notify scripts when the character controller starts an actor's jump.
+    pub fn itr_jump_start(&mut self, actor: FormId) {
+        if self.has_itr_jump_start_handlers() {
+            self.dispatch_event("ITR:OnJumpStart", vec![XVal::Ref(actor.0)], Some(actor));
+        }
+    }
+
     /// The fall damage multiplier of an actor: its override, else the global one, 1 when
     /// neither was set [documented: GetFallDamageMult]. The engine's falls apply it.
     pub fn fall_damage_mult(&self, actor: FormId) -> f64 {
         let k = &self.other.itr.kept;
         k.fall_actors.get(&actor).copied().or(k.fall_global).unwrap_or(1.0)
+    }
+
+    /// Whether any ITR handlers are listening for a landing.
+    pub fn has_itr_actor_landed_handlers(&self) -> bool {
+        self.handled("itr:onactorlanded")
+    }
+
+    /// Notify scripts when an actor returns to the ground.
+    pub fn itr_actor_landed(&mut self, actor: FormId, air_time: f32) {
+        if self.has_itr_actor_landed_handlers() {
+            self.dispatch_event("ITR:OnActorLanded", vec![XVal::Ref(actor.0), XVal::Num(f64::from(air_time))], Some(actor));
+        }
     }
 
     /// Crouching as ITR rules it: `Some(true/false)` ForceCrouch's word, `Some(false)`
@@ -249,6 +352,24 @@ impl Game<'_> {
     /// file), `None` when it stops.
     pub fn set_radio_playing(&mut self, p: Option<RadioPlaying>) {
         self.other.itr.radio_playing = p;
+    }
+
+    /// Report what the player is listening to. With no handlers there is no
+    /// owned path or argument vector to build. Station and track forms identify
+    /// the playback for change detection. The handler receives the path and whether
+    /// it came from the injected queue.
+    pub fn report_itr_radio_track(&mut self, track: Option<(FormId, FormId, &str, bool)>) {
+        if !self.handled("itr:onradiotrackchange") {
+            self.other.itr.radio_track_event = None;
+            return;
+        }
+        let last = &mut self.other.itr.radio_track_event;
+        if last.as_ref().map(|(station, form, file, injected)| (*station, *form, file.as_str(), *injected)) == track {
+            return;
+        }
+        *last = track.map(|(station, form, file, injected)| (station, form, file.to_owned(), injected));
+        let (file, injected) = track.map_or(("", false), |(_, _, file, injected)| (file, injected));
+        self.dispatch_event("ITR:OnRadioTrackChange", vec![XVal::Str(file.to_owned()), XVal::Num(f64::from(u8::from(injected)))], None);
     }
 
     /// A station's line starts or ends (`crate::radio`): what GetPlayingRadioTrack reads
@@ -280,11 +401,25 @@ impl Game<'_> {
         }
     }
 
+    /// Queue a transition for the ITR tick after the casino outcome commits.
+    pub(crate) fn itr_queue_casino_ban(&mut self, casino: FormId) {
+        if !self.tweaks.no_casino_bans && self.handled("itr:oncasinoban") && self.data.casinos.contains_key(&casino) && !self.other.itr.casino_bans.contains(&casino) {
+            self.other.itr.casino_bans.push(casino);
+        }
+    }
+
     /// Once a frame: SetAlertNS timers that ran out (kept while the actor still fights
     /// [documented: SetAlertNS]) and the watched tile traits that changed, each firing
     /// ITR:OnTileValueChange (numbers) or ITR:OnTileStrValueChange (text) with the watch
     /// id, the path and the new value (see docs/spec-notes/ext-itr.md §6).
     pub(crate) fn itr_tick(&mut self) {
+        if !self.other.itr.casino_bans.is_empty() {
+            for casino in std::mem::take(&mut self.other.itr.casino_bans) {
+                if crate::casino::script_winnings_level(self, casino) == 4 && self.handled("itr:oncasinoban") {
+                    self.dispatch_event("ITR:OnCasinoBan", vec![XVal::Ref(casino.0)], None);
+                }
+            }
+        }
         self.itr_drop_gone_tile_textures();
         if !self.other.itr.alerts.is_empty() {
             let now = self.time;
@@ -330,6 +465,30 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
     let zero = XVal::Num(0.0);
     let actor = subject.filter(|&a| g.itr_is_actor(a));
     let v = match name {
+        "getlimbgonetype" | "setdismemberedlimbvelocity" | "setdismlimbvel" => {
+            let location = match args.first() {
+                Some(XVal::Num(n)) if (0.0..=14.0).contains(n) && n.fract() == 0.0 => *n as i32,
+                _ => return Some(Ok(zero)),
+            };
+            let Some(actor) = subject.filter(|&r| g.itr_is_actor(r) || g.def_following(r, |_| false).is_some()) else {
+                return Some(Ok(zero));
+            };
+            let Some(extra) = g.extra.get_mut(&actor) else { return Some(Ok(zero)) };
+            let Some(&exploded) = extra.limbs_gone.get(&location) else { return Some(Ok(zero)) };
+            if name == "getlimbgonetype" {
+                XVal::Num(if exploded { 2.0 } else { 1.0 })
+            } else {
+                let [Some(XVal::Num(x)), Some(XVal::Num(y)), Some(XVal::Num(z))] = [args.get(1), args.get(2), args.get(3)] else {
+                    return Some(Ok(zero));
+                };
+                let velocity = [*x as f32, *y as f32, *z as f32];
+                if !velocity.iter().all(|v| v.is_finite()) {
+                    return Some(Ok(zero));
+                }
+                extra.dismembered_limb_velocity.insert(location, velocity);
+                one
+            }
+        }
         // ---- fall damage ----
         // `[actor]`: the actor's override, else the global multiplier, 1 when unset
         // [documented: GetFallDamageMult].
@@ -411,14 +570,14 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         }
         "getnoweaponsearch" => yes(actor.is_some_and(|a| g.other.itr.kept.no_weapon_search.contains(&a))),
         "getpreventweaponswitch" => yes(actor.is_some_and(|a| g.other.itr.kept.prevent_weapon_switch.contains(&a))),
-        // [documented: SetOnContactWatch; GetOnContactWatch]: the contact events are the
-        // engine's physics' (follow-up); the switch is kept.
+        // Contact watches and their active pairs are reset when a save is loaded.
         "setoncontactwatch" => {
             let Some(r) = subject else { return Some(Ok(zero)) };
             if num(args, 0, 0.0) != 0.0 {
                 g.other.itr.contact_watch.insert(r);
             } else {
                 g.other.itr.contact_watch.remove(&r);
+                g.other.itr.active_contacts.retain(|contact| contact.watched != r);
             }
             one
         }
@@ -666,7 +825,10 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             let max = i64::from(g.data.casinos.get(&c).map_or(0, |d| d.max_winnings));
             if num(args, 1, 0.0) != 0.0 {
                 g.player.casino_earnings.insert(c, max);
-                g.player.casino_levels.insert(c, 4);
+                let before = g.player.casino_levels.insert(c, 4).unwrap_or(0);
+                if before < 4 && max > 0 {
+                    g.itr_queue_casino_ban(c);
+                }
             } else if let Some(e) = g.player.casino_earnings.get_mut(&c) {
                 *e = max - 1;
                 let l = g.player.casino_levels.entry(c).or_insert(0);

@@ -45,10 +45,7 @@ impl Scene {
             hotkeys
                 .assign(
                     index,
-                    Slot {
-                        item: id.0,
-                        mods: 0,
-                    },
+                    Slot::new(id.0, 0),
                     sim.forms.item(id).map(|i| i.kind),
                 )
                 .unwrap();

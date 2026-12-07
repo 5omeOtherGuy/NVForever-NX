@@ -5876,6 +5876,26 @@ fn destructibles_near(phys: &mut PhysState, sim: &SimState, script: Option<&Scri
     out
 }
 
+/// Every reference whose collision overlaps a sphere, with its distance (for
+/// ShowOff:OnExplosionHitAnyRef; [`destructibles_near`] keeps the destructible ones).
+fn refs_near(phys: &mut PhysState, sim: &SimState, at: V3, radius: f32) -> Vec<(FormId, f32)> {
+    phys.world.update_queries();
+    let shape = fnv_collide::Shape::Sphere { radius };
+    let pose = fnv_collide::Iso { translation: at, ..fnv_collide::Iso::IDENTITY };
+    let owners = phys.world.queries().overlap(&shape, &pose, &Filter::default()).unwrap_or_default();
+    let mut out: Vec<(FormId, f32)> = Vec::new();
+    for o in owners {
+        let Owner::Ref { form_id, .. } = o else { continue };
+        let r = FormId(form_id);
+        if out.iter().any(|x| x.0 == r) {
+            continue;
+        }
+        let d = ref_pos(sim, r).map_or(radius, |p| vec::len(vec::sub(p, at)).min(radius));
+        out.push((r, d));
+    }
+    out
+}
+
 /// What a shot sends out: sounds, impact effects, explosions, broken weapons, and what
 /// each impact picked (for `crate::world_sounds`).
 /// What [`actor_attacks`] sends: shots, their sounds (scaled ones apart), hits and pushes.
@@ -6349,6 +6369,14 @@ fn fly(
             let mut n = 0;
             for f in c.flying.iter_mut().filter(|f| f.p.shooter == shooter) {
                 if let Some(ProjEvent::Explode { explosion, point, normal }) = f.p.detonate() {
+                    // ShowOff:OnPreProjectileExplode (ext-showoff.md §2a).
+                    let owner = f.by.actor;
+                    if let Some(r) = f.rref {
+                        if !with_world(rt, &mut sim, |rt| rt.game.pre_projectile_explode(r, Some(owner))) {
+                            info!("combat: detonation of {r} prevented by ShowOff:OnPreProjectileExplode");
+                            continue;
+                        }
+                    }
                     c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None, emitter: None });
                     n += 1;
                 }
@@ -6356,6 +6384,13 @@ fn fly(
             c.flying.retain(|f| f.p.alive);
             // Charges at rest are references ([`placed_charges`], #1986).
             for (id, pos, explosion, weapon) in placed_charges(&c.forms, &sim, &phys, actor) {
+                // A placed charge is a projectile at rest in the original [hypothesis]:
+                // ShowOff:OnPreProjectileExplode runs on it; a prevented one stays put
+                // [design] (ext-showoff.md §2a).
+                if !with_world(rt, &mut sim, |rt| rt.game.pre_projectile_explode(id, Some(actor))) {
+                    info!("combat: charge {id} kept by ShowOff:OnPreProjectileExplode");
+                    continue;
+                }
                 if let Err(e) = sim.world.set_deleted(id, true) {
                     warn!("combat: charge {id} could not be removed: {e}");
                     continue;
@@ -6442,6 +6477,9 @@ fn fly(
         .unwrap_or_default();
     let mut gas_hits: Vec<(FormId, By, bool)> = Vec::new();
     let mut proj_zone_hits: Vec<(FormId, By, Option<FormId>)> = Vec::new();
+    // Blasts queued this frame by shots that went off: (index in `c.boom`, the shot's
+    // reference, its owner), for ShowOff:OnPreProjectileExplode below.
+    let mut pre_explode: Vec<(usize, FormId, FormId)> = Vec::new();
     {
         let world = view(&mut phys, script.as_deref(), Some(&sim));
         let hold = c.tracer_hold;
@@ -6600,6 +6638,10 @@ fn fly(
                 );
             }
             let detonated_now = at_once && f.p.explosion.is_some() && !f.by.harmless && events.iter().any(|event| matches!(event, ProjEvent::Explode { .. }));
+            // The shot's reference as it was before this step's events: an impact
+            // grenade's Hit hands the reference to its pending hit before its Explode
+            // comes, and OnPreProjectileExplode still runs on it (ext-showoff.md §2a).
+            let shot_ref = f.rref;
             for e in events {
                 match e {
                     ProjEvent::Hit { mut actor, mut part, mut object, mut point, mut delay, mut normal, mut material } => {
@@ -6638,6 +6680,9 @@ fn fly(
                     }
                     // A harmless shot sets nothing off [design].
                     ProjEvent::Explode { explosion, point, normal } if !f.by.harmless => {
+                        if let Some(r) = shot_ref {
+                            pre_explode.push((c.boom.len(), r, f.by.actor));
+                        }
                         c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None, emitter: None });
                     }
                     ProjEvent::Explode { .. } => {}
@@ -6697,6 +6742,25 @@ fn fly(
             f.rref.map(|r| (r, left))
         }));
         c.flying.retain(|f| f.p.alive);
+    }
+    // ShowOff:OnPreProjectileExplode, while the shots that went off are still there
+    // (their references go just below): a handler's `SetFunctionValue 0` keeps the blast
+    // from going off [documented: GECK wiki ShowOff:OnPreProjectileExplode]. The shot has
+    // already stopped here, so a prevented one is gone rather than held a frame to be
+    // asked again [design] (ext-showoff.md §2a).
+    if !pre_explode.is_empty() {
+        if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+            let mut stopped: Vec<usize> = with_world(rt, &mut sim, |rt| {
+                pre_explode.iter().filter(|&&(_, r, owner)| !rt.game.pre_projectile_explode(r, Some(owner))).map(|&(i, _, _)| i).collect()
+            });
+            stopped.sort_unstable();
+            for i in stopped.into_iter().rev() {
+                if i < c.boom.len() {
+                    let prevented = c.boom.remove(i);
+                    info!("combat: explosion {} prevented by ShowOff:OnPreProjectileExplode", prevented.id);
+                }
+            }
+        }
     }
     for (r, by, inside) in gas_hits {
         let what = if inside { "a shot fired inside it" } else { "a shot through it" };
@@ -6886,6 +6950,9 @@ fn fly(
         let always = x.flags.iter().any(|f| f == "Knock Down - Always");
         let by_formula = x.flags.iter().any(|f| f == "Knock Down - By Formula");
         let player_blast = cause.is_some_and(|c| c.actor == FormId::PLAYER_REF);
+        // ShowOff:OnExplosionHitAnyRef: the references it has run for (ext-showoff.md §2a).
+        let any_ref = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.explosion_hit_any_ref_heard());
+        let mut any_ref_seen: Vec<FormId> = Vec::new();
         for b in hits {
             let target = if b.actor == PLAYER { FormId::PLAYER_REF } else { FormId(b.actor as u32) };
             // The player's tweak: the player's own blast spares the player (and optionally non-hostiles) [design: docs/design/tweaks.md].
@@ -6901,6 +6968,15 @@ fn fly(
             let raw = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map_or(b.damage, |rt| {
                 rt.game.explosion_hit_with_context(expl_ref, target, source_actor, f64::from(b.damage)) as f32
             });
+            // Then ShowOff:OnExplosionHitAnyRef's, with that damage [hypothesis: the order].
+            let raw = if any_ref {
+                any_ref_seen.push(target);
+                script.as_deref_mut().and_then(|s| s.rt.as_mut()).map_or(raw, |rt| {
+                    with_world(rt, &mut sim, |rt| rt.game.explosion_hit_any_ref(expl_ref, target, source_actor, f64::from(raw))) as f32
+                })
+            } else {
+                raw
+            };
             let (ap, tp) = blast_perks(script.as_deref_mut(), &mut sim, cause, target);
             let d = damage::blast_hit(&c.rules, &c.tuning, raw, dt_v, dr, &ap, &tp);
             log_blast_perks(cause, target, &ap, &tp, &d);
@@ -7008,12 +7084,31 @@ fn fly(
         // before its explosion, so its blast does not set off its destruction stage too.
         // [hypothesis, #4798] An emitting destructible takes no damage from its
         // own stage blast. Nearby destructibles still take that blast's damage.
+        // ShowOff:OnExplosionHitAnyRef for the references other than the actors above
+        // whose collision the blast's sphere reaches (a locked safe, a door), with the
+        // blast's damage at their distance [documented: GECK wiki
+        // ShowOff:OnExplosionHitAnyRef, "whenever an explosion hits any reference";
+        // hypothesis: reached as destructibles are]. A destructible takes what the
+        // handlers leave.
+        let mut any_ref_damage: Vec<(FormId, f32)> = Vec::new();
+        if any_ref {
+            let near: Vec<(FormId, f32)> = refs_near(&mut phys, &sim, at, x.radius)
+                .into_iter()
+                .filter(|(r, _)| Some(*r) != emitter && Some(*r) != expl_ref && !any_ref_seen.contains(r) && sim.present(r.0))
+                .collect();
+            for (r, d) in near {
+                let dmg = damage::explosion_damage(&c.tuning, x.damage, x.radius, d);
+                let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { break };
+                let out = with_world(rt, &mut sim, |rt| rt.game.explosion_hit_any_ref(expl_ref, r, source_actor, f64::from(dmg))) as f32;
+                any_ref_damage.push((r, out));
+            }
+        }
         for (r, d) in destructibles_near(&mut phys, &sim, script.as_deref(), at, x.radius)
             .into_iter()
             .filter(|(r, _)| Some(*r) != emitter && sim.present(r.0))
             .collect::<Vec<_>>()
         {
-            let dmg = damage::explosion_damage(&c.tuning, x.damage, x.radius, d);
+            let dmg = any_ref_damage.iter().find(|(k, _)| *k == r).map_or_else(|| damage::explosion_damage(&c.tuning, x.damage, x.radius, d), |&(_, v)| v);
             damage_destructible(c, &mut sim, script.as_deref_mut(), r, dmg, cause);
         }
         // The gas clouds it reaches go off (`crate::gas_traps`, #2687): a gas cloud's own

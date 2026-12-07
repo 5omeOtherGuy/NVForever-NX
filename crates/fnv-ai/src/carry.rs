@@ -3786,10 +3786,7 @@ impl Ai {
                 // owner's playtest list 7 item 30: they did not use their markers;
                 // hypothesis: the original uses the furniture at the point, as the
                 // dance idles conditioned on it (furniture.md §3) say].
-                let furniture = game.world.placed.get(point).is_some_and(|p| game.data.furniture.contains_key(&p.base));
-                if furniture && self.taken.get(&point).is_none_or(|u| *u == actor) && self.furniture.fits_assigned(game, actor, point) {
-                    self.set_using(game, actor, Some(point));
-                }
+                self.use_patrol_furniture(game, actor, point);
                 return;
             }
             self.patrol_on(game, nav, actor);
@@ -3825,9 +3822,26 @@ impl Ai {
                 self.plan(game, nav, actor, package, place, Some(point));
             }
             None => {
+                // A patrol that ends at furniture sits there (Pvt. Morales's bench at Camp
+                // McCarran, her DefaultPatrolCasual to a linked VBench01 with no idle
+                // time, #5912) [observed: in the original she sits on it, capture
+                // o36d_morales_5912; packages.md Patrol]. A
+                // point with an idle time is in use already (`arrived`).
+                if let Some(point) = route.points.get(at).map(|p| p.0).filter(|_| !on_point) {
+                    self.use_patrol_furniture(game, actor, point);
+                }
                 self.agents.get_mut(&actor).expect("listed").activity = Activity::There;
                 game.package_goal_met(actor);
             }
+        }
+    }
+
+    /// Use the patrol point `point` when it is furniture that is free (or kept for
+    /// `actor`) and fits it (`crate::furniture`).
+    fn use_patrol_furniture(&mut self, game: &Game, actor: FormId, point: FormId) {
+        let furniture = game.world.placed.get(point).is_some_and(|p| game.data.furniture.contains_key(&p.base));
+        if furniture && self.taken.get(&point).is_none_or(|u| *u == actor) && self.furniture.fits_assigned(game, actor, point) {
+            self.set_using(game, actor, Some(point));
         }
     }
 }

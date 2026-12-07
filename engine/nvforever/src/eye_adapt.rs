@@ -258,29 +258,46 @@ pub fn auto_exposure(eye: &EyeCurve) -> AutoExposure {
 /// the cameras' speed on its Eye Adapt Speed (modifiers included). The cameras get the
 /// adaptation with the HDR view (graphics.rs `apply`), in the same command, so no frame
 /// has one without the other.
+#[allow(clippy::too_many_arguments)]
 fn follow_target_lum(
     sky: Option<Res<crate::sky::SkyState>>,
     screen: Option<Res<crate::imagespace::ScreenModifiers>>,
+    presets: Option<Res<crate::tone_presets::TonePresets>>,
+    creator: Option<Res<nvf_play::creator::CreatorMenu>>,
     mut eye: ResMut<EyeCurve>,
     mut curves: ResMut<Assets<AutoExposureCompensationCurve>>,
     mut cameras: Query<&mut AutoExposure>,
-    mut told: Local<(bool, f32, f32)>,
+    mut told: Local<(bool, f32, f32, f32)>,
 ) {
     let hdr = screen.as_deref().and_then(|s| s.graded_hdr()).or_else(|| sky.as_deref().map(|s| s.cinematic().hdr));
     let physical = nvf_assets::authored::physical_pbr();
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let adapt_preset = presets.as_deref().map_or(crate::tone_presets::AdaptationPreset::default(), |t| t.effective_values(in_studio).adaptation);
     let mut target = sky.as_deref().map_or(BASE_TARGET_LUM, |s| s.cinematic().hdr.v[HDR_TARGET_LUM]);
     if physical && sky.as_deref().is_some_and(|s| s.interior.is_some()) && target > 0.0 {
         target = target.min(BASE_TARGET_LUM);
     }
-    let extra = modifier_ev(screen.as_deref().map_or(1.0, |s| s.hdr_ratio(HDR_TARGET_LUM)));
+    let base_extra = modifier_ev(screen.as_deref().map_or(1.0, |s| s.hdr_ratio(HDR_TARGET_LUM)));
+    let extra = if adapt_preset.ev_bias == 0.0 { base_extra } else { base_extra + adapt_preset.ev_bias };
     if (eye.target - target).abs() > 1e-3 || (eye.extra - extra).abs() > 1e-3 || eye.physical != physical || !told.0 {
-        // A modifier's change is logged in quarter-EV steps, not every frame.
-        let step = (extra * 4.0).round() / 4.0;
-        if (eye.target - target).abs() > 1e-3 || !told.0 || step != told.1 {
-            info!("eye adaptation: Target LUM {target:.2}, brightens pictures averaging under {:.1} EV, modifiers {step:+.2} EV", reference_ev(target));
+        // A modifier's change is logged in quarter-EV steps, not every frame; preset EV bias
+        // changes only on preset selection/reload and is logged separately when non-zero.
+        let base_step = (base_extra * 4.0).round() / 4.0;
+        let preset_changed = (adapt_preset.ev_bias - told.3).abs() > 1e-3;
+        if (eye.target - target).abs() > 1e-3 || !told.0 || base_step != told.1 || preset_changed {
+            if adapt_preset.ev_bias == 0.0 {
+                info!("eye adaptation: Target LUM {target:.2}, brightens pictures averaging under {:.1} EV, modifiers {base_step:+.2} EV", reference_ev(target));
+            } else {
+                info!(
+                    "eye adaptation: Target LUM {target:.2}, brightens pictures averaging under {:.1} EV, modifiers {base_step:+.2} EV, preset {:+.2} EV",
+                    reference_ev(target),
+                    adapt_preset.ev_bias
+                );
+            }
         }
         told.0 = true;
-        told.1 = step;
+        told.1 = base_step;
+        told.3 = adapt_preset.ev_bias;
         eye.target = target;
         eye.extra = extra;
         eye.physical = physical;
@@ -295,7 +312,12 @@ fn follow_target_lum(
         (_, Some(h)) => h.v[HDR_EYE_ADAPT_SPEED],
         (_, None) => BASE_EYE_ADAPT_SPEED,
     };
-    let speed = adapt_speed(eye_speed);
+    let base_speed = adapt_speed(eye_speed);
+    let speed = if adapt_preset.speed == 1.0 || base_speed >= INSTANT_ADAPT_SPEED {
+        base_speed
+    } else {
+        (base_speed * adapt_preset.speed).clamp(SLOWEST_ADAPT_SPEED, INSTANT_ADAPT_SPEED)
+    };
     if (told.2 - speed).abs() > 1e-3 {
         info!("eye adaptation: speed {speed:.2} EV/s (Eye Adapt Speed {eye_speed:.2})");
         told.2 = speed;
@@ -549,6 +571,26 @@ mod tests {
         app.update();
         let ae = app.world().get::<AutoExposure>(cam).unwrap();
         assert!((ae.speed_brighten - INSTANT_ADAPT_SPEED).abs() < 1e-5, "explicit IMGS 0.0 speed: {}", ae.speed_brighten);
+
+        // A preset with slow speed (0.1) must not slow down an instant (0.0) IMGS, and on a
+        // normal IMGS must respect SLOWEST_ADAPT_SPEED rather than dropping below it.
+        let slow = crate::tone_presets::TonePreset::from_toml("format = 1\nname = \"Slow\"\n[adaptation]\nspeed = 0.1\n", "slow").unwrap();
+        let mut presets = crate::tone_presets::TonePresets::default();
+        presets.presets.push(slow);
+        assert!(presets.pick("Slow"));
+        app.insert_resource(presets);
+        app.update();
+        let ae = app.world().get::<AutoExposure>(cam).unwrap();
+        assert!((ae.speed_brighten - INSTANT_ADAPT_SPEED).abs() < 1e-5, "instant IMGS stays instant: {}", ae.speed_brighten);
+
+        let mut slow_hdr = fnv_world::imagespace::Hdr::default();
+        slow_hdr.v[HDR_EYE_ADAPT_SPEED] = 0.2;
+        let mut mods = crate::imagespace::ScreenModifiers::default();
+        mods.set_hdr_for_test(slow_hdr, slow_hdr);
+        app.insert_resource(mods);
+        app.update();
+        let ae = app.world().get::<AutoExposure>(cam).unwrap();
+        assert!((ae.speed_brighten - SLOWEST_ADAPT_SPEED).abs() < 1e-5, "clamped at SLOWEST_ADAPT_SPEED: {}", ae.speed_brighten);
     }
 
     #[test]

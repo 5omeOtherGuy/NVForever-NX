@@ -103,6 +103,8 @@ pub struct PreparedModel {
     /// drives it (docs/spec-notes/model-lights.md): where it hangs in the rig, so that the
     /// light of a LIGH reference can follow its model (nvforever `lights.rs`).
     pub light: Option<ModelLight>,
+    /// Standalone light intensity animation for a LIGH source using this model.
+    pub light_dimmer: Option<Arc<ModelLightDimmer>>,
     /// The file joins Havok bodies with constraints (a swinging trap's log and chains,
     /// a hanging lamp): its rig is built though no sequence moves it, so that the bodies
     /// can move its nodes (nvforever `swing_traps.rs`).
@@ -112,6 +114,40 @@ pub struct PreparedModel {
     /// the blast throws them. Its rig is built too, so that the bodies can move its nodes
     /// once they fall (nvforever `wrecks.rs`).
     pub loose: bool,
+}
+
+/// An active standalone NiLightDimmerController and its target's rest values.
+#[derive(Debug)]
+pub struct ModelLightDimmer {
+    values: Channel<1>,
+    cycle: OwnCycle,
+    fallback: f32,
+    diffuse: Option<[f32; 3]>,
+}
+
+impl ModelLightDimmer {
+    /// Prepare a float track with finite controller timing and a stored fallback dimmer.
+    pub fn from_track(values: Channel<1>, cycle: OwnCycle, fallback: f32, diffuse: Option<[f32; 3]>) -> Option<Self> {
+        if ![cycle.start, cycle.stop, cycle.phase, cycle.frequency, cycle.stop - cycle.start].into_iter().all(f32::is_finite)
+            || cycle.stop < cycle.start
+        {
+            return None;
+        }
+        let fallback = if fallback.is_finite() { fallback } else { 1.0 };
+        Some(Self { values, cycle, fallback, diffuse })
+    }
+
+    /// The nonnegative intensity multiplier after elapsed seconds of playback.
+    pub fn at(&self, elapsed: f32) -> f32 {
+        let t = self.cycle.time(elapsed);
+        let sample = t.is_finite().then(|| self.values.sample(t)).flatten();
+        sample.map_or(self.fallback, |v| v[0]).max(0.0)
+    }
+
+    /// The target's undimmed colour for a LIGH with a black DATA colour.
+    pub fn diffuse(&self) -> Option<[f32; 3]> {
+        self.diffuse
+    }
 }
 
 /// A light inside a model whose colour or dimmer a sequence drives. Lights are not
@@ -756,6 +792,31 @@ fn own_cycle(c: &Struct, flags: i64) -> OwnCycle {
         phase: c.float("phase").unwrap_or(0.0),
         cycle_type: (flags >> 1) & 3,
     }
+}
+
+/// A free float controller targeting a point or spot light
+/// [hypothesis: docs/spec-notes/model-lights.md].
+fn model_light_dimmer(file: &NifFile, dec: &Decoded) -> Option<ModelLightDimmer> {
+    let kind = |index: i32| file.blocks.get(index as usize).map(|b| b.type_name.as_str());
+    file.blocks.iter().zip(&dec.blocks).filter(|(b, _)| b.type_name == "NiLightDimmerController").find_map(|(_, block)| {
+        let controller = block.as_ref().ok()?;
+        let flags = controller.int("flags").unwrap_or(0);
+        if flags & 0x8 == 0 || flags & 0x20 != 0 {
+            return None;
+        }
+        let target = controller.block_ref("target")?;
+        if !matches!(kind(target), Some("NiPointLight" | "NiSpotLight")) {
+            return None;
+        }
+        let light = dec.get(target)?;
+        let interp = controller.block_ref("interpolator")?;
+        let ValueTrack::Float(values) = value_track(dec, interp, kind(interp)?)? else { return None };
+        let diffuse = light.floats("diffuse_color")
+            .and_then(|c| c.get(..3))
+            .and_then(|c| <[f32; 3]>::try_from(c).ok())
+            .filter(|c| c.iter().all(|v| v.is_finite()) && c.iter().any(|v| *v > 0.0));
+        ModelLightDimmer::from_track(values, own_cycle(controller, flags), light.float("dimmer").unwrap_or(1.0), diffuse)
+    })
 }
 
 /// What a node controller no sequence drives plays.
@@ -1756,6 +1817,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
             nodes[*i].damage_stages = Some(field("min").zip(field("max")).unwrap_or((1, i32::MAX)));
         }
     }
+    out.light_dimmer = model_light_dimmer(&file, &dec).map(Arc::new);
     out.nodes = nodes;
     out.particles = file.blocks.iter().any(|b| matches!(b.type_name.as_str(), "NiParticleSystem" | "BSStripParticleSystem"));
     let root = objects.iter().find(|o| o.parent.is_none()).map(|r| r.block);
@@ -2224,6 +2286,24 @@ mod tests {
         blended.base.alpha_mode = AlphaMode::Blend;
         assert!(!draw_over_earlier(&mut blended));
         assert_eq!(blended.base.depth_bias, 0.0);
+    }
+
+    #[test]
+    fn a_clamped_light_pulse_returns_to_zero() {
+        use fnv_nif::anim::{Key, KeyKind, Keys};
+        let keys = [(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)].map(|(time, value)| Key {
+            time, value: [value], forward: [0.0], backward: [0.0], tbc: [0.0; 3],
+        });
+        let dimmer = ModelLightDimmer::from_track(
+            Channel::Keys(Keys { kind: KeyKind::Linear, keys: keys.into() }),
+            OwnCycle { start: 0.0, stop: 1.0, frequency: 1.0, phase: 0.0, cycle_type: 2 },
+            0.0,
+            None,
+        ).unwrap();
+        assert_eq!(dimmer.at(0.0), 0.0);
+        assert_eq!(dimmer.at(0.25), 0.5);
+        assert_eq!(dimmer.at(0.5), 1.0);
+        assert_eq!(dimmer.at(1.5), 0.0);
     }
 
     #[test]

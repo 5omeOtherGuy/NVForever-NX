@@ -463,7 +463,7 @@ impl Plugin for ReticlePlugin {
                 key: "crosshair-style",
                 group: crate::pause::GROUP_MENUS,
                 label: "Crosshair style",
-                note: "With Dynamic crosshair on. Cross: four bars that part with the spread. Arrows: the plain crosshair's two arrows part instead.",
+                note: "With Dynamic crosshair on and a gun or thrown weapon drawn; otherwise the arrows show. Cross: four bars that part with the spread. Arrows: the plain crosshair's two arrows part instead.",
                 switches: "",
                 get: |_| false,
                 set: |_, _| {},

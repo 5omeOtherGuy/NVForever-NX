@@ -148,21 +148,32 @@ impl Driven {
     }
 }
 
-/// Write the `driven` members of `look` into `m`. With `unlit_glow`, an unlit shape's
+/// Write the `driven` members of `look` into `m`. With `unlit_glow` (the shape's stored
+/// glow multiplier, [`StoredLook`]), an unlit shape's
 /// emissive light is its colour: drawn colour = texture × emissive colour × multiplier
 /// [hypothesis, effects-animation-audit.md §2: the Securitron idle's screen glow keys
 /// average 0.032 × multiplier 30 ≈ 1 and its screen-change flash reaches 0.99 × 30,
 /// while an unlit shape here otherwise draws its texture as it is, so its emissive light
 /// would not show]. An additive or multiply-blended shape forms its light in display
 /// values, so the value is raised to the display gamma (nif_material
-/// `display_emissive`).
-pub fn pose_material(m: &mut NifMaterial, look: &Look, driven: Driven, unlit_glow: bool) {
+/// `display_emissive`). A shape whose model stores multiplier 0 has no glow to draw by:
+/// it keeps its texture as it is, whatever a track keys [hypothesis: the Securitron
+/// lip-sync screen meshes (`nvsecuritron*screen01.nif` as Nuclear Sunset packs them)
+/// store multiplier 0 on both face shapes, `Screen01:0` and the talking shape, and are
+/// made to show their faces in the original under the same `mtidle.kf` glow keys; drawn
+/// by the product they were black at rest]. The rule reads the stored multiplier, not
+/// the posed one, so a shape whose keyed multiplier falls to 0 goes dark as before
+/// instead of keeping its last lit colour.
+pub fn pose_material(m: &mut NifMaterial, look: &Look, driven: Driven, unlit_glow: Option<f32>) {
     let Look { colour, mult, alpha, .. } = *look;
     if driven.emissive {
         let value = |c: f32| if emissive_in_display(m.base.alpha_mode) { display_emissive(c * mult) } else { c * mult };
-        if unlit_glow && m.base.unlit && !matches!(m.base.alpha_mode, AlphaMode::Multiply) {
-            let a = m.base.base_color.alpha();
-            m.base.base_color = Color::LinearRgba(LinearRgba::new(value(colour[0]), value(colour[1]), value(colour[2]), a));
+        if let Some(stored_mult) = unlit_glow.filter(|_| m.base.unlit && !matches!(m.base.alpha_mode, AlphaMode::Multiply)) {
+            // Stored without a glow multiplier: the texture as it is (the base colour stays).
+            if stored_mult > 0.0 {
+                let a = m.base.base_color.alpha();
+                m.base.base_color = Color::LinearRgba(LinearRgba::new(value(colour[0]), value(colour[1]), value(colour[2]), a));
+            }
         } else {
             m.base.emissive = LinearRgba::rgb(value(colour[0]), value(colour[1]), value(colour[2]));
         }
@@ -179,9 +190,11 @@ pub fn pose_material(m: &mut NifMaterial, look: &Look, driven: Driven, unlit_glo
 }
 
 /// Pose an actor material and acquire its authored glow map on the first emissive sample.
+/// `stored_mult`: the shape's stored glow multiplier ([`StoredLook`], [`pose_material`]).
 pub fn pose_actor_material(
     m: &mut NifMaterial,
     look: &Look,
+    stored_mult: f32,
     write: Driven,
     driven: Driven,
     load_glow: impl FnOnce(&str) -> Option<Handle<Image>>,
@@ -195,7 +208,7 @@ pub fn pose_actor_material(
             m.base.emissive_texture = None;
         }
     }
-    pose_material(m, look, write, true);
+    pose_material(m, look, write, Some(stored_mult));
 }
 
 /// On the root of a rig whose clips drive materials.
@@ -280,7 +293,7 @@ impl RigMaterials {
                 slot.unlit_base = Some(m.base.base_color.to_linear());
             }
             let faded = Driven { alpha: fade < 1.0 || slot.faded < 1.0, ..default() };
-            pose_material(&mut m, &Look { alpha: v.alpha * fade, ..v }, driven.or(faded), false);
+            pose_material(&mut m, &Look { alpha: v.alpha * fade, ..v }, driven.or(faded), None);
             if let Some(base) = slot.unlit_base.filter(|_| unlit && (unlit_dark || slot.unlit_dark)) {
                 let a = m.base.base_color.alpha();
                 m.base.base_color = if unlit_dark {
@@ -646,24 +659,62 @@ mod tests {
         let mut m = NifMaterial::default();
         m.base.unlit = true;
         let mut l = Look::stored([0.032; 3], 30.0, 1.0);
-        pose_material(&mut m, &l, Driven { emissive: true, ..default() }, true);
+        pose_material(&mut m, &l, Driven { emissive: true, ..default() }, Some(30.0));
         assert!((m.base.base_color.to_linear().red - 0.96).abs() < 1e-5);
         assert_eq!(m.base.emissive, LinearRgba::BLACK);
         // An additive shape forms it in display values: 0.96 raised to the display gamma.
         let mut added = NifMaterial::default();
         added.base.unlit = true;
         added.base.alpha_mode = AlphaMode::Add;
-        pose_material(&mut added, &l, Driven { emissive: true, ..default() }, true);
+        pose_material(&mut added, &l, Driven { emissive: true, ..default() }, Some(30.0));
         assert!((added.base.base_color.to_linear().red - 0.96f32.powf(2.2)).abs() < 1e-5);
         // Without the rule, and on a lit shape, it is emissive light.
         l.colour = [0.1; 3];
         let mut lit = NifMaterial::default();
-        pose_material(&mut lit, &l, Driven { emissive: true, ..default() }, true);
+        pose_material(&mut lit, &l, Driven { emissive: true, ..default() }, Some(30.0));
         assert!((lit.base.emissive.red - 3.0).abs() < 1e-5);
         // Members not driven stay.
         let before = lit.base.uv_transform;
-        pose_material(&mut lit, &l, Driven { alpha: true, ..default() }, true);
+        pose_material(&mut lit, &l, Driven { alpha: true, ..default() }, Some(30.0));
         assert_eq!(lit.base.uv_transform, before);
+    }
+
+    #[test]
+    fn an_unlit_shape_without_a_glow_multiplier_shows_its_texture() {
+        // A lip-sync Securitron screen: unlit, multiplier 0, the idle's glow keys on it.
+        // Drawn by the product it was black; it keeps its texture as it is.
+        let mut m = NifMaterial::default();
+        m.base.unlit = true;
+        let before = m.base.base_color.to_linear();
+        pose_material(&mut m, &Look::stored([0.032; 3], 0.0, 1.0), Driven { emissive: true, ..default() }, Some(0.0));
+        assert_eq!(m.base.base_color.to_linear(), before);
+        assert_eq!(m.base.emissive, LinearRgba::BLACK);
+        // Alpha still follows its track.
+        pose_material(&mut m, &Look::stored([0.032; 3], 0.0, 0.25), Driven { emissive: true, alpha: true, ..default() }, Some(0.0));
+        assert_eq!(m.base.base_color.alpha(), 0.25);
+        assert_eq!(m.base.base_color.to_linear().red, before.red);
+    }
+
+    #[test]
+    fn a_keyed_glow_multiplier_falling_to_zero_goes_dark() {
+        // Stored multiplier 30; a clip keys it 30 -> 0. The rule reads the stored value,
+        // so the shape follows the product down to black and does not keep its last lit
+        // colour (the actor path poses the same material in place every frame).
+        let mut m = NifMaterial::default();
+        m.base.unlit = true;
+        let mut l = Look::stored([0.032; 3], 30.0, 1.0);
+        let emissive = Driven { emissive: true, ..default() };
+        pose_actor_material(&mut m, &l, 30.0, emissive, emissive, |_| None);
+        assert!((m.base.base_color.to_linear().red - 0.96).abs() < 1e-5);
+        l.take(MaterialTarget::EmissiveMult, [0.0; 3]);
+        pose_actor_material(&mut m, &l, 30.0, emissive, emissive, |_| None);
+        let c = m.base.base_color.to_linear();
+        assert_eq!((c.red, c.green, c.blue), (0.0, 0.0, 0.0));
+        assert_eq!(c.alpha, 1.0);
+        // And back up again.
+        l.take(MaterialTarget::EmissiveMult, [30.0; 3]);
+        pose_actor_material(&mut m, &l, 30.0, emissive, emissive, |_| None);
+        assert!((m.base.base_color.to_linear().red - 0.96).abs() < 1e-5);
     }
 
     #[test]

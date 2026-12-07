@@ -26,6 +26,8 @@ pub const TRIGGER_PRESS_THRESHOLD: f32 = 30.0 / 255.0;
 /// [documented: GECK wiki Auto Aim Settings, 1800].
 pub const DEFAULT_AUTO_AIM_MAX_DISTANCE: f64 = 1800.0;
 
+type CrosshairSensesSnap = (Option<FormId>, Option<FormId>, Option<u32>, u64);
+
 /// The JIP registrations of a session.
 #[derive(Debug, Clone, Default)]
 pub struct JipEvents {
@@ -50,7 +52,7 @@ pub struct JipEvents {
     /// Last `(crosshair_ref, crosshair_far, reticle_hit_bits, auto_aim_max_bits)`
     /// snapshot synced from `Senses`, so explicit `set_pc_target` calls are not
     /// overwritten on ticks when `Senses` has not changed.
-    last_crosshair_senses: (Option<FormId>, Option<FormId>, Option<u32>, u64),
+    last_crosshair_senses: CrosshairSensesSnap,
     /// ScriptWait: the waiting block of each script instance (one at a time
     /// [documented: ScriptWait]); not saved [hypothesis, as the registrations].
     pub waits: std::collections::HashMap<crate::game::InstKey, Waiting>,
@@ -207,6 +209,8 @@ impl JipHandler {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MainLoop {
     pub func: XVal,
+    /// The function script's identity when registered, for session handoff.
+    script_key: Option<Arc<str>>,
     /// The reference it was called on; the player when none [documented].
     pub on: Option<FormId>,
     /// Every this many frames [documented: frames, not time].
@@ -355,6 +359,24 @@ impl Game<'_> {
         on: Option<FormId>,
         registrar: Option<Arc<Registrar>>,
     ) {
+        let script_key = if add {
+            match self.main_loop_callable(&func) {
+                Ok(key) => key,
+                Err(reason) => {
+                    let receiver = on.map_or_else(|| "none".into(), |r| format!("0x{:08X}", r.0));
+                    let callable = diagnostic_value(&func);
+                    self.handler_failed_with_registrar(
+                        "JIP main-loop callback".into(),
+                        format!("cannot register {reason} {callable}"),
+                        || Some(format!("registration=0 callable={callable} receiver={receiver} delay={} flags={flags}", delay.max(1))),
+                        registrar.as_deref(),
+                    );
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let registrars = &mut self.jip.registrars;
         self.jip.main_loop.retain(|m| {
             if m.func == func && m.on == on {
@@ -367,28 +389,12 @@ impl Game<'_> {
         if !add {
             return;
         }
-        // Refuse null/zero callable tokens — including any numeric value that
-        // `run_function_here` (`*x as u32`) would coerce to form 0 (0.0, negative
-        // numbers, fractions below 1.0, NaN) — at registration time with registrar
-        // attribution rather than enqueuing a form-0 callback that fails every frame
-        // (#2603) [design].
-        let is_zero = matches!(func, XVal::Ref(0)) || matches!(func, XVal::Num(n) if (n as u32) == 0);
-        if is_zero {
-            let receiver = on.map_or_else(|| "none".into(), |r| format!("0x{:08X}", r.0));
-            let callable = diagnostic_value(&func);
-            self.handler_failed_with_registrar(
-                "JIP main-loop callback".into(),
-                format!("cannot register zero callable token {callable}"),
-                || Some(format!("registration=0 callable={callable} receiver={receiver} delay={} flags={flags}", delay.max(1))),
-                registrar.as_deref(),
-            );
-            return;
-        }
         let delay = delay.max(1);
         self.jip.seq += 1;
         let seq = self.jip.seq;
         self.jip.main_loop.push(MainLoop {
             func,
+            script_key,
             on,
             delay,
             flags,
@@ -398,6 +404,30 @@ impl Game<'_> {
         if let Some(registrar) = registrar {
             self.jip.registrars.insert(seq, registrar);
         }
+    }
+
+    /// Recheck session callbacks against the destination before they can dispatch [design].
+    pub(crate) fn put_main_loop(
+        &mut self,
+        mut callbacks: Vec<MainLoop>,
+        mut registrars: std::collections::HashMap<u64, Arc<Registrar>>,
+        seq: u64,
+    ) {
+        callbacks.retain(|m| {
+            if self.same_main_loop_script(&m.func, m.script_key.as_ref()) {
+                return true;
+            }
+            let registrar = registrars.remove(&m.seq);
+            self.handler_failed_with_registrar(
+                "JIP main-loop callback".into(),
+                "cannot restore main-loop callback: original function script is unavailable".into(),
+                || Some(m.failure_context()),
+                registrar.as_deref(),
+            );
+            false
+        });
+        self.jip.main_loop = callbacks;
+        self.jip.restore_main_loop_registrars(registrars, seq);
     }
 
     /// Run the handlers of a JIP event, newest first; returns how many ran.
@@ -630,6 +660,7 @@ impl Game<'_> {
         let buttons = self.jip2.told.pad.buttons | self.jip2.told.pad.held_buttons;
         let triggers = self.trigger_mask();
         self.jip_key_edges();
+        self.itr_key_gestures();
         self.control_edges(controls);
         self.button_edges(buttons);
         self.trigger_edges(triggers);
@@ -686,7 +717,7 @@ impl Game<'_> {
         }
     }
 
-    fn is_pc_target_actor(&self, r: FormId) -> bool {
+    pub(crate) fn is_pc_target_actor(&self, r: FormId) -> bool {
         r != FormId::PLAYER_REF
             && matches!(
                 crate::functions::base_of(self, r).and_then(|b| self.data.sig(b)).as_ref(),
@@ -714,10 +745,7 @@ impl Game<'_> {
         Some(candidate)
     }
 
-    /// Synchronize `SetOnPCTargetChangeEventHandler` (`pctargetchange`) against `Senses`
-    /// (`crosshair_far`, `crosshair_ref`, `reticle`, and `fAutoAimMaxDistance`) whenever
-    /// any of those inputs changed.
-    pub(crate) fn sync_pc_target(&mut self) {
+    fn crosshair_senses_snap(&self) -> (f64, CrosshairSensesSnap) {
         let max_dist = crate::combat::setting(self, "fAutoAimMaxDistance", DEFAULT_AUTO_AIM_MAX_DISTANCE);
         let snap = (
             self.senses.crosshair_ref,
@@ -725,6 +753,27 @@ impl Game<'_> {
             self.senses.reticle.and_then(|r| r.hit).map(f32::to_bits),
             max_dist.to_bits(),
         );
+        (max_dist, snap)
+    }
+
+    /// Read the player's current reticle/auto-aim actor without mutating state or firing
+    /// `pctargetchange`: uses `self.jip.pc_target` while `Senses` is unchanged (preserving
+    /// explicit `set_pc_target` calls), and falls back to `pc_target_from_senses` if
+    /// `Senses` or `fAutoAimMaxDistance` changed before the next `sync_pc_target` tick.
+    pub(crate) fn current_pc_target(&self) -> Option<FormId> {
+        let (max_dist, snap) = self.crosshair_senses_snap();
+        if snap == self.jip.last_crosshair_senses {
+            self.jip.pc_target
+        } else {
+            self.pc_target_from_senses(max_dist)
+        }
+    }
+
+    /// Synchronize `SetOnPCTargetChangeEventHandler` (`pctargetchange`) against `Senses`
+    /// (`crosshair_far`, `crosshair_ref`, `reticle`, and `fAutoAimMaxDistance`) whenever
+    /// any of those inputs changed.
+    pub(crate) fn sync_pc_target(&mut self) {
+        let (max_dist, snap) = self.crosshair_senses_snap();
         if snap == self.jip.last_crosshair_senses {
             return;
         }
@@ -739,7 +788,13 @@ impl Game<'_> {
     /// normalize to `None` [documented: SetOnPCTargetChangeEventHandler,
     /// docs/spec-notes/jip-events.md §2]. Returns how many handlers ran.
     pub fn set_pc_target(&mut self, target: Option<FormId>) -> usize {
+        self.jip.last_crosshair_senses = self.crosshair_senses_snap().1;
         let next = target.filter(|&r| self.is_pc_target_actor(r));
+        if let Some(n) = next.filter(|&n| self.is_valid_player_combat_target(n)) {
+            if self.awareness.player_hit_target.is_some_and(|(t, _)| t != n) {
+                self.awareness.player_hit_target = None;
+            }
+        }
         if next == self.jip.pc_target {
             return 0;
         }

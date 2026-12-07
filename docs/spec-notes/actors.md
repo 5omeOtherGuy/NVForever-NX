@@ -447,6 +447,14 @@ paths**: trimmed, `/` → `\`, lower case, leading `\` removed, prefixed with `m
 
 ### 2.3 Worn armour
 
+[design, #5474] Player rig rebuilds use session MODL (male, index 0) and MOD3
+(female, index 1) worn-model paths from SetBipedModelPath, SetBipedModelPathAlt and
+SetBipedModelPathEx for equipped armour and its addons. An empty override restores
+the authored path for that sex. A missing female model uses the effective male
+path. Both rigs use the normalized model paths, and the first-person rig still
+checks for its usual 1st variant. An effective path change rebuilds the rigs even
+when the equipment is unchanged.
+
 Owner statement 2026-10-08: an NPC carrying two outfits wears the one with the better
 protection by DT and DR. Rule as implemented [hypothesis for the details]:
 

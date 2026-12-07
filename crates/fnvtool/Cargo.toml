@@ -36,6 +36,7 @@ fnv-ai = { path = "../fnv-ai" }
 fnv-voice = { path = "../fnv-voice" }
 fnv-ui = { path = "../fnv-ui" }
 anyhow = "1"
+zip = { version = "9.6.0", default-features = false }
 rand_core = "0.9"
 rand_chacha = "0.9"
 clap = { version = "4", features = ["derive"] }

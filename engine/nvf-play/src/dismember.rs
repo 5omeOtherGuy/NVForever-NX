@@ -5,6 +5,7 @@
 //! the ragdoll and throws the gore).
 
 use bevy::prelude::*;
+use fnv_combat::data::BodyPartData;
 use fnv_combat::dismember::{self, Blow, Fate, OnHit, Settings};
 use fnv_combat::rng::SplitMix;
 use fnv_combat::vec::V3;
@@ -12,7 +13,7 @@ use fnv_sim::FormId;
 
 use crate::combat::Combat;
 use crate::hitvol::ActorParts;
-use crate::script::{with_world, ScriptState};
+use crate::script::{with_world, Runtime, ScriptState};
 use crate::sim::SimState;
 
 /// A hit that may dismember: the killing hit, or a hit on a corpse, on a body part.
@@ -76,15 +77,33 @@ pub fn resolve(
     parts: Res<ActorParts>,
     mut out: MessageWriter<Dismembered>,
 ) {
+    let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else {
+        d.checks.clear();
+        return;
+    };
+    for kill in std::mem::take(&mut rt.game.pending_scripted_kills) {
+        let eligible = (|| {
+            let k = scripted_check(&c, &parts, &sim, kill.actor, kill.location, kill.by, None)?;
+            let id = parts.data_of(k.target.0)?;
+            let data = c.forms.body_parts.get(&id)?;
+            let fate = k.scripted?;
+            limb_available(rt, &sim, kill.actor, kill.location).then_some((id, data, k, fate))
+        })();
+        let Some((id, data, k, fate)) = eligible else {
+            with_world(rt, &mut sim, |rt| rt.game.finish_vetoed_scripted_kill(kill, &[]));
+            continue;
+        };
+        let gone = dismember::parts_gone(data, k.part, fate);
+        let locations = locations_gone(data, &gone);
+        let new = with_world(rt, &mut sim, |rt| rt.game.finish_vetoed_scripted_kill(kill, &locations));
+        let name = sim.ref_name(Some(&rt.game), k.target.0);
+        announce(&mut d, &mut out, &k, (id, data), gone, &new, (name, "KillActor"));
+    }
     if d.checks.is_empty() {
         return;
     }
     let d = &mut *d;
     let settings = *d.settings.get_or_insert_with(|| Settings::from_forms(&c.forms));
-    let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else {
-        d.checks.clear();
-        return;
-    };
     for k in std::mem::take(&mut d.checks) {
         let Some(data_id) = parts.data_of(k.target.0) else {
             debug!("dismember: {} has no body parts drawn", k.target);
@@ -92,13 +111,7 @@ pub fn resolve(
         };
         let Some(data) = c.forms.body_parts.get(&data_id) else { continue };
         let Some(part) = data.parts.get(k.part) else { continue };
-        if rt.game.limb_gone(k.target, part.location()) {
-            continue;
-        }
-        // A creature flagged No Head, No Left Arm or No Right Arm has no such part to lose
-        // (actor-fields.md §1).
-        if sim.base_of(k.target.0).is_some_and(|b| { let (seed, at) = sim.pick(&rt.game, k.target); rt.game.runtime_minor_flags(b, seed, at) }.lacks(part.location())) {
-            debug!("dismember: {} {}: the creature has no such part", k.target, part.name.as_deref().unwrap_or("part"));
+        if !limb_available(rt, &sim, k.target, part.location()) {
             continue;
         }
         let (fate, why) = match k.scripted {
@@ -118,25 +131,54 @@ pub fn resolve(
             continue;
         };
         let gone = dismember::parts_gone(data, k.part, fate);
-        let locations: Vec<(i32, bool)> = gone.iter().filter_map(|&(i, f)| Some((data.parts.get(i)?.location(), f == Fate::Explode))).collect();
+        let locations = locations_gone(data, &gone);
         let new = with_world(rt, &mut sim, |rt| rt.game.dismember(k.target, &locations, k.by));
-        let name = sim.ref_name(Some(&rt.game), k.target.0).map_or_else(|| k.target.to_string(), str::to_string);
-        for (i, f) in gone {
-            let Some(p) = data.parts.get(i) else { continue };
-            let exploded = f == Fate::Explode;
-            if !new.contains(&(p.location(), exploded)) {
-                continue;
-            }
-            if exploded {
-                d.exploded += 1;
-            } else {
-                d.severed += 1;
-            }
-            info!("dismember: {name} {}: {} {} ({why})", k.target, p.name.as_deref().unwrap_or("part"), if exploded { "exploded" } else { "severed" });
-            out.write(Dismembered { form_id: k.target.0, data: data_id, part: i, location: p.location(), exploded, point: k.point, dir: k.dir });
-        }
+        let name = sim.ref_name(Some(&rt.game), k.target.0);
+        announce(d, &mut out, &k, (data_id, data), gone, &new, (name, &why));
     }
 }
+
+fn limb_available(rt: &Runtime, sim: &SimState, target: FormId, location: i32) -> bool {
+    // A creature flagged No Head, No Left Arm or No Right Arm has no such part
+    // (actor-fields.md §1).
+    !rt.game.limb_gone(target, location) && !sim.base_of(target.0).is_some_and(|base| {
+        let (seed, at) = sim.pick(&rt.game, target);
+        rt.game.runtime_minor_flags(base, seed, at).lacks(location)
+    })
+}
+
+fn locations_gone(data: &BodyPartData, gone: &[(usize, Fate)]) -> Vec<(i32, bool)> {
+    gone.iter().filter_map(|&(i, fate)| Some((data.parts.get(i)?.location(), fate == Fate::Explode))).collect()
+}
+
+fn announce(
+    d: &mut Dismemberment,
+    out: &mut MessageWriter<Dismembered>,
+    k: &Check,
+    (data_id, data): (FormId, &BodyPartData),
+    gone: Vec<(usize, Fate)>,
+    new: &[(i32, bool)],
+    (name, why): (Option<&str>, &str),
+) {
+    for (i, fate) in gone {
+        let Some(part) = data.parts.get(i) else { continue };
+        let exploded = fate == Fate::Explode;
+        if !new.contains(&(part.location(), exploded)) {
+            continue;
+        }
+        if exploded {
+            d.exploded += 1;
+        } else {
+            d.severed += 1;
+        }
+        let name = name.map_or_else(|| k.target.to_string(), str::to_string);
+        info!("dismember: {name} {}: {} {} ({why})", k.target, part.name.as_deref().unwrap_or("part"), if exploded { "exploded" } else { "severed" });
+        out.write(Dismembered { form_id: k.target.0, data: data_id, part: i, location: part.location(), exploded, point: k.point, dir: k.dir });
+    }
+}
+
+#[cfg(test)]
+mod itr_predeath_tests;
 
 /// KillActor's limb (`CombatRequest::Dismember`): the part at that location that can go,
 /// its fate by its flags.

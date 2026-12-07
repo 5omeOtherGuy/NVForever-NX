@@ -94,12 +94,21 @@ fn always_loaded(name: &str) -> bool {
 /// A nonpersistent menu can still have tiles during its synchronous close callback.
 /// In that interval existing traits remain writable, but single-trait setters create none.
 pub(crate) fn accepts_new_user_traits(game: &Game<'_>, root: fnv_ui::TileId) -> bool {
+    accepts_missing_trait(game, root, always_loaded)
+}
+
+/// A resident menu such as a Pip-Boy tab still has to be open for default visibility.
+pub(crate) fn accepts_default_visibility(game: &Game<'_>, root: fnv_ui::TileId) -> bool {
+    accepts_missing_trait(game, root, |name| name.eq_ignore_ascii_case("HUDMainMenu"))
+}
+
+fn accepts_missing_trait(game: &Game<'_>, root: fnv_ui::TileId, always_available: impl FnOnce(&str) -> bool) -> bool {
     let tile = game.ui_tree.tile(root);
     if !tile.kind.eq_ignore_ascii_case("menu") {
         return false;
     }
     let name = &tile.name;
-    always_loaded(name) || class_code(&game.ui_tree, root).or_else(|| menu_class_number(name)).is_none_or(|code| {
+    always_available(name) || class_code(&game.ui_tree, root).or_else(|| menu_class_number(name)).is_none_or(|code| {
         game.menu_open(code)
             || game.ui_prompt == Some(code)
             || (code == menus::START && game.ui_lifetime.start_open)

@@ -457,22 +457,28 @@ pub(crate) fn tick_play_clock(virt: Res<Time<Virtual>>, real: Res<Time<Real>>, l
 }
 
 /// Pause the virtual clock while the picture is held ([`picture_held`]), while the
+/// developer console is open (`crate::console::Console`, outside co-op), while the
 /// console's free camera holds the world (`crate::free_cam`, mode 1), or while photo mode
 /// does (`crate::photo_mode`, which stands the picture still), and let it run again after.
 /// Nothing else pauses it.
+#[allow(clippy::too_many_arguments)]
 fn freeze_picture(
     mode: Res<MenuPause>,
     paused: Res<Paused>,
     state: Res<State<PlayState>>,
     free_cam: Option<Res<crate::free_cam::FreeCam>>,
     photo: Option<Res<crate::photo_mode::PhotoMode>>,
+    console: Option<Res<crate::console::Console>>,
     hold: Res<crate::coop_hold::CoopHold>,
     mut clock: ResMut<Time<Virtual>>,
 ) {
     let held_by_photo = photo.is_some_and(|p| p.holds_world());
-    // In co-op the console's free camera cannot stop the shared world either.
+    // In co-op the console and its free camera cannot stop the shared world either.
     let held_by_cam = (free_cam.is_some_and(|f| f.holds_world()) && !hold.active) || held_by_photo;
-    let stop = picture_held_in_coop(*mode, paused.0, *state.get(), hold.world_runs()) || held_by_cam;
+    let held_by_console = console.is_some_and(|c| c.open) && !hold.active;
+    let stop = picture_held_in_coop(*mode, paused.0, *state.get(), hold.world_runs())
+        || held_by_cam
+        || held_by_console;
     if clock.is_paused() != stop {
         let why = if paused.0 {
             "the pause menu"
@@ -480,6 +486,8 @@ fn freeze_picture(
             "a loading screen"
         } else if held_by_photo {
             "photo mode"
+        } else if held_by_console {
+            "the developer console"
         } else if held_by_cam {
             "the free camera"
         } else {
@@ -6691,6 +6699,45 @@ mod tests {
         for mode in [MenuPause::Living, MenuPause::Original] {
             assert!(picture_held(mode, false, PlayState::Loading));
         }
+    }
+
+    #[test]
+    fn developer_console_pauses_virtual_time_while_leaving_real_time_running() {
+        let mut app = App::new();
+        let mut console = crate::console::Console::default();
+        console.open = true;
+        app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
+            .insert_state(PlayState::Menu)
+            .insert_resource(MenuPause::Living)
+            .insert_resource(Paused(false))
+            .init_resource::<crate::coop_hold::CoopHold>()
+            .insert_resource(console)
+            .add_systems(Update, freeze_picture);
+
+        // Opening the console pauses Time<Virtual> even in MenuPause::Living.
+        app.update();
+        assert!(app.world().resource::<Time<Virtual>>().is_paused());
+        let virt_before = app.world().resource::<Time<Virtual>>().elapsed();
+        let real_before = app.world().resource::<Time<Real>>().elapsed();
+
+        app.world_mut()
+            .resource_mut::<Time<Real>>()
+            .advance_by(std::time::Duration::from_millis(250));
+        app.update();
+        assert!(app.world().resource::<Time<Virtual>>().is_paused());
+        assert_eq!(app.world().resource::<Time<Virtual>>().elapsed(), virt_before);
+        assert!(app.world().resource::<Time<Real>>().elapsed() > real_before);
+
+        // Closing the console unpauses Time<Virtual>.
+        app.world_mut().resource_mut::<crate::console::Console>().open = false;
+        app.update();
+        assert!(!app.world().resource::<Time<Virtual>>().is_paused());
+
+        // In co-op, opening the local console must not freeze the shared world clock.
+        app.world_mut().resource_mut::<crate::coop_hold::CoopHold>().active = true;
+        app.world_mut().resource_mut::<crate::console::Console>().open = true;
+        app.update();
+        assert!(!app.world().resource::<Time<Virtual>>().is_paused());
     }
 
     #[test]

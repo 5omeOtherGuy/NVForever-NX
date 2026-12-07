@@ -116,6 +116,18 @@ default 3]` [documented: SetGameMainLoopCallback].
   `Game::event_call` registrations without an executing script unit report
   `registrar_kind = "unavailable"`.
 
+- [design] Main-loop registration requires a live lambda or an actual script with a
+  Function block. A non-callable value, unresolved ID, non-function record, or lambda
+  whose defining unit is unavailable is diagnosed before the callback can enter the queue.
+  A rejected addition leaves existing registrations intact.
+- [design] The callback queue is session state outside `GameSnapshot`. Save-file
+  FormID remapping never visits the queue. Missing plugin FormIDs in the save payload
+  use the gone slot, and no callback can be restored from those values directly. During
+  session handoff, a carried callback is diagnosed and dropped if its original function
+  script is unavailable, including if another script occupies the old ID. Authored
+  scripts are matched by record identity. Runtime-compiled scripts require the
+  original compiled unit because their numeric handles and synthetic keys can be reused.
+
 ## 4. Evidence still to get
 
 Runtime queries reach the events through **lambdas** (§2, done for health damage and

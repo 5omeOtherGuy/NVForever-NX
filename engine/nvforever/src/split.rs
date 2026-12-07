@@ -1322,10 +1322,10 @@ fn p1_session(
             p1.p2_seen = now;
         }
         if kv(&p2, "left").as_deref() == Some("1") {
-            info!("split: player 2 left");
+            info!("split: player 2 left ({}); its last lines: {}", kv(&p2, "why").unwrap_or_else(|| "no reason given".into()), p2_last_lines(&p1.dir, 12));
             split.ask = Some(false);
         } else if now - p1.p2_seen > P2_GONE {
-            info!("split: player 2's game is gone");
+            info!("split: player 2's game is gone; its last lines: {}", p2_last_lines(&p1.dir, 12));
             split.ask = Some(false);
         }
     }
@@ -1505,7 +1505,7 @@ fn p2_ended(child: &mut Option<std::process::Child>, dir: &Path, current: impl F
     let status = child.as_mut()?.try_wait().ok()??;
     let pid = child.take().map_or(0, |c| c.id());
     if status.success() {
-        info!("split: player 2's game (pid {pid}) ended ({status})");
+        info!("split: player 2's game (pid {pid}) ended ({status}); its last lines: {}", p2_last_lines(dir, 12));
         return None;
     }
     if let Some(other) = current().filter(|p| *p != pid) {
@@ -1514,6 +1514,27 @@ fn p2_ended(child: &mut Option<std::process::Child>, dir: &Path, current: impl F
     }
     let console = std::fs::read(dir.join(P2_CONSOLE)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     Some(format!("player 2's game (pid {pid}) ended ({status}); its console: {}", console_tail(&console, 12)))
+}
+
+/// Player 2's own log's last `n` lines (newest `nvforever-*.log` in its home's `logs`), on
+/// one line, for player 1's log: a split-screen report holds player 1's log only, so this is
+/// how it says why player 2's game ended (#5497).
+fn p2_last_lines(dir: &Path, n: usize) -> String {
+    let logs = dir.join("p2-home").join("logs");
+    let newest = std::fs::read_dir(&logs).into_iter().flatten().flatten().filter(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        name.starts_with("nvforever-") && name.ends_with(".log")
+    }).max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+    let text = newest.and_then(|e| {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = std::fs::File::open(e.path()).ok()?;
+        let len = f.metadata().ok()?.len();
+        f.seek(SeekFrom::Start(len.saturating_sub(64 << 10))).ok()?;
+        let mut b = Vec::new();
+        f.read_to_end(&mut b).ok()?;
+        Some(String::from_utf8_lossy(&b).into_owned())
+    }).unwrap_or_default();
+    console_tail(&text, n)
 }
 
 /// The last `n` lines of a console's text that say something, without its colour codes,
@@ -1944,11 +1965,39 @@ fn p2_picker(mut p2: ResMut<P2>, main_menu: Option<Res<nvf_play::main_menu::Main
             p2.picker = Picker::Asked;
             info!("split: player 2 picks a character");
         }
-        Picker::Asked if matches!(*page, nvf_play::pause::Page::Load { .. }) => p2.picker = Picker::Up,
+        Picker::Asked if matches!(*page, nvf_play::pause::Page::Load { .. }) => {
+            // Only what the player does while the page is up counts: a stale flag from an
+            // earlier pick that failed must not read a later Back as a pick.
+            nvf_play::pause::LOAD_PAGE_PICKED.store(false, std::sync::atomic::Ordering::Relaxed);
+            nvf_play::pause::LOAD_PAGE_BACK.store(false, std::sync::atomic::Ordering::Relaxed);
+            p2.picker = Picker::Up;
+        }
         Picker::Up if up && *page == nvf_play::pause::Page::Main && request.0.is_none() => {
+            // Only Back on the page ends split screen. Picking a save also sends the page to
+            // the column (the load starts), which ended it too: player 2's game quit 6-14 s
+            // after joining, as soon as its player picked (#5497). Anything else that
+            // closes the page opens the picker again.
+            let flag = |f: &std::sync::atomic::AtomicBool| f.swap(false, std::sync::atomic::Ordering::Relaxed);
+            if flag(&nvf_play::pause::LOAD_PAGE_PICKED) {
+                // Picking a character sends the page to the column as the load starts; this
+                // run ends in the load and the new run joins again (module notes).
+                info!("split: player 2 picked a character: loading it");
+                p2.picker = Picker::Done;
+                return;
+            }
+            if !nvf_play::pause::LOAD_PAGE_BACK.load(std::sync::atomic::Ordering::Relaxed) {
+                info!("split: player 2's character picker was closed by something other than Back (joining the host's world?): opening it again");
+                request.0 = Some(nvf_play::pause::Page::Load { selected: 0 });
+                p2.picker = Picker::Asked;
+                return;
+            }
+            nvf_play::pause::LOAD_PAGE_BACK.store(false, std::sync::atomic::Ordering::Relaxed);
             p2.picker = Picker::Done;
             info!("split: player 2 went back from the picker: leaving split screen");
-            write_file(&p2.dir.join("p2.txt"), &format!("pid={}\n{}left=1\n", std::process::id(), started_line(std::process::id())));
+            write_file(&p2.dir.join("p2.txt"), &format!("pid={}
+{}left=1
+why=went back from the character picker
+", std::process::id(), started_line(std::process::id())));
             exit.write(AppExit::Success);
         }
         _ => {}
@@ -2733,6 +2782,84 @@ mod tests {
         assert_eq!(console_tail(text, 3), "error: the following required arguments were not provided: |   --play | Usage: nvforever.exe --play --menu");
         assert_eq!(console_tail(text, 9), "2026  INFO one | error: the following required arguments were not provided: |   --play | Usage: nvforever.exe --play --menu");
         assert_eq!(console_tail("", 3), "(nothing)");
+    }
+
+    #[test]
+    fn player_1s_log_can_quote_player_2s_last_lines() {
+        let dir = std::env::temp_dir().join(format!("nvf-split-p2log-{}", std::process::id()));
+        let logs = dir.join("p2-home").join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        assert_eq!(p2_last_lines(&dir, 3), "(nothing)", "no log yet");
+        std::fs::write(logs.join("nvforever-20261203-010101-7.log"), "one
+two
+three
+four
+").unwrap();
+        std::fs::write(logs.join("events-20261203-010101-7.jsonl"), "{}
+").unwrap();
+        assert_eq!(p2_last_lines(&dir, 2), "three | four");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #5497: the page dropping to the column without Back (joining the host's world did
+    /// it) must not end split screen; Back must.
+    #[test]
+    fn player_2s_picker_ends_split_screen_on_back_only() {
+        use nvf_play::pause::{Page, PageRequest, LOAD_PAGE_BACK, LOAD_PAGE_PICKED};
+        use std::sync::atomic::Ordering;
+        let dir = std::env::temp_dir().join(format!("nvf-split-picker-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = App::new();
+        app.add_message::<AppExit>().init_resource::<PageRequest>().insert_resource(Page::Main)
+            .insert_resource({
+                let mut menu = nvf_play::main_menu::MainMenu::default();
+                menu.open = true;
+                menu
+            })
+            .insert_resource(P2 { dir: dir.clone(), socket: None, guard: PadGuard::default(), pad: None, last: PadState::default(), owner: None, mine: None, placed: None, half: None, p1_seen: 0.0, file_at: f32::NEG_INFINITY, picker: Picker::Waiting, restacked: false })
+            .add_systems(Update, p2_picker);
+        let exits = |app: &App| app.world().resource::<Messages<AppExit>>().len();
+        app.update();
+        assert_eq!(app.world().resource::<PageRequest>().0, Some(Page::Load { selected: 0 }), "the picker is asked for");
+        // The page comes up; then something else drops it to the column.
+        app.world_mut().resource_mut::<PageRequest>().0 = None;
+        *app.world_mut().resource_mut::<Page>() = Page::Load { selected: 0 };
+        app.update();
+        LOAD_PAGE_BACK.store(false, Ordering::Relaxed);
+        *app.world_mut().resource_mut::<Page>() = Page::Main;
+        app.update();
+        assert_eq!(exits(&app), 0, "no Back: player 2 stays");
+        assert_eq!(app.world().resource::<PageRequest>().0, Some(Page::Load { selected: 0 }), "the picker is opened again");
+        // A pick: the page goes to the column as the load starts; no exit, no reopening.
+        app.world_mut().resource_mut::<PageRequest>().0 = None;
+        *app.world_mut().resource_mut::<Page>() = Page::Load { selected: 0 };
+        app.update();
+        app.update();
+        nvf_play::pause::LOAD_PAGE_PICKED.store(true, Ordering::Relaxed);
+        *app.world_mut().resource_mut::<Page>() = Page::Main;
+        app.update();
+        assert_eq!(exits(&app), 0, "a pick is not Back");
+        assert_eq!(app.world().resource::<PageRequest>().0, None, "and the picker stays shut while the load starts");
+        assert_eq!(app.world().resource::<P2>().picker, Picker::Done);
+        app.world_mut().resource_mut::<P2>().picker = Picker::Waiting;
+        app.update();
+        app.world_mut().resource_mut::<PageRequest>().0 = None;
+        // A pick that failed (the page stays on Load, the flag stays up), then Back.
+        app.world_mut().resource_mut::<PageRequest>().0 = None;
+        *app.world_mut().resource_mut::<Page>() = Page::Load { selected: 0 };
+        app.update();
+        app.update();
+        LOAD_PAGE_PICKED.store(true, Ordering::Relaxed);
+        app.update();
+        // (pause.rs clears the pick when it sets Back.)
+        LOAD_PAGE_PICKED.store(false, Ordering::Relaxed);
+        LOAD_PAGE_BACK.store(true, Ordering::Relaxed);
+        *app.world_mut().resource_mut::<Page>() = Page::Main;
+        app.update();
+        assert_eq!(exits(&app), 1, "Back leaves split screen");
+        let text = std::fs::read_to_string(dir.join("p2.txt")).unwrap();
+        assert!(text.contains("left=1") && text.contains("why=went back"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]

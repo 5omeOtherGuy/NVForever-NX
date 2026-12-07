@@ -127,7 +127,10 @@ impl Game<'_> {
         let s = self.gaps.projs.shots.get_mut(&r)?;
         s.impact = Some((what, material));
         s.left = Some(self.cfg.frame_seconds as f32);
+        let (owner, weapon) = (s.source, s.weapon);
         self.jip_event("projectileimpact", Some(r), Vec::new());
+        // ShowOff's, after JIP's [hypothesis: the order] (ext-showoff.md §2a).
+        self.showoff_projectile_impact(r, owner, weapon, what);
         self.gaps.projs.shots.get(&r).cloned()
     }
 

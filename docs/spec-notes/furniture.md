@@ -347,6 +347,12 @@ Code: `engine/nvforever/src/furniture.rs` (actors and the player), `nvf_play::fu
 - **Scripts.** While a use lasts, `GetSitting` / `GetSleeping` give 2, 3 and 4 for the
   phases and `GetFurnitureMarkerID`, `IsCurrentFurnitureRef` and `IsCurrentFurnitureObj`
   answer for the user. State 1 is never reported (§5 item 4).
+- **NPC position** [design, #5266]: the approach, getting-on, seated (including an
+  immediate placement), and getting-off root poses supply the NPC's game-space position
+  and heading to the script simulation. The actor keeps its cell. The exit pose is
+  handed directly to the resident's walker in game space before it resumes walking.
+  An unchanged pose leaves both the visual transform and simulation change tracking
+  untouched. A co-op guest receives the host's position through its existing pose updates.
 - **Clips change without a cross-fade**: the clips of one use play in different frames
   (§4), so blending two of them would swing the body [design].
 - **Not done**: work spots (marker 22: no getting-on clip; the original keeps Gomorrah's

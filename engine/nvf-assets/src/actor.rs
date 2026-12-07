@@ -966,7 +966,7 @@ impl ActorCtx<'_, '_> {
 /// Prepare the part at `path` from its file `nif` into `sink`: the main thread's stores
 /// ([`ActorCtx::part`]) or a worker thread's ([`ActorCtx::parts_ready`], #3072). Textures
 /// that could not be loaded are added to `failures`.
-fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif, failures: &mut Vec<String>) -> Result<PreparedPart, String> {
+pub(crate) fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif, failures: &mut Vec<String>) -> Result<PreparedPart, String> {
     let (file, _bytes, dec) = nif?;
     let objects = scene_objects(&file, &dec);
     let by_block: HashMap<usize, &SceneObject> = objects.iter().map(|o| (o.block, o)).collect();
@@ -1052,6 +1052,10 @@ fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif, failures: 
         }
         // The actor's clips may fade this shape's material alpha (Mr. House's screens).
         props.alpha_gated = crate::nif_spawn::material_alpha_controlled(&file, &dec, o.block);
+        props.animated_emissive = crate::nif_spawn::material_emissive_controlled(&file, &dec, o.block);
+        // External clips are sampled after shared actor parts are prepared.
+        // Keep a path for named shapes so playback can request the mask on demand.
+        props.actor_clip_target = o.name.as_deref().is_some_and(|name| !name.is_empty());
         let Some(AdmittedShape { mut mesh, skin, .. }) = rejected.admit(o.block, &dec, shape, data) else { continue };
         // Hair-shader shapes (hair, beards, eyebrows) carry a mask in their vertex
         // colours, not a colour [observed: red 0.04–0.39 with green and blue at 1 in

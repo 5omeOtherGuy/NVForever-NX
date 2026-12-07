@@ -205,3 +205,130 @@ fn a_load_starts_the_start_game_quests_of_plugins_added_since_the_save() {
     assert!(back.quests[&FormId(0xC00)].running, "a running quest stays running");
     assert!(!back.quests[&FormId(0xC02)].running, "a quest the save holds stopped stays stopped");
 }
+
+#[test]
+fn start_menu_frames_stop_at_their_time_limit_and_name_the_slowest_scripts() {
+    // #6102: a limit of zero stops after the first frame, which still runs whole.
+    let f = fixture(); let mut g = game(&f);
+    let progress = std::sync::Arc::new(fnv_game::start_frames::StartFramesProgress::default());
+    let report = g.came_through_start_menu_within(5, 0.02, std::time::Duration::ZERO, Some(progress.clone()));
+    assert_eq!((report.ran, report.asked, report.cut_short), (1, 5, true));
+    assert_eq!(value(&g, LEGACY_VISITS), 1.0, "the frame the limit ran out in runs all its blocks");
+    assert!(progress.running().is_none(), "no script is left marked running once the frames end");
+    let named: Vec<FormId> = report.slowest.iter().map(|s| s.0).collect();
+    for script in [0xB00, 0xB01, 0xB02] {
+        assert!(named.contains(&FormId(script)), "{script:X} ran and is counted: {:?}", report.slowest);
+    }
+    let label = &report.slowest.iter().find(|s| s.0 == FormId(0xB01)).unwrap().1;
+    assert!(label.contains("OwnedLegacyBlocks") && label.contains("OwnedTitleStartup.esm"), "{label}");
+    // The UDF the title block registered runs outside the frames: not counted as theirs.
+    assert_eq!(g.dispatch_event("PostLoadGame", vec![XVal::Num(1.0)], None), 1);
+    clean(&g);
+
+    // Without a limit every frame runs, as `came_through_start_menu` does.
+    let mut g = game(&f);
+    let report = g.came_through_start_menu_within(4, 0.02, std::time::Duration::MAX, None);
+    assert_eq!((report.ran, report.cut_short), (4, false));
+    assert_eq!(value(&g, LEGACY_VISITS), 4.0);
+    clean(&g);
+}
+
+#[test]
+fn menumode4_insert_node_survives_cold_load_session() {
+    let sources = source_record(
+        0xB60,
+        "MenuMode4NodeBoot",
+        1,
+        r#"
+short bDoOnceMenu4
+Begin MenuMode 4
+  if bDoOnceMenu4
+    return
+  endif
+  set bDoOnceMenu4 to 1
+  InsertNode Player 3 "Bip01 R Hand|AttachedObj1"
+End"#,
+    );
+    let quest = record(
+        b"QUST",
+        0,
+        0xC60,
+        &[
+            sub(b"EDID", z("MenuMode4NodeQuest")),
+            sub(b"SCRI", 0xB60u32.to_le_bytes().to_vec()),
+            sub(b"DATA", [vec![fnv_game::quest::START_GAME_ENABLED, 0, 0, 0], 0.1f32.to_le_bytes().to_vec()].concat()),
+        ],
+    );
+    let player = record(
+        b"NPC_",
+        0,
+        7,
+        &[sub(b"EDID", z("Player")), sub(b"DATA", [100i32.to_le_bytes().to_vec(), vec![5; 7]].concat())],
+    );
+    let bytes = [
+        tes4(),
+        top(b"NPC_", &player),
+        top(b"SCPT", &sources),
+        top(b"QUST", &quest),
+    ]
+    .concat();
+    let plugins = [Plugin::parse(&bytes, "MenuMode4NodeTest.esm".into()).unwrap()];
+    let order = LoadOrder::new(&plugins).unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+    let schema = Schema::load_dir(root.join("fnv")).unwrap();
+    let functions = root.join("script/functions.json");
+    let catalogue = serde_json::from_slice(&std::fs::read(&functions).unwrap()).unwrap();
+    let forms = FormStore::build(&order, &schema);
+    let refs = RefTable::build(&order, &schema);
+    let data = GameData::build(&order, &schema, FunctionTable::load(&functions).unwrap(), &catalogue, &refs);
+
+    let cfg = GameConfig { strict: true, frame_seconds: 0.02, ..Default::default() };
+    let mut snap_game = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), cfg);
+    snap_game.new_game();
+    let snap = snap_game.snapshot();
+
+    // Cold startup: start_menu_frames runs Begin MenuMode 4 BEFORE Game::restore.
+    let mut boot = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), cfg);
+    boot.new_game();
+    boot.came_through_start_menu(4, 0.02);
+    assert!(boot.jippp.nodes.contains_key(&FormId::PLAYER_REF), "InsertNode ran in Begin MenuMode 4");
+    // Transient dynamic 0xFF ref node must NOT leak across session handoff.
+    boot.jippp.nodes.insert(
+        FormId(0xFF00_0042),
+        vec![fnv_game::nvse_jippp::RuntimeNode {
+            attached: false,
+            spec: "Bip01 R Hand|TransientNode".into(),
+            plugin: String::new(),
+        }],
+    );
+
+    let session = boot.take_session();
+    let mut restored = Game::restore(&data, World::new(&forms, &refs, SimConfig::default()), cfg, &snap).unwrap();
+    restored.put_session(session);
+
+    // 1. InsertNode on PLAYER_REF survived session handoff; dynamic 0xFF ref was dropped.
+    assert!(restored.jippp.nodes.contains_key(&FormId::PLAYER_REF), "PLAYER_REF InsertNode survives save load");
+    assert!(!restored.jippp.nodes.contains_key(&FormId(0xFF00_0042)), "transient 0xFF runtime node dropped on load");
+
+    // 2. When player 3D publishes after load, tick() replays the inserted node into the scene tree.
+    restored.scene.set_tree(
+        FormId::PLAYER_REF,
+        vec![fnv_game::nif_blocks::SceneNode {
+            name: "Bip01 R Hand".into(),
+            parent: None,
+            translation: [0.0; 3],
+            rotation: [0.0; 3],
+            scale: 1.0,
+            flags: 0,
+            material: None,
+            info: None,
+        }],
+    );
+    restored.tick();
+    assert!(
+        restored.scene.node_now(FormId::PLAYER_REF, "AttachedObj1").is_some(),
+        "AttachedObj1 replayed onto player tree after load"
+    );
+    clean(&boot);
+    clean(&restored);
+}

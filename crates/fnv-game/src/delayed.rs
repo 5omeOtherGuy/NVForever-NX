@@ -152,13 +152,17 @@ impl Game<'_> {
         if self.delayed.is_empty() {
             return;
         }
-        let menu = self.menu.is_some() || self.page_menu.is_some() || self.dialogue.is_some();
+        let in_menu = self.menu.is_some() || self.page_menu.is_some() || self.dialogue.is_some();
+        // A menu of this player does not hold the game while another co-op player is in play:
+        // then both the game-mode and the menu-mode calls are due.
+        let both = in_menu && self.world_runs_in_menu;
+        let menu = in_menu && !both;
         let paused = self.delayed_paused();
         let dt = if self.gaps.jip3.time_frozen { 0.0 } else { self.cfg.frame_seconds };
         let queued = std::mem::take(&mut self.delayed);
         let mut kept = Vec::new();
         for mut d in queued {
-            if !d.runs_now(menu, paused) {
+            if !(d.runs_now(menu, paused) || (both && d.runs_now(true, paused))) {
                 kept.push(d);
                 continue;
             }

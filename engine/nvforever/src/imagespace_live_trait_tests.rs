@@ -170,6 +170,7 @@ fn runtime(
         .add_message::<nvf_play::ItemUsed>()
         .add_message::<nvf_play::furniture::UseFurniture>()
         .add_message::<nvf_play::terminal::OpenTerminal>()
+        .add_message::<nvf_play::lockpick::OpenLockpick>()
         .add_message::<nvf_play::save::LoadRefused>()
         .add_message::<nvf_play::pause::MainMenuRequest>()
         .configure_sets(Update, nvf_play::PlaySet::Ui.run_if(|| false))

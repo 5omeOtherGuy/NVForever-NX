@@ -87,6 +87,9 @@ use fnv_ui::expr::{Arg, Op, OpKind, Src};
 use fnv_ui::{TileId, Ui, Value};
 use std::collections::{HashMap, HashSet};
 
+mod search_input;
+pub(crate) use search_input::Search as InventorySearch;
+
 /// The menu's name [documented: inventory_menu.xml].
 pub const INVENTORY_MENU: &str = "InventoryMenu";
 /// Test aid: a tile or template of the file to take as missing, as `stats_menu::CUT_AID`:
@@ -994,6 +997,7 @@ pub(crate) struct ItemsPage<'w, 's> {
     sim: Option<ResMut<'w, crate::sim::SimState>>,
     sources: PageSources<'w>,
     tiles: ResMut<'w, InventoryTiles>,
+    search: Option<Res<'w, search_input::Search>>,
     fonts: super::draw::FontKit<'w>,
     time: crate::pause::AidTime<'w>,
     forms: Local<'s, Option<Forms>>,
@@ -1083,7 +1087,17 @@ fn pass(p: &mut ItemsPage<'_, '_>, late: bool) -> Option<Result<TileId, String>>
         Some(Shown::of(m, card, tab, device, figures, repair, words, panel))
     });
     let rt = script.rt.as_mut()?;
-    Some(page(&mut rt.game.ui_tree, new, late, &mut p.tiles, &mut p.fonts))
+    let ui = &mut rt.game.ui_tree;
+    let result = page(ui, new, late, &mut p.tiles, &mut p.fonts);
+    if late && result.is_ok() && rt.game.tweaks.menu_search && p.search.as_ref().is_some_and(|s| s.focused) {
+        if let Some(bar) = ui.find_tile(search_input::BAR) {
+            if let Some(caret) = super::draw::inventory_search_caret(ui, bar, &mut p.fonts) {
+                let index = p.tiles.pieces.partition_point(|piece| piece.depth <= caret.depth);
+                p.tiles.pieces.insert(index, caret);
+            }
+        }
+    }
+    Some(result)
 }
 
 /// The trait writes so far, while `NVF_PLAY_TEST_TILE_COUNTS` asks for them.
@@ -1533,6 +1547,7 @@ pub(crate) fn feed(mut script: ResMut<ScriptState>, switch: Res<TileMenus>, from
 
 /// The resource, with the test aid read.
 pub(crate) fn setup(app: &mut App) {
+    search_input::install(app);
     let (cut, cut_until) = std::env::var(CUT_AID).ok().map_or((None, None), |v| {
         let (name, until) = stats_menu::parse_cut(&v);
         (Some(name), until)
@@ -2333,6 +2348,10 @@ mod tests {
             .add_systems(Update,(feed,pipboy::apply_input,pipboy::items::keys,apply).chain()).add_systems(Last,project);
         app.update();
         NativeInventoryFixture {app,row:Vec2::new(row_point.0 as f32,row_point.1 as f32),tab:Vec2::new(tab_point.0 as f32,tab_point.1 as f32)}
+    }
+
+    pub(super) fn native_inventory_app() -> App {
+        native_inventory_fixture().app
     }
     #[test]
     fn actual_mobile_inventory_swipe_scrolls_without_using_or_assigning_and_native_tab_tap_dispatches_once(){

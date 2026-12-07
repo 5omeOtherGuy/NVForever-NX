@@ -29,6 +29,8 @@ pub mod kind {
     pub const CARRY: u8 = 0x11;
     /// Both ways: a player's dropped items ([`super::Loose`]).
     pub const LOOSE: u8 = 0x12;
+    /// Both ways: an explosion that went off in the sender's world ([`super::Blast`]).
+    pub const BLAST: u8 = 0x13;
 }
 
 /// The components of a reference.
@@ -473,6 +475,50 @@ pub fn unpack_loose(item: &[u8]) -> Option<Loose> {
     r.0.is_empty().then_some(l)
 }
 
+/// An explosion that went off in the sender's game: the other players see and hear it
+/// where it went off. Each game runs its own blasts (a guest's grenade and rocket as much
+/// as the host's), and their damage already reaches the host's world as hits
+/// ([`Msg::Hit`](crate::net::Msg)), so this carries the look and the sound only.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Blast {
+    /// The EXPL's form id.
+    pub explosion: u32,
+    pub pos: [f32; 3],
+    /// How it is drawn: [`Blast::OWN`], [`Blast::HIDDEN`] or [`Blast::SURFACE`].
+    pub look: u8,
+}
+
+impl Blast {
+    /// The EXPL's own model and light.
+    pub const OWN: u8 = 0;
+    /// Nothing of its own: it went off in or by water (its sound and screen effect still
+    /// play).
+    pub const HIDDEN: u8 = 1;
+    /// The water's surface thrown up.
+    pub const SURFACE: u8 = 2;
+}
+
+pub fn pack_blast(b: &Blast) -> Vec<u8> {
+    let mut out = vec![kind::BLAST];
+    out.extend_from_slice(&b.explosion.to_le_bytes());
+    for v in b.pos {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.push(b.look);
+    out
+}
+
+/// A [`kind::BLAST`] item (None: it does not parse, or a float is not finite).
+pub fn unpack_blast(item: &[u8]) -> Option<Blast> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::BLAST {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let b = Blast { explosion: r.u32()?, pos: r.finite3()?, look: r.u8().filter(|l| *l <= Blast::SURFACE)? };
+    r.0.is_empty().then_some(b)
+}
+
 /// A visible side effect of a host script, played by each guest; and, the other way,
 /// the syncing screen's ask ([`Effect::Sync`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -508,6 +554,10 @@ pub enum Effect {
     /// guest its whole area again and then answers (`done` true) with the same
     /// `serial`, after those changes on the same ordered stream.
     Sync { serial: u32, done: bool },
+    /// The host's "Extra co-op games" choice for the whole party (the Lobby page): whether
+    /// the games NVForever adds (today, player against player Caravan)
+    /// are on. Sent when it changes and when a guest's stream starts.
+    Games { extra: bool },
 }
 
 pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
@@ -574,6 +624,10 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                 rec.extend_from_slice(&serial.to_le_bytes());
                 rec.push(u8::from(*done));
             }
+            Effect::Games { extra } => {
+                rec.push(12);
+                rec.push(u8::from(*extra));
+            }
         }
         if cur.len() + rec.len() > max && cur.len() > 1 {
             out.push(std::mem::replace(&mut cur, vec![kind::EFFECTS]));
@@ -588,7 +642,7 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
 
 /// The effects of a [`kind::EFFECTS`] item (None: it does not parse, or a float is not
 /// finite). Codes 9 and 10 are kept for the grass fire's effects, which this build does
-/// not read.
+/// not read. The extra-games choice is code 12.
 pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
     let (&k, rest) = item.split_first()?;
     if k != kind::EFFECTS {
@@ -607,6 +661,7 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
             6 => Effect::Checkpoint { container: r.u32()?, code: r.i32()?, except: r.u32()?, back: r.u8()? != 0 },
             7 => Effect::Dismember { actor: r.u32()?, data: r.u32()?, part: r.u16()?, location: r.i32()?, exploded: r.u8()? != 0, point: r.finite3()?, dir: r.finite3()? },
             8 => Effect::Sync { serial: r.u32()?, done: r.u8()? != 0 },
+            12 => Effect::Games { extra: r.u8()? != 0 },
             _ => return None,
         });
     }
@@ -815,12 +870,25 @@ mod tests {
     /// guard lets through, and none shares a number.
     #[test]
     fn the_kinds_are_ones_the_guard_lets_through() {
-        let all = [kind::CHANGES, kind::DIGEST, kind::EFFECTS, kind::CARRY, kind::LOOSE];
+        let all = [kind::CHANGES, kind::DIGEST, kind::EFFECTS, kind::CARRY, kind::LOOSE, kind::BLAST];
         for k in all {
             assert!(k <= crate::guard::ITEM_KIND_MAX);
         }
         assert!(all.iter().enumerate().all(|(i, a)| all[i + 1..].iter().all(|b| a != b)));
         assert!(all[..2].iter().all(|k| *k <= 0x0F) && all[2..].iter().all(|k| (0x10..=0x2F).contains(k)));
+    }
+
+    #[test]
+    fn a_blast_round_trips_and_refuses_what_is_not_one() {
+        let b = Blast { explosion: 0x0001_540D, pos: [-12000.5, 300.0, 64.25], look: Blast::SURFACE };
+        assert_eq!(unpack_blast(&pack_blast(&b)), Some(b));
+        let mut bad = pack_blast(&b);
+        bad.push(0);
+        assert_eq!(unpack_blast(&bad), None, "trailing bytes");
+        assert_eq!(unpack_blast(&pack_blast(&b)[..8]), None, "short");
+        assert_eq!(unpack_blast(&pack_blast(&Blast { pos: [f32::NAN, 0.0, 0.0], ..b })), None, "not finite");
+        assert_eq!(unpack_blast(&[kind::LOOSE, 0, 0, 0, 0]), None, "another kind");
+        assert_eq!(unpack_blast(&pack_blast(&Blast { look: 3, ..b })), None, "a look there is not");
     }
 
     fn every_kind() -> Vec<Change> {
@@ -974,6 +1042,8 @@ mod tests {
             Effect::Dismember { actor: 0x0008_D74C, data: 0x0001_3F0B, part: 1, location: 1, exploded: true, point: [26574.0, -33489.0, 7043.0], dir: [0.0, -1.0, 0.0] },
             Effect::Sync { serial: 7, done: false },
             Effect::Sync { serial: 7, done: true },
+            Effect::Games { extra: true },
+            Effect::Games { extra: false },
         ];
         let items = pack_effects(&e, 1100);
         assert_eq!(unpack_effects(&items[0]).unwrap(), e);
@@ -981,7 +1051,9 @@ mod tests {
         // fire's codes), does not parse.
         let bad = pack_effects(&[Effect::Summon { interior: 0, world: 1, pos: [0.0; 3], yaw: f32::NAN }], 1100).remove(0);
         assert!(unpack_effects(&bad).is_none());
+        assert!(unpack_effects(&[kind::EFFECTS, 9, 0, 0, 0, 0]).is_none());
         assert!(unpack_effects(&[kind::EFFECTS, 10, 0, 0, 0, 0]).is_none());
+        assert!(unpack_effects(&[kind::EFFECTS, 11, 0, 0, 0, 0]).is_none());
     }
 
     #[test]

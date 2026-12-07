@@ -642,6 +642,16 @@ def serving(serve: dict):
         thread.join(timeout=5)
 
 
+# The modes that end by themselves and refuse `--run-seconds`: a benchmark and the settings
+# sweep's driver (docs/design/benchmark-mode.md).
+SELF_ENDING_MODES = ("--benchmark", "--benchmark-sweep")
+
+
+def ends_by_itself(args: list[str]) -> bool:
+    """Whether a launch's arguments choose a mode that ends by itself (no `--run-seconds`)."""
+    return any(a == m or a.startswith(m + "=") for a in args for m in SELF_ENDING_MODES)
+
+
 def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | None, str, float]:
     """Run one launch; its log goes to out/<name>.log. (exit code, error, seconds)."""
     log = env.out / f"{launch.name}.log"
@@ -657,7 +667,7 @@ def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | Non
             # `{repo}` in an argument: the repository (a fixture's path).
             args = [a.replace("{repo}", str(env.repo)) for a in launch.args]
             cmd = [str(env.exe), "--data", str(env.data), *args]
-            if not any(a == "--benchmark" or a.startswith("--benchmark=") for a in args):
+            if not ends_by_itself(args):
                 cmd.extend(["--run-seconds", fmt(launch.run_seconds)])
             # Environment values stay scalar: filenames, XML and script source are not
             # tool arguments, so they must not be split or globbed by expand().
@@ -750,15 +760,32 @@ def missing_requirements(s: Scenario) -> list[str]:
 
 def missing_data_files(s: Scenario, data: str | Path | None) -> list[str]:
     """The `data_files` the Data folder does not hold: a mod's plugin the scenario loads
-    that the repository cannot ship. Names are compared without case, as Windows finds
-    them. With no Data folder given none are missing (nothing is launched then)."""
+    that the repository cannot ship. A name may be a path under Data with `/` between its
+    folders (a mod's loose files: `NVSE/user_defined_functions/…`). Names are compared
+    without case, as Windows finds them. With no Data folder given none are missing
+    (nothing is launched then)."""
     if not s.data_files or not data:
         return []
-    try:
-        here = {n.lower() for n in os.listdir(data)}
-    except OSError:
-        here = set()
-    return [f for f in s.data_files if f.lower() not in here]
+    listed: dict[Path, dict[str, str]] = {}
+
+    def names(folder: Path) -> dict[str, str]:
+        if folder not in listed:
+            try:
+                listed[folder] = {n.lower(): n for n in os.listdir(folder)}
+            except OSError:
+                listed[folder] = {}
+        return listed[folder]
+
+    def held(f: str) -> bool:
+        folder = Path(data)
+        for part in [p for p in f.replace("\\", "/").split("/") if p]:
+            match = names(folder).get(part.lower())
+            if match is None:
+                return False
+            folder = folder / match
+        return True
+
+    return [f for f in s.data_files if not held(f)]
 
 
 def platform_name() -> str:

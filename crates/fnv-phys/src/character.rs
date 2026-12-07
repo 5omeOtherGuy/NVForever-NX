@@ -99,6 +99,13 @@ pub const CROUCH_HEIGHT_SCALE: f32 = 0.62;
 /// `npc_params` and the synthetic controller tests; not a measured original-game limit.
 pub const ACTOR_MAX_SLOPE_DEG: f32 = 56.0;
 
+/// Steepest slope the player walks up, the default for [`CharacterParams`]
+/// [hypothesis, inside an observed range]: the original's player walked up banks of
+/// 45.1-45.4 degrees and stood below 49.3 and 58.3 (physics.md §6.6, leaving the water),
+/// so its limit lies between 45.4 and 49.3; 47 is the middle. 45 stopped the player on
+/// Lonesome Road's false stair, whose treads are 45.5 degrees (#6041, physics.md §6.9.3).
+pub const PLAYER_MAX_SLOPE_DEG: f32 = 47.0;
+
 /// A dynamic body heavier than this (its Havok mass, as the model stores it) is not
 /// pushed by a character walking into it: the character stops at it as at a wall
 /// [design: the cars (MSTT `Car01`–`Car03`, Havok mass 600–1000) and the motorcycles
@@ -123,7 +130,7 @@ impl Default for CharacterParams {
             bottom_flat: 3.2,
             step_height: 24.0,
             step_width: 22.0,
-            max_slope_deg: 45.0,
+            max_slope_deg: PLAYER_MAX_SLOPE_DEG,
             jump_height: 61.6,
             skin: 0.5,
             max_fall_speed: None,
@@ -452,6 +459,43 @@ impl PhysWorld {
         c.body = body;
         self.mark_dirty(crate::world::DirtyBy::Bodies);
         c
+    }
+
+    /// Visit the solid surfaces at the controller's skin gap and corpse volumes
+    /// within one additional capsule radius. The latter is a proximity channel
+    /// and does not make corpses block the controller.
+    pub fn visit_character_contacts(
+        &self,
+        c: &Character,
+        interested: impl Fn(Owner) -> bool,
+        mut visit: impl FnMut(crate::contacts::ContactSide, bool),
+    ) {
+        let pos = Pose::from_translation(c.center(self.k));
+        let touch = (c.gap.max(c.params.skin) + 0.0625) * self.k;
+        let near_corpse = touch + c.params.radius * self.k;
+        let bounds = c.shape.compute_aabb(&pos).loosened(near_corpse);
+        let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(c.body);
+        let query = self.w.query_pipeline_with_filter(filter);
+        let mut manifolds: Vec<ContactManifold> = Vec::new();
+        for (handle, collider) in query.intersect_aabb_conservative(bounds) {
+            let Some(owner) = Owner::decode(collider.user_data) else { continue };
+            if !interested(owner) {
+                continue;
+            }
+            let corpse = matches!(owner, Owner::Actor { layer: crate::layers::DEAD_BIP, .. });
+            if !corpse && !solid_owner(Some(owner), c.ignore_layers, c.passes_characters) {
+                continue;
+            }
+            let distance = if corpse { near_corpse } else { touch };
+            manifolds.clear();
+            let _ = DefaultQueryDispatcher.contact_manifolds(
+                &pos.inv_mul(collider.position()), c.shape.as_ref(), collider.shape(),
+                distance, &mut manifolds, &mut None,
+            );
+            if manifolds.iter().any(|m| m.points.iter().any(|p| p.dist <= distance)) {
+                visit(self.contact_side(handle, owner, collider), corpse);
+            }
+        }
     }
 
     pub fn remove_character(&mut self, c: Character) {
@@ -1172,7 +1216,11 @@ pub struct Push {
 /// characters unless it passes through them; never actor hit volumes (shots only,
 /// combat.md §5.2).
 fn solid_for(ignore: crate::layers::LayerSet, passes: bool) -> impl Fn(ColliderHandle, &Collider) -> bool {
-    move |_: ColliderHandle, co: &Collider| match Owner::decode(co.user_data) {
+    move |_: ColliderHandle, co: &Collider| solid_owner(Owner::decode(co.user_data), ignore, passes)
+}
+
+fn solid_owner(owner: Option<Owner>, ignore: crate::layers::LayerSet, passes: bool) -> bool {
+    match owner {
         Some(Owner::Ref { layer, .. }) => !ignore.contains(layer),
         Some(Owner::Actor { .. }) => false,
         Some(Owner::Character { .. }) => !passes,

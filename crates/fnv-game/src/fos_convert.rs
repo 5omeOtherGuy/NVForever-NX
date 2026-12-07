@@ -140,6 +140,10 @@ pub struct FosInspectReport {
     pub player_tag_skill_count: usize,
     pub player_av_parsed: bool,
     pub player_inventory_items: Option<usize>,
+    /// Why the player's inventory (and the perks after it) was not read, when it was not
+    /// (#6235).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_inventory_error: Option<String>,
 }
 
 /// Structured conversion summary emitted alongside the `.nvfsave`.
@@ -295,7 +299,7 @@ pub fn inspect_fos_with_cosave(
     };
     let active_quest = fos.active_quest().map(|id| format!("0x{id:08X}"));
 
-    let (player_has_place, player_has_special, player_tag_skill_count, player_av_parsed, player_inventory_items) =
+    let (player_has_place, player_has_special, player_tag_skill_count, player_av_parsed, player_inventory_items, player_inventory_error) =
         match fos.player() {
             Ok(p) => {
                 decoded_counts.insert("player_base_av_overrides".into(), p.base_av_overrides.len());
@@ -318,11 +322,12 @@ pub fn inspect_fos_with_cosave(
                     p.tag_skills.len(),
                     p.av_parsed,
                     p.inventory.as_ref().map(Vec::len),
+                    p.inventory_error.clone(),
                 )
             }
             Err(_) => {
                 *parse_errors.entry("player".into()).or_default() += 1;
-                (false, false, 0, false, None)
+                (false, false, 0, false, None, None)
             }
         };
 
@@ -344,6 +349,7 @@ pub fn inspect_fos_with_cosave(
         player_tag_skill_count,
         player_av_parsed,
         player_inventory_items,
+        player_inventory_error,
     }
 }
 
@@ -744,6 +750,17 @@ pub fn convert_fos_with_cosave(
         }
         map_id(id)
     };
+
+    // 4a. The quests a new game starts ("Start game enabled") run unless the save says
+    // otherwise: a quest record carries its flags only when they changed, and 446 of the
+    // 467 quest records of a vanilla save on the Strip carry none, its dialogue quests
+    // among them, which the original was running [observed: the owner's nvfstrip.fos,
+    // issue #5686: converted without this, Isaac, Simon and Veronica offered only
+    // Goodbye]. A quest the player's game stopped has its flags, running bit clear.
+    let start: Vec<FormId> = data.quests.values().filter(|q| q.start_enabled()).map(|q| q.form).collect();
+    for q in start {
+        g.quest(q).running = true;
+    }
 
     // 4. Quests (flags, delay, stages, objectives, script variables).
     for qres in fos.quests() {
@@ -1170,9 +1187,12 @@ pub fn convert_fos_with_cosave(
                         &mut inc_skip,
                     );
                 }
-                None => {
-                    inc_skip("player_inventory", "not read (missing player record or unmapped layout)");
-                }
+                None => match &p.inventory_error {
+                    // The reason reaches the import log line, so a player's report names the
+                    // byte layout that stopped the read (#6235).
+                    Some(why) => inc_skip("player_inventory", &format!("not read, inventory and perks not carried over: {why}")),
+                    None => inc_skip("player_inventory", "not read (missing player record or unmapped layout)"),
+                },
             }
 
             // Player timed active magic effects (ACHR tail; [observed: vanilla 1.4.0.525 A/B
@@ -1217,7 +1237,7 @@ pub fn convert_fos_with_cosave(
                 if !inactive {
                     if let Some(ref mut c) = change {
                         if c.kind == ChangeKind::Modifier {
-                            g.hold_modifier(FormId::PLAYER_REF, c);
+                            g.hold_modifier(FormId::PLAYER_REF, c, None);
                         }
                     }
                 }

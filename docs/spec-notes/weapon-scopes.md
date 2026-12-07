@@ -51,6 +51,11 @@ Holorifle.
 - While the scope is up the **first-person arms and weapon are hidden** and the
   **crosshair is not drawn** (the scope's reticle is the aim) [hypothesis: the overlay
   covers the view; the original's screenshots show no gun through a scope].
+- [design, #5680] Player ADS and lens alignment use the live DNAM Flags 1 Has Scope
+  bit when a script overrides it, and the authored bit otherwise. This is checked while
+  the weapon is equipped, with the existing Sight FOV, MOD3 and Increase Zoom mod gates.
+  `Combat::equip_sync` and `Combat::sight_fov` resolve loaded weapon records.
+  Equipping `TempCloneForm` weapons remains a separate follow-up.
 - The zoom is the weapon's Sight FOV, as for iron sights (Increase Zoom mods lower it;
   `fnv_combat::data::WeaponStats::modded`).
 

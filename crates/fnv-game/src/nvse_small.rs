@@ -752,6 +752,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         "stewiegetvalue" | "stewval" => {
             let ks = text(args, 0);
             let Some((key, section)) = ks.split_once(':') else { return Some(Ok(zero)) };
+            if key.trim() != key || section.trim() != section {
+                return Some(Ok(zero));
+            }
             if let Some(value) = g.loaded_stewie_stat_value(key, section) {
                 return Some(Ok(XVal::Num(value)));
             }

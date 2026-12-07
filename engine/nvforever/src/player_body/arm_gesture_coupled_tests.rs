@@ -230,6 +230,158 @@ fn actual_pose(f: &mut Coupled, expected_clip: f32) -> Vec3 {
     local
 }
 
+fn install_slot_fixture(case: &mut Coupled, slots: u32) {
+    case.app.world_mut().entity_mut(case.screen).insert(BipedShape::new(slots));
+    case.app.insert_resource(ScriptState::over_plugins(&[]))
+        .add_systems(PostUpdate, sync_hidden_biped_slots.before(VisibilitySystems::VisibilityPropagate));
+}
+
+fn mouse_edge(app: &mut App, window: Entity, state: bevy::input::ButtonState) {
+    use bevy::input::mouse::MouseButtonInput;
+    app.world_mut().write_message(bevy::window::WindowEvent::MouseButtonInput(
+        MouseButtonInput { window, button: MouseButton::Left, state },
+    ));
+}
+
+#[test]
+fn the_open_pipboy_releases_and_reclaims_its_screen_when_slot_six_changes() {
+    use bevy::input::ButtonState;
+    use bevy::picking::pointer::{PointerAction, PointerInput};
+    use crate::touch::pipboy_model::{Geometry, stage_button_contact};
+    use nvf_play::pipboy::{Page, PipBoyInput, PIPBOY_POINTER, touch_items};
+
+    let mut case = coupled_scene();
+    install_slot_fixture(&mut case, fnv_actor::resolve::slot::PIPBOY);
+    let app = &mut case.app;
+    let mesh = app.world().get::<crate::pipboy_arm::PartMesh>(case.screen).unwrap().0.clone();
+    app.world_mut().spawn((
+        crate::pipboy_arm::PipBoyPart::Button(Page::Stats),
+        crate::pipboy_arm::PartMesh(mesh),
+        Transform::from_xyz(3., 0., -10.),
+        GlobalTransform::default(),
+        Visibility::Visible,
+        InheritedVisibility::VISIBLE,
+        ChildOf(case.bone),
+    ));
+    let target = Vec2::new(500., 350.);
+    app.world_mut().resource_mut::<nvf_play::pipboy::PipBoyAid>().target =
+        Some(nvf_play::pipboy::AidTarget::Canvas(target));
+    app.update();
+    app.update();
+    let model = app.world().resource::<Geometry>().clone();
+    assert_eq!(model.buttons.len(), 1);
+    let mut mouse = app.world().resource::<Messages<PointerInput>>().get_cursor_current();
+    let mut touch = app.world().resource::<Messages<PipBoyInput>>().get_cursor_current();
+
+    // Positive control for the production PreUpdate driver.
+    mouse_edge(app, case.window, ButtonState::Pressed);
+    app.update();
+    assert!(mouse.read(app.world().resource()).any(|event| {
+        event.pointer_id == PIPBOY_POINTER && matches!(event.action, PointerAction::Press(_))
+            && event.location.position.distance(target) < 0.01
+    }));
+
+    let mouse_cancelled = |cursor: &mut bevy::ecs::message::MessageCursor<PointerInput>, app: &App| {
+        let events: Vec<_> = cursor.read(app.world().resource()).collect();
+        for id in [PIPBOY_POINTER, touch_items::POINTER] {
+            let actions: Vec<_> = events.iter().filter(|event| event.pointer_id == id)
+                .map(|event| &event.action).collect();
+            assert!(matches!(actions.as_slice(), [PointerAction::Cancel]), "{actions:?}");
+        }
+    };
+
+    let check = |app: &App, claimed, expected: Vec2| {
+        let pip = app.world().resource::<PipBoy>();
+        let screen = app.world().resource::<PipBoyScreen>();
+        assert_eq!(pip.phase, Phase::Up);
+        assert_eq!(pip.frame, nvf_play::pipboy::Frame::Device);
+        assert_eq!(screen.on_model, claimed);
+        assert_eq!(nvf_play::pipboy::pointer_source(pip.frame, screen.on_model),
+            if claimed { nvf_play::pipboy::PointerSource::Device } else { nvf_play::pipboy::PointerSource::Flat });
+        if claimed {
+            let point = screen.pointer.expect("the test ray hits the device on this frame");
+            assert!(point.distance(expected) < 0.01, "expected device coordinates {expected}, got {point}");
+        }
+        assert_eq!(app.world().resource::<crate::touch::pipboy_model::Geometry>().screen.is_some(), claimed);
+    };
+    check(app, true, target);
+    stage_button_contact(app, model.clone(), case.window);
+    mouse_edge(app, case.window, ButtonState::Released);
+    super::hidden_biped_slots_tests::toggle(app, &[6], false);
+    mouse_cancelled(&mut mouse, app);
+    assert!(!touch.read(app.world().resource()).any(|input| matches!(input, PipBoyInput::Page(Page::Stats))));
+    check(app, false, target);
+    assert_eq!(*app.world().get::<Visibility>(case.screen).unwrap(), Visibility::Hidden);
+    let restored_target = Vec2::new(610., 420.);
+    // The flat layout knows the old point. Aim the physical cursor at the new device
+    // point, so stale flat coordinates cannot satisfy the first-frame assertion.
+    let uv = restored_target / nvf_play::pipboy::CANVAS * crate::pipboy_arm::UV_EXTENT;
+    let local = (uv * 2. - Vec2::ONE).extend(0.);
+    let position = app.world().get::<GlobalTransform>(case.screen).unwrap().transform_point(local);
+    let mut cams = app.world_mut().query_filtered::<(&Camera, &GlobalTransform), With<nvf_play::PlayerCamera>>();
+    let (camera, camera_transform) = cams.single(app.world()).unwrap();
+    let cursor = camera.world_to_viewport(camera_transform, position).unwrap();
+    app.world_mut().get_mut::<Window>(case.window).unwrap().set_cursor_position(Some(cursor));
+    app.world_mut().resource_mut::<nvf_play::pipboy::PipBoyAid>().target = None;
+    app.world_mut().resource_mut::<PipBoyScreen>().pointer = Some(Vec2::new(200., 180.));
+    stage_button_contact(app, model, case.window);
+    mouse_edge(app, case.window, ButtonState::Pressed);
+    super::hidden_biped_slots_tests::toggle(app, &[6], true);
+    mouse_cancelled(&mut mouse, app);
+    assert!(touch.read(app.world().resource()).any(|input| matches!(input, PipBoyInput::Page(Page::Stats))),
+        "the production dispatcher accepts the restored model before Visibility propagates");
+    check(app, true, restored_target);
+    assert_eq!(*app.world().get::<Visibility>(case.screen).unwrap(), Visibility::Visible);
+}
+
+#[test]
+fn a_late_change_to_a_second_device_slot_takes_effect_together_next_frame() {
+    use fnv_actor::resolve::slot;
+    use nvf_play::pipboy::{AidTarget, PipBoyAid};
+    #[derive(Resource, Default)]
+    struct LateWrite(Option<bool>);
+
+    let mut case = coupled_scene();
+    install_slot_fixture(&mut case, slot::PIPBOY | slot::UPPER_BODY);
+    let app = &mut case.app;
+    app.init_resource::<LateWrite>().add_systems(Update,
+        (|mut write: ResMut<LateWrite>, mut script: ResMut<ScriptState>| {
+            if let Some(shown) = write.0.take() {
+                super::hidden_biped_slots_tests::set_slots(&mut script, &[2], shown);
+            }
+        }).in_set(PlaySet::Scripts));
+    app.world_mut().resource_mut::<PipBoyAid>().target = Some(AidTarget::Canvas(Vec2::new(500., 350.)));
+    app.update();
+
+    let screen = case.screen;
+    let material = |app: &App| app.world().get::<MeshMaterial3d<NifMaterial>>(screen).unwrap().0.clone();
+    let wears_menus = |app: &App| app.world().resource::<Assets<NifMaterial>>()
+        .get(&material(app)).unwrap().extension.pipboy_screen;
+    let check = |app: &App, claimed| {
+        let item = app.world().resource::<PipBoyScreen>();
+        assert_eq!(item.on_model, claimed);
+        assert_eq!(app.world().resource::<crate::touch::pipboy_model::Geometry>().screen.is_some(), claimed);
+        if claimed {
+            assert!(item.pointer.is_some_and(|point| point.distance(Vec2::new(500., 350.)) < 0.01));
+        }
+        assert_eq!(wears_menus(app), claimed);
+        assert_eq!(*app.world().get::<Visibility>(screen).unwrap() == Visibility::Visible, claimed);
+    };
+    check(app, true);
+    app.world_mut().resource_mut::<LateWrite>().0 = Some(false);
+    app.update();
+    assert_eq!(hidden_biped_mask(Some(app.world().resource::<ScriptState>())), slot::UPPER_BODY);
+    check(app, true);
+    app.update();
+    check(app, false);
+    app.world_mut().resource_mut::<LateWrite>().0 = Some(true);
+    app.update();
+    assert_eq!(hidden_biped_mask(Some(app.world().resource::<ScriptState>())), 0);
+    check(app, false);
+    app.update();
+    check(app, true);
+}
+
 #[test]
 fn raw_both_outside_display_sides_lower_reverse_and_cancel_the_same_real_clip() {
     for left in [true,false] {

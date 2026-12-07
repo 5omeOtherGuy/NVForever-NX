@@ -35,7 +35,10 @@ fn fixture() -> Vec<u8> {
         placed(b"ACRE", 0x303, 0x802), placed(b"ACRE", 0x304, 0x812),
         placed(b"REFR", 0x310, 0x820), placed(b"REFR", 0x311, 0x821)].concat();
     let cell = [record(b"CELL", 0x200, &[sub(b"DATA", vec![1])]), group(0x200u32.to_le_bytes(), 6, &group(0x200u32.to_le_bytes(), 8, &refs))].concat();
-    let item = |id: u32| record(b"MISC", id, &[sub(b"EDID", z(&format!("Item{id:X}"))), sub(b"DATA", [5i32.to_le_bytes(), 1f32.to_le_bytes()].concat())]);
+    let item = |id: u32| record(b"MISC", id, &[
+        sub(b"EDID", z(&format!("Item{id:X}"))), sub(b"FULL", z(&format!("Test item {id:X}"))),
+        sub(b"DATA", [5i32.to_le_bytes(), 1f32.to_le_bytes()].concat()),
+    ]);
     [record(b"TES4", 0, &[sub(b"HEDR", [1.34f32.to_le_bytes(), 0i32.to_le_bytes(), 0x800u32.to_le_bytes()].concat())]),
         top(b"NPC_", &[actor(b"NPC_", FormId::PLAYER_BASE.0), actor(b"NPC_", 0x801)].concat()),
         top(b"CREA", &actor(b"CREA", 0x802)), top(b"LVLN", &list(b"LVLN", 0x811, 0x801)), top(b"LVLC", &list(b"LVLC", 0x812, 0x802)),
@@ -52,6 +55,10 @@ pub(crate) fn classic_merchant_world() -> (crate::script::ScriptState, SimState)
     let info = 0xa02u32;
     let info_record = record(b"INFO", info, &[sub(b"TRDT", vec![0; 24]), sub(b"NAM1", z("{smiles} Welcome back."))]);
     bytes.extend(top(b"DIAL", &[record(b"DIAL", topic, &[]), group(topic.to_le_bytes(), 7, &info_record)].concat()));
+    bytes.extend(top(
+        b"MESG",
+        &record(b"MESG", 0xb01, &[sub(b"EDID", z("BarterTutorial")), sub(b"DESC", z("Example tutorial."))]),
+    ));
     let plugins = [Plugin::parse(&bytes, "ClassicMerchant.esm".into()).unwrap()];
     let mut script = crate::script::ScriptState::over_plugins(&plugins);
     let rt = script.rt.as_mut().unwrap();
@@ -167,7 +174,7 @@ fn classic_barter_opens_the_vendor_stock_and_cancel_resumes_the_same_choices() {
 }
 
 #[test]
-fn classic_raw_trade_release_opens_barter_and_a_revoked_held_target_stays_closed() {
+fn classic_trade_resumes_barter_after_callback_tutorial_and_revalidates_on_release() {
     use bevy::input::touch::{TouchInput, TouchPhase};
     use crate::dialogue_touch::classic_state::State as Classic;
     use fnv_game::dialogue::{Choice, Conversation};
@@ -182,6 +189,7 @@ fn classic_raw_trade_release_opens_barter_and_a_revoked_held_target_stays_closed
                 prompt: false, goodbye: false, darkened: false, challenge: None, dumb: false }],
             topic_list: true, lines: 1, then: None, ending: false,
         });
+        install_barter_tutorial_handler(&mut rt.game);
         let list = crate::dialogue::list_id(&rt.game).unwrap();
         sim.world.add_item(FormId::PLAYER_REF, model::CAPS, 19).unwrap();
         let mut phys = crate::phys::PhysState::default();
@@ -231,6 +239,10 @@ fn classic_raw_trade_release_opens_barter_and_a_revoked_held_target_stays_closed
         let m = app.world().resource::<ActiveMenu>().0.as_ref().expect("release opens the normal barter menu");
         assert_eq!(m.mode, Mode::Barter(merchant));
         assert_eq!(m.trade.as_ref().unwrap().stock, FormId(0x310));
+        {
+            let mut script = app.world_mut().resource_mut::<crate::script::ScriptState>();
+            dismiss_barter_tutorial(&mut script.rt.as_mut().unwrap().game);
+        }
         app.world_mut().write_message(MenuInput(Command::Close));
         settle(&mut app);
         assert!(app.world().resource::<ActiveMenu>().0.is_none());
@@ -241,4 +253,181 @@ fn classic_raw_trade_release_opens_barter_and_a_revoked_held_target_stays_closed
         assert_eq!(app.world().resource::<Classic>().caps, Some(19));
         button(&mut app);
     });
+}
+
+const BARTER_OPENS: &str = "HUDMainMenu/_BarterOpens";
+
+fn install_barter_tutorial_handler(game: &mut fnv_game::Game<'_>) {
+    use fnv_game::game::RunCtx;
+    use fnv_script::vm::XVal;
+
+    let files = fnv_ui::MemSource::default().with(
+        "hud.xml",
+        r#"<menu name="HUDMainMenu"><_BarterOpens>0</_BarterOpens></menu>"#,
+    );
+    game.ui_tree.load_menu(&files, "hud.xml").unwrap();
+    let setup = r#"Begin Function {}
+        SetFunctionValue (SetOnMenuOpenEventHandler (Begin Function {int menu}
+            SetUIFloat "HUDMainMenu/_BarterOpens" ((GetUIFloat "HUDMainMenu/_BarterOpens") + 1)
+            ShowTutorialMenu BarterTutorial
+        End) 1 1053)
+    End"#;
+    assert_eq!(game.run_query(setup, RunCtx::default()).unwrap(), XVal::Num(1.0));
+}
+
+fn dismiss_barter_tutorial(game: &mut fnv_game::Game<'_>) {
+    use fnv_game::game::menus;
+
+    assert_eq!(game.ui_tree.get_float(BARTER_OPENS), Some(1.0));
+    assert_eq!(game.top_menu(), Some(menus::TUTORIAL));
+    assert_eq!(game.menu_under, Some(menus::BARTER));
+
+    assert_eq!(game.close_menu(), Some(menus::TUTORIAL));
+    assert_eq!(game.top_menu(), Some(menus::BARTER));
+    assert_eq!(game.menu_under, None);
+    assert_eq!(game.ui_tree.get_float(BARTER_OPENS), Some(1.0));
+}
+
+#[test]
+fn scripted_barter_open_acknowledgement_keeps_the_callback_tutorial_on_top() {
+    use fnv_game::game::{menus, RunCtx};
+
+    let (mut script, sim) = classic_merchant_world();
+    let merchant = FormId(0x301);
+    let game = &mut script.rt.as_mut().unwrap().game;
+    install_barter_tutorial_handler(game);
+    game.run_query(
+        "Begin Function {}\nShowBarterMenu 0\nEnd",
+        RunCtx { self_ref: Some(merchant), ..Default::default() },
+    ).unwrap();
+    assert_eq!(game.ui_tree.get_float(BARTER_OPENS), Some(1.0));
+    assert_eq!(game.top_menu(), Some(menus::TUTORIAL));
+    assert_eq!(game.menu_under, Some(menus::BARTER));
+
+    let mut app = App::new();
+    app.insert_resource(script).insert_resource(sim)
+        .insert_resource(State::new(PlayState::Playing)).init_resource::<NextState<PlayState>>()
+        .init_resource::<ActiveMenu>().init_resource::<FreshMenu>()
+        .add_message::<OpenContainer>().add_message::<crate::pickpocket::OpenPickpocket>()
+        .add_message::<OpenInventory>().add_message::<OpenBarter>()
+        .add_systems(Update, (scripts_open_barter, open_menus).chain());
+    app.update();
+
+    let model = app.world().resource::<ActiveMenu>().0.as_ref().unwrap();
+    assert_eq!(model.mode, Mode::Barter(merchant));
+    let mut script = app.world_mut().resource_mut::<crate::script::ScriptState>();
+    let game = &mut script.rt.as_mut().unwrap().game;
+    assert!(game.barter_requests.is_empty());
+    dismiss_barter_tutorial(game);
+}
+
+fn barter_tutorial_input_app() -> App {
+    use fnv_game::game::{RunCtx, menus};
+
+    let (mut script, mut sim) = classic_merchant_world();
+    let merchant = FormId(0x301);
+    let player = FormId::PLAYER_REF;
+    let item = FormId(0x901);
+    sim.world.remove_item(player, item, i32::MAX).unwrap();
+    sim.world.add_item(player, item, 1).unwrap();
+    let game = &mut script.rt.as_mut().unwrap().game;
+    install_barter_tutorial_handler(game);
+    game.run_query(
+        "Begin Function {}\nShowBarterMenu 0\nEnd",
+        RunCtx { self_ref: Some(merchant), ..Default::default() },
+    ).unwrap();
+
+    let mut app = App::new();
+    app.insert_resource(script).insert_resource(sim)
+        .insert_resource(State::new(PlayState::Playing)).init_resource::<NextState<PlayState>>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<WheelHold>()
+        .add_message::<CursorMoved>()
+        .init_resource::<crate::tutorial_menu::TutorialView>()
+        .init_resource::<ActiveMenu>().init_resource::<FreshMenu>().init_resource::<PromptKeys>()
+        .add_message::<MouseWheel>().add_message::<crate::tutorial_menu::TutorialInput>()
+        .add_message::<OpenContainer>().add_message::<crate::pickpocket::OpenPickpocket>()
+        .add_message::<OpenInventory>().add_message::<OpenBarter>().add_message::<MenuInput>()
+        .add_message::<RefChanged>().add_message::<ItemUsed>().add_message::<crate::ui_sounds::UiSound>()
+        .add_message::<crate::crime::ItemsTaken>().add_message::<crate::pickpocket::Pickpocketed>()
+        .configure_sets(Update, (WheelHoldSet, PlaySet::Scripts, PlaySet::Ui).chain())
+        .add_systems(Update, wheel_hold.in_set(WheelHoldSet))
+        .add_systems(Update, (
+            crate::tutorial_menu::keys,
+            |mut script: ResMut<crate::script::ScriptState>, mut sim: ResMut<SimState>| {
+                crate::script::with_world(script.rt.as_mut().unwrap(), &mut sim, |rt| {
+                    rt.game.tick();
+                    rt.finish_answer();
+                });
+            },
+        ).chain().in_set(PlaySet::Scripts))
+        .add_systems(Update, (scripts_open_barter, open_menus, quantity_keys, menu_keys, menu_mouse, apply_input)
+            .chain().in_set(PlaySet::Ui));
+    app.update();
+    app.insert_resource(State::new(PlayState::Menu));
+    let model = app.world().resource::<ActiveMenu>().0.as_ref().unwrap();
+    assert_eq!(model.mode, Mode::Barter(merchant));
+    assert_eq!(model.selected_row(Side::Player).map(|row| row.item), Some(item));
+    let script = app.world().resource::<crate::script::ScriptState>();
+    assert_eq!(script.rt.as_ref().unwrap().game.top_menu(), Some(menus::TUTORIAL));
+    app
+}
+
+#[test]
+fn tutorial_enter_resumes_barter_and_a_later_press_offers_the_item() {
+    use fnv_game::{game::menus, trace::EventKind};
+
+    let mut app = barter_tutorial_input_app();
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Enter);
+    app.update();
+    let game = &app.world().resource::<crate::script::ScriptState>().rt.as_ref().unwrap().game;
+    assert_eq!(game.top_menu(), Some(menus::BARTER));
+    assert_eq!(game.ui_tree.get_float(BARTER_OPENS), Some(1.0));
+    let closed: Vec<_> = game.events.iter().filter_map(|event| match event.kind {
+        EventKind::MenuClosed { menu } => Some(menu),
+        _ => None,
+    }).collect();
+    assert_eq!(closed, [menus::TUTORIAL]);
+    let model = app.world().resource::<ActiveMenu>().0.as_ref().unwrap();
+    assert!(model.quantity.is_none());
+    assert!(model.trade.as_ref().unwrap().offered.iter().all(|side| side.is_empty()));
+
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset(KeyCode::Enter);
+    app.update();
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Enter);
+    app.update();
+    let model = app.world().resource::<ActiveMenu>().0.as_ref().unwrap();
+    let offered = &model.trade.as_ref().unwrap().offered[Side::Player as usize];
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered.values().copied().sum::<i32>(), 1);
+}
+
+#[test]
+fn tutorial_dismissal_wheel_does_not_hold_or_complete_a_barter_step() {
+    use fnv_game::game::menus;
+
+    let mut app = barter_tutorial_input_app();
+    let window = app.world_mut().spawn_empty().id();
+    let half_step = MouseWheel {
+        unit: MouseScrollUnit::Pixel,
+        x: 0.0,
+        y: -10.0,
+        window,
+        phase: bevy::input::touch::TouchPhase::Moved,
+    };
+    let mut commands = app.world().resource::<Messages<MenuInput>>().get_cursor_current();
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Enter);
+    app.world_mut().write_message(half_step);
+    app.update();
+    let game = &app.world().resource::<crate::script::ScriptState>().rt.as_ref().unwrap().game;
+    assert_eq!(game.top_menu(), Some(menus::BARTER));
+    assert!(!app.world().resource::<WheelHold>().held());
+    assert_eq!(commands.read(app.world().resource::<Messages<MenuInput>>()).count(), 0);
+
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset(KeyCode::Enter);
+    app.world_mut().write_message(half_step);
+    app.update();
+    assert!(app.world().resource::<WheelHold>().held());
+    assert_eq!(commands.read(app.world().resource::<Messages<MenuInput>>()).count(), 0);
 }

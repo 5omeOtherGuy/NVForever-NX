@@ -32,12 +32,14 @@ igd-next = { version = "0.18.0", default-features = false, features = ["io_sync"
 # the matchmaking service's client, both sans-IO, from this repository's crates.
 nvf-nat = { path = "../../crates/nvf-nat" }
 nvf-signal = { path = "../../crates/nvf-signal" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
 # The matchmaking service's I/O (signal_io.rs): HTTPS as player reports do it (the
 # system's TLS and certificates, nvforever/Cargo.toml), and its lobby WebSocket the same.
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "native-tls"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 
 [dev-dependencies]
 # Arbitrary and mutated bytes against every decoder (src/fuzz.rs, #4948). MIT/Apache.

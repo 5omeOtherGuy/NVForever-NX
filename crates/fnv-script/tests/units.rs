@@ -349,3 +349,149 @@ fn templated_actor_ref_resolves_remote_variables_through_use_script() {
     assert_eq!(idx.script_of(NO_FLAG_REF, Viewer::LoadOrder), Some(CHILD_SCRIPT));
     assert_eq!(idx.remote_var(TPL_REF, 1, Viewer::LoadOrder).map(|v| v.name.as_str()), Some("TemplateFlag"));
 }
+
+/// A masterless plugin (zero `MAST` entries) still resolves engine-reserved base-game
+/// forms below `0x800` (such as `GLOB` `GameHour` `0x0000_0038`) instead of miscompiling
+/// them as unknown extender function calls (`gamehour()`), while keeping real function
+/// calls working and non-engine (`>= 0x800`) forms isolated.
+#[test]
+fn masterless_plugin_resolves_engine_globals_without_unknown_function_call() {
+    use fnv_script::compile::{compile, env::LoadOrderIndex, Env, Seed};
+    use fnv_script::ir::{RefIndex, VarRef, VarSlot};
+    use fnv_script::vm::{ArgValue, Host, RunOpts, Value, Vm};
+    use std::collections::HashMap;
+
+    const GAME_HOUR: u32 = 0x0000_0038;
+    const BASE_MOD_GLOB: u32 = 0x0000_0900;
+    const OWN_GLOB: u32 = 0x0000_0810;
+
+    let base_globs = [
+        record(b"GLOB", GAME_HOUR, &[sub(b"EDID", z("GameHour")), sub(b"FNAM", b"f".to_vec()), sub(b"FLTV", 14.5f32.to_le_bytes().to_vec())]),
+        record(b"GLOB", BASE_MOD_GLOB, &[sub(b"EDID", z("BaseNonEngineGlob")), sub(b"FNAM", b"f".to_vec()), sub(b"FLTV", 7.0f32.to_le_bytes().to_vec())]),
+    ]
+    .concat();
+    let base_bytes = [tes4(&[]), top(b"GLOB", &base_globs)].concat();
+
+    // Masterless plugin (`tes4(&[])`): omits Base.esm from MAST.
+    let mod_globs = record(b"GLOB", OWN_GLOB, &[sub(b"EDID", z("ModOwnGlob")), sub(b"FNAM", b"f".to_vec()), sub(b"FLTV", 2.0f32.to_le_bytes().to_vec())]);
+    let mod_bytes = [tes4(&[]), top(b"GLOB", &mod_globs)].concat();
+
+    // Control plugin declaring Base.esm in TES4 MAST.
+    let with_master_bytes = tes4(&["Base.esm"]);
+
+    let plugins = vec![
+        Plugin::parse(&base_bytes, "Base.esm".into()).unwrap(),
+        Plugin::parse(&mod_bytes, "Masterless.esm".into()).unwrap(),
+        Plugin::parse(&with_master_bytes, "WithMaster.esp".into()).unwrap(),
+    ];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let (units, issues) = read_load_order(&lo, &schema());
+    assert!(issues.is_empty(), "{issues:?}");
+
+    let ix = LoadOrderIndex::build(&lo, &units);
+    let t = table();
+    let src = "\
+scn MasterlessTest
+float fOut
+float fFromLet
+float fCall
+begin GameMode
+    float fHour = GameHour
+    let fFromLet := GameHour + ModOwnGlob
+    let fOut := fHour
+    let fCall := GetCurrentTime
+end
+";
+    let seed = Seed { variables: &[], refs: &[], unknown_calls: true };
+    let c = compile(src, &t, &ix.env(1), Some(seed));
+    assert_eq!(c.errors().count(), 0, "{:?}", c.diags);
+    assert!(
+        c.diags.iter().all(|d| d.kind != "unknown_function"),
+        "GameHour must not compile as an unknown function: {:?}",
+        c.diags
+    );
+    assert!(c.refs.contains(&RefSlot::Form(GAME_HOUR)), "expected GameHour (0x38) in refs: {:?}", c.refs);
+    assert!(c.refs.contains(&RefSlot::Form(0x0100_0000 | OWN_GLOB)), "expected ModOwnGlob in refs: {:?}", c.refs);
+
+    let d = decode(&c.bytes, &t);
+    assert_eq!(d.report.raw_total(), 0);
+
+    // Execute the compiled program and confirm GameHour, ModOwnGlob, and GetCurrentTime all run cleanly.
+    struct TestHost {
+        refs: Vec<RefSlot>,
+        locals: HashMap<u16, f64>,
+        globals: HashMap<u32, f64>,
+        calls: Vec<u16>,
+    }
+    impl Host for TestHost {
+        fn get_var(&mut self, var: &VarRef) -> Result<Value, String> {
+            match var.var {
+                VarSlot::Local { index, .. } => Ok(Value::Num(*self.locals.get(&index).unwrap_or(&0.0))),
+                VarSlot::Global { global: RefIndex(idx) } => {
+                    let RefSlot::Form(fid) = self.refs[(idx - 1) as usize] else {
+                        return Err(format!("non-form global ref {idx}"));
+                    };
+                    self.globals.get(&fid).copied().map(Value::Num).ok_or_else(|| format!("missing global 0x{fid:08X}"))
+                }
+            }
+        }
+        fn set_var(&mut self, var: &VarRef, value: Value) -> Result<(), String> {
+            match var.var {
+                VarSlot::Local { index, .. } => {
+                    self.locals.insert(index, value.num());
+                    Ok(())
+                }
+                VarSlot::Global { .. } => Err("unexpected global write".into()),
+            }
+        }
+        fn ref_value(&mut self, r: RefIndex) -> Result<Value, String> {
+            match self.refs.get(r.0 as usize - 1) {
+                Some(RefSlot::Form(fid)) => Ok(Value::Ref(*fid)),
+                _ => Err(format!("missing ref {}", r.0)),
+            }
+        }
+        fn call(&mut self, opcode: u16, _on: Option<Value>, _args: &[ArgValue]) -> Result<Value, String> {
+            self.calls.push(opcode);
+            Ok(Value::Num(14.5))
+        }
+    }
+
+    let mut host = TestHost {
+        refs: c.refs.clone(),
+        locals: HashMap::new(),
+        globals: HashMap::from([(GAME_HOUR, 14.5), (0x0100_0000 | OWN_GLOB, 2.0)]),
+        calls: Vec::new(),
+    };
+    let exit = Vm::new(&t, &mut host, RunOpts { strict: true, max_steps: 1000 }).run(&d.program.blocks[0].body).expect("GameMode runs cleanly");
+    assert_eq!(exit, fnv_script::vm::Exit::Finished);
+
+    let idx_of = |name: &str| c.variables.iter().find(|v| v.name.eq_ignore_ascii_case(name)).unwrap().index as u16;
+    assert_eq!(host.locals.get(&idx_of("fOut")), Some(&14.5));
+    assert_eq!(host.locals.get(&idx_of("fFromLet")), Some(&16.5));
+    assert_eq!(host.locals.get(&idx_of("fCall")), Some(&14.5));
+    assert_eq!(host.calls.len(), 1, "real function call GetCurrentTime must still run once");
+
+    // Non-engine (>= 0x800) forms from an unlisted base master remain invisible to masterless plugins.
+    let non_engine = compile("scn NonEngine\nfloat fX\nbegin GameMode\nlet fX := BaseNonEngineGlob\nend\n", &t, &ix.env(1), None);
+    assert!(
+        non_engine.errors().any(|d| d.kind == "unresolved_name" && d.detail.eq_ignore_ascii_case("BaseNonEngineGlob")),
+        "expected unresolved_name for BaseNonEngineGlob, got: {:?}",
+        non_engine.diags
+    );
+    assert!(
+        !non_engine.errors().any(|d| d.detail.to_ascii_lowercase().contains("fx")),
+        "declared local fX must not produce an error: {:?}",
+        non_engine.diags
+    );
+
+    // Direct PluginEnv::local_form checks on the masterless plugin.
+    let env1 = ix.env(1);
+    assert_eq!(env1.local_form(GAME_HOUR), Some(GAME_HOUR));
+    assert_eq!(env1.local_form(BASE_MOD_GLOB), None);
+    assert_eq!(env1.local_form(OWN_GLOB), Some(0x0100_0000 | OWN_GLOB));
+
+    // Control: plugin 2 declares Base.esm in TES4 MAST and resolves BASE_MOD_GLOB via both form and local_form.
+    let env2 = ix.env(2);
+    assert_eq!(env2.form("BaseNonEngineGlob").map(|info| info.form), Some(BASE_MOD_GLOB));
+    assert_eq!(env2.local_form(BASE_MOD_GLOB), Some(BASE_MOD_GLOB));
+}

@@ -45,7 +45,10 @@
 //!   Space or Activate pick the selected one, a click picks the one under the cursor. A
 //!   choice the actor has answered before is dimmed (`Choice::darkened`); a skill or perk
 //!   line carries its tag, and the frame of one the player falls short of is red.
-//! - **Leaving.** Tab says goodbye: it picks the offered Goodbye choice. A chosen line
+//! - **Leaving.** Tab says goodbye: it picks the offered Goodbye choice that does nothing
+//!   but leave (`Game::choice_only_leaves`: no script, nothing offered after it), never a
+//!   companion's Wait or a workbench, which carry the Goodbye flag too (#6090); when every
+//!   Goodbye offered does something, Tab leaves without choosing one. A chosen line
 //!   with the Goodbye flag is said on this screen like the lines before it, the player
 //!   held, and ends the conversation when it is over [owner statement 2026-11-11, issue
 //!   #2157: the last line of a conversation must hold the player like the rest; said in
@@ -210,6 +213,8 @@ pub struct Offer {
     pub edid: Option<String>,
     pub text: String,
     pub goodbye: bool,
+    /// The choice does nothing but end the conversation (`Game::choice_only_leaves`).
+    pub only_leaves: bool,
 }
 
 fn listed(offers: &[Offer]) -> String {
@@ -327,7 +332,7 @@ pub fn subtitle(g: &Game, sim: &SimState) -> Option<String> {
 fn offers(g: &Game, choices: &[Choice]) -> Vec<Offer> {
     choices
         .iter()
-        .map(|c| Offer { topic: c.topic, edid: g.data.edid_of.get(&c.topic).cloned(), text: shown_text(&g.shown_choice_text(c)), goodbye: c.goodbye })
+        .map(|c| Offer { topic: c.topic, edid: g.data.edid_of.get(&c.topic).cloned(), text: shown_text(&g.shown_choice_text(c)), goodbye: c.goodbye, only_leaves: g.choice_only_leaves(c) })
         .collect()
 }
 
@@ -645,15 +650,19 @@ enum Act {
     LeaveTopicList,
 }
 
-/// What Tab (`Act::Leave`) does: the offered Goodbye choice (`goodbye`, its index); at a
-/// topic list without one (`topic_list`), leave it, so no top level traps the player
-/// [design, #1595: Julie Farkas's top level has no Goodbye in the data; observer check 12
-/// asks whether the original's Tab leaves any topic list]; else, forced, break off, or be
-/// refused (a line's own choices without a Goodbye: a forced conversation).
-fn resolve(act: Act, goodbye: Option<usize>, topic_list: bool) -> Act {
-    match (act, goodbye) {
+/// What Tab (`Act::Leave`) does: the offered Goodbye choice that only leaves (`leave`,
+/// its index; `Game::choice_only_leaves`); at a topic list without one (`topic_list`),
+/// leave it, so no top level traps the player [design, #1595: Julie Farkas's top level
+/// has no Goodbye in the data; observer check 12 asks whether the original's Tab leaves
+/// any topic list]; where Goodbye choices are offered but each does something (`goodbye`:
+/// a companion's Wait, its workbench, a farewell that sets a stage), break off rather
+/// than run one [design, #6090: Tab is the way out, not an order]; else, forced, break
+/// off, or be refused (a line's own choices without a Goodbye: a forced conversation).
+fn resolve(act: Act, leave: Option<usize>, goodbye: bool, topic_list: bool) -> Act {
+    match (act, leave) {
         (Act::Leave { .. }, Some(i)) => Act::Choose(i),
         (Act::Leave { .. }, None) if topic_list => Act::LeaveTopicList,
+        (Act::Leave { .. }, None) if goodbye => Act::BreakOff,
         (Act::Leave { force: true }, None) => Act::BreakOff,
         (a, _) => a,
     }
@@ -858,7 +867,7 @@ pub(crate) fn input(
             rt.activate_as_player(r).map(|done| (r, done))
         });
         let error = match r {
-            Ok((r, ByHand::Talk)) => {
+            Ok((r, ByHand::Talk(_))) => {
                 info!("test aid NVF_PLAY_TEST_TALK: the player activated {who} ({r}); {} steps answer the conversation", s.steps.len());
                 sc.aid.driver = rt.game.dialogue_actor().map(|actor| Driver { actor, steps: s.steps.into() });
                 None
@@ -1035,10 +1044,15 @@ pub(crate) fn input(
     }
 
     if let Some((act, by)) = act {
-        let goodbye = offered.iter().position(|o| o.goodbye);
-        let act = resolve(act, goodbye, conv.topic_list);
-        if act == Act::LeaveTopicList {
-            info!("dialogue: {by} leaves {}'s topic list, which offers no Goodbye (#1595: the data's or a condition's gap)", conv.actor);
+        let leave = offered.iter().position(|o| o.only_leaves);
+        let goodbye = offered.iter().any(|o| o.goodbye);
+        let act = resolve(act, leave, goodbye, conv.topic_list);
+        match act {
+            Act::LeaveTopicList | Act::BreakOff if goodbye => {
+                info!("dialogue: {by} leaves {}: every Goodbye offered does something (a command, a script), so none is chosen (#6090)", conv.actor)
+            }
+            Act::LeaveTopicList => info!("dialogue: {by} leaves {}'s topic list, which offers no Goodbye (#1595: the data's or a condition's gap)", conv.actor),
+            _ => {}
         }
         let (op, index, error) = with_world(rt, &mut sim, |rt| {
             rt.player_action(|g| match act {
@@ -1145,16 +1159,20 @@ mod tests {
     #[test]
     fn tab_leaves_a_topic_list_without_goodbye() {
         let tab = Act::Leave { force: false };
-        // A Goodbye choice offered: Tab picks it, at the top level or not.
-        assert_eq!(resolve(tab, Some(2), true), Act::Choose(2));
-        assert_eq!(resolve(tab, Some(0), false), Act::Choose(0));
+        // A Goodbye choice that only leaves: Tab picks it, at the top level or not.
+        assert_eq!(resolve(tab, Some(2), true, true), Act::Choose(2));
+        assert_eq!(resolve(tab, Some(0), true, false), Act::Choose(0));
         // #1595: Julie Farkas's top level offers none; Tab still leaves it.
-        assert_eq!(resolve(tab, None, true), Act::LeaveTopicList);
+        assert_eq!(resolve(tab, None, false, true), Act::LeaveTopicList);
+        // #6090: a companion's top level, whose Goodbyes all give orders: left, none run.
+        assert_eq!(resolve(tab, None, true, true), Act::LeaveTopicList);
+        // A line's own choices whose Goodbyes all do something: broken off, none run.
+        assert_eq!(resolve(tab, None, true, false), Act::BreakOff);
         // A line's own choices without one: a forced conversation, Tab is refused...
-        assert_eq!(resolve(tab, None, false), tab);
+        assert_eq!(resolve(tab, None, false, false), tab);
         // ...unless forced (the aids), which break off.
-        assert_eq!(resolve(Act::Leave { force: true }, None, false), Act::BreakOff);
-        assert_eq!(resolve(Act::Choose(1), None, true), Act::Choose(1), "other acts pass through");
+        assert_eq!(resolve(Act::Leave { force: true }, None, false, false), Act::BreakOff);
+        assert_eq!(resolve(Act::Choose(1), None, false, true), Act::Choose(1), "other acts pass through");
     }
 
     #[test]
@@ -1196,7 +1214,7 @@ mod tests {
     }
 
     fn offer(topic: u32, edid: &str, text: &str, goodbye: bool) -> Offer {
-        Offer { topic: FormId(topic), edid: Some(edid.into()), text: text.into(), goodbye }
+        Offer { topic: FormId(topic), edid: Some(edid.into()), text: text.into(), goodbye, only_leaves: goodbye }
     }
 
     #[test]

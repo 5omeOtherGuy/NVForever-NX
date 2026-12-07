@@ -532,6 +532,7 @@ mod shared_table_tests {
         ("name-tag-near", "Gameplay"),
         ("name-tag-far", "Gameplay"),
         ("kill-in-conversation", "Gameplay"),
+        ("extra-coop-games", "Gameplay"),
         // The co-op connection rows (nvforever `coop/net_settings.rs`).
         ("coop-connection", "Gameplay"),
         ("coop-router-port", "Gameplay"),

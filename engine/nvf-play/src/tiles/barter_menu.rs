@@ -70,7 +70,9 @@ pub fn built(ui: &Ui) -> Tiled {
     for card in super::item_card::CARDS.iter().chain(&[super::item_card::EFFECTS]) {
         paths.extend(super::item_card::CARD_TEXTS.map(|t| format!("{CARD}/{card}/{t}")));
     }
-    item_menu::built(ui, &PATHS, paths, &[("text", PATHS.row_text), ("text", PRICE), ("image", MARK)])
+    item_menu::built(ui, paths, || {
+        super::list::template_has(ui, BARTER_MENU, PATHS.template, PATHS.row, &[("text", PATHS.row_text), ("text", PRICE), ("image", MARK)])
+    })
 }
 
 pub fn is_barter(m: Option<&MenuModel>) -> bool {
@@ -519,6 +521,21 @@ pub(crate) mod tests {
             assert!(!built(&ui).yes(), "{missing}");
         }
         assert!(!built(&Ui::new()).yes());
+    }
+
+    #[test]
+    fn a_rect_marker_cannot_replace_the_barter_image() {
+        let ui = fixture(|xml| xml.replace(r#"<image name="BM_list_template_ItemMarker"/>"#, r#"<rect name="BM_list_template_ItemMarker"/>"#));
+        assert_eq!(built(&ui), Tiled::No(format!("{}/{}/{} missing", PATHS.template, PATHS.row, MARK)));
+    }
+
+    #[test]
+    fn admission_accepts_an_image_marker_after_a_same_named_rect() {
+        let ui = fixture(|xml| xml.replace(
+            r#"<image name="BM_list_template_ItemMarker"/>"#,
+            r#"<rect name="BM_list_template_ItemMarker"/><image name="BM_list_template_ItemMarker"/>"#,
+        ));
+        assert_eq!(built(&ui), Tiled::Yes);
     }
 
     #[test]

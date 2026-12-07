@@ -1191,7 +1191,8 @@ below cover them all.
   vanilla) or Temporal (grainy unless Anti-aliasing is TAA).
 - In full: How the edges of the sun's shadows are softened: Fast (hardware 2x2, harder
   edges, cheapest), Smooth (as vanilla) or Temporal (soft but grainy unless Anti-aliasing is
-  TAA).
+  TAA). Under Physical lighting, Fast also keeps the sun's shadows off the softer
+  contact-hardening edges that lighting gives them otherwise.
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice.
 - Command-line switches: `--graphics-only` (`shadow-filter-hardware`, `shadow-filter-temporal`)

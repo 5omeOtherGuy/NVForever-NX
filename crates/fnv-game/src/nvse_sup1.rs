@@ -206,11 +206,13 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }),
         // Always -1 [documented: GetSUPVersion's note].
         "getsupversion" => XVal::Num(-1.0),
-        // Carrying more than the capacity, as ShowOff's GetIsPlayerOverencumbered
-        // [documented: IsPlayerOverencumbered points there].
+        // Carrying more than the player's effective carry capacity, including
+        // `GET_MAX_CARRY_WEIGHT` perk entry points, as ShowOff's GetIsPlayerOverencumbered
+        // [documented: IsPlayerOverencumbered points there; design: matches carry capacity].
         "isplayeroverencumbered" => {
             let w = g.world.carried_weight(FormId::PLAYER_REF).unwrap_or(0.0);
-            let cap = crate::functions::actor::actor_value(g, FormId::PLAYER_REF, crate::actor_values::CARRY_WEIGHT).unwrap_or(0.0);
+            let base_cap = crate::functions::actor::actor_value(g, FormId::PLAYER_REF, crate::actor_values::CARRY_WEIGHT).unwrap_or(0.0);
+            let cap = g.entry_point(FormId::PLAYER_REF, crate::perks::GET_MAX_CARRY_WEIGHT, base_cap).0;
             yes(w > cap)
         }
         // `x y z [dead] [teammates] [distance]`, or on a reference `[dead] [teammates]

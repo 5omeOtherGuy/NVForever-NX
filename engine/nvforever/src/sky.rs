@@ -4735,6 +4735,33 @@ mod tests {
         assert_eq!(physical_sun_pcss_size(-0.5, true), physical_sun_pcss_size(0.5, true));
     }
 
+    /// #6076: the Fast shadow filter row takes the plain filter under Physical lighting, not the
+    /// soft (contact-hardening) sun shadow path, though the sun keeps its soft size. The row is
+    /// `Hardware2x2`, whose view key gives the shader `SHADOW_FILTER_METHOD_HARDWARE_2X2`, which
+    /// compiles the soft branch of `sample_directional_cascade` out.
+    #[test]
+    fn fast_shadow_filter_row_removes_the_soft_sun_shadow_path() {
+        let fast = crate::graphics::SHADOW_FILTERS.iter().find(|(name, _)| *name == "Fast").expect("the Fast row");
+        assert_eq!(fast.1, bevy::light::ShadowFilteringMethod::Hardware2x2);
+        assert!(physical_sun_pcss_size(0.5, true).is_some(), "the sun keeps its soft size; the shader drops the path");
+
+        let mesh = include_str!("../../vendor/bevy_pbr/src/render/mesh.rs");
+        assert!(
+            mesh.contains("if shadow_filter_method == MeshPipelineKey::SHADOW_FILTER_METHOD_HARDWARE_2X2 {\n            shader_defs.push(\"SHADOW_FILTER_METHOD_HARDWARE_2X2\".into());")
+                || mesh.contains("if shadow_filter_method == MeshPipelineKey::SHADOW_FILTER_METHOD_HARDWARE_2X2 {\r\n            shader_defs.push(\"SHADOW_FILTER_METHOD_HARDWARE_2X2\".into());"),
+            "Hardware2x2 views get the SHADOW_FILTER_METHOD_HARDWARE_2X2 shader def"
+        );
+
+        let shadows = include_str!("../../vendor/bevy_pbr/src/render/shadows.wesl");
+        let start = shadows.find("fn sample_directional_cascade(").expect("sample_directional_cascade");
+        let body = &shadows[start..];
+        let body = &body[..body.find("\nfn ").unwrap_or(body.len())];
+        let soft = body.find("if ((*light).soft_shadow_size > 0.0 && cascade_index < 2u)").expect("the soft sun shadow branch");
+        let guard = body[..soft].trim_end().lines().last().map(str::trim);
+        assert_eq!(guard, Some("@if(!SHADOW_FILTER_METHOD_HARDWARE_2X2)"), "the soft branch is compiled out under the Fast filter");
+        assert_eq!(body.matches("nvf_sample_directional_pcss(").count(), 1, "the guarded branch is the only soft path");
+    }
+
     #[test]
     fn visual_preset_sky_color_and_fog_density_keep_default_exact() {
         let c = [0.25, 0.5, 0.8];

@@ -283,7 +283,10 @@ fn sample_directional_cascade(
 
     // Physical lighting contact-hardening PCSS on Cascades 0 & 1 (world-unit orthographic
     // blocker search + Vogel-disk PCF with receiver-plane depth bias); Cascades 2+ keep the
-    // standard filter [design: cost].
+    // standard filter [design: cost]. The Fast shadow filter (`Hardware2x2`, the settings
+    // page's "Fast" row) keeps the plain filter on every cascade, soft size or not [design,
+    // #6076]: the row is the cheap choice, and the soft path costs up to 25 taps a fragment.
+    @if(!SHADOW_FILTER_METHOD_HARDWARE_2X2)
     if ((*light).soft_shadow_size > 0.0 && cascade_index < 2u) {
         let m = (*cascade).clip_from_world;
         let rx = vec3<f32>(m[0].x, m[1].x, m[2].x);

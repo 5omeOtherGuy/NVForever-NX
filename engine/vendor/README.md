@@ -795,7 +795,9 @@ docs/design/graphics-enhanced.md §3.17 "Rewrite of 2026-11-24"):
   search (1 centre tap + 8 rotated Vogel taps via point-sampled `textureLoad`, with uphill
   receiver-plane depth adjustment `dz_dtexel` and open-sky early-out) followed by a 16-tap
   (12 under `TEMPORAL_JITTER` or `SHADOW_FILTER_METHOD_TEMPORAL`) IGN-rotated Vogel-disk
-  PCF held to the search radius. `src/render/mesh_view_bindings.rs` also adds binding 56
+  PCF held to the search radius. Under `SHADOW_FILTER_METHOD_HARDWARE_2X2` (the Fast shadow
+  filter row) the branch is compiled out (`@if(!SHADOW_FILTER_METHOD_HARDWARE_2X2)`) and
+  every cascade takes the plain filter. `src/render/mesh_view_bindings.rs` also adds binding 56
   (`bent_normal`) to `NvfAmbientOcclusionBindings` for Physical GTAO bent normals.
 - **ALCS soft sizes**, marked `NVForever ALCS soft sizes`, in `src/render/light.rs`:
   `HoldLightShadowMaps::soft_size` gives a light's soft-shadow size while the hold is

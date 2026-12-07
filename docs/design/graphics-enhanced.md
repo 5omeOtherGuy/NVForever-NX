@@ -5028,7 +5028,10 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   set, cascades 0 and 1 are sampled by `nvf_sample_directional_pcss` (vendored
   shadow_sampling.wesl, called from shadows.wesl `sample_directional_cascade`), cascades 2
   and on by the usual filter [design: cost; the far cascades' texels are too large for a
-  penumbra to read]. The steps:
+  penumbra to read]. The Fast shadow filter (`shadow-filter-hardware`, Bevy's
+  `Hardware2x2`) keeps the usual filter on every cascade, size or not: the branch is
+  compiled out under that view's `SHADOW_FILTER_METHOD_HARDWARE_2X2` [design, #6076: the row
+  is the cheap choice; the soft path costs up to 25 taps a fragment]. The steps:
   - *Blocker search*: 8 taps of Bevy's shadow sample pattern (`D3D_SAMPLE_POINT_POSITIONS`)
     turned by its per-pixel rotation (`random_rotation_matrix`, per frame under the
     Temporal filter), over a radius of 2.5 + 180 × size / texel size texels (a blocker 180
@@ -5080,7 +5083,7 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | the bent normal's upsample (ssao_lighting.wesl `nvf_physical_bent_normal`) | 3 × 3 tent; near tolerance (0.08 + 0.30 b) d + 10, soft 0.60 d + 110 units, b = smoothstep(110, 420, d); soft share at least 0.85 b, or as the near weights fall from 0.90 to 0.35 of the tent | [design, #6076] as `nvf_physical_occlusion`'s upsample |
 | the bent normal's blend into the shading normal | 0.65 × confidence × alignment; confidence = the texel's × smoothstep(`NVF_AO_MIN_WEIGHT`, 0.12, summed weight); alignment = smoothstep(−0.15, 0.35, cos) | [design, #6076] the 0.65 keeps normal-map relief; diffuse IBL only, R unchanged |
 | sun soft-shadow size (sky.rs `physical_sun_pcss_size`) | 0.032 (low) to 0.018 (high), smoothstep(0.18, 0.70) of the elevation's sine (its magnitude for the moon); outdoors and under this row only | [design, #6076] wider than the solar angular radius (~0.0047) for softer golden-hour penumbras |
-| cascades with contact-hardening shadows (shadows.wesl `sample_directional_cascade`) | 0 and 1; 2 and on the usual filter | [design, #6076] cost |
+| cascades with contact-hardening shadows (shadows.wesl `sample_directional_cascade`) | 0 and 1; 2 and on the usual filter; none under the Fast shadow filter (`Hardware2x2`) | [design, #6076] cost |
 | blocker search (shadow_sampling.wesl `nvf_sample_directional_pcss`) | 1 centre tap + 8 rotated Vogel taps, point-sampled (`textureLoad`), with uphill receiver-plane depth adjustment (`max(n·l, 0.25)`); radius 2.5 + 180 × size / texel size texels, held to 2.5 up to the cascade's largest penumbra | [design, #6076] |
 | penumbra | blocker distance (world units, orthographic depth difference / depth per unit) × size / texel size, held to 0.75 up to the search radius (at most 9.5 texels on cascade 0, 6 on cascade 1) | [design, #6076] |
 | filter | Vogel disk, 16 hardware-compared taps (12 under temporal jitter or the Temporal filter), golden angle 2.39996, turned by interleaved gradient noise (per-frame seed under `TEMPORAL_JITTER` or Temporal filter, fixed otherwise), with uphill receiver-plane depth adjustment | [design, #6076]; the noise [documented: Jimenez 2014, "Next Generation Post Processing in Call of Duty: Advanced Warfare"] |

@@ -385,7 +385,8 @@ pub fn is_in_interior(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, Strin
 /// interior cell or the same worldspace; otherwise a large number [hypothesis].
 pub fn get_distance(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
-    let t = a.form(0)?;
+    // [hypothesis/design] Empty/null target reference returns 0 without CallFailed.
+    let Some(t) = a.opt_form(0) else { return Ok(Value::ZERO) };
     // A co-op random encounter's `player.GetDistance X` and `GetDistance player`: the
     // nearest player's (`crate::coop`, the encounter notes).
     if (r == FormId::PLAYER_REF || t == FormId::PLAYER_REF) && ctx.self_ref.is_some_and(|s| g.coop_encounter(s)) {
@@ -709,7 +710,8 @@ pub fn repair_list(g: &Game, item: FormId) -> Vec<FormId> {
 /// 1 when the caller's base form is in the list.
 pub fn is_in_list(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
-    let list = a.form(0)?;
+    // [hypothesis/design] Empty/null form-list argument returns 0 without CallFailed.
+    let Some(list) = a.opt_form(0) else { return Ok(Value::ZERO) };
     let b = base_of(g, r);
     // The base form only: a list holding the reference itself reads 0 [documented: GECK
     // wiki IsInList, "Will return False (0) if the form list contains the object's

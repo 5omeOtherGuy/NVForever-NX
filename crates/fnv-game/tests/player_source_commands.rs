@@ -287,6 +287,7 @@ fn focused_vanilla_census_keeps_source_support_separate_from_native_encoding() {
     for name in [
         "AdvancePCLevel", "ModPCAttribute", "RemoveReputationExact", "SetPCExpelled",
         "GetPCExpelled", "ShowNameMenu", "KillAllActors", "ModScale", "GetArmorRatingUpperBody",
+        "ChallengeLocked",
     ] {
         assert!(!console.iter().chain(&other).any(|n| n == name));
     }

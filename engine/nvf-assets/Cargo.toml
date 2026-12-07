@@ -21,6 +21,11 @@ nvf-rtgi.workspace = true
 # BC1 to BC3 on the CPU, for those textures (texture/levels.rs).
 texpresso.workspace = true
 
+[features]
+# Test seams for downstream engine tests (reflection_cube.rs `test_support`); never on in a
+# game build.
+test-support = []
+
 [dev-dependencies]
 # tests/sample_mask_spirv.rs: the vendored naga's SPIR-V for `@builtin(sample_mask)`
 # (engine/vendor/README.md, "naga"; the workspace's [patch] makes this the vendored copy).

@@ -534,6 +534,72 @@ fn remove_item_of_none_is_a_no_op() {
     assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::ItemRemoved { .. })));
 }
 
+/// `[actor.]SkipAnim` resolves via named source dispatch (unnumbered catalogue entry) and
+/// clears active and pending object-animation/idle state, `idle_picks`, and queues
+/// `g.gaps.idle_stops` for the calling reference without disturbing other actors.
+#[test]
+fn skip_anim_clears_active_and_pending_animations() {
+    use fnv_game::idles::{IdleRequest, IdleSource};
+
+    let f = fixture();
+    assert_eq!(f.data.table.by_name("SkipAnim"), None, "native opcode is unmeasured");
+    assert!(f.data.table.unnumbered.contains_key("skipanim"));
+
+    let mut g = game(&f);
+    let adult = FormId(ADULT_REF);
+    let player = FormId(PLAYER);
+    g.anims.driven = true;
+    call(&mut g, 0x1013, Some(ADULT_REF), &[ArgValue::Enum(2), n(1.0)]);
+    call(&mut g, 0x1013, Some(PLAYER), &[ArgValue::Enum(2), n(1.0)]);
+    g.set_idle_playing(adult, Some(FormId(0x9999)));
+    g.set_idle_playing(player, Some(FormId(0x9998)));
+    g.idle_requests.push(IdleRequest { actor: adult, idle: FormId(0x9999), source: IdleSource::Script, pov: None });
+    g.idle_requests.push(IdleRequest { actor: player, idle: FormId(0x9998), source: IdleSource::Script, pov: None });
+    g.idle_picks.push(adult);
+    g.idle_picks.push(player);
+
+    // Calling SkipAnim without a calling reference fails cleanly (both source & console).
+    assert!(
+        g.run_query("Begin Function { }\nSkipAnim\nEnd\n", fnv_game::game::RunCtx::default()).is_err(),
+        "SkipAnim without a calling reference must fail"
+    );
+    assert!(
+        fnv_game::functions::console::skip_anim(&mut g, &fnv_game::functions::console::ConsoleCtx::default(), &[]).is_err(),
+        "console SkipAnim without a calling reference must fail"
+    );
+    assert!(g.gaps.idle_stops.is_empty());
+
+    // Implicit self_ref named source dispatch clears only `adult`'s animation/idle state
+    // and queues `adult` in `g.gaps.idle_stops`.
+    g.run_source("SkipAnim\n", fnv_game::game::RunCtx { self_ref: Some(adult), ..fnv_game::game::RunCtx::default() })
+        .expect("SkipAnim with self_ref must succeed");
+    assert_eq!(g.anims.playing(adult), None);
+    assert!(!g.anims.requests.iter().any(|r| r.on == adult));
+    assert_eq!(g.idle_playing(adult), None);
+    assert!(!g.idle_requests.iter().any(|r| r.actor == adult));
+    assert!(!g.idle_picks.contains(&adult));
+    assert!(g.gaps.idle_stops.contains(&adult));
+
+    // Another actor's queued animation, idle request, and idle pick remain untouched.
+    assert_eq!(g.anims.playing(player), Some(2));
+    assert!(g.anims.requests.iter().any(|r| r.on == player));
+    assert_eq!(g.idle_playing(player), Some(FormId(0x9998)));
+    assert!(g.idle_requests.iter().any(|r| r.actor == player));
+    assert!(g.idle_picks.contains(&player));
+
+    // Explicit `ref.SkipAnim` source-compiled invocation runs through named source dispatch.
+    assert_eq!(
+        g.run_query("Begin Function { }\nplayer.SkipAnim\nSetFunctionValue 7\nEnd\n", fnv_game::game::RunCtx::default()),
+        Ok(fnv_script::vm::XVal::Num(7.0))
+    );
+    assert_eq!(g.anims.playing(player), None);
+    assert!(!g.anims.requests.iter().any(|r| r.on == player));
+    assert_eq!(g.idle_playing(player), None);
+    assert!(!g.idle_requests.iter().any(|r| r.actor == player));
+    assert!(!g.idle_picks.contains(&player));
+    assert!(g.gaps.idle_stops.contains(&player));
+}
+
 /// 0-arg `Activate` (`0x100D`) with no `ActionRef` is a silent no-op (no failed call and
 /// no `Activated` event), while providing an explicit activator still activates normally.
 #[test]
@@ -546,6 +612,47 @@ fn activate_zero_arg_without_action_ref_is_a_silent_no_op() {
     // Explicit activator still activates normally.
     assert_eq!(call(&mut g, 0x100D, Some(ACTI_REF), &[r(PLAYER)]), 0.0);
     assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::Activated { reference, by, .. } if reference == FormId(ACTI_REF) && by == FormId(PLAYER))));
+}
+
+/// `AddItem` (`0x1002`) and `AddItemHealthPercent` (`0x11BC`) with `count == 0` add
+/// nothing, emit no `ItemAdded` event, and do not fail the call; negative counts still
+/// fail with `BadCount` unchanged, and positive counts continue to add items normally.
+#[test]
+fn add_item_zero_count_is_a_silent_no_op_and_negative_fails_bad_count() {
+    let f = fixture();
+    let mut g = game(&f);
+    // `call` panics on a failed call.
+    call(&mut g, 0x1002, Some(ADULT_REF), &[r(MISC), n(0.0)]);
+    call(&mut g, 0x11BC, Some(ADULT_REF), &[r(MISC), n(0.0), n(0.5)]);
+    assert_eq!(call(&mut g, 0x102F, Some(ADULT_REF), &[r(MISC)]), 0.0);
+    assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::ItemAdded { .. })));
+
+    // Negative counts keep failing with `SimError::BadCount`.
+    let before = g.events.len();
+    call_as(&mut g, "test", 0x1002, Some(ADULT_REF), &[r(MISC), n(-3.0)]);
+    assert!(
+        g.events[before..].iter().any(|e| matches!(&e.kind, EventKind::CallFailed { error, .. } if error == &fnv_sim::world::SimError::BadCount(-3).to_string())),
+        "expected BadCount(-3) for AddItem -3, got {:?}",
+        &g.events[before..]
+    );
+    let before = g.events.len();
+    call_as(&mut g, "test", 0x11BC, Some(ADULT_REF), &[r(MISC), n(-2.0), n(0.5)]);
+    assert!(
+        g.events[before..].iter().any(|e| matches!(&e.kind, EventKind::CallFailed { error, .. } if error == &fnv_sim::world::SimError::BadCount(-2).to_string())),
+        "expected BadCount(-2) for AddItemHealthPercent -2, got {:?}",
+        &g.events[before..]
+    );
+    assert_eq!(call(&mut g, 0x102F, Some(ADULT_REF), &[r(MISC)]), 0.0);
+    assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::ItemAdded { .. })));
+
+    // Positive counts still work normally for both opcodes.
+    call(&mut g, 0x1002, Some(ADULT_REF), &[r(MISC), n(2.0)]);
+    call(&mut g, 0x11BC, Some(ADULT_REF), &[r(MISC), n(1.0), n(0.5)]);
+    assert_eq!(call(&mut g, 0x102F, Some(ADULT_REF), &[r(MISC)]), 3.0);
+    assert_eq!(
+        g.events.iter().filter(|e| matches!(e.kind, EventKind::ItemAdded { to, item, .. } if to == FormId(ADULT_REF) && item == FormId(MISC))).count(),
+        2
+    );
 }
 
 /// No DATA in the record: its Health is only `max_health`'s stand-in of 1, nothing to run
@@ -2279,6 +2386,46 @@ fn player_x_angle_is_the_view_pitch() {
     let rot = g.world.peek(FormId(ACTI_REF)).unwrap().rot;
     assert_eq!(rot[0], 0.0);
     assert!((rot[2] - 90f32.to_radians()).abs() < 1e-6);
+}
+
+/// Script writes to the player's Z heading (`SetAngle`, `Rotate`) record the pending
+/// heading in `Game::take_player_heading` so the engine can apply it to the live view,
+/// while X/Y writes and writes to non-player references leave `player_heading` empty.
+#[test]
+fn player_heading_writes_record_pending_z_and_drain() {
+    const SET_ANGLE: u16 = 0x1009;
+    const ROTATE: u16 = 0x1004;
+    let f = fixture();
+    let mut g = game(&f);
+
+    // Non-player SetAngle must not touch player_heading.
+    call(&mut g, SET_ANGLE, Some(ACTI_REF), &[ArgValue::Axis('Z'), n(45.0)]);
+    assert_eq!(g.take_player_heading(), None);
+
+    // Player SetAngle X must not queue a view write (X axis left untouched pending check #124).
+    call(&mut g, SET_ANGLE, Some(PLAYER), &[ArgValue::Axis('X'), n(-12.5)]);
+    assert_eq!(g.take_player_heading(), None);
+
+    // Player SetAngle Z records the Z heading and drains on take.
+    call(&mut g, SET_ANGLE, Some(PLAYER), &[ArgValue::Axis('Z'), n(275.0)]);
+    let z = g.take_player_heading().unwrap();
+    assert!((z - 275.0f32.to_radians()).abs() < 1e-6);
+    assert_eq!(g.take_player_heading(), None);
+
+    // Player Rotate X must not queue a view write on tick.
+    g.world.get(FormId::PLAYER_REF).unwrap().rot = [0.0; 3];
+    call(&mut g, ROTATE, Some(PLAYER), &[ArgValue::Axis('X'), n(-60.0)]);
+    g.cfg.frame_seconds = 0.5;
+    g.tick();
+    assert_eq!(g.take_player_heading(), None);
+
+    // Player Rotate Z records the rotated Z heading on tick and drains on take.
+    call(&mut g, ROTATE, Some(PLAYER), &[ArgValue::Axis('Z'), n(60.0)]);
+    g.cfg.frame_seconds = 0.5;
+    g.tick();
+    let z = g.take_player_heading().unwrap();
+    assert!((z - 30.0f32.to_radians()).abs() < 1e-5);
+    assert_eq!(g.take_player_heading(), None);
 }
 
 /// MoveToMarkerWithFade: the reference stays while it fades out, then moves and fades in;

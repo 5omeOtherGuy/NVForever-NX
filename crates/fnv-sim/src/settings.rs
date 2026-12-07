@@ -57,6 +57,96 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     ("fSandboxDurationMultWandering", Setting::Float(0.5)),
     ("iMinSandboxRescanSeconds", Setting::Int(3)),
     ("iMaxSandboxRescanSeconds", Setting::Int(6)),
+    // Weapon condition jam curve slots 5..10 (slots 1..4 are in FalloutNV.esm,
+    // docs/spec-notes/combat-rules.md §17; 4 fWeaponConditionJam1..4 and 0
+    // fWeaponConditionJam5..10 / fWeaponConditionReloadJam1..10 GMST records
+    // [observed: 2026-12-07, fnvtool esm inventory FalloutNV.esm]). These 16
+    // defaults were not live-probed in the running original [hypothesis].
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionJam5, 0.000000"].
+    ("fWeaponConditionJam5", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionJam6, 0.000000"].
+    ("fWeaponConditionJam6", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionJam7, 0.000000"].
+    ("fWeaponConditionJam7", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionJam8, 0.000000"].
+    ("fWeaponConditionJam8", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionJam9, 0.000000"].
+    ("fWeaponConditionJam9", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionJam10, 0.000000"].
+    ("fWeaponConditionJam10", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam1, 1.000000"].
+    ("fWeaponConditionReloadJam1", Setting::Float(1.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam2, 0.750000"].
+    ("fWeaponConditionReloadJam2", Setting::Float(0.75)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam3, 0.500000"].
+    ("fWeaponConditionReloadJam3", Setting::Float(0.5)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam4, 0.250000"].
+    ("fWeaponConditionReloadJam4", Setting::Float(0.25)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam5, 0.100000"].
+    ("fWeaponConditionReloadJam5", Setting::Float(0.1)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam6, 0.000000"].
+    ("fWeaponConditionReloadJam6", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam7, 0.000000"].
+    ("fWeaponConditionReloadJam7", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam8, 0.000000"].
+    ("fWeaponConditionReloadJam8", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam9, 0.000000"].
+    ("fWeaponConditionReloadJam9", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fWeaponConditionReloadJam10, 0.000000"].
+    ("fWeaponConditionReloadJam10", Setting::Float(0.0)),
+    // Activation, combat search, stealth, and weapon sound defaults absent from
+    // FalloutNV.esm (all 11 absent while the 11 other fSneak* GMSTs are present
+    // [observed: 2026-12-07, fnvtool esm inventory FalloutNV.esm]). These 11
+    // defaults were not live-probed in the running original [hypothesis].
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "iActivatePickLength, 150.000000"].
+    ("iActivatePickLength", Setting::Int(150)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fCombatSearchSightRadius, 1536.000000"].
+    ("fCombatSearchSightRadius", Setting::Float(1536.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fDetectionSneakLightMod, 0.000000"].
+    ("fDetectionSneakLightMod", Setting::Float(0.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakAlertMod, 0.200000"].
+    ("fSneakAlertMod", Setting::Float(0.2)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakLightMoveMult, 0.010000"].
+    ("fSneakLightMoveMult", Setting::Float(0.01)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakLightRunMult, 0.200000"].
+    ("fSneakLightRunMult", Setting::Float(0.2)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakLostMin, -20.000000"].
+    ("fSneakLostMin", Setting::Float(-20.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakSleepBonus, -0.200000"].
+    ("fSneakSleepBonus", Setting::Float(-0.2)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fSneakSoundsMult, 1.600000"].
+    ("fSneakSoundsMult", Setting::Float(1.6)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "iSoundLevelLoud, 100.000000"].
+    ("iSoundLevelLoud", Setting::Int(100)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "iSoundLevelNormal, 50.000000"].
+    ("iSoundLevelNormal", Setting::Int(50)),
 ];
 
 /// Look up a built-in engine-default GMST by Editor ID (ASCII case-insensitive).
@@ -140,7 +230,142 @@ mod tests {
         assert_eq!(builtin_default("fCharacterDefaultTurningSpeed"), Some(&Setting::Float(90.0)));
         assert_eq!(builtin_default("iAntiCheatDuration"), Some(&Setting::Int(60)));
         assert_eq!(builtin_default("fSeenDataUpdateRadius"), Some(&Setting::Float(1024.0)));
+        assert_eq!(builtin_default("fWeaponConditionJam5"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fweaponconditionjam6"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("FWEAPONCONDITIONJAM7"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fWeaponConditionJam8"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fWeaponConditionJam9"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fWeaponConditionJam10"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fWeaponConditionReloadJam1"), Some(&Setting::Float(1.0)));
+        assert_eq!(builtin_default("fweaponconditionreloadjam2"), Some(&Setting::Float(0.75)));
+        assert_eq!(builtin_default("FWEAPONCONDITIONRELOADJAM3"), Some(&Setting::Float(0.5)));
+        assert_eq!(builtin_default("fWeaponConditionReloadJam4"), Some(&Setting::Float(0.25)));
+        assert_eq!(builtin_default("fWeaponConditionReloadJam5"), Some(&Setting::Float(0.1)));
+        assert_eq!(builtin_default("fWeaponConditionReloadJam6"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fweaponconditionreloadjam7"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("FWEAPONCONDITIONRELOADJAM8"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fWeaponConditionReloadJam9"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fWeaponConditionReloadJam10"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("iActivatePickLength"), Some(&Setting::Int(150)));
+        assert_eq!(builtin_default("iactivatepicklength"), Some(&Setting::Int(150)));
+        assert_eq!(builtin_default("fCombatSearchSightRadius"), Some(&Setting::Float(1536.0)));
+        assert_eq!(builtin_default("fDetectionSneakLightMod"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fSneakAlertMod"), Some(&Setting::Float(0.2)));
+        assert_eq!(builtin_default("fSneakLightMoveMult"), Some(&Setting::Float(0.01)));
+        assert_eq!(builtin_default("fSneakLightRunMult"), Some(&Setting::Float(0.2)));
+        assert_eq!(builtin_default("fSneakLostMin"), Some(&Setting::Float(-20.0)));
+        assert_eq!(builtin_default("fSneakSleepBonus"), Some(&Setting::Float(-0.2)));
+        assert_eq!(builtin_default("fSneakSoundsMult"), Some(&Setting::Float(1.6)));
+        assert_eq!(builtin_default("iSoundLevelLoud"), Some(&Setting::Int(100)));
+        assert_eq!(builtin_default("isoundlevelnormal"), Some(&Setting::Int(50)));
+        assert_eq!(builtin_default("sLevelAbbrev"), Some(&Setting::Str("Level".into())));
         assert_eq!(builtin_default("uSyntheticUnknownSetting"), None);
         assert_eq!(builtin_default("fOwnedUnknownSetting"), None);
+    }
+
+    #[test]
+    fn weapon_condition_jam_defaults_yield_to_plugin_overrides() {
+        let mut forms = crate::FormStore::default();
+        let refs = crate::RefTable::default();
+        let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        for slot in 5..=10 {
+            let name = format!("fWeaponConditionJam{slot}");
+            assert_eq!(world.setting_value(&name), Some(&Setting::Float(0.0)));
+            assert_eq!(world.setting_value(&name.to_ascii_lowercase()), Some(&Setting::Float(0.0)));
+            assert_eq!(world.setting_value(&name.to_ascii_uppercase()), Some(&Setting::Float(0.0)));
+        }
+
+        forms.settings.insert("fweaponconditionjam5".into(), Setting::Float(0.15));
+        let overridden = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(overridden.setting_value("fWeaponConditionJam5"), Some(&Setting::Float(0.15)));
+        assert_eq!(overridden.setting_value("fweaponconditionjam5"), Some(&Setting::Float(0.15)));
+        assert_eq!(overridden.setting_value("fWeaponConditionJam6"), Some(&Setting::Float(0.0)));
+    }
+
+    #[test]
+    fn weapon_condition_reload_jam_defaults_yield_to_plugin_overrides() {
+        let mut forms = crate::FormStore::default();
+        let refs = crate::RefTable::default();
+        let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        let expected = [
+            (1, 1.0),
+            (2, 0.75),
+            (3, 0.5),
+            (4, 0.25),
+            (5, 0.1),
+            (6, 0.0),
+            (7, 0.0),
+            (8, 0.0),
+            (9, 0.0),
+            (10, 0.0),
+        ];
+        for (slot, val) in expected {
+            let name = format!("fWeaponConditionReloadJam{slot}");
+            assert_eq!(world.setting_value(&name), Some(&Setting::Float(val)));
+            assert_eq!(world.setting_value(&name.to_ascii_lowercase()), Some(&Setting::Float(val)));
+            assert_eq!(world.setting_value(&name.to_ascii_uppercase()), Some(&Setting::Float(val)));
+        }
+
+        forms.settings.insert("fweaponconditionreloadjam1".into(), Setting::Float(0.8));
+        forms.settings.insert("fweaponconditionreloadjam6".into(), Setting::Float(0.05));
+        let overridden = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(overridden.setting_value("fWeaponConditionReloadJam1"), Some(&Setting::Float(0.8)));
+        assert_eq!(overridden.setting_value("fWeaponConditionReloadJam6"), Some(&Setting::Float(0.05)));
+        assert_eq!(overridden.setting_value("fWeaponConditionReloadJam7"), Some(&Setting::Float(0.0)));
+    }
+
+    #[test]
+    fn stealth_and_activation_defaults_resolve_via_world_and_yield_to_plugin_overrides() {
+        let mut forms = crate::FormStore::default();
+        let refs = crate::RefTable::default();
+        let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(world.setting_value("iActivatePickLength"), Some(&Setting::Int(150)));
+        assert_eq!(world.setting_value("iactivatepicklength"), Some(&Setting::Int(150)));
+        assert_eq!(world.setting_value("fCombatSearchSightRadius"), Some(&Setting::Float(1536.0)));
+        assert_eq!(world.setting_value("fDetectionSneakLightMod"), Some(&Setting::Float(0.0)));
+        assert_eq!(world.setting_value("fSneakAlertMod"), Some(&Setting::Float(0.2)));
+        assert_eq!(world.setting_value("fSneakLightMoveMult"), Some(&Setting::Float(0.01)));
+        assert_eq!(world.setting_value("fSneakLightRunMult"), Some(&Setting::Float(0.2)));
+        assert_eq!(world.setting_value("fSneakLostMin"), Some(&Setting::Float(-20.0)));
+        assert_eq!(world.setting_value("fSneakSleepBonus"), Some(&Setting::Float(-0.2)));
+        assert_eq!(world.setting_value("fSneakSoundsMult"), Some(&Setting::Float(1.6)));
+        assert_eq!(world.setting_value("iSoundLevelLoud"), Some(&Setting::Int(100)));
+        assert_eq!(world.setting_value("iSoundLevelNormal"), Some(&Setting::Int(50)));
+
+        forms.settings.insert("iactivatepicklength".into(), Setting::Int(200));
+        forms.settings.insert("fsneaksoundsmult".into(), Setting::Float(2.5));
+        forms.settings.insert("isoundlevelnormal".into(), Setting::Int(65));
+        let overridden = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(overridden.setting_value("iActivatePickLength"), Some(&Setting::Int(200)));
+        assert_eq!(overridden.setting_value("fSneakSoundsMult"), Some(&Setting::Float(2.5)));
+        assert_eq!(overridden.setting_value("iSoundLevelNormal"), Some(&Setting::Int(65)));
+        // Unoverridden siblings continue to resolve from BUILTIN_DEFAULTS.
+        assert_eq!(overridden.setting_value("iSoundLevelLoud"), Some(&Setting::Int(100)));
+    }
+
+    #[test]
+    fn apply_setting_override_accepts_builtin_defaults_and_enforces_kind() {
+        let mut forms = crate::FormStore::default();
+        assert!(!forms.apply_setting_override("sLevelAbbrev", Setting::Int(1)));
+        assert!(!forms.apply_setting_override("sLevelAbbrev", Setting::Float(1.0)));
+        assert!(forms.apply_setting_override("sLevelAbbrev", Setting::Str("Lvl".into())));
+        assert_eq!(forms.settings.get("slevelabbrev"), Some(&Setting::Str("Lvl".into())));
+
+        assert!(!forms.apply_setting_override("iAntiCheatDuration", Setting::Float(30.0)));
+        assert!(forms.apply_setting_override("iAntiCheatDuration", Setting::Int(30)));
+        assert_eq!(forms.settings.get("ianticheatduration"), Some(&Setting::Int(30)));
+
+        assert!(!forms.apply_setting_override("fOwnedUnknownSetting", Setting::Float(1.0)));
+        assert!(!forms.settings.contains_key("fownedunknownsetting"));
+    }
+
+    #[test]
+    fn plugin_gmst_record_overrides_builtin_default() {
+        let mut forms = crate::FormStore::default();
+        forms.settings.insert("slevelabbrev".into(), Setting::Str("LVL".into()));
+        let refs = crate::RefTable::default();
+        let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(world.setting_value("sLevelAbbrev"), Some(&Setting::Str("LVL".into())));
+        assert_eq!(world.setting_value("iAntiCheatDuration"), Some(&Setting::Int(60)));
     }
 }

@@ -1464,7 +1464,7 @@ mod tests {
             .insert_resource(crate::frame_pace::FramePace { sync: crate::frame_pace::DisplaySync::Vsync, cap: 0 });
         assert_eq!(unavailable_reason(app.world()), Some("Needs FSR 3.1"));
         assert!(!usable(app.world()));
-        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None };
+        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None, metalfx: None };
         let mut status = UpscalerStatus::new(ready);
         status.update(UpscalerChoice::Dlss(UpscaleQuality::Quality));
         app.insert_resource(status);
@@ -1483,7 +1483,7 @@ mod tests {
         assert_eq!(unavailable_reason(app.world()), Some("Not with DLSS"));
         assert!(!usable(app.world()));
         // A session without Streamline, FSR drawing and DLSS asked for: FSR runs until the restart.
-        let stock = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None };
+        let stock = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None, metalfx: None };
         let mut status = UpscalerStatus::new(stock);
         status.update(UpscalerChoice::Fsr(UpscaleQuality::Balanced));
         status.update(UpscalerChoice::Dlss(UpscaleQuality::Quality));

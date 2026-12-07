@@ -174,9 +174,8 @@ pub const SECTIONS: &[Section] = &[
     section("Gameplay", Some("Bug Reports"), &["send-reports", "reports-delete"]),
     // Co-op: its switch, its networking (docs/design/coop-networking.md §10), then what only
     // a co-op game uses: the name tags (their switch first, its two distances right after),
-    // then who may hurt an NPC in a conversation. Those last are greyed while the Co-op switch
-    // is off ([`NEEDS`]: the launcher greys them too).
-    section("Gameplay", Some("Co-op"), &["coop", "coop-connection", "coop-router-port", "coop-relay", "coop-ask", "name-tags", "name-tag-near", "name-tag-far", "kill-in-conversation", "extra-coop-games"]),
+    // (the host's lobby choices are rows of the Lobby menu, not here).
+    section("Gameplay", Some("Co-op"), &["coop", "coop-connection", "coop-router-port", "coop-relay", "name-tags", "name-tag-near", "name-tag-far"]),
     section("Display", Some("Screen"), &["monitor", "resolution", "hdr-output", "borderless", "split-layout"]),
     section("Display", Some("Frame Rate"), &["display-sync", "frame-cap", "physics-rate"]),
     section("Display", Some("Upscaling and Anti-Aliasing"), &["upscaler", "upscaler-quality", "dlss-model", "fsr-library", "anti-aliasing", "sharpen"]),
@@ -201,7 +200,7 @@ pub const SECTIONS: &[Section] = &[
         ],
     ),
     section("Audio", Some("Volume"), &["volume-master", "volume-music", "volume-footstep", "volume-voice", "volume-effects", "volume-radio"]),
-    section("Audio", Some("Sound"), &["music", "voice", "reverb", "voice-reverb"]),
+    section("Audio", Some("Sound"), &["music", "voice", "reverb", "voice-reverb", "sound-occlusion"]),
     // Hold time, Double-tap window and Combo window: the controller's binding kinds
     // (controller.md §2a).
     section("Controls", Some("Input"), &["controls:device", "button-style", "controls:automatic-input", "controls:rumble", "controls:hold-time", "controls:double-tap", "controls:combo-window"]),
@@ -1083,8 +1082,6 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("name-tags", "coop", "Needs Co-op."),
     ("name-tag-near", "coop", "Needs Co-op."),
     ("name-tag-far", "coop", "Needs Co-op."),
-    ("kill-in-conversation", "coop", "Needs Co-op."),
-    ("extra-coop-games", "coop", "Needs Co-op."),
     ("name-tag-near", "name-tags", "Needs Player name tags."),
     ("name-tag-far", "name-tags", "Needs Player name tags."),
     ("split-layout", "coop", "Needs Co-op."),
@@ -1181,7 +1178,7 @@ pub const CONTROLLER_DEVICE: &str = "Controller";
 /// (`nvf_play::settings::Settings::hidden`) and the launcher both go by this table: a row
 /// hidden by another row's choice is written here, not in code, so the two stay one.
 pub const SHOWN_WITH: &[(&str, &str, &[&str])] = &[
-    ("upscaler-quality", "upscaler", &["FSR 3.1", "DLSS", "SGSR 2"]),
+    ("upscaler-quality", "upscaler", &["FSR 3.1", "DLSS", "SGSR 2", "MetalFX"]),
     ("dlss-model", "upscaler", &["DLSS"]),
     ("fsr-library", "upscaler", &["FSR 3.1"]),
     ("anti-aliasing", "upscaler", &["Off"]),

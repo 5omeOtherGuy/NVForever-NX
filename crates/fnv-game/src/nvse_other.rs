@@ -47,6 +47,7 @@ pub(crate) fn objective_teleport_links(g: &mut Game, flat: bool) -> XVal {
 #[derive(Debug, Default)]
 pub struct OtherState {
     pub drivables: crate::drivables::DrivablesState,
+    pub ccc: crate::nvse_jip_ccc::CccState,
     /// Bounded SetMaxAniso request; last call wins until the renderer consumes it. Not saved.
     pub(crate) texture_filter_level: Option<u16>,
     /// The immutable placed-door graph, built lazily; run-time lock state is read
@@ -59,6 +60,9 @@ pub struct OtherState {
     /// The plugin and the script whose code made the extender call now running
     /// (`Exec::ext_call`); "" and `None` for the console, a query or a runtime script.
     pub plugin: String,
+    /// Whether the currently executing unit is a runtime caller with no load-order plugin
+    /// of its own (`crate::game::is_runtime_caller`).
+    pub(crate) runtime_caller: bool,
     pub script: Option<FormId>,
     /// DisablePlayerControlsAlt's locks, by the plugin that set them [documented: "stored
     /// on a per-mod basis"], in the order of `Player::controls_disabled`.
@@ -714,7 +718,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let disable = name.starts_with("disable");
             let dflt = if disable { [true, true, true, true, false, false, false] } else { [true; 7] };
             let which = alt_groups(ex, args, dflt, dflt);
-            let key = g.other.plugin.clone();
+            let key = alt_lock_owner(&g.other.plugin, g.other.runtime_caller).to_owned();
             let locks = g.other.alt_locks.entry(key.clone()).or_default();
             for (l, w) in locks.iter_mut().zip(which) {
                 if w {
@@ -730,9 +734,10 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         "getplayercontrolsdisabledalt" | "getplayercontrolsdisabledaltex" | "gpcdex" => {
             let how = num(args, 0, 0.0) as i64;
             let which = alt_groups(name.ends_with("ex"), args.get(1..).unwrap_or(&[]), [true; 7], [false; 7]);
+            let owner = alt_lock_owner(&g.other.plugin, g.other.runtime_caller);
             let mut locked = [false; 7];
             for (p, l) in &g.other.alt_locks {
-                if how >= 1 || *p == g.other.plugin {
+                if how >= 1 || p == owner {
                     for (o, x) in locked.iter_mut().zip(l) {
                         *o |= x;
                     }
@@ -993,3 +998,138 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
 #[cfg(test)]
 #[path = "w6d8_addpackageat_tests.rs"]
 mod w6d8_addpackageat_tests;
+
+/// [design] Normalize a calling script's plugin identity to its per-plugin control-lock
+/// owner key using the same runtime-caller rule as `Exec::calling_plugin`
+/// (`crate::game::is_runtime_caller`): ESP/ESM plugins keep their own name, while
+/// runtime callers with no plugin of their own (`query`, `console`, `CompileScript`,
+/// `ScriptRunner\...`, and `SR`-owned units) share NVForever's synthetic runtime `0xFF`
+/// owner slot (`"runtime:ff"`) [hypothesis: mirroring xNVSE/JIP where runtime scripts
+/// execute under mod index `0xFF`].
+fn alt_lock_owner(plugin: &str, runtime_caller: bool) -> &str {
+    if runtime_caller || crate::game::is_runtime_caller(plugin, None) {
+        "runtime:ff"
+    } else {
+        plugin
+    }
+}
+
+#[cfg(test)]
+mod alt_lock_tests {
+    use super::alt_lock_owner;
+    use crate::common::*;
+    use crate::game::{is_runtime_caller, Game, GameConfig, RunCtx};
+    use crate::GameData;
+    use fnv_esm::{LoadOrder, Plugin, Schema};
+    use fnv_script::vm::XVal;
+    use fnv_script::{FunctionTable, UnitOwner};
+    use fnv_sim::{FormStore, RefTable, SimConfig, World};
+    use serde_json::Value as Json;
+
+    fn minimal_fixture() -> (GameData, FormStore, RefTable) {
+        let bytes = [tes4(), top(b"NPC_", &record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player"))]))].concat();
+        let plugins = vec![Plugin::parse(&bytes, "AltLock.esm".into()).unwrap()];
+        let lo = LoadOrder::new(&plugins).unwrap();
+        let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
+        let j: Json = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let table = FunctionTable::load(&p).unwrap();
+        let forms = FormStore::build(&lo, &schema);
+        let refs = RefTable::build(&lo, &schema);
+        let data = GameData::build(&lo, &schema, table, &j, &refs);
+        (data, forms, refs)
+    }
+
+    #[test]
+    fn alt_lock_owner_unifies_runtime_ff_scripts_and_keeps_esps_separate() {
+        assert_eq!(alt_lock_owner("", false), "runtime:ff");
+        assert_eq!(alt_lock_owner("console", false), "runtime:ff");
+        assert_eq!(alt_lock_owner("query", false), "runtime:ff");
+        assert_eq!(alt_lock_owner("CompileScript", false), "runtime:ff");
+        assert_eq!(alt_lock_owner("CompileScript Sample\\OnConsume.gek", false), "runtime:ff");
+        assert_eq!(alt_lock_owner("ScriptRunner\\gr_sample.txt", false), "runtime:ff");
+        assert_eq!(alt_lock_owner("ScriptRunner/gr_sample.txt", false), "runtime:ff");
+        // SR-owned units share runtime:ff even when their diagnostic plugin string is custom.
+        let sr_owner = UnitOwner::Other { sig: "SR".into(), form: 0, ordinal: 0 };
+        assert!(is_runtime_caller("custom_sr_label", Some(&sr_owner)));
+        assert_eq!(alt_lock_owner("custom_sr_label", true), "runtime:ff");
+        assert_eq!(alt_lock_owner("FalloutNV.esm", false), "FalloutNV.esm");
+        assert_eq!(alt_lock_owner("MyMod.esp", false), "MyMod.esp");
+    }
+
+    #[test]
+    fn alt_locks_runtime_callers_share_runtime_owner_without_leaking_to_esps() {
+        let (data, forms, refs) = minimal_fixture();
+        let world = World::new(&forms, &refs, SimConfig::default());
+        let mut g = Game::new(&data, world, GameConfig::default());
+        let ctx = RunCtx::default();
+
+        // Runtime CompileScript locks controls with an explicit bitmask (`30100`).
+        g.other.plugin = "CompileScript SampleAnim.gek".to_string();
+        g.other.runtime_caller = false;
+        assert_eq!(
+            crate::nvse::call(&mut g, &ctx, "disableplayercontrolsaltex", None, &[XVal::Num(30100.0)]).unwrap().unwrap(),
+            XVal::Num(0.0)
+        );
+        // ScriptRunner sees the lock as its own (how = 0) and unlocks it cleanly.
+        g.other.plugin = "ScriptRunner\\gr_sample.txt".to_string();
+        assert_eq!(
+            crate::nvse::call(&mut g, &ctx, "getplayercontrolsdisabledaltex", None, &[XVal::Num(0.0), XVal::Num(30100.0)])
+                .unwrap()
+                .unwrap(),
+            XVal::Num(1.0)
+        );
+        assert_eq!(
+            crate::nvse::call(&mut g, &ctx, "enableplayercontrolsaltex", None, &[XVal::Num(30100.0)]).unwrap().unwrap(),
+            XVal::Num(0.0)
+        );
+        assert!(g.other.alt_locks.is_empty(), "runtime:ff lock should be cleared and removed");
+
+        // Console locks share the same runtime:ff slot with CompileScript, ScriptRunner, and SR-owned units.
+        g.run_console_line("DisablePlayerControlsAltEx 16", ctx).unwrap();
+        assert!(g.other.alt_locks.contains_key("runtime:ff"), "console must use runtime:ff lock slot");
+        g.other.plugin = "custom_sr_unit".to_string();
+        g.other.runtime_caller = is_runtime_caller(
+            &g.other.plugin,
+            Some(&UnitOwner::Other { sig: "SR".into(), form: 0, ordinal: 0 }),
+        );
+        assert_eq!(
+            crate::nvse::call(&mut g, &ctx, "getplayercontrolsdisabledaltex", None, &[XVal::Num(0.0), XVal::Num(16.0)])
+                .unwrap()
+                .unwrap(),
+            XVal::Num(1.0)
+        );
+        assert_eq!(
+            crate::nvse::call(&mut g, &ctx, "enableplayercontrolsaltex", None, &[XVal::Num(16.0)]).unwrap().unwrap(),
+            XVal::Num(0.0)
+        );
+        assert!(g.other.alt_locks.is_empty(), "SR-owned caller should clear console's runtime:ff lock");
+
+        // A separate ESP plugin's lock must stay isolated from runtime:ff unlocks.
+        g.other.plugin = "MyMod.esp".to_string();
+        g.other.runtime_caller = false;
+        crate::nvse::call(&mut g, &ctx, "disableplayercontrolsaltex", None, &[XVal::Num(16.0)]).unwrap().unwrap();
+        g.other.plugin = "ScriptRunner\\gr_sample.txt".to_string();
+        crate::nvse::call(&mut g, &ctx, "enableplayercontrolsaltex", None, &[XVal::Num(16.0)]).unwrap().unwrap();
+        // Still locked by MyMod.esp (how=1 any plugin -> 1, how=0 self -> 0 for ScriptRunner, 1 for MyMod.esp).
+        assert_eq!(
+            crate::nvse::call(&mut g, &ctx, "getplayercontrolsdisabledaltex", None, &[XVal::Num(1.0), XVal::Num(16.0)])
+                .unwrap()
+                .unwrap(),
+            XVal::Num(1.0)
+        );
+        assert_eq!(
+            crate::nvse::call(&mut g, &ctx, "getplayercontrolsdisabledaltex", None, &[XVal::Num(0.0), XVal::Num(16.0)])
+                .unwrap()
+                .unwrap(),
+            XVal::Num(0.0)
+        );
+        g.other.plugin = "MyMod.esp".to_string();
+        assert_eq!(
+            crate::nvse::call(&mut g, &ctx, "getplayercontrolsdisabledaltex", None, &[XVal::Num(0.0), XVal::Num(16.0)])
+                .unwrap()
+                .unwrap(),
+            XVal::Num(1.0)
+        );
+    }
+}

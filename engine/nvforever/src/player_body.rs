@@ -389,7 +389,10 @@ const ARMS_SHADE_NEAR: f32 = 64.0;
 /// land is left out too: a cell's land box spans its hills, so it holds the eye wherever
 /// the player stands, and the land filling the whole map still cost about 0.9 ms there
 /// [observed 2026-11-02, 5 casters left]; a slope rising toward the sun shades the arms
-/// from past the body, through the sun's map. What
+/// from past the body, through the sun's map. Grass (`grass::GrassChunk`, a caster only
+/// under Physical lighting) is left out the same way: a chunk's box spans its patch of
+/// ground, so it holds the eye like the land, and grass casts for the sun and the moon
+/// only [design, #6075]. What
 /// shades the arms from further off is read from the sun's own map beyond the unseen body
 /// instead, so this light is left with what the body's clearance hides there: the arms on
 /// themselves, a roof or a door frame right at the head. What it still costs is the pass
@@ -399,7 +402,7 @@ const ARMS_SHADE_NEAR: f32 = 64.0;
 pub(crate) fn near_shade_casters(
     mut shade: Query<(&mut bevy::camera::visibility::CascadesVisibleEntities, &GlobalTransform), With<ArmsShade>>,
     views: Query<&GlobalTransform, With<Camera>>,
-    casters: Query<(&bevy::camera::primitives::Aabb, &GlobalTransform, Has<crate::terrain::LandMesh>)>,
+    casters: Query<(&bevy::camera::primitives::Aabb, &GlobalTransform, Has<crate::terrain::LandMesh>, Has<crate::grass::GrassChunk>)>,
 ) {
     for (mut visible, light) in &mut shade {
         // A directional light shines along its forward axis.
@@ -409,7 +412,7 @@ pub(crate) fn near_shade_casters(
             let eye = eye.translation();
             for cascade in cascades.iter_mut() {
                 cascade.entities.retain(|e| match casters.get(*e) {
-                    Ok((aabb, at, land)) => !land && near_line(aabb, at, eye, to_sun),
+                    Ok((aabb, at, land, grass)) => !land && !grass && near_line(aabb, at, eye, to_sun),
                     Err(_) => true,
                 });
             }
@@ -2990,8 +2993,13 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
             let shape = &uses[p].part.shapes[s];
             if let Some(part) = shape.name.as_deref().and_then(crate::pipboy_arm::part) {
                 // The CPU copy: the pointer is followed onto the posed shape
-                // (`pipboy_arm::follow_pointer`).
+                // (`pipboy_arm::follow_pointer`). Keep Pip-Boy glow quads unculled so tiny
+                // button glow meshes on ARMS_LAYER cannot be frustum-culled after warm-up
+                // [design].
                 commands.entity(e).insert((part, crate::pipboy_arm::PartMesh(shape.cpu.clone())));
+                if matches!(part, crate::pipboy_arm::PipBoyPart::Glow(_)) {
+                    commands.entity(e).insert(NoFrustumCulling);
+                }
             }
         }
     }
@@ -6240,6 +6248,29 @@ mod tests {
         assert!(!near_line(&small, &GlobalTransform::from_translation(eye + Vec3::X * 1000.0), eye, low));
         // Scale counts: the far box scaled 100 times reaches the line.
         assert!(near_line(&small, &GlobalTransform::from(Transform::from_translation(eye + Vec3::X * 1000.0).with_scale(Vec3::splat(100.0))), eye, low));
+    }
+
+    #[test]
+    fn arms_shade_leaves_out_land_and_grass_by_the_eye() {
+        use bevy::camera::primitives::Aabb;
+        use bevy::camera::visibility::{CascadesVisibleEntities, VisibleMeshEntities};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let eye = Vec3::new(0.0, 120.0, 0.0);
+        let view = world.spawn((Camera3d::default(), Camera::default(), GlobalTransform::from_translation(eye))).id();
+        let small = Aabb::from_min_max(Vec3::splat(-10.0), Vec3::splat(10.0));
+        // A prop, a grass chunk and land, each with its box right by the eye.
+        let prop = world.spawn((small, GlobalTransform::from_translation(eye + Vec3::X * 30.0))).id();
+        let grass = world.spawn((small, GlobalTransform::from_translation(eye + Vec3::X * 30.0), crate::grass::GrassChunk::test_stub())).id();
+        let land = world.spawn((small, GlobalTransform::from_translation(eye + Vec3::X * 30.0), crate::terrain::LandMesh)).id();
+        let mut visible = CascadesVisibleEntities::default();
+        visible.entities.insert(view, vec![VisibleMeshEntities { entities: vec![prop, grass, land] }]);
+        // The light shines straight down (its forward axis), so the sun is overhead.
+        let light = Transform::default().looking_to(Vec3::NEG_Y, Vec3::X);
+        let shade = world.spawn((ArmsShade, visible, GlobalTransform::from(light))).id();
+        world.run_system_once(near_shade_casters).unwrap();
+        let kept = &world.get::<CascadesVisibleEntities>(shade).unwrap().entities[&view][0].entities;
+        assert_eq!(kept, &vec![prop], "grass casts for the sun and the moon only, as land is left out (#1374, #6075)");
     }
 
     #[test]

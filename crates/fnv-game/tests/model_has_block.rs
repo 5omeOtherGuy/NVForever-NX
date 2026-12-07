@@ -78,3 +78,33 @@ fn host_forget_and_save_restore_drop_session_model_publications() {
         assert_eq!(has(&mut back, "OwnedRefB", "AfterLoad"), XVal::Num(1.0));
     });
 }
+
+#[test]
+fn base_weapon_insert_node_replays_into_equipped_player_weapon_and_formats_block_name() {
+    with_game(|g| {
+        g.scene.set_tree_for(FormId::PLAYER_REF, ModelView::FirstPerson, tree("##SightingNode"));
+        g.scene.set_tree_for(FormId::PLAYER_REF, ModelView::ThirdPerson, tree("##SightingNode"));
+        g.scene.use_separate_player_models();
+
+        // Base weapon form InsertNode before equipping replays into PlayerREF once equipped.
+        g.world.add_item(FormId::PLAYER_REF, RIFLE, 1).unwrap();
+
+        assert_eq!(query(g, "InsertNode OwnedRifle 3 \"##SightingNode|^##SightHelper\"\nSetFunctionValue (ModelHasBlock OwnedRifle \"##SightHelper\")"), XVal::Num(1.0));
+        assert_eq!(has(g, "PlayerREF", "##SightHelper"), XVal::Num(0.0), "not equipped yet");
+
+        g.world.equip(FormId::PLAYER_REF, RIFLE).unwrap();
+        g.tick();
+        assert_eq!(has(g, "PlayerREF", "##SightHelper"), XVal::Num(1.0), "replayed into equipped player weapon tree");
+        assert!(
+            g.scene.take_edits().iter().any(|e| matches!(e, fnv_game::nif_blocks::SceneEdit::ForModel { view: ModelView::FirstPerson, edit } if matches!(edit.as_ref(), fnv_game::nif_blocks::SceneEdit::Insert { r, target, name, as_parent: true } if *r == FormId::PLAYER_REF && target == "##SightingNode" && name == "##SightHelper"))),
+            "queued as-parent Insert edit on PlayerREF FirstPerson"
+        );
+
+        // ModelHasBlock takes a formatted block name (`object, blockName, format_args...`),
+        // not a `pcModel` selector: `2` formats `"Node%g"` -> `"Node2"`.
+        g.scene.set_tree_for(FormId::PLAYER_REF, ModelView::ThirdPerson, tree("Node2"));
+        g.scene.set_tree_for(FormId::PLAYER_REF, ModelView::FirstPerson, tree("FirstOnly"));
+        assert_eq!(query(g, "SetFunctionValue (ModelHasBlock PlayerREF \"Node%g\" 2)"), XVal::Num(1.0), "formats Node%g with 2 -> Node2");
+        assert_eq!(query(g, "SetFunctionValue (ModelHasBlock PlayerREF \"FirstOnly\" 2)"), XVal::Num(0.0), "extra arg 2 is not treated as pcModel=1P");
+    });
+}

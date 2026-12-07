@@ -270,7 +270,19 @@ the editor-parity and runtime compiles keep their errors) [decision]:
   0x00000010 (`compile::env::BUILT_IN`) [observed: CASM with MCM 1.8's compiled script
   lists that form where its source says `rRef.gbo == MapMarker`]. Until then the name
   compiled as an unknown function and the line was skipped every frame (256,575 skips in
-  the owner's eight-minute run of 2026-11-12). Only forms read this way are listed.
+  the owner's eight-minute run of 2026-11-12). `BobbyPin` likewise resolves to
+  `0x0000000A` (`MISC`; `FalloutNV.esm` defines FormID `0x0000000A` with `EDID = "Lockpick"`
+  and `FULL = "Bobby Pin"` [observed: fnvtool esm decode, FalloutNV.esm MISC 0x0000000A]) as
+  a fallback when no visible plugin defines a `BobbyPin` EDID [observed: fnvtool esm decode,
+  The Weapon Mod Menu.esp v1.2 (Nexus mod 44515) QUST WMM (0x00000ADE) stage 99: compiled
+  `SCRO` holds `0x0000000A` where stage source uses `BobbyPin`, alongside `0x00000014`
+  (`Player`) and `0x00000ADE` (`WMM`)]. A plugin-side rename is ruled out: [observed:
+  fnvtool esm header and fnvtool esm inventory on The Weapon Mod Menu.esp v1.2] confirm
+  `masters: []`, `overridden_forms: 0`, and no record with EDID `BobbyPin` (and
+  `FalloutNV.esm` defines `0x0000000A` as `Lockpick`, not `BobbyPin`), matching the
+  MCM Extender 1.6.3 (Nexus mod 93642) `NVSE/user_defined_functions/MCMExtender/OnRestart.gek`
+  reference to `BobbyPin` with no plugin defining `BobbyPin`.
+  Only forms read this way are listed.
 - **An enumeration name the table lacks** (an animation group, an actor value, a
   statistic) compiles, with a warning, to code 65535, which no entry has. The table holds
   only the names seen in compiled scripts (scripts.md §2).
@@ -631,8 +643,10 @@ rules; what NVForever decides where they are open is tagged here.
   same lambda is the same unit and the same lambda of it, numbered by the compiler,
   not where its expression happens to be in memory (#1088; a user-defined function
   runs from a copy of its body). One made again by a maker with no instance (a
-  function or result script) keeps its name and reads the variables of the run that
-  made it last [hypothesis]. The
+  function, script runner, or result script) keeps its name and reads the variables of
+  the run that made it last; sibling lambdas created in the same stateless invocation
+  share one mutable captured variable store with each other and with their maker so
+  mutations by one are visible to the others [hypothesis]. The
   values start at 0xFE800000, in a `ref` slot [decision: a FormID that high would need a
   255th plugin]. `Call f args` runs it; the `{params} => expr` form returns its
   expression's value [documented: Lambda]. A lambda made by a result script has fresh
@@ -681,7 +695,13 @@ rules; what NVForever decides where they are open is tagged here.
   ones [documented: NVSE Event Handling], and OnDeath before the OnDeath block [order
   hypothesis]; LoadGame (the save's file name) and PostLoadGame (1) after a load, SaveGame
   (the save's name) before a save is taken [documented: NVSE Event Handling, session
-  events]. A firing point costs nothing while no handler is registered.
+  events; GECK wiki SetEventHandlerAlt example (`https://geckwiki.com/index.php?title=SetEventHandlerAlt`,
+  checked 2026-12-07: `SetEventHandlerAlt "LoadGame" FnOnLoadGame 1::"Save 185 c69 Primm 01 54 17.fos"`)].
+  `Game::dispatch_event` normalizes both `SaveGame` (bare stem from
+  `engine/nvf-play/src/save.rs`) and `LoadGame` (`.nvfsave` filename from
+  `engine/nvf-play/src/script.rs`, `run_scripts`) to `<stem>.fos` while leaving `GetSaveName`
+  (`ext-sup4.md`) untouched [design: pending a committed original-game probe]. A firing
+  point costs nothing while no handler is registered.
 - **Sessions.** NVForever starts the engine again to load a save, so every load begins a
   new session: SetEventHandler registrations end there, and GetGameRestarted is true
   again for every script, which is when mods register them [documented: SetEventHandler,

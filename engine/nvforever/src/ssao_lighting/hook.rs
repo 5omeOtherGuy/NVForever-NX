@@ -298,14 +298,46 @@ pub const PHYSICAL_AMBIENT_LINE_HOOKED: &str = "            // NVForever ambient
             let nvf_ambient_lin = lighting::nvf_srgb_to_linear_hdr(view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure) * diffuse_occlusion * nvf_ao_multibounce_linear(nvf_ao_ambient * mix(0.28, 1.0, clamp(nvf_sky_vis, 0.0, 1.0)), diffuse_color);
 ";
 
+/// Under Physical lighting, steer sky/ground IBL along the GTAO bent normal (weighted by the
+/// occlusion, ssao_lighting.wesl `nvf_physical_bent_normal`). `R` itself is kept, but Bevy's
+/// specular lookup direction mixes the normal with `R` by smoothness
+/// (environment_map.wesl `radiance_sample_direction`), so rough reflections bend too.
+pub const PHYSICAL_ENV_LIGHT_HOOKED: &str = "    @if(!NVF_AMBIENT_OCCLUSION)
+    let environment_light = environment_map::environment_map_light(
+        environment_map_lighting_input,
+        &clusterable_object_index_ranges,
+        found_diffuse_indirect,
+    );
+    // NVForever ambient occlusion (nvforever ssao_lighting.rs, Physical lighting): the sky's
+    // image-based light looked up along the GTAO bent normal where the surface is occluded.
+    // R is kept, but the specular lookup turns the normal toward R by smoothness
+    // (radiance_sample_direction), so rough reflections bend with it; smooth ones keep R.
+    @if(NVF_AMBIENT_OCCLUSION)
+    var nvf_bent_ibl_input = *environment_map_lighting_input;
+    @if(NVF_AMBIENT_OCCLUSION && !FIRST_PERSON_DEPTH)
+    if nvf_display {
+        nvf_bent_ibl_input.layers[LAYER_BASE].N = nvf_physical_bent_normal(
+            in.frag_coord.xy,
+            -view_z,
+            nvf_bent_ibl_input.layers[LAYER_BASE].N,
+        );
+    }
+    @if(NVF_AMBIENT_OCCLUSION)
+    let environment_light = environment_map::environment_map_light(
+        &nvf_bent_ibl_input,
+        &clusterable_object_index_ranges,
+        found_diffuse_indirect,
+    );
+";
+
 /// The hook for Physical lighting's light loop (lights/display_shader.rs `physical_patched`,
 /// and in the game the sun visibility's hook, made), as [`HOOK_EDITS`] for the display-value
 /// one: carried over from #3828's branch (its split, part 2, #4287).
-pub const PHYSICAL_HOOK_EDITS: [(&str, &str, Place); 8] = [
+pub const PHYSICAL_HOOK_EDITS: [(&str, &str, Place); 9] = [
     (
         "import bevy_render::maths::{E, powsafe};\n",
         "// NVForever ambient occlusion (nvforever ssao_lighting.rs).
-@if(NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::{nvf_ambient_visibility, nvf_ao_debug, nvf_ao_multibounce_linear, nvf_lamp_visibility, nvf_physical_occlusion, nvf_shadowed_lamp_visibility};
+@if(NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::{nvf_ambient_visibility, nvf_ao_debug, nvf_ao_multibounce_linear, nvf_lamp_visibility, nvf_physical_bent_normal, nvf_physical_occlusion, nvf_shadowed_lamp_visibility};
 ",
         Place::After,
     ),
@@ -313,13 +345,14 @@ pub const PHYSICAL_HOOK_EDITS: [(&str, &str, Place); 8] = [
     (PHYSICAL_POINT_LINE, PHYSICAL_POINT_LINE_HOOKED, Place::Replace),
     (PHYSICAL_SPOT_LINE, PHYSICAL_SPOT_LINE_HOOKED, Place::Replace),
     (PHYSICAL_CONTACT_ANCHOR, PHYSICAL_CONTACT_SHADOW_TEXT, Place::After),
+    (ENV_LIGHT_LINE, PHYSICAL_ENV_LIGHT_HOOKED, Place::Replace),
     (PHYSICAL_IBL_AO_ANCHOR, PHYSICAL_IBL_AO_HOOKED, Place::Replace),
     (PHYSICAL_AMBIENT_LINE, PHYSICAL_AMBIENT_LINE_HOOKED, Place::Replace),
     (DEBUG_ANCHOR, DEBUG_TEXT, Place::Before),
 ];
 
 /// The index in [`PHYSICAL_HOOK_EDITS`] of the debug view's edit.
-pub const PHYSICAL_DEBUG_EDIT: usize = 7;
+pub const PHYSICAL_DEBUG_EDIT: usize = 8;
 
 fn apply_edits(source: &str, edits: &[(&str, &str, Place)], debug_edit: usize) -> Option<String> {
     let mut out = String::with_capacity(source.len() + 2048);

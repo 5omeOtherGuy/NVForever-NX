@@ -801,6 +801,35 @@ impl<'t, 'h> Vm<'t, 'h> {
                     }
                     None => return Ok(Flow::GoTo(*n)),
                 },
+                Stmt::GoToExpr { expr } => {
+                    let target = match self.xeval(expr).and_then(|v| v.num()) {
+                        Ok(n) => {
+                            let t = n.trunc();
+                            if t.is_finite() && (i32::MIN as f64..=i32::MAX as f64).contains(&t) {
+                                Some(t as i32)
+                            } else {
+                                None
+                            }
+                        }
+                        Err(err @ (VmError::Type(_) | VmError::MissingElement(_) | VmError::NotBuilt(_) | VmError::Expression(_) | VmError::Host(_))) if !self.opts.strict => {
+                            self.skip(&err);
+                            None
+                        }
+                        Err(err) => return Err(err),
+                    };
+                    if self.host.take_return() {
+                        return Ok(Flow::Return);
+                    }
+                    if let Some(n) = target {
+                        match resolve_label(stmts, &seen_labels, i, n) {
+                            Some(at) => {
+                                i = at;
+                                continue;
+                            }
+                            None => return Ok(Flow::GoTo(n)),
+                        }
+                    }
+                }
                 Stmt::Break => return Ok(Flow::Break),
                 Stmt::Continue => return Ok(Flow::Continue),
                 Stmt::Unmatched { marker: Marker::EndIf, .. } => {}
@@ -3541,7 +3570,7 @@ impl Vm<'_, '_> {
             // SetTextInputString `"text" values…`] (fnv_game::nvse_jip12).
             "settextinputstring" => Some(0),
             "showtextinputmenu" => Some(3),
-            "setuistringex" | "setuistringalt" | "injectuicomponent" | "attachuicomponent" => Some(1),
+            "setuistringex" | "setuistringalt" | "injectuicomponent" | "attachuicomponent" | "modelhasblock" | "cccsetstring" => Some(1),
             _ => None,
         };
         if let Some(at) = format_at {

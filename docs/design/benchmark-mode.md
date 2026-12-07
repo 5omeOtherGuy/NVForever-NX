@@ -902,6 +902,10 @@ is the travel time from the preceding key. The first key takes zero seconds. Cub
 smoothstep eases position and angles at every key and yaw follows the shorter arc.
 The camera uses the monotonic real clock. Author paths whose segments clear the
 terrain and structures. The camera has no collision or automatic waypoint correction.
+The key and the pose between keys are `engine/nvf-play/src/camera_path.rs`, one copy for
+these routes and for camera paths made in the game (#6182), which also have a second
+motion: one curve through the keys, eased at the two ends only. Routes here keep the
+motion described above.
 
 [design] Scene IDs start with a lowercase ASCII letter and contain up to 48 lowercase
 ASCII letters, digits or hyphens. A file can have 1–32 unique scenes and 2–128 keys per

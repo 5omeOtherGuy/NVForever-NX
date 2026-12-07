@@ -199,6 +199,9 @@ pub mod ended {
     pub const NO_CHOICES: &str = "no_choices";
     /// [`super::Game::end_dialogue`] was called (the player left).
     pub const LEFT: &str = "left";
+    /// Co-op: the speaker was attacked or entered combat; the line in progress finished
+    /// (its end script ran) and the conversation closed so that the actor can fight.
+    pub const COMBAT: &str = "combat";
     /// The actor died, was disabled or deleted.
     pub const ACTOR_GONE: &str = "actor_gone";
     /// Conversations between actors: the line just said links to nothing either side can
@@ -896,6 +899,7 @@ impl<'a> Game<'a> {
         };
         self.emit(EventKind::LineStarted { speaker: actor, target: Some(FormId::PLAYER_REF), topic, info, seconds });
         self.cover_info(info);
+        self.last_line_said = Some(info);
         let mut first_line = false;
         if let Some(c) = self.dialogue.as_mut() {
             c.line = Some(Line { topic, info, response: skip, remaining: first });
@@ -965,7 +969,13 @@ impl<'a> Game<'a> {
             return;
         }
         let dv = self.dialogue_view();
-        let Some(mut line) = c.line.clone() else { return };
+        // Between lines (the player choosing) a speaker in combat ends the conversation; a
+        // line being said finishes first ([`Game::finish_line`]).
+        let (between, current) = (c.line.is_none() && !c.ending, c.line.clone());
+        if between && self.break_off_for_combat(actor) {
+            return;
+        }
+        let Some(mut line) = current else { return };
         let Some(def) = dv.info(&line.info) else { return };
         let order = def.response_order();
         line.remaining -= dt;
@@ -1068,6 +1078,9 @@ impl<'a> Game<'a> {
             self.end_dialogue_as(ended::GOODBYE);
             return;
         }
+        if self.break_off_for_combat(actor) {
+            return;
+        }
         if let Some(f) = self.next_follow_up(actor, def) {
             self.drop_held_greet();
             let skip = dv.info(&f).map_or(0, |fd| repeated_responses(def, fd));
@@ -1086,6 +1099,30 @@ impl<'a> Game<'a> {
             c.topic_list = def.choices.is_empty();
         }
         self.dialogue_transition();
+    }
+
+    /// Co-op: the speaker of the player's conversation was attacked or went into combat, or
+    /// something fights the player (the engine used to cut the talk for that at once, the line
+    /// without its end script). The
+    /// line it was saying has finished (its end script ran, its Add Topics joined, nothing is
+    /// rolled back) and the conversation closes now, so that the actor can fight; the next
+    /// talk starts from the quest's stage as usual. Returns whether it closed
+    /// [design: in co-op the world does not stop behind a conversation, and the line
+    /// keeps its end script]. Single player is as before.
+    fn break_off_for_combat(&mut self, actor: FormId) -> bool {
+        if !self.coop_game {
+            return false;
+        }
+        // The speaker is in a combat state, or something fights the player.
+        let me = FormId::PLAYER_REF;
+        let fight = self.awareness.state(actor).in_combat()
+            || self.awareness.actors.iter().any(|(r, a)| a.state == crate::awareness::State::Combat && self.combat_target_of(*r) == Some(me));
+        if !fight {
+            return false;
+        }
+        let after = self.last_line_said.unwrap_or(FormId(0));
+        tracing::info!("co-op: dialogue interrupted after {after} by combat");
+        self.end_dialogue_as(ended::COMBAT)
     }
 
     /// The follow-up of `def` the actor says next in the player's conversation: the first

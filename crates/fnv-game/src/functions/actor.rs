@@ -112,6 +112,9 @@ pub fn inspect_actor_value_base(g: &Game, actor: FormId, code: u16) -> Result<f6
 }
 
 pub fn inspect_actor_value(g: &Game, actor: FormId, code: u16) -> Result<f64, String> {
+    if let Some(v) = acting_value(g, actor, code) {
+        return Ok(v);
+    }
     if actor == FormId::PLAYER_REF && code == crate::actor_values::XP {
         return Ok(g.player.xp);
     }
@@ -139,6 +142,9 @@ pub(crate) fn actor_value_base(g: &mut Game, actor: FormId, code: u16) -> f64 {
 }
 
 pub(crate) fn inspect_permanent_actor_value(g: &Game, actor: FormId, code: u16) -> f64 {
+    if let Some(v) = acting_value(g, actor, code) {
+        return v;
+    }
     inspect_actor_value_base(g, actor, code).map(|v| v + modifier(g, actor, code)).unwrap_or(0.0)
 }
 

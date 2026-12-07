@@ -142,9 +142,19 @@ pub const JIP_NAMES: [&str; 1] = ["JIP NVSE Plugin"];
 /// functions are built, its menus are not, and a mod that finds it goes on to read its
 /// tiles), and the plugins whose registered name no page gives (ITR, One111, ppNVSE,
 /// vheyes-nvse and the smaller ones): ext-version.md §6.
-pub const PLUGINS: [(&str, f64); 19] = [
+pub const PLUGINS: [(&str, f64); 20] = [
     ("JIP NVSE Plugin", JIP_VERSION),
     ("JIP LN NVSE", JIP_VERSION),
+    // Legacy Lutana NVSE alias: Lutana NVSE was merged into JIP LN NVSE in v40.00
+    // (2017-03-21) [documented: JIP LN NVSE Nexus mod 58277 changelog, v40.00].
+    // [observed: JIP Selective-Fire.esm v1.21 (Nexus mod 49478), QUST JIPSFMain
+    // (0x01000ADE) stage 0 result script, read with fnvtool esm decode] checks
+    // `IsPluginInstalled "lutana_nvse"` before checking `GetLNVersion > 12`. What
+    // original FNV with standalone JIP LN NVSE and no `lutana_nvse.dll` returns is
+    // unobserved here [hypothesis]; reporting `1` / `19.0` alongside JIP LN is an
+    // explicit compatibility choice [design: any version above 12 passes the JIP
+    // Selective-Fire gate; 19 is NVForever's pick].
+    ("lutana_nvse", 19.0),
     ("ShowOffNVSE Plugin", 184.0),
     ("kNVSE", 37.0),
     ("JohnnyGuitarNVSE", 528.0),

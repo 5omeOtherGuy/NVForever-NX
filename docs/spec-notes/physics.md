@@ -3639,3 +3639,9 @@ on by default), `engine/nvf-play/src/collision_view.rs` (drawing, Bevy gizmos).
   drawn each frame. The log line `collision view: <n> segments within <r> units …` (at the first
   draw, then every 10 s) gives the counts per kind and the mean gather time.
 - Smoke: `collision-view` in `tools/smoke/scenarios.toml`.
+
+
+### Code mod fall damage hook
+[design] A crate-level landing damage calculation applies the actor's fall
+multiplier before `FallDamageInput { actor: u32, base: f64 }`, which returns
+`FallDamageOutput { damage: f64 }` in nonnegative health points.

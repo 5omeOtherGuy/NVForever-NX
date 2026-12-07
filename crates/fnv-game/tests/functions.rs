@@ -2388,6 +2388,46 @@ fn player_x_angle_is_the_view_pitch() {
     assert!((rot[2] - 90f32.to_radians()).abs() < 1e-6);
 }
 
+/// Script writes to the player's Z heading (`SetAngle`, `Rotate`) record the pending
+/// heading in `Game::take_player_heading` so the engine can apply it to the live view,
+/// while X/Y writes and writes to non-player references leave `player_heading` empty.
+#[test]
+fn player_heading_writes_record_pending_z_and_drain() {
+    const SET_ANGLE: u16 = 0x1009;
+    const ROTATE: u16 = 0x1004;
+    let f = fixture();
+    let mut g = game(&f);
+
+    // Non-player SetAngle must not touch player_heading.
+    call(&mut g, SET_ANGLE, Some(ACTI_REF), &[ArgValue::Axis('Z'), n(45.0)]);
+    assert_eq!(g.take_player_heading(), None);
+
+    // Player SetAngle X must not queue a view write (X axis left untouched pending check #124).
+    call(&mut g, SET_ANGLE, Some(PLAYER), &[ArgValue::Axis('X'), n(-12.5)]);
+    assert_eq!(g.take_player_heading(), None);
+
+    // Player SetAngle Z records the Z heading and drains on take.
+    call(&mut g, SET_ANGLE, Some(PLAYER), &[ArgValue::Axis('Z'), n(275.0)]);
+    let z = g.take_player_heading().unwrap();
+    assert!((z - 275.0f32.to_radians()).abs() < 1e-6);
+    assert_eq!(g.take_player_heading(), None);
+
+    // Player Rotate X must not queue a view write on tick.
+    g.world.get(FormId::PLAYER_REF).unwrap().rot = [0.0; 3];
+    call(&mut g, ROTATE, Some(PLAYER), &[ArgValue::Axis('X'), n(-60.0)]);
+    g.cfg.frame_seconds = 0.5;
+    g.tick();
+    assert_eq!(g.take_player_heading(), None);
+
+    // Player Rotate Z records the rotated Z heading on tick and drains on take.
+    call(&mut g, ROTATE, Some(PLAYER), &[ArgValue::Axis('Z'), n(60.0)]);
+    g.cfg.frame_seconds = 0.5;
+    g.tick();
+    let z = g.take_player_heading().unwrap();
+    assert!((z - 30.0f32.to_radians()).abs() < 1e-5);
+    assert_eq!(g.take_player_heading(), None);
+}
+
 /// MoveToMarkerWithFade: the reference stays while it fades out, then moves and fades in;
 /// a save during the wait moves it on load.
 #[test]

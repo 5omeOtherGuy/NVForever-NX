@@ -807,6 +807,15 @@ pub fn get_pc_is_sex(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String
     yes(is_female(g, FormId::PLAYER_REF) == (a.code(0)? == 1))
 }
 
+/// `GetPCInFaction faction`: 1 if the player is a member of the faction, else 0
+/// [documented: GECK wiki GetPCInFaction; `schemas/script/functions.json`, condition 132].
+/// The player's side of GetInFaction, whatever the calling reference, so a condition
+/// on any subject can ask about the player's factions; membership as GetInFaction
+/// reads it (a negative rank is no member) [hypothesis: the same check].
+pub fn get_pc_in_faction(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    yes(faction_rank(g, FormId::PLAYER_REF, a.form(0)?) >= 0)
+}
+
 /// `SexChange [sex] [resetAppearance]`: without a calling reference it changes the
 /// player; without a sex it flips [documented: catalogue summary]; any actor
 /// (`crate::appearance`).

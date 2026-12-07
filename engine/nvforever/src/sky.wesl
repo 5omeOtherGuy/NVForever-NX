@@ -38,6 +38,12 @@ struct SkyLight {
     // texture's middle, 0 for none; y the radius of that middle in the texture (uv); z the
     // factor on the sun texture outside the disc.
     disc: vec4<f32>,
+    // Physical lighting only (zero otherwise): rgb the colour of the twilight glow's horizon
+    // band and (`twilight_upper`) of its arch, the weather's own (sky.rs
+    // `SkyState::twilight_colours`); twilight.w the physical night's lunar scatter strength
+    // (0 by day and without a moon), twilight_upper.w unused.
+    twilight: vec4<f32>,
+    twilight_upper: vec4<f32>,
     // Visual preset sky overrides (tone_presets.rs): x sky brightness scale (1 unchanged),
     // y sky saturation multiplier (1 unchanged).
     preset: vec4<f32>,
@@ -48,6 +54,8 @@ struct SkyLight {
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var sun_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var glare_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var glare_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var atmo_lut_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106) var atmo_lut_sampler: sampler;
 
 // A texture spread over the angular square of half-size atan(half_tan) around the sun
 // (as on a billboard facing the camera), added as colour × alpha.
@@ -88,43 +96,56 @@ const ATMO_RE: f32 = 6360.0;
 const ATMO_RA: f32 = 6460.0;
 const ATMO_H0: f32 = 1.1;
 const ATMO_HR: f32 = 8.0;
-const ATMO_HM: f32 = 1.0;
-const ATMO_SUN_IRRADIANCE: f32 = 8.2;
-const BETA_R: vec3<f32> = vec3<f32>(4.60e-3, 13.00e-3, 35.50e-3);
-const BETA_O: vec3<f32> = vec3<f32>(1.10e-3, 2.35e-3, 0.06e-3);
+const ATMO_HM: f32 = 1.25;
+const ATMO_SUN_IRRADIANCE: f32 = 9.0;
+const BETA_R: vec3<f32> = vec3<f32>(5.802e-3, 13.558e-3, 33.100e-3);
+const BETA_O: vec3<f32> = vec3<f32>(0.650e-3, 1.881e-3, 0.085e-3);
+const ATMO_LUT_W: f32 = 256.0;
+const ATMO_TRANS_H: f32 = 64.0;
+const ATMO_MS_N: f32 = 32.0;
+const ATMO_LUT_H: f32 = 96.0;
 
 fn ray_sphere_exit(r: f32, mu: f32, rad: f32) -> f32 {
     let disc = max(r * r * (mu * mu - 1.0) + rad * rad, 0.0);
     return max(-r * mu + sqrt(disc), 0.0);
 }
 
-fn physical_sun_transmittance(r: f32, mu_s: f32, beta_m_ext: f32) -> vec3<f32> {
+// Hillaire (EGSR 2020) packed 256×96 LUT lookups (matching atmo_luts.rs 1:1).
+fn atmo_sample_transmittance(r_in: f32, mu_s_in: f32) -> vec3<f32> {
     var earth_vis = 1.0;
-    if mu_s < 0.0 {
-        let min_r = r * sqrt(max(1.0 - mu_s * mu_s, 0.0));
-        earth_vis = smoothstep(ATMO_RE - 6.0, ATMO_RE + 1.0, min_r);
+    if mu_s_in < 0.0 {
+        let min_r = r_in * sqrt(max(1.0 - mu_s_in * mu_s_in, 0.0));
+        // The Earth's shadow band (km below and above the surface radius): a look choice, the
+        // same as atmo_luts.rs `LIMB_SHADOW_*_KM` and physical_aerial_lut.wesl [design].
+        earth_vis = smoothstep(ATMO_RE - 18.0, ATMO_RE + 4.0, min_r);
         if earth_vis <= 1e-4 {
             return vec3<f32>(0.0);
         }
     }
-    let t_max = ray_sphere_exit(r, mu_s, ATMO_RA);
-    var od_r = 0.0;
-    var od_m = 0.0;
-    var od_o = 0.0;
-    var prev_t = 0.0;
-    for (var j: u32 = 0u; j < 4u; j++) {
-        let u = f32(j + 1u) / 4.0;
-        let cur_t = t_max * u * u;
-        let dt = cur_t - prev_t;
-        let mid_t = 0.5 * (prev_t + cur_t);
-        prev_t = cur_t;
-        let h = max(sqrt(max(r * r + mid_t * mid_t + 2.0 * r * mid_t * mu_s, 0.0)) - ATMO_RE, 0.0);
-        od_r += exp(-h / ATMO_HR) * dt;
-        od_m += exp(-h / ATMO_HM) * dt;
-        od_o += max(0.0, 1.0 - abs(h - 25.0) / 15.0) * dt;
-    }
-    let tau = BETA_R * od_r + vec3<f32>(beta_m_ext * od_m) + BETA_O * od_o;
-    return exp(-tau) * earth_vis;
+    let r = clamp(r_in, ATMO_RE, ATMO_RA);
+    let mu = clamp(mu_s_in, -1.0, 1.0);
+    let h_top = sqrt(ATMO_RA * ATMO_RA - ATMO_RE * ATMO_RE);
+    let rho = sqrt(max(r * r - ATMO_RE * ATMO_RE, 0.0));
+    let d = ray_sphere_exit(r, mu, ATMO_RA);
+    let d_min = ATMO_RA - r;
+    let d_max = rho + h_top;
+    let u = clamp((d - d_min) / max(d_max - d_min, 1e-6), 0.0, 1.0);
+    let v = clamp(rho / h_top, 0.0, 1.0);
+    let uv = vec2<f32>(
+        (0.5 + u * (ATMO_LUT_W - 1.0)) / ATMO_LUT_W,
+        (0.5 + v * (ATMO_TRANS_H - 1.0)) / ATMO_LUT_H,
+    );
+    return textureSampleLevel(atmo_lut_texture, atmo_lut_sampler, uv, 0.0).rgb * earth_vis;
+}
+
+fn atmo_sample_multiscatter(h: f32, mu_s: f32) -> vec3<f32> {
+    let u = clamp(0.5 * mu_s + 0.5, 0.0, 1.0);
+    let v = clamp(h / (ATMO_RA - ATMO_RE), 0.0, 1.0);
+    let uv = vec2<f32>(
+        (0.5 + u * (ATMO_MS_N - 1.0)) / ATMO_LUT_W,
+        (ATMO_TRANS_H + 0.5 + v * (ATMO_MS_N - 1.0)) / ATMO_LUT_H,
+    );
+    return textureSampleLevel(atmo_lut_texture, atmo_lut_sampler, uv, 0.0).rgb;
 }
 
 fn eval_physical_sky(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32) -> vec3<f32> {
@@ -140,11 +161,12 @@ fn eval_physical_sky(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32) -> vec3
     let mu_v = max(d_sky.y, 0.004);
     let cos_t = clamp(dot(d_sky, s), -1.0, 1.0);
 
-    let beta_m_s = mix(14.0e-3, 1.0e-3, c_clamped);
+    // Hazy and clear-day Mie scattering (atmo_luts.rs `MIE_HAZY`, `MIE_CLEAR`).
+    let beta_m_s = mix(18.0e-3, 2.7e-3, c_clamped);
     let beta_m_e = beta_m_s * 1.11;
     let sky_pi = 3.14159265;
     let phase_r = (3.0 / (16.0 * sky_pi)) * (1.0 + cos_t * cos_t);
-    let g = 0.68 + 0.14 * c_clamped;
+    let g = 0.68 + 0.10 * c_clamped;
     let hg_d = max(1.0 + g * g - 2.0 * g * cos_t, 0.025);
     let phase_m = (3.0 / (8.0 * sky_pi)) * ((1.0 - g * g) * (1.0 + cos_t * cos_t)) / ((2.0 + g * g) * hg_d * sqrt(hg_d));
 
@@ -153,8 +175,9 @@ fn eval_physical_sky(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32) -> vec3
     var accum = vec3<f32>(0.0);
     var trans_v = vec3<f32>(1.0);
     var prev_t = 0.0;
-    for (var i: u32 = 0u; i < 8u; i++) {
-        let u = f32(i + 1u) / 8.0;
+    // atmo_luts.rs `SKY_MARCH_STEPS` steps.
+    for (var i: u32 = 0u; i < 32u; i++) {
+        let u = f32(i + 1u) / 32.0;
         let cur_t = t_max * u * u;
         let dt = cur_t - prev_t;
         let mid_t = 0.5 * (prev_t + cur_t);
@@ -166,18 +189,22 @@ fn eval_physical_sky(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32) -> vec3
         let rho_m = exp(-h / ATMO_HM);
         let rho_o = max(0.0, 1.0 - abs(h - 25.0) / 15.0);
         let mu_s = clamp(dot(p, s) / max(r, 1.0), -1.0, 1.0);
-        let t_sun = physical_sun_transmittance(r, mu_s, beta_m_e);
-        let ext = BETA_R * rho_r + vec3<f32>(beta_m_e * rho_m) + BETA_O * rho_o;
+        let t_sun = atmo_sample_transmittance(r, mu_s);
+        let psi_ms = atmo_sample_multiscatter(h, mu_s);
+        let scat_r = BETA_R * rho_r;
+        let scat_m = vec3<f32>(beta_m_s * rho_m);
+        let ext = scat_r + vec3<f32>(beta_m_e * rho_m) + BETA_O * rho_o;
         let step_t = exp(-ext * dt);
-        let ms_sun = smoothstep(-0.10, 0.20, mu_s);
-        let scat = BETA_R * (rho_r * phase_r) + vec3<f32>(beta_m_s * rho_m * phase_m);
-        let ms = (BETA_R * rho_r + vec3<f32>(beta_m_s * rho_m)) * (0.022 / (4.0 * sky_pi) * ms_sun);
-        let s_tot = t_sun * scat + ms;
+        let single = t_sun * (scat_r * phase_r + scat_m * phase_m);
+        let multi = (scat_r + scat_m) * psi_ms;
+        let s_tot = single + multi;
         let integ = (s_tot - s_tot * step_t) / max(ext, vec3<f32>(1e-6));
         accum += trans_v * integ;
         trans_v *= step_t;
     }
 
+    // The scattering integral and a faint night floor, nothing painted (atmo_luts.rs
+    // `eval_physical_sky`); the dusk glow, coloured by the weather, is added by the caller.
     let night_factor = 1.0 - mu_v;
     let night = vec3<f32>(0.0007, 0.0016, 0.0040) * (0.6 + 0.5 * night_factor * night_factor);
     var sky_col = accum * ATMO_SUN_IRRADIANCE + night;
@@ -186,6 +213,46 @@ fn eval_physical_sky(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32) -> vec3
         sky_col = mix(sky_col, sky_col * vec3<f32>(0.30, 0.24, 0.17), ground_tint);
     }
     return sky_col;
+}
+
+// Gains of the twilight glow's horizon band and upper arch on the weather's colour: look
+// choices to fit by picture, the same as atmo_luts.rs `TWILIGHT_HORIZON_GAIN` and
+// `TWILIGHT_ARCH_GAIN` (test `shared_literals_match_the_shaders`) [design].
+const TWILIGHT_HORIZON_GAIN: f32 = 2.4;
+const TWILIGHT_ARCH_GAIN: f32 = 0.5;
+
+// The twilight glow (atmo_luts.rs `twilight_glow`, number for number): the weather's own
+// colours (`sky.twilight`, `sky.twilight_upper`), `horizon` in a horizon band (view
+// elevation sine below 0.24, brighter on the sun's side) and `upper` in an arch (about 0.02
+// to 0.78), times a gate on the sun's elevation sine: zero below -0.11 (about -6.3 degrees)
+// and above 0.11 (about +6.3 degrees), full from -0.01 to 0.015, times clearness. The shape
+// and gate are look choices, not computed by the scattering integral; the colour follows
+// the weather [design].
+fn twilight_glow(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32, horizon: vec3<f32>, upper: vec3<f32>) -> vec3<f32> {
+    let s = normalize(sun_dir);
+    let twilight = smoothstep(-0.11, -0.01, s.y) * (1.0 - smoothstep(0.015, 0.11, s.y)) * clamp(clearness, 0.0, 1.0);
+    if twilight <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let d = normalize(dir);
+    var d_sky = d;
+    if d.y < 0.004 {
+        let h2 = d.x * d.x + d.z * d.z;
+        let h_dir = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(d.x, 0.0, d.z) * inverseSqrt(max(h2, 1e-8)), h2 > 1e-8);
+        d_sky = normalize(h_dir + vec3<f32>(0.0, 0.004, 0.0));
+    }
+    let mu_v = max(d_sky.y, 0.004);
+    let cos_t = clamp(dot(d_sky, s), -1.0, 1.0);
+    let horizon_band = pow(1.0 - smoothstep(0.0, 0.24, mu_v), 1.35);
+    let arch = smoothstep(0.02, 0.26, mu_v) * (1.0 - smoothstep(0.28, 0.78, mu_v));
+    let sun_az = 0.65 + 0.35 * (0.5 + 0.5 * cos_t);
+    var glow = max(horizon, vec3<f32>(0.0)) * (TWILIGHT_HORIZON_GAIN * horizon_band * sun_az * twilight)
+        + max(upper, vec3<f32>(0.0)) * (TWILIGHT_ARCH_GAIN * arch * twilight);
+    if d.y < 0.0 {
+        let ground_tint = smoothstep(0.0, 0.15, -d.y);
+        glow = mix(glow, glow * vec3<f32>(0.30, 0.24, 0.17), ground_tint);
+    }
+    return glow;
 }
 
 // ---- Night sky detail (night_sky.rs, docs/design/graphics-enhanced.md §3.19) ----
@@ -315,7 +382,32 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let moon_alpha = select(0.0, pow(a, 2.6), a > 1e-5);
             out.color = vec4(c.rgb * 4.5, moon_alpha);
         } else if sky.params.w > 1.5 {
-            var phys_sky = eval_physical_sky(dir, sd, clearness);
+            var phys_sky = eval_physical_sky(dir, sd, clearness) + twilight_glow(dir, sd, clearness, sky.twilight.rgb, sky.twilight_upper.rgb);
+            // Physical lunar Rayleigh + Mie scattering in the night atmosphere (zero by day and
+            // on moonless climates; driven by BETA_R and phase/visibility in `sky.twilight.w`).
+            if sky.twilight.w > 0.0 {
+                let md = -sd;
+                let cos_m = clamp(dot(dir, md), -1.0, 1.0);
+                let mu_m = max(dir.y, 0.0);
+                let above_h = smoothstep(-0.08, 0.02, dir.y);
+                // Mix physical Rayleigh (BETA_R) with wavelength-neutral aerosol Mie so the night
+                // sky reads as cool midnight blue-slate without pushing into violet.
+                let ray_col = mix(BETA_R / BETA_R.b, vec3<f32>(1.0), 0.30);
+                let ray_phase = 0.50 + 0.50 * (0.5 + 0.5 * cos_m) * (0.5 + 0.5 * cos_m);
+                let horizon_lift = 0.45 + 1.15 * pow(1.0 - mu_m, 1.8);
+                let g_in = 0.92;
+                let d_in = max((1.0 - g_in) * (1.0 - g_in) + 2.0 * g_in * (1.0 - cos_m), 1e-5);
+                let lobe_in = pow(min((1.0 - g_in) * (1.0 - g_in) / d_in, 1.0), 1.5);
+                let g_out = 0.54;
+                let d_out = max((1.0 - g_out) * (1.0 - g_out) + 2.0 * g_out * (1.0 - cos_m), 1e-5);
+                let lobe_out = pow(min((1.0 - g_out) * (1.0 - g_out) / d_out, 1.0), 1.5);
+                let ray_sky = ray_col * (0.018 * ray_phase * horizon_lift);
+                let mie_aura = mix(ray_col, vec3<f32>(1.0), 0.55) * (0.046 * lobe_out);
+                let mie_core = mix(ray_col, vec3<f32>(1.0), 0.80) * (0.14 * lobe_in);
+                phys_sky += (ray_sky + mie_aura + mie_core) * (sky.twilight.w * above_h);
+            }
+            // A visual preset grades the whole physical dome once: the sky, the twilight glow and
+            // the lunar scatter above (as main grades the weather dome).
             if sky.preset.x != 1.0 || sky.preset.y != 1.0 {
                 let luma = dot(phys_sky, vec3<f32>(0.2126, 0.7152, 0.0722));
                 phys_sky = max(vec3<f32>(luma) + (phys_sky - vec3<f32>(luma)) * sky.preset.y, vec3<f32>(0.0)) * sky.preset.x;

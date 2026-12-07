@@ -140,6 +140,142 @@ impl Game<'_> {
         spells.iter().copied().filter(|&s| self.spell_type(s) == Some(SPELL_ABILITY))
     }
 
+    /// Resolve the non-player actor base that supplies `r`'s actor-effect list (`SPLO`,
+    /// following the `ACBS` "Actor Effect List" template flag), whether `r` is a placed
+    /// reference or an actor base form itself. Returns `None` for the player (unique,
+    /// kept per-reference [design]) and non-actor forms (including cloned non-actors).
+    pub(crate) fn resolve_spells_source(&self, r: FormId) -> Option<FormId> {
+        if r == FormId::PLAYER_REF || r == FormId::PLAYER_BASE {
+            return None;
+        }
+        if let Some(b) = crate::functions::base_of(self, r) {
+            let src = if self.data.actors.contains_key(&b) {
+                self.data.base_template_source(b, |d| d.template_spells)
+            } else {
+                self.template_source(b, r, |d| d.template_spells).map_or(b, |(id, _)| id)
+            };
+            return (src != FormId::PLAYER_BASE && crate::functions::actor::is_actor_base(self, src)).then_some(src);
+        }
+        crate::functions::actor::is_actor_base(self, r)
+            .then(|| self.data.base_template_source(r, |d| d.template_spells))
+            .filter(|&src| src != FormId::PLAYER_BASE)
+    }
+
+    /// Persist `spell` (`SPEL`) into `FormChanges::base_spells[src]` (deduplicated) and
+    /// keep any cached session SPLO lists (`other.jip8.actor_effects`, `other.generic[(6, ..)]`)
+    /// resolving to `src` synchronized in the same session.
+    pub(crate) fn record_base_spell(&mut self, src: FormId, spell: FormId) {
+        let list = self.forms.base_spells.entry(src).or_default();
+        if !list.contains(&spell) {
+            list.push(spell);
+        }
+        let matching_jip8: Vec<FormId> = self
+            .other
+            .jip8
+            .actor_effects
+            .keys()
+            .copied()
+            .filter(|&k| k == src || self.data.base_template_source(self.unclone(k), |d| d.template_spells) == src)
+            .collect();
+        for k in matching_jip8 {
+            if let Some(cached) = self.other.jip8.actor_effects.get_mut(&k) {
+                if !cached.contains(&spell) {
+                    cached.push(spell);
+                }
+            }
+        }
+        let matching_generic: Vec<FormId> = self
+            .other
+            .generic
+            .keys()
+            .filter_map(|&(code, k)| (code == 6).then_some(k))
+            .filter(|&k| k == src || self.data.base_template_source(self.unclone(k), |d| d.template_spells) == src)
+            .collect();
+        for k in matching_generic {
+            if let Some(cached) = self.other.generic.get_mut(&(6, k)) {
+                if !cached.contains(&spell) {
+                    cached.push(spell);
+                }
+            }
+        }
+    }
+
+    /// If `spell` is in `FormChanges::base_spells` for `r`'s source (non-player ref),
+    /// record it in `RefExtra::removed_spells` so `sync_base_spells` does not re-add it.
+    pub(crate) fn note_removed_base_spell(&mut self, r: FormId, spell: FormId) {
+        if self.forms.base_spells.is_empty() || r == FormId::PLAYER_REF {
+            return;
+        }
+        if crate::functions::base_of(self, r).is_none() {
+            return;
+        }
+        let from_base = self
+            .resolve_spells_source(r)
+            .and_then(|src| self.forms.base_spells.get(&src))
+            .is_some_and(|list| list.contains(&spell));
+        if from_base {
+            let e = self.extra.entry(r).or_default();
+            if !e.removed_spells.contains(&spell) {
+                e.removed_spells.push(spell);
+            }
+        }
+    }
+
+    /// Effective base actor-effect list (`SPLO`) for `base` (following `template_spells`),
+    /// merging authored record `SPLO` entries with saved `AddSpell` base additions
+    /// (`FormChanges::base_spells`) without duplicates.
+    pub(crate) fn base_spell_list(&self, base: FormId) -> Vec<FormId> {
+        let src = self.data.base_template_source(base, |d| d.template_spells);
+        let mut out = self.data.actors.get(&src).map(|d| d.spells.clone()).unwrap_or_default();
+        if let Some(added) = self.forms.base_spells.get(&src) {
+            for &s in added {
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+        }
+        out
+    }
+
+    /// Propagate any saved `AddSpell` base additions (`FormChanges::base_spells`) onto
+    /// placed/created actor reference `r`, skipping spells explicitly removed from `r`
+    /// via `RemoveSpell`. Abilities activate via `sync_abilities`; non-ability spells
+    /// apply immediately if not already active.
+    pub(crate) fn sync_base_spells(&mut self, r: FormId) {
+        if self.forms.base_spells.is_empty() || r == FormId::PLAYER_REF {
+            return;
+        }
+        if crate::functions::base_of(self, r).is_none() {
+            return;
+        }
+        let Some(src) = self.resolve_spells_source(r) else { return };
+        let Some(added) = self.forms.base_spells.get(&src) else { return };
+        let missing: Vec<FormId> = {
+            let ex = self.extra.get(&r);
+            added
+                .iter()
+                .copied()
+                .filter(|s| {
+                    !ex.is_some_and(|e| e.spells.contains(s) || e.removed_spells.contains(s))
+                })
+                .collect()
+        };
+        if missing.is_empty() {
+            return;
+        }
+        let e = self.extra.entry(r).or_default();
+        for &spell in &missing {
+            e.spells.push(spell);
+        }
+        for spell in missing {
+            if self.spell_type(spell) != Some(SPELL_ABILITY)
+                && !self.effects.iter().any(|ef| ef.target == r && ef.source == spell && ef.permanent && ef.worn.is_none())
+            {
+                self.apply_magic_item(r, spell, None, true);
+            }
+        }
+    }
+
     /// The abilities of the actor's record: the SPLO list of the record that supplies
     /// its actor effects (template flag "Actor Effect List") [documented: schema ACBS
     /// template flags; observed: GSVictorRef's base Victor sets the flag and its
@@ -175,9 +311,11 @@ impl Game<'_> {
                     .get(&r)
                     .is_some_and(|e| e.abilities_given && e.ability_race_matches_base)
             {
+                self.sync_base_spells(r);
                 return;
             }
             if self.def_following(r, |d| d.template_spells).is_none() {
+                self.sync_base_spells(r);
                 return;
             }
         }
@@ -189,6 +327,7 @@ impl Game<'_> {
                     e.ability_race_matches_base = true;
                 }
             }
+            self.sync_base_spells(r);
             return;
         }
         let own = self.record_abilities(r);
@@ -212,6 +351,7 @@ impl Game<'_> {
         for spell in gone {
             self.dispel(r, None, |e| e.source == spell && e.worn.is_none());
         }
+        self.sync_base_spells(r);
     }
 
     /// What `r`'s active abilities add to actor value `code`, together.

@@ -97,6 +97,8 @@ pub struct Function {
     pub scripts_using: u64,
     pub condition_uses: u64,
     pub console_only: bool,
+    /// The native bytecode layout has not been verified. Source and CTDA metadata remain available.
+    pub native_decode_deferred: bool,
     pub encodings: Vec<ParamEnc>,
     pub trailer: Vec<TrailerEnc>,
     pub encoding_source: EncodingSource,
@@ -330,6 +332,7 @@ impl FunctionTable {
                     scripts_using: n("scripts_using"),
                     condition_uses: n("condition_uses"),
                     console_only: func.get("console_only").and_then(Value::as_bool).unwrap_or(false),
+                    native_decode_deferred: func.get("native_decode_deferred").and_then(Value::as_bool).unwrap_or(false),
                     encodings,
                     trailer,
                     encoding_source: source,

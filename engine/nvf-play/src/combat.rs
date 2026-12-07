@@ -1322,6 +1322,9 @@ pub struct Combat {
     /// The weapon and mod sound the player's shots last played, while it is a silenced
     /// one: its log line is written once (weapon-mods.md §7).
     silenced_logged: Option<(FormId, FormId)>,
+    /// The weapon and SoundExtender `*INTERIOR` sound the player's shots last played,
+    /// logged once per `(weapon, interior_sound)` pair (`docs/spec-notes/sound-extender.md`).
+    interior_sound_logged: Option<(FormId, FormId)>,
     /// The Fists form (WEAP `Fists`), the unarmed weapon.
     fists: Option<FormId>,
     ammo: Option<FormId>,
@@ -1493,6 +1496,7 @@ impl Combat {
             equipped: None,
             mods: 0,
             silenced_logged: None,
+            interior_sound_logged: None,
             fists,
             ammo: None,
             self_ammo: false,
@@ -3976,7 +3980,7 @@ pub(crate) fn fire(
     mut sounds: MessageWriter<PlaySound>,
     mut casings: MessageWriter<CasingFx>,
     mut loops: MessageWriter<LoopSound>,
-    (mut hud, mut vats, lens_sway, inertia, mut scaled, tweaks): (Option<ResMut<HudMessage>>, Option<ResMut<crate::vats_mode::VatsMode>>, Option<Res<crate::aim_zoom::LensSway>>, Option<Res<crate::inertia::MovementInertia>>, MessageWriter<ScaledSound>, Option<Res<crate::tweaks::TweakSettings>>),
+    (mut hud, mut vats, lens_sway, inertia, mut scaled, tweaks, location, ws): (Option<ResMut<HudMessage>>, Option<ResMut<crate::vats_mode::VatsMode>>, Option<Res<crate::aim_zoom::LensSway>>, Option<Res<crate::inertia::MovementInertia>>, MessageWriter<ScaledSound>, Option<Res<crate::tweaks::TweakSettings>>, Option<Res<crate::Location>>, Option<Res<crate::world_sounds::WorldSounds>>),
 ) {
     let keep_chosen = tweaks.as_deref().is_some_and(|t| t.keep_chosen_ammo);
     let dt = time.delta_secs();
@@ -4329,7 +4333,16 @@ pub(crate) fn fire(
                 }
                 // A weapon with a looping shoot sound (the minigun has no other) plays
                 // it for as long as shots keep coming [hypothesis: when the game does].
-                if let Some(sound) = weapon_fx.and_then(|f| f.shoot_loop) {
+                // SoundExtender dedicated interior weapon sound switching swaps to
+                // `<base_edid>INTERIOR` when firing indoors (`docs/spec-notes/sound-extender.md`).
+                let in_interior = location.as_deref().is_some_and(|at| at.interior.is_some());
+                let sound_extender = ws.as_deref().map(|w| w.sound_extender());
+                if let Some(base_sound) = weapon_fx.and_then(|f| f.shoot_loop) {
+                    let sound = if in_interior {
+                        sound_extender.map_or(base_sound, |se| se.resolve_interior(base_sound))
+                    } else {
+                        base_sound
+                    };
                     if c.looping.is_none_or(|(s, _)| s != sound) {
                         if let Some((old, _)) = c.looping {
                             loops.write(LoopSound { sound: old, on: false });
@@ -4339,10 +4352,26 @@ pub(crate) fn fire(
                     c.looping = Some((sound, LOOP_SOUND_HOLD));
                 }
                 // The player's own shot: the 2D sound where the weapon has one, the mod
-                // set's with a Silence or Suppressor mod on (weapon-mods.md §7).
+                // set's with a Silence or Suppressor mod on (weapon-mods.md §7), switched
+                // to `<edid>INTERIOR` indoors when SoundExtender has a paired `SOUN`.
                 let silenced = w.sound_mod_on(mods);
                 let shoot = weapon_fx.map(|f| f.shoot_sounds(silenced)).unwrap_or_default();
-                if let Some(sound) = shoot.own {
+                if let Some(base_sound) = shoot.own {
+                    let interior_override = in_interior
+                        .then(|| sound_extender.and_then(|se| se.resolve_interior_override(base_sound)))
+                        .flatten();
+                    let sound = interior_override.unwrap_or(base_sound);
+                    if let Some(ov) = interior_override {
+                        if c.interior_sound_logged != Some((id, ov)) {
+                            info!(
+                                "combat: {} shoots interior sound {} (SoundExtender override for {})",
+                                w.edid.as_deref().unwrap_or("?"),
+                                sound_edid(sfx.as_deref(), ov),
+                                sound_edid(sfx.as_deref(), base_sound)
+                            );
+                            c.interior_sound_logged = Some((id, ov));
+                        }
+                    }
                     if shoot.silenced && c.silenced_logged != Some((id, sound)) {
                         info!("combat: {} shoots its silenced sound {}", w.edid.as_deref().unwrap_or("?"), sound_edid(sfx.as_deref(), sound));
                     }
@@ -5908,6 +5937,13 @@ type ShotEffects<'w> = (MessageWriter<'w, PlaySound>, MessageWriter<'w, ImpactFx
 type Guard<'w> = (Option<Res<'w, PlayerControl>>, Option<Res<'w, WeaponAnim>>, Option<Res<'w, Player>>);
 
 /// Other actors' attacks (module notes): their shots go into flight as the player's do,
+type ActorAttackSound<'w> = (
+    Option<Res<'w, Sfx>>,
+    Option<Res<'w, crate::sfx::SecondListener>>,
+    Option<Res<'w, crate::world_sounds::WorldSounds>>,
+    Option<Res<'w, crate::Location>>,
+);
+
 /// their blows are dealt at once.
 #[allow(clippy::too_many_arguments)]
 fn actor_attacks(
@@ -5920,7 +5956,7 @@ fn actor_attacks(
     mut hud: Option<ResMut<HudMessage>>,
     (mut shots, mut blows): (MessageReader<ActorFire>, MessageReader<ActorStrike>),
     (mut fired, mut sounds, mut messages, mut pushes, mut scaled): ActorAttackOut,
-    (sfx, second): (Option<Res<Sfx>>, Option<Res<crate::sfx::SecondListener>>),
+    (sfx, second, ws, location): ActorAttackSound,
     (mut impacts, mut broken, mut knocks): (MessageWriter<ImpactFx>, MessageWriter<WeaponBroken>, MessageWriter<Knockback>),
     (control, anim, player): Guard,
     mut dm: ResMut<crate::dismember::Dismemberment>,
@@ -5970,10 +6006,19 @@ fn actor_attacks(
         }
         // Heard where it is fired: the weapon's 3D shoot sound, its distant one beyond
         // the 3D sound's reach, the mod set's with a Silence or Suppressor mod on the
-        // unit in use (weapon-mods.md §7).
+        // unit in use (weapon-mods.md §7), switched to `<edid>INTERIOR` indoors when
+        // SoundExtender has a paired `SOUN` (`docs/spec-notes/sound-extender.md`).
         if let Some(fx) = sfx.as_deref().and_then(|x| x.forms.weapons.get(&s.weapon)) {
             let silenced = mods != 0 && c.forms.weapons.get(&s.weapon).is_some_and(|w| w.sound_mod_on(mods));
-            let shoot = fx.shoot_sounds(silenced);
+            let mut shoot = fx.shoot_sounds(silenced);
+            let in_interior = location.as_deref().is_some_and(|at| at.interior.is_some());
+            if in_interior {
+                if let Some(se) = ws.as_deref().map(|w| w.sound_extender()) {
+                    shoot.own = shoot.own.map(|id| se.resolve_interior(id));
+                    shoot.near = shoot.near.map(|id| se.resolve_interior(id));
+                    shoot.dist = shoot.dist.map(|id| se.resolve_interior(id));
+                }
+            }
             let near_max = shoot.near.and_then(|n| sfx.as_deref().and_then(|x| x.forms.sounds.get(&n))).map_or(0.0, |n| n.max_distance);
             // From the nearer listener (split screen's player 2 too, `crate::sfx::heard_distance`).
             let distance = player.as_deref().map_or(0.0, |p| crate::sfx::heard_distance(p.eye(), second.as_deref(), seen_from));
@@ -8741,6 +8786,7 @@ mod tests {
                 equipped: Some(Some(FormId(RIFLE))),
                 mods: 0,
                 silenced_logged: None,
+            interior_sound_logged: None,
                 fists: None,
                 ammo: None,
                 self_ammo: false,
@@ -8969,6 +9015,7 @@ mod tests {
                 equipped: None,
                 mods: 0,
                 silenced_logged: None,
+            interior_sound_logged: None,
                 fists: None,
                 ammo: None,
                 self_ammo: false,
@@ -9338,6 +9385,7 @@ mod tests {
                 equipped: None,
                 mods: 0,
                 silenced_logged: None,
+            interior_sound_logged: None,
                 fists: None,
                 ammo: None,
                 self_ammo: false,
@@ -9680,6 +9728,7 @@ mod tests {
                 equipped: Some(None),
                 mods: 0,
                 silenced_logged: None,
+            interior_sound_logged: None,
                 fists: Some(FISTS),
                 ammo: None,
                 self_ammo: false,

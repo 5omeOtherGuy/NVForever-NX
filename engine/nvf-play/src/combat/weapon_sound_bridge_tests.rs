@@ -608,3 +608,182 @@ fn set_weapon_sound_drives_npc_near_distant_silenced_melee_and_block_sounds() {
     let played: Vec<FormId> = drain_play_sounds(&mut app).into_iter().map(|p| p.sound).collect();
     assert!(played.is_empty(), "clearing melee weapon shoot_3d and shoot_2d suppresses strike sound: {played:?}");
 }
+
+#[test]
+fn sound_extender_switches_player_and_npc_weapon_fire_sounds_indoors_only() {
+    use fnv_combat::fx::Sound;
+    use fnv_game::sound_extender::SoundExtenderTable;
+
+    const INT_2D: FormId = FormId(0x0000_3201);
+    const INT_3D: FormId = FormId(0x0000_3202);
+    const INT_DIST: FormId = FormId(0x0000_3203);
+    const INT_LOOP: FormId = FormId(0x0000_3204);
+    const INT_MOD_2D: FormId = FormId(0x0000_3205);
+
+    fn sub(sig: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(6 + data.len());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+    fn rec(sig: &[u8; 4], id: u32, subs: &[Vec<u8>]) -> Vec<u8> {
+        let body: Vec<u8> = subs.concat();
+        let mut out = Vec::with_capacity(24 + body.len());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&[0u8; 8]);
+        out.extend_from_slice(&body);
+        out
+    }
+    fn top(sig: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(24 + body.len());
+        out.extend_from_slice(b"GRUP");
+        out.extend_from_slice(&((24 + body.len()) as u32).to_le_bytes());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&[0u8; 12]);
+        out.extend_from_slice(body);
+        out
+    }
+
+    let mut esm = rec(b"TES4", 0, &[sub(b"HEDR", &[0, 0, 0x80, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0])]);
+    let mut souns = Vec::new();
+    for (id, edid) in [
+        (SND_2D.0, b"BaseSnd2D\0".as_slice()),
+        (INT_2D.0, b"BaseSnd2DINTERIOR\0".as_slice()),
+        (SND_3D.0, b"BaseSnd3D\0".as_slice()),
+        (INT_3D.0, b"BaseSnd3DINTERIOR\0".as_slice()),
+        (SND_DIST.0, b"BaseSndDist\0".as_slice()),
+        (INT_DIST.0, b"BaseSndDistINTERIOR\0".as_slice()),
+        (SND_LOOP.0, b"BaseSndLoop\0".as_slice()),
+        (INT_LOOP.0, b"BaseSndLoopINTERIOR\0".as_slice()),
+        (SND_MOD_2D.0, b"BaseSndMod2D\0".as_slice()),
+        (INT_MOD_2D.0, b"BaseSndMod2DInterior\0".as_slice()),
+    ] {
+        souns.extend(rec(b"SOUN", id, &[sub(b"EDID", edid)]));
+    }
+    esm.extend(top(b"SOUN", &souns));
+    let plugins = vec![fnv_esm::Plugin::parse(&esm, "InteriorGuns.esm".into()).unwrap()];
+    let lo = fnv_esm::LoadOrder::new(&plugins).unwrap();
+    let se = SoundExtenderTable::load_from_sources(&lo, std::iter::empty());
+    assert_eq!(se.interior_len(), 5);
+
+    let mut app = bridge_app();
+    {
+        let mut sfx = app.world_mut().resource_mut::<Sfx>();
+        for (id, edid, max_dist) in [
+            (INT_2D, "BaseSnd2DINTERIOR", 0.0),
+            (INT_3D, "BaseSnd3DINTERIOR", 400.0),
+            (INT_DIST, "BaseSndDistINTERIOR", 4000.0),
+            (INT_LOOP, "BaseSndLoopINTERIOR", 0.0),
+            (INT_MOD_2D, "BaseSndMod2DInterior", 0.0),
+        ] {
+            sfx.forms.sounds.insert(
+                id,
+                Sound { edid: Some(edid.into()), max_distance: max_dist, ..Sound::default() },
+            );
+        }
+    }
+    app.insert_resource(crate::world_sounds::WorldSounds::with_sound_extender(se));
+    app.insert_resource(crate::Location { world: 0x0000_003C, interior: None });
+
+    // Equip pistol for player.
+    {
+        let mut c = app.world_mut().resource_mut::<Combat>();
+        c.weapon = Some(WEAP_PISTOL);
+        c.equipped = Some(Some(WEAP_PISTOL));
+        c.mods = 0;
+        let w = c.forms.weapons[&WEAP_PISTOL].clone();
+        c.cycle = Some(Cycle::new(&w, Timing::of(&w, &ClipTiming::default(), &c.tuning), true, 8));
+    }
+    app.world_mut().resource_mut::<WeaponAnim>().ready = true;
+    app.world_mut().resource_mut::<PlayerControl>().weapon_out = true;
+    app.update();
+    drain_play_sounds(&mut app);
+    drain_loop_sounds(&mut app);
+
+    // 1) Outdoors (interior == None): player fires exterior SND_2D + SND_LOOP; NPC fires SND_3D.
+    app.world_mut().resource_mut::<PlayerControl>().trigger = true;
+    app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
+    app.world_mut().write_message(ActorFire {
+        shooter: NPC_REF,
+        weapon: WEAP_PISTOL,
+        origin: [50.0, 0.0, 0.0],
+        aim: [1.0, 0.0, 0.0],
+        cone: 0.0,
+        muzzle: None,
+        harmless: true,
+        sure: None,
+    });
+    app.update();
+    let out_played: Vec<FormId> = drain_play_sounds(&mut app).into_iter().map(|p| p.sound).collect();
+    let out_loops = drain_loop_sounds(&mut app);
+    assert!(out_played.contains(&SND_2D), "outdoors player shot uses exterior 2D sound: {out_played:?}");
+    assert!(out_played.contains(&SND_3D), "outdoors NPC shot uses exterior 3D sound: {out_played:?}");
+    assert!(out_loops.iter().any(|l| l.sound == SND_LOOP && l.on), "outdoors player shot uses exterior loop");
+
+    // Release trigger and move indoors (Location::interior = Some(cell)).
+    app.world_mut().resource_mut::<PlayerControl>().trigger = false;
+    app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.3));
+    app.update();
+    drain_play_sounds(&mut app);
+    drain_loop_sounds(&mut app);
+
+    app.world_mut().resource_mut::<crate::Location>().interior = Some(0x0010_3DF9);
+    app.world_mut().resource_mut::<PlayerControl>().trigger = true;
+    app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.25));
+    app.world_mut().write_message(ActorFire {
+        shooter: NPC_REF,
+        weapon: WEAP_PISTOL,
+        origin: [50.0, 0.0, 0.0],
+        aim: [1.0, 0.0, 0.0],
+        cone: 0.0,
+        muzzle: None,
+        harmless: true,
+        sure: None,
+    });
+    app.world_mut().write_message(ActorFire {
+        shooter: NPC_REF,
+        weapon: WEAP_PISTOL,
+        origin: [1000.0, 0.0, 0.0],
+        aim: [1.0, 0.0, 0.0],
+        cone: 0.0,
+        muzzle: None,
+        harmless: true,
+        sure: None,
+    });
+    app.update();
+    let in_played: Vec<FormId> = drain_play_sounds(&mut app).into_iter().map(|p| p.sound).collect();
+    let in_loops = drain_loop_sounds(&mut app);
+    assert!(in_played.contains(&INT_2D), "indoors player shot switches to *INTERIOR 2D sound: {in_played:?}");
+    assert!(in_played.contains(&INT_3D), "indoors near NPC shot switches to *INTERIOR 3D sound: {in_played:?}");
+    assert!(in_played.contains(&INT_DIST), "indoors distant NPC shot switches to *INTERIOR dist sound: {in_played:?}");
+    assert!(in_loops.iter().any(|l| l.sound == INT_LOOP && l.on), "indoors player shot switches to *INTERIOR loop");
+
+    // 3) Indoors with Silence mod: switches to mixed-case *Interior silenced sound.
+    app.world_mut().resource_mut::<PlayerControl>().trigger = false;
+    app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.25));
+    app.update();
+    drain_play_sounds(&mut app);
+    app.world_mut().resource_mut::<Combat>().mods = 1;
+    app.world_mut().resource_mut::<PlayerControl>().trigger = true;
+    app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.25));
+    app.update();
+    let sil_played: Vec<FormId> = drain_play_sounds(&mut app).into_iter().map(|p| p.sound).collect();
+    assert!(sil_played.contains(&INT_MOD_2D), "indoors silenced shot switches to *Interior mod sound: {sil_played:?}");
+
+    // 4) Unmodded vanilla (empty WorldSounds) indoors -> plays exterior SND_2D unchanged.
+    app.world_mut().resource_mut::<PlayerControl>().trigger = false;
+    app.world_mut().resource_mut::<Combat>().mods = 0;
+    app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.25));
+    app.update();
+    drain_play_sounds(&mut app);
+    app.insert_resource(crate::world_sounds::WorldSounds::default());
+    app.world_mut().resource_mut::<PlayerControl>().trigger = true;
+    app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.25));
+    app.update();
+    let van_played: Vec<FormId> = drain_play_sounds(&mut app).into_iter().map(|p| p.sound).collect();
+    assert!(van_played.contains(&SND_2D), "vanilla empty SoundExtenderTable keeps exterior 2D indoors: {van_played:?}");
+}

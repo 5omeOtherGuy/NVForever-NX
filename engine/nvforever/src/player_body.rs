@@ -171,6 +171,16 @@ pub fn sway_runs(advanced: bool, switch: bool, third_view: bool, idle_holds: boo
     advanced && switch && !third_view && !idle_holds && (!pipboy_up || live)
 }
 
+/// The clock the arms' sway and the first-person head bob step on: the game's `dt`, but
+/// under the full Pip-Boy the clip's own (`pipboy_dt`), which runs on while the picture
+/// stands still (`--menu-pause`). Both are switched off there ([`sway_runs`]) and fade
+/// out; on the game's clock, 0 with the picture frozen, their fade never ran and the
+/// offsets the arms had when the Pip-Boy came up (a turn's lag, a walk's bob) stayed on
+/// for the whole raise, so it ended somewhere else each time (#6141).
+pub fn rig_dt(dt: f32, pipboy_dt: f32, full_pipboy: bool) -> f32 {
+    if full_pipboy { pipboy_dt } else { dt }
+}
+
 /// How much of the Pip-Boy clip shows at `t` seconds into it: up over its first
 /// [`PIPBOY_BLEND`], down over its last (smoothstep).
 pub fn pipboy_ease(t: f32) -> f32 {
@@ -1481,6 +1491,9 @@ struct Motion {
     velocity: Vec2,
     /// The first-person arms' sway (`view_sway.rs`).
     sway: ViewSway,
+    /// Under the full Pip-Boy: seconds of its clock since it came up, and whether the
+    /// sway and bob were out (logged once, #6141). `None` with no full Pip-Boy.
+    pipboy_rig: Option<(f32, bool)>,
     /// The camera's bob: first person's, and the third-person pivot's smoothing
     /// (`head_bob.rs`).
     head: crate::head_bob::HeadBob,
@@ -1560,6 +1573,7 @@ impl Default for Motion {
             names: HashMap::new(),
             velocity: Vec2::ZERO,
             sway: ViewSway::default(),
+            pipboy_rig: None,
             head: crate::head_bob::HeadBob::default(),
             moved_at: [None; 2],
             lower: WeaponLower::default(),
@@ -4953,9 +4967,17 @@ fn drive_body(
     // The arms sway in first person by themselves: not under the full Pip-Boy or an idle; under the
     // live one (the glance) a little, with no weapon's doings (it is hidden).
     let live = pip.live && pipboy.is_some();
+    // The Pip-Boy clip's own clock: it runs on while the picture stands still
+    // (`--menu-pause`), the game's `dt` being 0 then.
+    let pipboy_dt = if pipboy.is_some() && !paused.as_deref().is_some_and(|p| p.0) {
+        dt.max(play_clock.as_deref().and_then(nvf_play::pause::PlayClock::frame_secs).unwrap_or(0.0))
+    } else {
+        0.0
+    };
+    let rig_dt = rig_dt(dt, pipboy_dt, pipboy.is_some() && !live);
     let sway = body.first.as_ref().map_or(SwayPose::NONE, |f| {
         m.sway.update(SwayInput {
-            dt,
+            dt: rig_dt,
             heading: player.heading,
             pitch: player.pitch,
             velocity: m.velocity,
@@ -4992,7 +5014,7 @@ fn drive_body(
     // weapon together (`head_bob.rs`).
     if let Some(f) = body.first.as_ref() {
         let o = m.head.first_person(crate::head_bob::BobInput {
-            dt,
+            dt: rig_dt,
             speed: m.speed,
             phase: f.animator.phase,
             heading: player.heading,
@@ -5017,6 +5039,19 @@ fn drive_body(
         at = [at[0] + o.x, at[1] + o.y, at[2] + o.z];
         moved[1] = o != Vec3::ZERO;
     }
+    // Under the full Pip-Boy the sway and the bob fade out on its clock: say once when
+    // they are out, and how far into the raise (#6141; smoke `pipboy-raise-rig-out`).
+    m.pipboy_rig = if pipboy.is_some() && !live {
+        let (secs, told) = m.pipboy_rig.unwrap_or((0.0, false));
+        let secs = secs + rig_dt;
+        let out = !moved[0] && !moved[1];
+        if out && !told {
+            info!("pipboy: the arms' sway and bob are out {secs:.2} s after it came up");
+        }
+        Some((secs, told || out))
+    } else {
+        None
+    };
     for (at, moved) in m.moved_at.iter_mut().zip(moved) {
         if moved {
             *at = Some(time.elapsed_secs());
@@ -5111,11 +5146,6 @@ fn drive_body(
         m.sights_told = !m.sights_told;
         info!("true iron sights: {}", if m.sights_told { "the sights are on the eye" } else { "off the eye" });
     }
-    let pipboy_dt = if pipboy.is_some() && !paused.as_deref().is_some_and(|p| p.0) {
-        dt.max(play_clock.as_deref().and_then(nvf_play::pause::PlayClock::frame_secs).unwrap_or(0.0))
-    } else {
-        0.0
-    };
     let first = Posed { root: Transform { translation: Vec3::from_array(at), rotation: Quat::from_rotation_z(-held), ..root }, look_pitch: pitch, special: &idles.first, sequences: &sequences.first, sequence_dt: dt.max(sequences.first_menu_dt), pipboy_dt, pipboy, check: None, sway, sights };
     // With movement inertia the arms' looping clips have their seams smoothed (the idle's
     // hand turned back in one frame at each loop; `nvf_assets::anim_blend` `Seams`).
@@ -5619,6 +5649,34 @@ mod tests {
         assert!(!sway_runs(true, true, true, false, true, true));
         assert!(!sway_runs(true, true, false, true, true, true));
         assert!(!sway_runs(false, true, false, false, true, true));
+    }
+
+    /// Under the full Pip-Boy with the picture frozen (the game's `dt` 0) the sway and the
+    /// head bob still fade out on the clip's clock and end at none, whatever the arms were
+    /// doing when it came up (#6141); elsewhere they keep the game's clock.
+    #[test]
+    fn the_rig_fades_out_under_a_frozen_full_pipboy() {
+        use crate::view_sway::{SwayInput, SwayPose, ViewSway};
+        assert_eq!(rig_dt(1.0 / 60.0, 0.0, false), 1.0 / 60.0);
+        assert_eq!(rig_dt(0.0, 1.0 / 60.0, true), 1.0 / 60.0);
+        let mut sway = ViewSway::default();
+        let mut bob = crate::head_bob::HeadBob::default();
+        // Walking ahead while turning the view, for a second.
+        let walking = |i: usize| SwayInput { dt: 1.0 / 60.0, heading: i as f32 * 0.03, pitch: 0.4, velocity: Vec2::new(0.0, 250.0), phase: (i as f32 / 60.0).fract(), on: true, ..SwayInput::default() };
+        for i in 0..60 {
+            sway.update(walking(i));
+            bob.first_person(crate::head_bob::BobInput { dt: 1.0 / 60.0, speed: 250.0, phase: (i as f32 / 60.0).fract(), heading: 0.0, sights: false, sneaking: false, airborne: false, velocity: Vec2::new(0.0, 250.0), vertical: 0.0, out_of_breath: true, hard_landings: true, landing: true, on: true, breathing: false, kick: 0.0, punch: Vec3::ZERO, sprint: 0.0, winded: 0.0 });
+        }
+        assert_ne!(sway.update(walking(60)), SwayPose::NONE, "the arms sway before");
+        // The full Pip-Boy comes up and the picture stands still: the game's dt is 0.
+        let dt = rig_dt(0.0, 1.0 / 60.0, true);
+        let (mut p, mut o) = (SwayPose::NONE, Vec3::ONE);
+        for _ in 0..(1.5 * 60.0) as usize {
+            p = sway.update(SwayInput { dt, on: false, ..walking(60) });
+            o = bob.first_person(crate::head_bob::BobInput { dt, speed: 250.0, phase: 0.0, heading: 0.0, sights: false, sneaking: false, airborne: false, velocity: Vec2::new(0.0, 250.0), vertical: 0.0, out_of_breath: true, hard_landings: true, landing: false, on: false, breathing: false, kick: 0.0, punch: Vec3::ZERO, sprint: 0.0, winded: 0.0 });
+        }
+        assert_eq!(p, SwayPose::NONE);
+        assert_eq!(o, Vec3::ZERO);
     }
 
     /// What the live Pip-Boy shows is the sway's own breathing at rest and its bob walking, a

@@ -213,6 +213,11 @@ pub(crate) fn put_ref(g: &mut Game, r: FormId, cell: Option<FormId>, pos: [f32; 
     if let Some(a) = angles {
         s.rot = a;
     }
+    if r == FormId::PLAYER_REF {
+        if let Some(a) = angles {
+            g.player_heading = Some(a[2]);
+        }
+    }
     if g.ref_script(r).is_some() {
         g.moved.insert(r);
     }
@@ -483,6 +488,9 @@ pub fn set_angle(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     }
     let v = a.num(1)?.to_radians() as f32;
     g.world.get(r).map_err(|e| e.to_string())?.rot[i] = v;
+    if r == FormId::PLAYER_REF && i == 2 {
+        g.player_heading = Some(v);
+    }
     placed_by_script(g, r, false);
     none()
 }
@@ -846,12 +854,22 @@ pub fn rotate(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 }
 
 impl Game<'_> {
+    /// Take and clear the player reference Z heading written by scripts (`SetAngle`,
+    /// `SetAngleEx`, `RotateAroundPoint`, `Rotate`) since the last call, in radians.
+    pub fn take_player_heading(&mut self) -> Option<f32> {
+        self.player_heading.take()
+    }
+
     /// Apply this frame's Rotate calls ([`rotate`]), angles kept within ±π.
     pub(crate) fn apply_rotations(&mut self, dt: f64) {
         for (r, (axis, speed)) in std::mem::take(&mut self.rotations) {
             let Ok(s) = self.world.get(r) else { continue };
             let a = s.rot[axis] as f64 + (speed * dt).to_radians();
-            s.rot[axis] = (a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) as f32 - std::f32::consts::PI;
+            let v = (a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) as f32 - std::f32::consts::PI;
+            s.rot[axis] = v;
+            if r == FormId::PLAYER_REF && axis == 2 {
+                self.player_heading = Some(v);
+            }
             self.turned.insert(r);
         }
     }

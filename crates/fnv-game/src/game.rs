@@ -353,6 +353,12 @@ pub struct RefExtra {
     /// ([`Game::package_held`], issue #3041). Cleared when a new package is chosen.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub package_relocated: bool,
+    /// The actor reached the location of a current package whose type has no done state
+    /// (Guard, Sandbox, Sleep, ...): Must Reach Location no longer holds it, Must
+    /// Complete still does ([`Game::package_held`], issue #6045). Cleared when a package
+    /// is chosen.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub package_reached: bool,
     /// Once Per Day packages: GameDaysPassed when the actor last chose each.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub package_chosen_at: BTreeMap<FormId, f32>,
@@ -1923,6 +1929,10 @@ pub struct Game<'a> {
     /// The idle animations actors were asked to play (`crate::idles::IdleRequest`), for
     /// the layer that animates actors to take.
     pub idle_requests: Vec<crate::idles::IdleRequest>,
+    /// Script packages RemoveScriptPackage took off an actor (actor, package), for the
+    /// layer that animates actors: an idle that package asked for stops now (#6148).
+    /// Not saved.
+    pub package_idle_stops: Vec<(FormId, FormId)>,
     /// Actors a script's `PickIdle` asked to choose an idle from the idle tree
     /// (`crate::idles::pick_idle`), for the layer that animates actors to take: it knows
     /// their animation folder. Each actor once. Not part of the saved state.
@@ -3415,6 +3425,7 @@ impl<'a> Game<'a> {
             knockout_news: Vec::new(),
             magic_news: Vec::new(),
             idle_requests: Vec::new(),
+            package_idle_stops: Vec::new(),
             idle_picks: Vec::new(),
             activate_idles: Vec::new(),
             activate_walk: None,
@@ -6708,6 +6719,9 @@ impl<'a> Game<'a> {
     pub fn close_menu(&mut self) -> Option<u16> {
         let m = self.menu.take()?;
         self.other.jip9.invalidate_cursor_warp();
+        // Closed before the engine drew it (CloseActiveMenu in the script that showed it):
+        // it never opens (#6144).
+        self.drop_menu_requests(m);
         if m == menus::TUTORIAL {
             // The underlying menu was open throughout the tutorial.
             self.menu = self.menu_under.take();
@@ -6758,6 +6772,54 @@ impl<'a> Game<'a> {
             closed.extend(self.close_menu());
         } else if let Some(code) = covered.filter(|&code| self.engine_menu_closed(code)) {
             closed.push(code);
+        }
+        closed
+    }
+
+    /// The requests of a menu scripts asked for that the engine has not drawn yet
+    /// (ShowBarterMenu, ShowRepairMenu, ShowRecipeMenu, the casino games, Caravan: they wait
+    /// in the `*_requests` queues until the engine opens the menu and takes them off). Gone
+    /// with the menu, a closed menu is never drawn (#6144). True when some were waiting.
+    fn drop_menu_requests(&mut self, code: u16) -> bool {
+        fn drop<T>(v: &mut Vec<T>) -> bool {
+            !std::mem::take(v).is_empty()
+        }
+        match code {
+            menus::BARTER => drop(&mut self.barter_requests),
+            crate::crafting::RECIPE_MENU => drop(&mut self.recipe_requests),
+            crate::repair::REPAIR_SERVICES_MENU => drop(&mut self.repair_requests),
+            crate::roulette::MENU_CODE => drop(&mut self.roulette_requests),
+            crate::slots::MENU_CODE => drop(&mut self.slots_requests),
+            crate::blackjack::MENU_CODE => drop(&mut self.blackjack_requests),
+            crate::caravan::MENU_CODE => drop(&mut self.caravan_requests),
+            _ => false,
+        }
+    }
+
+    /// A script's `con_CloseAllMenus`: every menu scripts asked for that the engine has not
+    /// drawn yet goes, its requests too, so a menu shown and closed in the same frame is
+    /// never drawn (#6144: the Pip-Boy 2500 mod equips its Pip-Boy between `ShowRepairMenu`
+    /// and `con_CloseAllMenus`) [hypothesis: the original draws nothing of such a menu;
+    /// design: a menu the engine already drew is left to it]. Returns the menu closed.
+    pub fn drop_undrawn_menus(&mut self) -> Option<u16> {
+        let open = self.menu;
+        let closed = match open {
+            Some(m) if self.drop_menu_requests(m) => {
+                self.close_menu();
+                Some(m)
+            }
+            _ => None,
+        };
+        for code in [
+            menus::BARTER,
+            crate::crafting::RECIPE_MENU,
+            crate::repair::REPAIR_SERVICES_MENU,
+            crate::roulette::MENU_CODE,
+            crate::slots::MENU_CODE,
+            crate::blackjack::MENU_CODE,
+            crate::caravan::MENU_CODE,
+        ] {
+            self.drop_menu_requests(code);
         }
         closed
     }

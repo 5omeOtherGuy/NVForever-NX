@@ -429,8 +429,11 @@ impl Game<'_> {
         // Chemist and the like lengthen positive durations on chems and stimpaks
         // (including Hardcore Stimpak heal-over-time; non-Hardcore instant stimpaks have
         // duration 0 and stay unchanged) [documented: GECK wiki Entry Point,
-        // "Modify Positive Chem Duration"; hypothesis: scoped to Chems (ETYP 10) and
-        // Stimpak (ETYP 11) equip types].
+        // "Modify Positive Chem Duration"; observed 2026-11-25: probe
+        // w6d7p2_14_chemist_durations_fixed in
+        // tools/capture/nvse/catalogs/wave6d7_chemist_stimpak.json confirms
+        // Chems (ETYP 10) and Hardcore Stimpak (ETYP 11) double while Food/Alcohol
+        // stay unchanged].
         let duration = if matches!(def.equip_type, EQUIP_CHEMS | EQUIP_STIMPAK) {
             perk(self, crate::perks::MODIFY_POSITIVE_CHEM_DURATION, 1.0)
         } else {

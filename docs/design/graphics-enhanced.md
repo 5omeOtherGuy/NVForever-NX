@@ -5004,9 +5004,16 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 - *Bent normals* (#6076; with Ambient occlusion on): the sky's image-based diffuse light is
   looked up along the occlusion's bent normal (§3.1.1, "Bent normal output") instead of
   the shading normal, so walls, overhangs, porches and boulders take the light of the open
-  part of the sky and ground; the reflection vector R, and so the specular, is left as it
-  was (ssao_lighting/hook.rs `PHYSICAL_ENV_LIGHT_HOOKED`, ssao_lighting.wesl
-  `nvf_physical_bent_normal`; world views only, never first-person shapes) [design]. The
+  part of the sky and ground (ssao_lighting/hook.rs `PHYSICAL_ENV_LIGHT_HOOKED`,
+  ssao_lighting.wesl `nvf_physical_bent_normal`; world views only, never first-person
+  shapes) [design]. The reflection vector R is left as it was, but the specular is not
+  wholly: the hook hands the bent normal to Bevy's whole environment lookup, whose specular
+  direction is the normal turned toward R by the smoothness (vendored environment_map.wesl
+  `radiance_sample_direction`), so rough reflections bend with it, the reflection cube's
+  on rough authored materials included; smooth ones keep R [documented: vendored bevy_pbr
+  light_probe/environment_map.wesl, `compute_radiances` and `radiance_sample_direction`].
+  Bending only the diffuse lookup needs a separate diffuse direction in that
+  lookup (not done). The
   half-resolution texture is upsampled as the occlusion is (a 3 × 3 depth-aware tent with
   the same near and soft depth tolerances, the soft one taken with distance and where few
   texels share the surface); texels on the sky, beyond the distance cap or with a
@@ -5084,7 +5091,7 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | the bent normal's soft pull in the first denoise stage (`denoise_bent`) | 0.65 of the occlusion's pull | [design, #6076] |
 | bent normal kept (both denoise stages, the lighting's upsample) | length over 0.01 and confidence over 0.01 | [design, #6076] |
 | the bent normal's upsample (ssao_lighting.wesl `nvf_physical_bent_normal`) | 3 × 3 tent; near tolerance (0.08 + 0.30 b) d + 10, soft 0.60 d + 110 units, b = smoothstep(110, 420, d); soft share at least 0.85 b, or as the near weights fall from 0.90 to 0.35 of the tent | [design, #6076] as `nvf_physical_occlusion`'s upsample |
-| the bent normal's blend into the shading normal | 0.65 × confidence × alignment; confidence = the texel's × smoothstep(`NVF_AO_MIN_WEIGHT`, 0.12, summed weight); alignment = smoothstep(−0.15, 0.35, cos) | [design, #6076] the 0.65 keeps normal-map relief; diffuse IBL only, R unchanged |
+| the bent normal's blend into the shading normal | 0.65 × confidence × alignment; confidence = the texel's × smoothstep(`NVF_AO_MIN_WEIGHT`, 0.12, summed weight); alignment = smoothstep(−0.15, 0.35, cos) | [design, #6076] the 0.65 keeps normal-map relief; R unchanged, but rough specular bends with it (Bevy's `radiance_sample_direction`) |
 | sun soft-shadow size (sky.rs `physical_sun_pcss_size`) | 0.032 (low) to 0.018 (high), smoothstep(0.18, 0.70) of the elevation's sine (its magnitude for the moon); outdoors and under this row only | [design, #6076] wider than the solar angular radius (~0.0047) for softer golden-hour penumbras |
 | cascades with contact-hardening shadows (shadows.wesl `sample_directional_cascade`) | 0 and 1; 2 and on the usual filter; none under the Fast shadow filter (`Hardware2x2`) | [design, #6076] cost |
 | blocker search (shadow_sampling.wesl `nvf_sample_directional_pcss`) | 1 centre tap + 8 rotated Vogel taps, point-sampled (`textureLoad`), with uphill receiver-plane depth adjustment (`max(n·l, 0.25)`); radius 2.5 + 180 × size / texel size texels, held to 2.5 up to the cascade's largest penumbra | [design, #6076] |

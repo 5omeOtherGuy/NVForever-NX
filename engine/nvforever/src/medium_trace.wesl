@@ -41,6 +41,24 @@ struct MediumTrace {
 @group(0) @binding(3) var noise_sampler: sampler;
 @group(0) @binding(4) var noise_erosion: texture_3d<f32>;
 
+@if(NVF_AERIAL_LUT)
+struct NvfCloudAerial {
+    world_from_clip: mat4x4<f32>,
+    unjittered_clip_from_world: mat4x4<f32>,
+    sun_dir: vec4<f32>,
+    params: vec4<f32>,
+    weather_fog: vec4<f32>,
+    weather_range: vec4<f32>,
+    mist: vec4<f32>,
+    preset: vec4<f32>,
+}
+@if(NVF_AERIAL_LUT)
+@group(1) @binding(0) var<uniform> nvf_aerial: NvfCloudAerial;
+@if(NVF_AERIAL_LUT)
+@group(1) @binding(1) var nvf_aerial_lut: texture_3d<f32>;
+@if(NVF_AERIAL_LUT)
+@group(1) @binding(2) var nvf_aerial_sampler: sampler;
+
 struct TraceOutput {
     @location(0) light: vec4<f32>,
     @location(1) hit_distance: f32,
@@ -132,6 +150,20 @@ fn medium_offset(texel: vec2<u32>, phase: u32, mode: u32, cycle: u32) -> f32 {
     return fract(spatial + turn);
 }
 
+@if(NVF_AERIAL_LUT)
+fn medium_apply_aerial(s: MediumSample, uv: vec2<f32>, view: u32) -> MediumSample {
+    if view != 0u || s.hit_distance <= 0.0 || s.transmittance >= F16_ONE_FROM || nvf_aerial.weather_range.w < 0.5 {
+        return s;
+    }
+    let d_max = max(nvf_aerial.params.x, 1.0);
+    let w = sqrt(clamp(s.hit_distance / d_max, 0.0, 1.0));
+    let lut = textureSampleLevel(nvf_aerial_lut, nvf_aerial_sampler, vec3<f32>(clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), w), 0.0);
+    let near_fade = smoothstep(0.0, 1.0 / 32.0, w);
+    let air_t = mix(1.0, clamp(lut.a, 0.0, 1.0), near_fade);
+    let air_l = lut.rgb * near_fade;
+    return MediumSample(s.colour * air_t + air_l * (1.0 - s.transmittance), s.transmittance, s.hit_distance);
+}
+
 @fragment
 fn medium_trace_refined(in: FullscreenVertexOutput) -> TraceOutput {
     let dir = medium_ray_dir(in.position.xy);
@@ -152,7 +184,14 @@ fn medium_trace_refined(in: FullscreenVertexOutput) -> TraceOutput {
         // The first prototype's per-pixel start offset, from the same pixel position: at the
         // render size the buffer's texel is the main pass's pixel.
         let dither = vc_dither(in.position.xy, u32(medium.grid.z), volume.flags.y > 0.5);
-        s = vc_trace_refined(ray, dither, noise_base, noise_sampler, noise_erosion, volume);
+        var vol = volume;
+        @if(NVF_AERIAL_LUT)
+        if nvf_aerial.weather_range.w > 0.5 {
+            vol.air_low.w = 0.0;
+        }
+        s = vc_trace_refined(ray, dither, noise_base, noise_sampler, noise_erosion, vol);
+        @if(NVF_AERIAL_LUT)
+        s = medium_apply_aerial(s, in.position.xy / max(medium.grid.xy, vec2<f32>(1.0)), view);
     }
     return medium_output(s);
 }
@@ -164,13 +203,21 @@ fn medium_trace_tiles_refined(in: FullscreenVertexOutput) -> TraceOutput {
     let phase = u32(medium.tiles.x);
     let side = clamp(u32(medium.tiles.z), 1u, 3u);
     let texel = side * tile + medium_corner(tile, size, phase, side);
-    let ray = MediumRay(medium.origin.xyz, medium_ray_dir(vec2<f32>(texel) + 0.5), 0.0, medium.grid.w, medium.origin.w);
+    let frag = vec2<f32>(texel) + 0.5;
+    let ray = MediumRay(medium.origin.xyz, medium_ray_dir(frag), 0.0, medium.grid.w, medium.origin.w);
     var s: MediumSample;
     let view = vc_view_code(volume);
     if view == 1u || view == 2u || view == 4u {
         s = vc_view_sample(ray, view, noise_base, noise_sampler, noise_erosion, volume);
     } else {
-        s = vc_trace_refined(ray, medium_offset(texel, phase, u32(medium.tiles.y), side * side), noise_base, noise_sampler, noise_erosion, volume);
+        var vol = volume;
+        @if(NVF_AERIAL_LUT)
+        if nvf_aerial.weather_range.w > 0.5 {
+            vol.air_low.w = 0.0;
+        }
+        s = vc_trace_refined(ray, medium_offset(texel, phase, u32(medium.tiles.y), side * side), noise_base, noise_sampler, noise_erosion, vol);
+        @if(NVF_AERIAL_LUT)
+        s = medium_apply_aerial(s, frag / max(medium.grid.xy, vec2<f32>(1.0)), view);
     }
     return medium_output(s);
 }

@@ -150,6 +150,7 @@ pub fn opening_clock_app(clock: Option<NewGameClock>, packages: bool) -> App {
         .add_message::<ItemUsed>()
         .add_message::<crate::furniture::UseFurniture>()
         .add_message::<crate::terminal::OpenTerminal>()
+        .add_message::<crate::lockpick::OpenLockpick>()
         .add_message::<crate::save::LoadRefused>()
         .add_systems(Update, run_scripts.in_set(PlaySet::Scripts));
     if let Some(clock) = clock {

@@ -18,7 +18,7 @@
 
 use crate::game::Game;
 use fnv_script::vm::XVal;
-use fnv_ui::{MemSource, Source, Value};
+use fnv_ui::{Count, MemSource, Source, TileId, Value};
 
 
 /// GetUIFloat's answer for a path that names no trait [documented: GetUIFloat, "Returns
@@ -49,15 +49,46 @@ fn num(args: &[XVal], k: usize) -> f64 {
     }
 }
 
-fn set_float(g: &mut Game<'_>, path: &str, count: fnv_ui::Count, value: f64) -> bool {
-    if g.ui_tree.set_by_script(path, count, Value::Num(value)) {
+fn accepts_missing_trait(g: &Game<'_>, tile: TileId) -> bool {
+    crate::ui_loading::accepts_new_user_traits(g, g.ui_tree.root_of(tile))
+}
+
+fn default_visibility_tile(g: &Game<'_>, path: &str, count: Count) -> Option<TileId> {
+    g.ui_tree.missing_visibility_target(path, count)
+        .filter(|&tile| crate::ui_loading::accepts_default_visibility(g, g.ui_tree.root_of(tile)))
+}
+
+fn get_float(g: &mut Game<'_>, path: &str, count: Count) -> Option<f64> {
+    g.ui_tree.get_counted(path, count).map(Value::num)
+        .or_else(|| default_visibility_tile(g, path, count).map(|_| 1.0))
+}
+
+fn set_script_value(g: &mut Game<'_>, path: &str, count: Count, value: Value) -> bool {
+    let Err(value) = g.ui_tree.try_set_by_script(path, count, value) else { return true };
+    if let Some(tile) = default_visibility_tile(g, path, count) {
+        g.ui_tree.set_trait(tile, "visible", value);
         return true;
     }
-    let Some((tile, name)) = g.ui_tree.missing_user_trait_target(path, count) else { return false };
-    if !crate::ui_loading::accepts_new_user_traits(g, g.ui_tree.root_of(tile)) {
+    let Some((tile, name)) = g.ui_tree.missing_user_trait_target(path, count)
+        .or_else(|| {
+            matches!(value, Value::Num(_))
+                .then(|| g.ui_tree.missing_builtin_numeric_trait_target(path, count))
+                .flatten()
+        })
+        .filter(|&(tile, _)| accepts_missing_trait(g, tile))
+    else {
         return false;
+    };
+    g.ui_tree.set_trait(tile, name, value);
+    true
+}
+
+fn mod_float(g: &mut Game<'_>, path: &str, by: f64) -> bool {
+    if g.ui_tree.mod_float_by_script(path, by) {
+        return true;
     }
-    g.ui_tree.set_trait(tile, name, Value::Num(value));
+    let Some(tile) = default_visibility_tile(g, path, Count::FromLast) else { return false };
+    g.ui_tree.set_trait(tile, "visible", Value::Num(1.0 + by));
     true
 }
 
@@ -104,6 +135,7 @@ fn click(g: &mut Game, tile: Option<fnv_ui::TileId>, times: usize) -> bool {
         g.ui_used = true;
         crate::ui_hud::flush(g);
     }
+    g.apply_script_item_filter_click(tile, times);
     g.ui_pointer.stamp = crate::dialogue::conversation_stamp(g.dialogue_serial, g.dialogue.as_ref());
     for _ in 0..times {
         g.ui_pointer.script_click(&mut g.ui_tree, tile);
@@ -184,11 +216,12 @@ fn mcm_mass(ui: &mut fnv_ui::Ui, args: &[XVal], value: Value) {
 /// the page's example `HUDMainMenu/RadiationMeter/radiation_text/depth` -50, and 0 with
 /// ExcludeMenuRoot]. Whether a parent without `locus` stops the sum is open
 /// [hypothesis: it does not; the page counts "all parent tiles with an active locus"].
-fn inherited(ui: &fnv_ui::Ui, path: &str, exclude_root: bool) -> Option<f64> {
+fn inherited(g: &mut Game<'_>, path: &str, exclude_root: bool) -> Option<f64> {
     let (tile_path, name) = path.rsplit_once(['/', '\\'])?;
     if !["x", "y", "depth"].iter().any(|t| t.eq_ignore_ascii_case(name)) {
-        return ui.get_float(path);
+        return get_float(g, path, Count::FromLast);
     }
+    let ui = &mut g.ui_tree;
     // A tile without the trait counts 0 [observed: radiation_text has no depth in
     // hud_main_menu.xml, and the example still gives -50].
     let mut id = ui.find_tile(tile_path)?;
@@ -237,26 +270,29 @@ pub fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, Stri
     // end [hypothesis: mod minigames inject a component whose
     // traits copy the screen's size and read them on the next line].
     if matches!(lname, "getuifloat" | "getuifloatalt" | "getuifloatinherited" | "getuistring") {
+        if lname == "getuistring" {
+            g.refresh_ui_player_text();
+        }
         g.ui_tree.update_values();
     }
     Some(Ok(match lname {
         // The extender's own four count `*:N` from the first child, JIP's from the last
         // (`fnv_ui::Count`) [observed: menu-xml.md §10.1; hud.md §14.8; documented: MCM
         // Guide v6, menu-xml.md §10.4].
-        "getuifloat" => XVal::Num(g.ui_tree.get_counted(&path, fnv_ui::Count::FromFirst).map_or(NOT_FOUND, Value::num)),
-        "getuifloatalt" => XVal::Num(g.ui_tree.get_float(&path).unwrap_or(NOT_FOUND)),
-        "getuifloatinherited" => XVal::Num(inherited(&g.ui_tree, &path, num(args, 1) != 0.0).unwrap_or(NOT_FOUND)),
+        "getuifloat" => XVal::Num(get_float(g, &path, Count::FromFirst).unwrap_or(NOT_FOUND)),
+        "getuifloatalt" => XVal::Num(get_float(g, &path, Count::FromLast).unwrap_or(NOT_FOUND)),
+        "getuifloatinherited" => XVal::Num(inherited(g, &path, num(args, 1) != 0.0).unwrap_or(NOT_FOUND)),
         "getuistring" => XVal::Str(match g.ui_tree.get(&path) {
             Some(Value::Str(s)) => s.clone(),
             _ => String::new(),
         }),
         // A script's write keeps its value over the trait's file expression
         // (`fnv_ui::Ui::set_by_script`) [hypothesis: as the original, menu-xml.md §6 q3].
-        "setuifloat" => yes(set_float(g, &path, fnv_ui::Count::FromFirst, num(args, 1))),
-        "setuifloatalt" => yes(set_float(g, &path, fnv_ui::Count::FromLast, num(args, 1))),
-        "setuistring" | "setuistringex" => yes(g.ui_tree.set_by_script(&path, fnv_ui::Count::FromFirst, Value::Str(text(args, 1)))),
-        "setuistringalt" => yes(g.ui_tree.set_by_script(&path, fnv_ui::Count::FromLast, Value::Str(text_cow(args, 1).into_owned()))),
-        "moduifloat" => yes(g.ui_tree.mod_float_by_script(&path, num(args, 1))),
+        "setuifloat" => yes(set_script_value(g, &path, Count::FromFirst, Value::Num(num(args, 1)))),
+        "setuifloatalt" => yes(set_script_value(g, &path, Count::FromLast, Value::Num(num(args, 1)))),
+        "setuistring" | "setuistringex" => yes(set_script_value(g, &path, Count::FromFirst, Value::Str(text(args, 1)))),
+        "setuistringalt" => yes(set_script_value(g, &path, Count::FromLast, Value::Str(text_cow(args, 1).into_owned()))),
+        "moduifloat" => yes(mod_float(g, &path, num(args, 1))),
         // MCM's shorthands for the traits of `StartMenu/MCM/*:child/*:grandchild/setting`
         // [documented: SetMCMFloat and SetMCMString give the SetUIFloat and SetUIString
         // they equal]. A trait that is not there reads 0, not GetUIFloat's -999 [observed:

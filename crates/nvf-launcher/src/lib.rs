@@ -24,8 +24,6 @@ mod reports;
 pub mod start;
 mod theme;
 #[cfg(feature = "desktop")]
-mod tools;
-#[cfg(feature = "desktop")]
 mod update;
 
 #[cfg(feature = "desktop")]

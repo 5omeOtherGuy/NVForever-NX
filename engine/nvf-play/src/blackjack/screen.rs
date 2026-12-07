@@ -46,6 +46,8 @@ const BUTTON_H: f32 = 36.0 + 18.0;
 const BUTTONS_TOP: f32 = 489.0;
 const HINT_GAP: f32 = 16.0;
 const STATUS_Y: f32 = 10.0;
+/// A line of the shared table's panel [design].
+const LINE_H: f32 = 30.0;
 /// How dark the world is behind the table's picture [design: as the lockpicking menu].
 const SHADE: f32 = 1.0;
 const SHADE_WITHOUT_VIEW: f32 = 0.88;
@@ -67,7 +69,7 @@ pub struct DrawnAlpha(f32);
 fn view_key(s: &Session, now: f32, has_view: bool, view_w: f32) -> String {
     let labels: Vec<&str> = s.buttons().iter().map(|b| b.as_ref().map_or("-", |b| b.0)).collect();
     format!(
-        "{}:{}:{}:{:?}:{}:{}:{}:{}:{view_w:.0}:{:?}",
+        "{}:{}:{}:{:?}:{}:{}:{}:{}:{view_w:.0}:{:?}:{:?}",
         shown_bet(s),
         s.chips,
         s.earnings,
@@ -77,6 +79,7 @@ fn view_key(s: &Session, now: f32, has_view: bool, view_w: f32) -> String {
         has_view,
         s.help.is_some(),
         crate::pad::labels(),
+        s.table_lines(),
     )
 }
 
@@ -178,6 +181,18 @@ fn spawn(commands: &mut Commands, c: &mut Ctx, s: &Session, view: Option<&Blackj
                     c.text_in(b, FontKind::Menu, value, column, y, true, bright);
                 }
             });
+            // At a shared table: the dealer, and every player at it with bet, cards and chips.
+            let lines = s.table_lines();
+            if !lines.is_empty() {
+                let w = lines.iter().map(|l| c.text_width(FontKind::Menu, l)).fold(0.0f32, f32::max);
+                let panel = Node { position_type: PositionType::Absolute, left: u(INFO_IN), top: u(STATUS_Y), width: u(w), height: u(LINE_H * lines.len() as f32), ..default() };
+                m.spawn(panel).with_children(|b| {
+                    crate::casino_hud::glass(b, 0.0, 4.0, w, LINE_H * lines.len() as f32 - 8.0);
+                    for (i, line) in lines.iter().enumerate() {
+                        c.text_in(b, FontKind::Menu, line, 0.0, i as f32 * LINE_H, false, bright);
+                    }
+                });
+            }
             // The buttons, while the cards are down.
             if !s.busy(now) {
                 let column = Node { position_type: PositionType::Absolute, right: u(BUTTONS_RIGHT), top: u(BUTTONS_TOP), width: u(0.0), height: u(6.0 * BUTTON_H), ..default() };

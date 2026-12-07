@@ -61,6 +61,7 @@ observer session 2026-10-19), §4 what is left and why.
 | SetUnconscious | on a dead actor only set the flag | brings it back first, no get-up animation | wiki SetUnconscious notes |
 | SetCriticalStage | stored only | GooEnd and DisintegrateEnd hide the reference and take its hit volume and ragdoll out (it stays enabled [hypothesis]); GooStart/DisintegrateStart ragdoll effects and static collision of culled non-actors not built | wiki SetCriticalStage |
 | GetAngle X on the player | always 0 | the view pitch, −89 looking up, 89 at the feet; things placed at or moved onto the player stay upright [hypothesis] | wiki GetAngle |
+| SetAngle / SetAngleEx / Rotate on the player (follow-up) | stored on `PLAYER_REF` only, never read back into the live view | mirrored and applied to `Player::pitch` and `Player::heading` around `PlaySet::Scripts` via `sync_player_angles_to_sim` and `apply_script_player_angles` in `engine/nvf-play/src/script.rs` [hypothesis: see `docs/handoff/observer-checks.md` check #124, where `player.SetAngle X 80` read `22.7151` in the original game; `±MAX_PITCH` (89 deg) clamp, `rem_euclid(TAU)` heading normalization, non-finite skip, and dropping writes under `ViewDriven(true)` are [design]] | wiki SetAngle; `docs/handoff/observer-checks.md` #124 |
 | SetSecuritronExpression | lost on load | kept in saves (`GameSnapshot::securitron_faces`, old saves load) | wiki: "persists across saves and game restarts" |
 | MoveToMarkerWithFade | a plain MoveTo (273 shipped calls) | fades out, waits `FADE_OUT_HOLD` [hypothesis, capture asked], moves, fades in; the player and disabled references move at once [hypothesis]; pending moves are saved | wiki MoveToMarkerWithFade |
 
@@ -85,7 +86,7 @@ stays as it is until the answer comes back.
 
 ## 4. Left, with the reason
 
-- **Low, not done here**: player SetAngle read back into the view, RemoveScriptPackage
+- **Low, not done here**: RemoveScriptPackage
   ending a ForceFlee, AddSpell and SetFactionRank on the base of non-unique actors,
   SetItemValue and SetMinimalUse (stored, never read), GetCombatTarget on the player,
   GetLineOfSight from the player to objects, PlayBink `muteAudio 0`, StartConversation's

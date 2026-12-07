@@ -2267,6 +2267,44 @@ fn player_x_angle_is_the_view_pitch() {
     assert!((rot[2] - 90f32.to_radians()).abs() < 1e-6);
 }
 
+/// Script writes to the player's angles (`SetAngle`, `Rotate`) record only the written
+/// axes in `Game::take_player_angles` so the engine can apply them to the live view,
+/// while writes to non-player references leave `player_angles` empty.
+#[test]
+fn player_angle_writes_record_pending_axes_and_drain() {
+    const SET_ANGLE: u16 = 0x1009;
+    const ROTATE: u16 = 0x1004;
+    let f = fixture();
+    let mut g = game(&f);
+
+    // Non-player SetAngle must not touch player_angles.
+    call(&mut g, SET_ANGLE, Some(ACTI_REF), &[ArgValue::Axis('Z'), n(45.0)]);
+    assert_eq!(g.take_player_angles(), [None; 3]);
+
+    // Player SetAngle X records only axis 0 and drains on take.
+    call(&mut g, SET_ANGLE, Some(PLAYER), &[ArgValue::Axis('X'), n(-12.5)]);
+    let a = g.take_player_angles();
+    assert!((a[0].unwrap() - (-12.5f32).to_radians()).abs() < 1e-6);
+    assert_eq!(a[1], None);
+    assert_eq!(a[2], None);
+    assert_eq!(g.take_player_angles(), [None; 3]);
+
+    // Player SetAngle Z records only axis 2.
+    call(&mut g, SET_ANGLE, Some(PLAYER), &[ArgValue::Axis('Z'), n(275.0)]);
+    let a = g.take_player_angles();
+    assert_eq!(a[0], None);
+    assert!((a[2].unwrap() - 275.0f32.to_radians()).abs() < 1e-6);
+
+    // Player Rotate records the rotated axis on tick.
+    g.world.get(FormId::PLAYER_REF).unwrap().rot = [0.0; 3];
+    call(&mut g, ROTATE, Some(PLAYER), &[ArgValue::Axis('X'), n(-60.0)]);
+    g.cfg.frame_seconds = 0.5;
+    g.tick();
+    let a = g.take_player_angles();
+    assert!((a[0].unwrap() - (-30.0f32).to_radians()).abs() < 1e-5);
+    assert_eq!(a[2], None);
+}
+
 /// MoveToMarkerWithFade: the reference stays while it fades out, then moves and fades in;
 /// a save during the wait moves it on load.
 #[test]

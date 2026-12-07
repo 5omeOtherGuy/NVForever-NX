@@ -2,7 +2,10 @@
 //!
 //! Queries the user's live operating-system keyboard layout directly without any static
 //! US-QWERTY character table:
-//! - Windows: `GetKeyboardLayout(0)` + `MapVirtualKeyExW(MAPVK_VSC_TO_VK_EX)` +
+//! - Windows: `GetKeyboardLayout(main_thread_id)` (captured on the UI thread via
+//!   [`capture_main_thread`], falling back to `GetKeyboardLayout(0)`) +
+//!   `GetAsyncKeyState` for live Shift/Ctrl/Alt across worker threads (`GetKeyState`
+//!   for `VK_CAPITAL` toggle) + `MapVirtualKeyExW(MAPVK_VSC_TO_VK_EX)` +
 //!   non-destructive `ToUnicodeEx(..., 0x0004)` [documented: Microsoft Learn].
 //! - macOS: Carbon `TISCopyCurrentKeyboardLayoutInputSource` + `UCKeyTranslate`
 //!   (`kUCKeyActionDisplay`, `kUCKeyTranslateNoDeadKeysMask`) [documented: Apple Text
@@ -11,6 +14,24 @@
 //!   OS layout backend [design].
 
 use fnv_game::script_input::KeyLayoutQuery;
+
+#[cfg(windows)]
+static MAIN_THREAD_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Record the calling (main / window) thread ID so Windows keyboard-layout queries
+/// running on Bevy worker threads read the UI thread's live input locale via
+/// `GetKeyboardLayout(tid)` rather than the worker thread's own locale.
+pub fn capture_main_thread() {
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::Ordering;
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+
+        // SAFETY: `GetCurrentThreadId` has no preconditions and returns the Win32 thread ID.
+        let tid = unsafe { GetCurrentThreadId() };
+        MAIN_THREAD_ID.store(tid, Ordering::Relaxed);
+    }
+}
 
 /// Build the host OS keyboard-layout query installed into `ScriptInput::key_layout`.
 pub fn query() -> KeyLayoutQuery {
@@ -32,10 +53,45 @@ pub fn dik_to_win32_scan(dik: u8) -> u32 {
 }
 
 #[cfg(windows)]
+#[derive(Clone, Copy, Default)]
+struct WinModifiers {
+    shift: bool,
+    caps_lock: bool,
+    ctrl: bool,
+    alt: bool,
+}
+
+#[cfg(windows)]
 fn query_os(scancode: u16, ignore_shift: bool) -> Option<String> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, GetKeyboardLayout, MapVirtualKeyExW, ToUnicodeEx, MAPVK_VSC_TO_VK_EX,
-        VK_CAPITAL, VK_CONTROL, VK_MENU, VK_SHIFT,
+        GetAsyncKeyState, GetKeyState, VK_CAPITAL, VK_CONTROL, VK_MENU, VK_SHIFT,
+    };
+
+    let mods = if ignore_shift {
+        WinModifiers::default()
+    } else {
+        // SAFETY: `GetAsyncKeyState` and `GetKeyState` read Win32 virtual-key state
+        // with no pointer arguments. `GetAsyncKeyState` reflects live held state on
+        // any thread (including Bevy task-pool workers without a message queue);
+        // Win32 exposes Caps Lock's toggle bit only via `GetKeyState` (low bit 0x0001).
+        unsafe {
+            WinModifiers {
+                shift: (GetAsyncKeyState(i32::from(VK_SHIFT)) as u16) & 0x8000 != 0,
+                caps_lock: (GetKeyState(i32::from(VK_CAPITAL)) as u16) & 0x0001 != 0,
+                ctrl: (GetAsyncKeyState(i32::from(VK_CONTROL)) as u16) & 0x8000 != 0,
+                alt: (GetAsyncKeyState(i32::from(VK_MENU)) as u16) & 0x8000 != 0,
+            }
+        }
+    };
+    query_os_with_modifiers(scancode, mods)
+}
+
+#[cfg(windows)]
+fn query_os_with_modifiers(scancode: u16, mods: WinModifiers) -> Option<String> {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardLayout, MapVirtualKeyExW, ToUnicodeEx, MAPVK_VSC_TO_VK_EX, VK_CAPITAL,
+        VK_CONTROL, VK_MENU, VK_SHIFT,
     };
 
     let code = u8::try_from(scancode).ok()?;
@@ -44,28 +100,37 @@ fn query_os(scancode: u16, ignore_shift: bool) -> Option<String> {
         return None;
     }
 
-    // SAFETY: Win32 keyboard-layout queries for the current thread (0) using
-    // stack-allocated buffers; flag 0x0004 avoids mutating kernel keyboard/dead-key state.
+    // SAFETY: Win32 keyboard-layout queries against the captured UI thread (falling back
+    // to calling thread 0 if unset or exited) using stack-allocated buffers; flag 0x0004
+    // avoids mutating kernel keyboard/dead-key state.
     unsafe {
-        let hkl = GetKeyboardLayout(0);
+        let tid = MAIN_THREAD_ID.load(Ordering::Relaxed);
+        let main_hkl = if tid != 0 {
+            GetKeyboardLayout(tid)
+        } else {
+            std::ptr::null_mut()
+        };
+        let hkl = if main_hkl.is_null() {
+            GetKeyboardLayout(0)
+        } else {
+            main_hkl
+        };
         let vk = MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK_EX, hkl);
         if vk == 0 {
             return None;
         }
         let mut key_state = [0u8; 256];
-        if !ignore_shift {
-            if (GetKeyState(i32::from(VK_SHIFT)) as u16) & 0x8000 != 0 {
-                key_state[usize::from(VK_SHIFT)] = 0x80;
-            }
-            if (GetKeyState(i32::from(VK_CAPITAL)) as u16) & 0x0001 != 0 {
-                key_state[usize::from(VK_CAPITAL)] = 0x01;
-            }
-            if (GetKeyState(i32::from(VK_CONTROL)) as u16) & 0x8000 != 0 {
-                key_state[usize::from(VK_CONTROL)] = 0x80;
-            }
-            if (GetKeyState(i32::from(VK_MENU)) as u16) & 0x8000 != 0 {
-                key_state[usize::from(VK_MENU)] = 0x80;
-            }
+        if mods.shift {
+            key_state[usize::from(VK_SHIFT)] = 0x80;
+        }
+        if mods.caps_lock {
+            key_state[usize::from(VK_CAPITAL)] = 0x01;
+        }
+        if mods.ctrl {
+            key_state[usize::from(VK_CONTROL)] = 0x80;
+        }
+        if mods.alt {
+            key_state[usize::from(VK_MENU)] = 0x80;
         }
         let mut buf = [0u16; 8];
         let ret = ToUnicodeEx(
@@ -296,5 +361,28 @@ mod tests {
         assert!(!ch.chars().any(char::is_control));
         assert_eq!(q.to_ansi_char(0, true), None);
         assert_eq!(q.to_ansi_char(256, true), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_query_works_from_worker_thread_and_respects_shift_modifier() {
+        capture_main_thread();
+        let handle = std::thread::spawn(|| {
+            let q = query();
+            let ignored = q.to_ansi_char(0x10, true).expect("worker thread ignore_shift=true");
+            let live = q.to_ansi_char(0x10, false).expect("worker thread ignore_shift=false");
+            assert!(!ignored.is_empty() && !ignored.chars().any(char::is_control));
+            assert!(!live.is_empty() && !live.chars().any(char::is_control));
+
+            let unshifted = query_os_with_modifiers(0x10, WinModifiers::default())
+                .expect("unshifted DIK 0x10");
+            let shifted = query_os_with_modifiers(
+                0x10,
+                WinModifiers { shift: true, ..WinModifiers::default() },
+            )
+            .expect("shifted DIK 0x10");
+            assert_ne!(unshifted, shifted, "Shift modifier should change ToUnicodeEx output");
+        });
+        handle.join().expect("worker thread panicked");
     }
 }

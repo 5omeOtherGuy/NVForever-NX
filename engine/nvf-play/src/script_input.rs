@@ -20,6 +20,7 @@ pub(crate) struct ScriptInputSet;
 
 impl Plugin for ScriptInputPlugin {
     fn build(&self, app: &mut App) {
+        crate::os_key_layout::capture_main_thread();
         app.init_resource::<ScriptBlocked>()
             .add_message::<MouseWheel>()
             .configure_sets(PreUpdate, ScriptInputSet.after(bevy::input::InputSystems))

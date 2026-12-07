@@ -72,6 +72,24 @@ itr-nvse.dll and plugin implementation source code were not consulted.
 | AddRaceEye `race eyes`, RemoveRaceEye, ClearRaceEyes `race` | the race's eye list (GetRaceEyes and the race menu read it, the generic list 1): only playable eyes join [documented: AddRaceEye]; 1 when the list changed [observed: EyeRaider added then removed, 1 and 1] |
 | SetEyeMesh `eyes left [right]`, ClearEyeMesh `eyes` | the meshes by eyes form, right = left when not given [documented]; both return 1 for an eyes form, ClearEyeMesh also when nothing was set [observed]; for the engine's head model on its next Update3D: follow-up |
 
+### ITR input events
+
+- [documented] ITR NVSE 1.0.0 introduced
+  [ITR:OnDoubleTap](https://geckwiki.com/index.php?title=ITR:OnDoubleTap) and
+  [ITR:OnKeyHeld](https://geckwiki.com/index.php?title=ITR:OnKeyHeld). Both
+  report a DirectInput scan code. The Nexus #96922 ITR NVSE v2.3.0 description lists
+  `iDoubleTapThresholdMs=300`, `iKeyHeldThresholdMs=500`, and `iKeyHeldRepeatMs=250` under Event Tuning. The
+  public hold event reports the scan code and total elapsed hold seconds. See the Input Events and Event Tuning sections of
+  the [Nexus Mods #96922 description](https://www.nexusmods.com/newvegas/mods/96922?tab=description).
+- [observed, operator report] On 2026-12-04, SetEventHandler returned 1.0 for both OnDoubleTap and OnKeyHeld on Fallout: New Vegas 1.4.0.525 (0x040020D0), xNVSE 6.4.9 (0x06040090), and itr-nvse 20300 after a fresh coc GSProspectorSaloonInterior. Probe: tools/capture/jip-probes/itr230.steps.json (PR #5742).
+- [design] Use fixed defaults of 0.30 seconds between two sampled presses of
+  the same key, 0.50 seconds to begin a hold, and 0.25 seconds between repeats,
+  measured by script input frame time. A double tap requires a sampled release
+  and consumes the pair. Hold callbacks get (iKeyCode, fElapsedSeconds).
+  Release stops repeats and re-arms the threshold. A late frame reports once
+  with actual elapsed time and skips missed deadlines. Tracking drops its
+  history when neither event is registered at a sample.
+
 **Engine follow-ups**: the aim zoom switch, the camera angle override and the whole
 dialogue camera (NVForever's dialogue view has no ITR camera yet), eye meshes, contact
 events.

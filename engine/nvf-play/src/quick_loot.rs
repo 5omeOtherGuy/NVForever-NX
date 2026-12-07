@@ -6,14 +6,17 @@
 //!   that opens (`Action::Open` on a CONT; a locked one keeps its lock prompt), a body or ash
 //!   pile to search (`Action::Search`) or a pocket the player may pick (`Action::Steal`
 //!   with no refusal, `fnv_game::Game::pickpocket_refusal`), and the NVF Features row Quick
-//!   Loot is on (off by default). Not for a reference whose script has an OnActivate block,
-//!   a reference set off by its activate parents only or one that cannot be activated: the
+//!   Loot is on (off by default). Not for a reference whose script has an OnActivate block
+//!   or waits for its lid with `IsAnimPlaying` (#5795: the menu plays the lid), a reference
+//!   set off by its activate parents only or one that cannot be activated: the
 //!   game's own activation decides those, so their prompt stays as it is.
 //! - **Keys** (the player's bindings): Activate (E) takes the selected stack, Ready Item (R)
 //!   takes everything (not from a pocket: each item is its own roll), Wait (T) opens the
 //!   full container or pickpocket menu as Activate would without Quick Loot, and the mouse
-//!   wheel moves the selection [design, #2933: fifth look, R and T swapped]. While the list shows, those keys do nothing else:
-//!   no reload, no Wait menu, no camera zoom ([`holds_input`]).
+//!   wheel moves the selection [design, #2933: fifth look, R and T swapped]. With a
+//!   controller, Hotkey 1 and Hotkey 3 (the D-pad's up and down) move it [design, #5904:
+//!   the wheel has no button there]. While the list shows, those keys do nothing else:
+//!   no reload, no Wait menu, no camera zoom, no hotkey ([`holds_input`], [`holds_hotkey`]).
 //! - **The rules are the container menu's** (`crate::menu::model::MenuModel`, opened on the
 //!   target as the menu opens it, its pickpocket rolls included): a take from someone
 //!   else's container is theft (`crate::crime::ItemsTaken`), a pocket's take rolls its
@@ -106,6 +109,23 @@ static FULL: AtomicBool = AtomicBool::new(false);
 /// the input systems before it see the last frame's).
 pub fn holds_input() -> bool {
     HOLDS.load(Ordering::Relaxed)
+}
+
+/// Whether the Quick Loot list has hotkey `c` this frame: with a controller, Hotkey 1 and
+/// Hotkey 3 (the D-pad's up and down) move its selection (#5904), so the hotkeys
+/// (`crate::weapon_wheel`) leave them alone.
+pub fn holds_hotkey(c: Control, controller: bool) -> bool {
+    controller && holds_input() && scroll_of(c).is_some()
+}
+
+/// The step of the selection a controller's hotkey control makes: Hotkey 1 (D-pad up) up,
+/// Hotkey 3 (D-pad down) down.
+fn scroll_of(c: Control) -> Option<i32> {
+    match c {
+        Control::Hotkey1 => Some(-1),
+        Control::Hotkey3 => Some(1),
+        _ => None,
+    }
 }
 
 /// The list took something since the last call (read once, by `crate::world_sounds`).
@@ -714,7 +734,9 @@ fn by_hand_default(id: FormId, g: &fnv_game::Game) -> bool {
     if g.activation_refused(id) || g.parent_activate_only(id) {
         return false;
     }
-    !g.ref_script(id).and_then(|s| g.data.script(s)).is_some_and(|u| u.has_block(event::ON_ACTIVATE))
+    // A script that waits for the container's lid (`IsAnimPlaying`, #5795) is left to the
+    // menu, which plays the lid's Open first (`crate::container_anim`).
+    !g.ref_script(id).and_then(|s| g.data.script(s)).is_some_and(|u| u.has_block(event::ON_ACTIVATE) || u.calls_is_anim_playing())
 }
 
 fn open(t: &crate::activate::Targeted, kind: Kind, sim: &mut SimState, rt: &mut crate::script::Runtime) -> Option<Shown> {
@@ -824,11 +846,17 @@ pub(crate) fn follow(
             warn!("quick loot: 0x{:08X} cannot be listed again: {e}", s.target);
         }
     }
-    // The wheel moves the selection, up moving it up.
+    // The wheel moves the selection, up moving it up; with a controller the D-pad's up and
+    // down (Hotkey 1, Hotkey 3) do (#5904).
     let notches = scroll.delta.y;
+    let controller = input.bindings.device == crate::bindings::InputDevice::Controller;
+    let pad_step = [Control::Hotkey1, Control::Hotkey3].into_iter().filter(|_| controller).find(|&c| input.just_pressed(c)).and_then(scroll_of);
     if notches != 0.0 && !input.suppressed() {
         let steps = if notches > 0.0 { -1 } else { 1 };
         s.model.apply(&mut sim.world, Command::Scroll(steps));
+    } else if let Some(steps) = pad_step {
+        s.model.apply(&mut sim.world, Command::Scroll(steps));
+        info!("quick loot: the controller moves the selection {} to row {}", if steps < 0 { "up" } else { "down" }, s.selected() + 1);
     }
     let cmd = if input.just_pressed(Control::Activate) {
         Some(Command::Stack)
@@ -864,7 +892,7 @@ pub(crate) fn follow(
     // A body's dropped weapon taken: picked up from the world (`menu::model::Row::reference`).
     for id in &a.picked {
         info!("quick loot: picked up reference {id} lying beside 0x{:08X}", s.target);
-        changed.write(RefChanged::new(id.0));
+        changed.write(RefChanged::picked_up(id.0, FormId::PLAYER_REF.0));
     }
     if cmd == Command::TakeAll && !a.taken.is_empty() {
         sounds.write(crate::ui_sounds::UiSound { menu: crate::ui_sounds::UiMenu::Container, event: crate::ui_sounds::UiEvent::TakeAll });
@@ -1157,6 +1185,16 @@ impl Plugin for QuickLootPlugin {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_dpad_up_and_down_move_the_selection() {
+        assert_eq!(scroll_of(Control::Hotkey1), Some(-1));
+        assert_eq!(scroll_of(Control::Hotkey3), Some(1));
+        assert_eq!(scroll_of(Control::AmmoSwap), None);
+        assert_eq!(scroll_of(Control::Activate), None);
+        // With no list showing, the hotkeys keep them.
+        assert!(!holds_hotkey(Control::Hotkey1, false));
+    }
+
     fn row(name: &str, count: i32, selected: bool) -> RowSpec {
         RowSpec { name: name.into(), count, weight: Some(3.0), value: Some(225), chance: None, selected }
     }
@@ -1247,6 +1285,63 @@ mod tests {
         });
         assert_eq!(guard, None, "an OnActivate block runs instead of the theft");
         assert_eq!(plain, Some(Kind::Pocket));
+    }
+
+    /// #5795: a container whose script waits for its lid (`IsAnimPlaying`, Fallout 3's
+    /// `VendorMerchantContainerScript`) is left to the menu, which plays the lid; the same
+    /// container without the script is listed.
+    #[test]
+    fn a_container_waiting_for_its_lid_is_not_listed() {
+        use crate::script::ScriptState;
+        use crate::script_draw::tests::{play_over, record, sub, top};
+        use fnv_script::vm::XVal;
+        let text = |sig: &[u8; 4], s: &str| sub(sig, [s.as_bytes(), &[0]].concat());
+        let header = [0u32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec(), 0u16.to_le_bytes().to_vec(), 1u16.to_le_bytes().to_vec()].concat();
+        let source = "scn QuickLootLidScript
+string_var lidNote
+short doonce
+Begin GameMode
+if doonce == 0
+if IsAnimPlaying == 1
+set doonce to 1
+endif
+endif
+End
+";
+        let play = play_over(&[
+            top(b"NPC_", &record(b"NPC_", 0, 7, &[text(b"EDID", "Player")])),
+            top(
+                b"CONT",
+                &[
+                    record(b"CONT", 0, 0x810, &[text(b"EDID", "QuickLootLidTrunk"), sub(b"SCRI", 0x820u32.to_le_bytes().to_vec())]),
+                    record(b"CONT", 0, 0x811, &[text(b"EDID", "QuickLootPlainTrunk")]),
+                ]
+                .concat(),
+            ),
+            top(b"SCPT", &record(b"SCPT", 0, 0x820, &[text(b"EDID", "QuickLootLidScript"), sub(b"SCHR", header), sub(b"SCDA", vec![]), sub(b"SCTX", source.as_bytes().to_vec())])),
+        ]);
+        let mut scripts = ScriptState::over_plugins(play.lo.plugins);
+        let mut sim = SimState::new(play.lo, play.schema, play.index);
+        let rt = scripts.rt.as_mut().unwrap();
+        let target = |form_id: u32| crate::activate::Targeted { form_id, name: "Trunk".into(), action: Action::Open, distance: 50.0, source: crate::activate::pick::Source::Collision, crime: false, empty: false, through: None };
+        let (lid, plain) = crate::script::with_world(rt, &mut sim, |rt| {
+            let mut placed = |base: &str| {
+                let body = format!("ref r
+Begin Function {{}}
+let r := player.PlaceAtMe {base}
+SetFunctionValue r
+End");
+                match rt.game.run_query(&body, default()).unwrap() {
+                    XVal::Ref(id) if id != 0 => id,
+                    other => panic!("placing {base}: {other:?}"),
+                }
+            };
+            let lid = placed("QuickLootLidTrunk");
+            let plain = placed("QuickLootPlainTrunk");
+            (wanted(&target(lid), true, &mut rt.game), wanted(&target(plain), true, &mut rt.game))
+        });
+        assert_eq!(lid, None, "the menu plays the lid the script waits for");
+        assert_eq!(plain, Some(Kind::Container));
     }
 
     #[test]

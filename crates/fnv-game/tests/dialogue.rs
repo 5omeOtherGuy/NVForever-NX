@@ -1206,11 +1206,11 @@ fn the_held_package_is_chosen_first_after_the_close() {
     g.world_runs_in_menu = true;
     g.frames(120);
     let chosen = |g: &Game| g.events.iter().filter_map(|e| if let EventKind::PackageChosen { actor: a, package } = e.kind { (a == actor()).then_some(package) } else { None }).collect::<Vec<_>>();
-    assert!(!chosen(&g).contains(&FormId(P_LEAVE)), "nothing was chosen while it was held: {:X?}", chosen(&g));
+    assert!(!chosen(&g).contains(&Some(FormId(P_LEAVE))), "nothing was chosen while it was held: {:X?}", chosen(&g));
     let before = chosen(&g).len();
     g.end_dialogue();
     g.tick();
-    assert_eq!(chosen(&g).get(before), Some(&FormId(P_LEAVE)), "the first choice after the close: {:X?}", chosen(&g));
+    assert_eq!(chosen(&g).get(before), Some(&Some(FormId(P_LEAVE))), "the first choice after the close: {:X?}", chosen(&g));
 }
 
 // Lines for the co-op timing and combat tests: T_STAGE's line sets TestGate to 7 as it ends

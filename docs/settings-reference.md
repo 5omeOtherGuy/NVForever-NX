@@ -379,7 +379,7 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 - Off by default; kept in `NVForever.ini` `[Settings]` [design].
 - Greyed while a lobby is open or this game is a guest in one.
 - Registered in `engine/nvf-play/src/lobby.rs`
-The name-tag rows and `kill-in-conversation` are what only a co-op game uses; each is greyed while the
+The name-tag rows, `kill-in-conversation` and `extra-coop-games` are what only a co-op game uses; each is greyed while the
 Co-op switch (the main menu's Co-op entry) is off, its value kept ("Needs Co-op.", the shared `NEEDS`
 table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too).
 
@@ -410,7 +410,23 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 - On the page: On: only players can hurt and kill an NPC another player is talking to. Off: nobody can until the talk ends.
   The host's choice counts for all.
+- Not shown on the game's own Settings page: in a co-op game it is on the pause menu's Lobby page (the host's
+  to change; a guest's Lobby page does not show it). The launcher's page still lists it here: a [design]
+  Lobby-only row (docs/design/settings-page.md §0 item 6).
 - Registered in `engine/nvf-play/src/coop_talk.rs`
+
+### `extra-coop-games`: Extra co-op games
+
+- On the page: On: games NVForever adds that the original lacks (Caravan against a player) appear.
+  Off: none do. The host's choice counts for all.
+- Off by default. It covers every game NVForever adds that the original does not have; the original's own games
+  (single-player Caravan, the casino tables, shared in co-op) are not gated by it. With it off the wheel entry,
+  the table props and the prompts do not appear at all.
+- Not shown on the game's own Settings page: in a co-op game it is on the pause menu's Lobby page (the host's to
+  change; a guest sees it greyed and follows the host's choice). The launcher's page still lists it here: a
+  [design] Lobby-only row (docs/design/settings-page.md §0 item 6).
+- Greyed while Co-op is off.
+- Registered in `engine/nvf-play/src/extra_games.rs`
 
 ### `coop-connection`: Co-op connection
 
@@ -712,10 +728,12 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 ### `crosshair-style`: Crosshair style
 
-- On the page: With Dynamic crosshair on. Cross: four bars that part with the spread.
-  Arrows: the plain crosshair's two arrows part instead.
-- In full: With Dynamic crosshair on and a gun or thrown weapon drawn. Cross: four bars that
-  part with the spread. Arrows: the plain crosshair's two arrows part instead.
+- On the page: With Dynamic crosshair on and a gun or thrown weapon drawn; otherwise the
+  arrows show. Cross: four bars that part with the spread. Arrows: the plain crosshair's two
+  arrows part instead.
+- In full: With Dynamic crosshair on and a gun or thrown weapon drawn; holstered, unarmed or
+  with a melee weapon the arrows show whatever the style. Cross: four bars that part with the
+  spread. Arrows: the plain crosshair's two arrows part instead.
 - Registered in `engine/nvf-play/src/reticle.rs`
 
 ### `location-load-screens`: Location-specific loading screens
@@ -850,7 +868,7 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 - On the page: Machine and game CPU use, read once a second. Game use is cores kept busy:
   1.0 is one full core.
 - In full: Machine and game CPU use, read once a second while shown. Windows uses
-  performance counters; Linux uses /proc. Missing machine readings say Not available. Game
+  performance counters; Linux uses /proc; macOS uses Mach host statistics and getrusage. Missing machine readings say Not available. Game
   use is cores kept busy: 1.0 is one full core.
 - More: docs/design/settings-page.md (Performance usage availability)
 - Registered in `engine/nvforever/src/settings.rs`
@@ -858,10 +876,12 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 ### `fps-counter-gpu`: Counter: GPU use
 
 - On the page: GPU use, read once a second: on Windows the busiest engine across programs;
-  on Linux the whole device's, or the game's own where the driver tells.
+  on Linux the whole device's, or the game's own where the driver tells; on macOS the whole
+  GPU's.
 - In full: GPU use, read once a second while shown. Windows: busiest engine across programs.
   Linux: NVIDIA NVML, then amdgpu, then DRM client time. DRM reads game use and says game;
-  the other Linux sources read whole-device use. Missing readings say Not available.
+  the other Linux sources read whole-device use. macOS: the GPU driver's whole-GPU utilisation
+  (IORegistry `PerformanceStatistics`). Missing readings say Not available.
 - More: docs/design/settings-page.md (Performance usage availability)
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -880,11 +900,12 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 ### `fps-counter-ram`: Counter: RAM
 
 - On the page: The game's RAM and the machine's RAM in use. Marked ! while under a tenth is
-  free and the game keeps fewer unused assets. Windows only.
-- In full: The game's memory in RAM (its working set, from Windows once a second while the
-  counter shows) and the share of the machine's RAM in use (read every 2 seconds). Marked !
-  while the game keeps fewer unused models and textures because the machine has under a
-  tenth of its RAM free. Windows only.
+  free and the game keeps fewer unused assets. Windows, Linux and macOS.
+- In full: The game's memory in RAM (once a second while the counter shows: its working set
+  on Windows, resident set on Linux, memory footprint on macOS) and the share of the
+  machine's RAM in use (read every 2 seconds; on macOS the kernel's available-memory level).
+  Marked ! while the game keeps fewer unused models and textures because the machine has
+  under a tenth of its RAM free.
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `fps-counter-loaded`: Counter: loaded
@@ -1143,9 +1164,8 @@ below cover them all.
 
 ### `quality`: Quality preset
 
-- On the page: Sets the rows the quality presets cover to the game folder's low.ini to
-  VeryHigh.ini, and Smooth terrain (Off at Low and Medium). Steam Deck: High, no sun shadows
-  or smoothing. Custom: none match.
+- On the page: Uses the game folder's low.ini to VeryHigh.ini, plus Smooth terrain (Off at
+  Low, Medium, Deck). Steam Deck: High, no sun shadows. Custom: none match.
 - In full: Sets the rows the original's quality presets cover to the values of the game
   folder's low.ini, medium.ini, high.ini or VeryHigh.ini: Sun shadows, Shadow filtering,
   Light glow, Mirrored reflections and the object, actor, item, shadow and grass
@@ -1470,16 +1490,22 @@ below cover them all.
 
 ### `tonemap-preset`: Tonemapping preset
 
-- On the page: A look on the tonemapper: exposure, contrast, highlight roll-off. Default is
-  the shipped look. Presets are files in NVForever's Tonemapping folder. Not in the
-  original.
-- In full: Default and the presets found in `<NVForever home>\Tonemapping\` at the start,
-  one TOML file each (docs/design/tonemapping-presets.md has the format). The pick takes
-  effect at once, in either lighting mode and with HDR output, and is kept by its name; a
-  name no longer on disk falls back to Default. The eye adaptation still applies on top.
-  HDR output's calibration stays the display's own.
+- On the page: Visual look preset: tonemapping, grading, bloom, post, lighting and
+  atmosphere. Default is the shipped look. Presets live in the Tonemapping folder. Not in
+  the original.
+- In full: Default, built-in opt-in looks (AgX Neutral, Mojave Filmic), and user TOML
+  presets found in `<NVForever home>\Tonemapping\` at the start
+  (docs/design/tonemapping-presets.md has the format). Applies tonemapping curve (under
+  Physical lighting), colour grading, bloom/halation scaling, post effects (sharpening,
+  warmth, vignette, film grain), time-of-day and interior/exterior lighting multipliers,
+  eye-adaptation bias/speed, atmosphere scaling, and an optional `.cube` 3D LUT live
+  without a restart. Editing an
+  active preset file on disk reloads it live; Toggle Visual Preset (Controls > Additional
+  Features) compares it against Default. Kept by name in `NVForever.ini`; a missing name
+  falls back to Default. HDR calibration stays the display's own.
 - Command-line switches: none
 - More: docs/design/tonemapping-presets.md (#4690)
+
 ### `bloom`: Bloom
 
 - On the page: On: light brighter than a sunlit white wall (the sun, lamps, windows) glows

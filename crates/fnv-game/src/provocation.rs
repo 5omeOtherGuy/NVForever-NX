@@ -540,7 +540,7 @@ impl Game<'_> {
             .awareness
             .actors
             .iter()
-            .filter(|(id, a)| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF) && !self.is_teammate(**id))
+            .filter(|(id, a)| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF) && self.present(**id) && !self.is_teammate(**id))
             .filter_map(|(id, _)| pos(self, *id).map(|p| (*id, p)))
             .collect();
         if !player_foes.is_empty() {

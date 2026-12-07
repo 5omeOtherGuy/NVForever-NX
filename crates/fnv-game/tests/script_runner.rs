@@ -4,6 +4,8 @@
 //! skipped. A synthetic plugin and made-up files (no game data).
 
 mod common;
+#[path = "script_runner/ln_order.rs"]
+mod ln_order;
 
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
@@ -233,7 +235,7 @@ fn registered_files_last_for_the_session() {
     let mut g2 = game(&f);
     g2.put_session(session);
     g2.run_script_runner(Moment::Load);
-    assert_eq!(value(&mut g2, "SRLoads"), 111.0, "gl_top, ln_both and the registered gl_extra");
+    assert_eq!(value(&mut g2, "SRLoads"), 111.0, "ln_both, gl_top and the registered gl_extra");
 }
 
 #[test]

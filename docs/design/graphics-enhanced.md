@@ -4909,7 +4909,10 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   on top; the environment map is weighted by its Fresnel term; blended unlit colours are
   scaled before the fog and multiply decals fade with it. A normal-mapped shape without the
   specular flag takes a faint reflectance (0.32, F0 about 0.016) and a roughness of at
-  least 0.86, so it never reads as polished (nif_spawn.rs `specular`); an authored set's
+  least 0.86, so it never reads as polished (nif_spawn.rs `specular`); unflagged game LOD
+  terrain chunks and LOD object blocks match loaded and generated terrain at reflectance 0.2
+  (grazing f90 about 0.32) and roughness at least 0.95 (lod.rs `apply_lod_matte_surface`,
+  #6158); an authored set's
   metallic channel counts. #3828's branch changed the shade light's return, the unlit
   colours' place before the fog and the decals' fade for every view; here they are under
   this row only, so the default look is unchanged.
@@ -4976,6 +4979,7 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | `PHYSICAL_ATTENUATION` (display_shader.rs) | `w² · 0.22 / (u + 0.09)` | [design] core of 0.30 R, matched at 0.35 R |
 | roughness floor (`ROUGHNESS_FLOOR_EDIT`) | 0.045 | [documented: Filament] |
 | unflagged shapes' reflectance and roughness (nif_spawn.rs) | 0.32, at least 0.86 | [design] |
+| unflagged LOD terrain & object block reflectance and roughness (lod.rs, #6158) | at most 0.2, at least 0.95 | [design] matches loaded and generated terrain |
 | `PHYSICAL_SUN_GAIN`, `PHYSICAL_MOON_GAIN`, `PHYSICAL_INTERIOR_DIR_GAIN` (sky.rs) | 6.8, 1.2, 0.85 | [design] the display-value shares (world.md §8) carried into linear light |
 | `ATMO_RE`, `ATMO_RA` (sky.rs, sky.wesl) | 6360, 6460 km | [documented: Bruneton and Neyret 2008; Hillaire 2020] |
 | `ATMO_H0` | 1.1 km | [hypothesis] the Mojave floor's height above the sea |
@@ -5151,8 +5155,9 @@ temporal upscaler and before bloom and tonemapping:
    the horizon-based form of Jimenez et al. 2016, "Practical Real-Time Strategies for
    Accurate Indirect Occlusion", as in §3.1.1]: at each step one depth, one sample of the
    prefilter's light at the level as wide as the step's footprint, and one normal;
-4. a half-resolution plane-aware bilateral denoise in two stages, as the ambient
-   occlusion's, which skips pixels past 1.5 times the fade end [design, #5222];
+4. a half-resolution plane-aware bilateral denoise, which skips pixels past 1.5 times the
+   fade end [design, #5222]: a first stage as the ambient occlusion's, then a wide stage
+   (see "The wide denoise" below);
 5. a depth-aware upsample weighted by the surface's estimated diffuse colour, added to the
    linear picture.
 
@@ -5164,16 +5169,50 @@ The view is HDR while the row is on. Only what is on the screen bounces, and les
 It does not need Physical lighting, though it was tuned under it [design, decided on #4264].
 It is not to run together with the interior bounce light of #3009. RTGI has no settings row
 yet (only the developer aid `NVF_PLAY_DEBUG_RTGI_MADE`), so the exclusion goes in with that
-row. Its six pipelines (resolve, prefilter, downsample, trace, both denoise stages) are
-queued the first time a view has the row on, so with the row off (every preset) nothing is
-compiled.
+row. Its seven pipelines (resolve, prefilter, downsample, trace, the first denoise stage and
+the wide stage's two passes) are queued the first time a view has the row on, so with the
+row off (every preset) nothing is compiled.
+
+**The wide denoise** [design, #6077]. Until #6077 the wide stage was one 2D pass of 7 x 7 =
+49 taps (binomial weights 1, 6, 15, 20, 15, 6, 1 on each axis, a distance-adaptive stride).
+#6077 makes it separable: a horizontal pass of 7 taps, then a vertical pass of 7 taps on its
+result, 14 taps in all, with the same weights, stride and tolerances. It is not the same
+filter as the 2D pass. Its two stops, the plane test (the tap's depth against the plane
+through the centre) and the depth test (the tap's depth against the centre's), now run per
+axis: a tap off both axes is no longer tested against the centre itself, only against the
+horizontal pass's result at its column, so an edge that only a diagonal tap would have
+stopped can let a little more light through. The blend between the plane-aware and the
+depth-only sum moves with it: `planar = smoothstep(lo, hi, plane weight)`, from 400..1,600
+(out of a 2D weight sum of at most 4,096, about 10 % to 39 %) to 20..48 (out of a 1D sum of
+at most 64, about 31 % to 75 %) [design, #6077]. In fractions of the full weight the new
+range is higher, so a pass falls back to the depth-only sum sooner. The wide denoise
+applies in both lighting modes: display values as well as Physical lighting. The two passes
+are timed together under the one `denoise_wide` span.
+
+**Under Physical lighting** [design, #6077; owner decision 2026-12-06, #6129].
+#6077 gives SSGI its own strengths and shadow-keeping values when Physical lighting (§3.25)
+is on, carried to the shader as a flag (`flags.x` of the uniform); with it off (display
+values) every value stays as #4264 decided. Under Physical lighting the strengths go from
+2.40 outdoors and 0.75 indoors (decided on #4264) to 0.90 and 0.60. The values are in the
+table below.
+
+**With RTGI** [design, #6077]. When a solved interior RTGI volume shows (its share above
+0.01, `rtgi_volume::is_active`), SSGI is narrowed to close contact bounce: its strength times
+0.55 and its radius times 0.30, so the two bounces do not light the room twice. RTGI has no
+settings row yet (only the developer aid above), so this scaling acts only in developer runs
+that turn RTGI on; no player's game reaches it until RTGI gets its row.
 
 | Constant | Value | Tag and basis |
 |---|---|---|
 | `SSGI_RADIUS`, `SSGI_MAX_SCREEN_RADIUS` (ssgi.rs) | 900 units, 260 px | [design] |
 | `SSGI_FADE_START`, `SSGI_FADE_END` | 3,500, 6,500 units | [design] |
-| `SSGI_STRENGTH_OUTDOORS`, `SSGI_STRENGTH_INDOORS` | 2.40, 0.75 | [design] |
+| `SSGI_STRENGTH_OUTDOORS`, `SSGI_STRENGTH_INDOORS` | 2.40, 0.75 | [design]; 2.40 outdoors decided on #4264; display values, and Physical lighting before #6077 |
+| `SSGI_PHYSICAL_OUTDOORS`, `SSGI_PHYSICAL_INDOORS` (ssgi.rs) | 0.90, 0.60 under Physical lighting (were 2.40, 0.75) | [design, #6077; owner decision 2026-12-06, #6129] |
+| `SSGI_RTGI_STRENGTH_SCALE`, `SSGI_RTGI_RADIUS_SCALE` (ssgi.rs) | x 0.55 strength, x 0.30 radius (900 -> 270 units) while an RTGI volume shows | [design, #6077]; developer runs only (RTGI has no row) |
 | ssgi.wesl: slices, steps, horizon bias, denoise tolerances, plane weights, sparse limits, soft pull | 4, 8, 0.04, 0.03 / 0.05, 1.0 / 2.0, 3 / 8, 0.4 / 0.65 | [design] |
+| ssgi.wesl horizon test, display values / Physical lighting: visibility window below / above the horizon, step angle cap, horizon decay / rise | 0.38 / 0.02 -> 0.12 / 0.04; 0.32 -> 0.26; 0.55 / 0.40 -> 0.35 / 0.72 | [design]; the Physical values [design, #6077] |
+| ssgi.wesl composite black guard, display values / Physical lighting: luminance knee, guard ramp, reflectance scale | 0.006 -> 0.028; 0.0008..0.006 -> 0.004..0.035; 0.68 -> 0.52 | [design]; the Physical values [design, #6077] |
+| ssgi.wesl wide denoise: taps; planar blend on the plane weight | 7 + 7 separable (was 7 x 7); 20..48 of 64 (was 400..1,600 of 4,096) | [design, #6077]; both lighting modes |
 | `LIGHT_MIPS` (ssgi.rs); ssgi.wesl `BEYOND_FADE` | 5 levels; 1.5 x the fade end | [design, #5222] |
 
 - **Cost** [observed, 2026-11-27, #4264]: within the run-to-run noise at 1920 x 1080 on an

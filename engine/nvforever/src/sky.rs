@@ -2389,7 +2389,7 @@ pub fn reach_toward_sun(mut suns: Query<&mut bevy::light::Cascades, With<Sun>>) 
 pub fn sun_casters_over_slice(
     mut suns: Query<(&mut bevy::camera::visibility::CascadesVisibleEntities, &bevy::light::Cascades, &CascadeShadowConfig, &GlobalTransform), With<Sun>>,
     views: Query<(&GlobalTransform, &Projection)>,
-    casters: Query<(&bevy::camera::primitives::Aabb, &GlobalTransform)>,
+    casters: Query<(&bevy::camera::primitives::Aabb, &GlobalTransform, Has<crate::grass::GrassChunk>)>,
     share: Option<Res<crate::shadow_rate::MirrorShadowShare>>,
     hold: Option<Res<bevy::pbr::HoldDirectionalShadowMaps>>,
 ) {
@@ -2421,7 +2421,12 @@ pub fn sun_casters_over_slice(
                 let edges = outline_edges(&outline);
                 let margin = SLICE_MARGIN_TEXELS * c.texel_size;
                 list.entities.retain(|e| {
-                    let Ok((aabb, at)) = casters.get(*e) else { return true };
+                    let Ok((aabb, at, is_grass)) = casters.get(*e) else { return true };
+                    // Grass casts shadows only into near-field Cascade 0 (bounded shadow cost,
+                    // crisp foreground tuft grounding under Physical lighting).
+                    if is_grass && cascade_idx > 0 {
+                        return false;
+                    }
                     let place = at.affine();
                     let world_c = Vec3::from(place.transform_point3a(aabb.center));
                     let centre = Vec2::new(lx.dot(world_c), ly.dot(world_c));

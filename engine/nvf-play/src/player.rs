@@ -97,7 +97,9 @@ pub struct Player {
     /// The rotation of the first-person view this frame (game space, of a node looking
     /// along its +Y with +Z up), when the body's animation turns the view (an idle that
     /// drives the camera node, a body lying on a bed); the heading and pitch give it
-    /// otherwise.
+    /// otherwise. A conversation's close-up eases all but an idle's out as it comes in,
+    /// and back as it goes (nvforever's `player_body::TalkZoom`,
+    /// docs/design/dialogue-play.md §8.8).
     pub body_view: Option<Quat>,
     /// Where the game last put the player (the start of a game, a door, a script's
     /// move), until the player moves by themselves. The collision may have pushed the

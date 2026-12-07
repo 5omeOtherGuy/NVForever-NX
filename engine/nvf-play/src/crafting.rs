@@ -457,14 +457,37 @@ fn scripts_open(
     mut sounds: MessageWriter<UiSound>,
 ) {
     let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) else { return };
+    if rt.game.recipe_requests.is_empty() {
+        return;
+    }
+    // If the recipe menu is already open (e.g. an `OnCrafting` handler calling
+    // `ShowRecipeMenu <category>` to redraw/stay open), consume the request
+    // in place so exiting later does not see a stale request and re-open the menu [design].
+    if let Some(open) = menu.0.as_mut() {
+        if *state.get() != PlayState::Menu {
+            return;
+        }
+        let Some(r) = rt.game.recipe_requests.pop() else { return };
+        rt.game.recipe_requests.clear();
+        let v = if r.category == open.category {
+            open.drawn = None;
+            view(rt, &mut sim, open)
+        } else {
+            *open = Open { category: r.category, station: r.station, filter: 0, selected: 0, first: 0, drawn: None, quantity: None, pointer_pick: false, navigated: 0 };
+            view(rt, &mut sim, open)
+        };
+        rt.game.set_recipe_menu(Some((Some(open.category), v.rows.get(v.selected).map(|r| r.recipe))));
+        return;
+    }
     let here = matches!(*state.get(), PlayState::Playing | PlayState::Dialogue);
-    if rt.game.recipe_requests.is_empty() || !here || menu.is_open() || active.0.is_some() {
+    if !here || active.0.is_some() {
         return;
     }
     let Some(r) = rt.game.recipe_requests.pop() else { return };
     rt.game.recipe_requests.clear();
     let open = Open { category: r.category, station: r.station, filter: 0, selected: 0, first: 0, drawn: None, quantity: None, pointer_pick: false, navigated: 0 };
     let v = view(rt, &mut sim, &open);
+    rt.game.set_recipe_menu(Some((Some(open.category), v.rows.get(v.selected).map(|r| r.recipe))));
     let name = rt.game.data.recipe_categories.get(&r.category).map_or_else(|| r.category.to_string(), |c| c.name.clone());
     let first: Vec<&str> = v.rows.iter().take(6).map(|r| r.label.as_str()).collect();
     info!(
@@ -1504,5 +1527,81 @@ mod tests {
         let after = view(rt, &mut sim, &open);
         assert_eq!(after.rows.iter().map(|r| (r.recipe, r.ready)).collect::<Vec<_>>(), vec![(FormId(RCPE_A), true), (FormId(RCPE_B), true)]);
         assert_eq!(after.rows[after.selected].recipe, FormId(RCPE_B));
+    }
+
+    #[test]
+    fn scripts_open_consumes_same_category_reopen_while_open_and_syncs_recipe_menu() {
+        fn sub(sig: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(6 + data.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            out.extend_from_slice(data);
+            out
+        }
+        fn rec(sig: &[u8; 4], id: u32, subs: &[Vec<u8>]) -> Vec<u8> {
+            let body: Vec<u8> = subs.iter().flat_map(|s| s.iter().copied()).collect();
+            let mut out = Vec::with_capacity(24 + body.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&[0u8; 8]);
+            out.extend_from_slice(&body);
+            out
+        }
+        fn top(sig: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(24 + body.len());
+            out.extend_from_slice(b"GRUP");
+            out.extend_from_slice(&((24 + body.len()) as u32).to_le_bytes());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&[0u8; 12]);
+            out.extend_from_slice(body);
+            out
+        }
+
+        const CAT: u32 = 0x920;
+        const OUT: u32 = 0x921;
+        const RCPE_A: u32 = 0x922;
+        let data_plain = [(-1i32).to_le_bytes(), 0u32.to_le_bytes(), CAT.to_le_bytes(), 0u32.to_le_bytes()].concat();
+        let bytes = [
+            rec(b"TES4", 0, &[sub(b"HEDR", &[0, 0, 0x80, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0])]),
+            top(b"NPC_", &rec(b"NPC_", 0x7, &[sub(b"EDID", b"Player\0")])),
+            top(b"MISC", &rec(b"MISC", OUT, &[sub(b"EDID", b"OutItem\0"), sub(b"FULL", b"Out\0"), sub(b"DATA", &[1, 0, 0, 0, 0, 0, 0, 0])])),
+            top(b"RCCT", &rec(b"RCCT", CAT, &[sub(b"EDID", b"CampfireCat\0"), sub(b"FULL", b"Campfire\0")])),
+            top(b"RCPE", &rec(b"RCPE", RCPE_A, &[sub(b"EDID", b"AlphaR\0"), sub(b"FULL", b"Alpha Roast\0"), sub(b"DATA", &data_plain), sub(b"RCOD", &OUT.to_le_bytes()), sub(b"RCQY", &1u32.to_le_bytes())])),
+        ]
+        .concat();
+        let plugin = fnv_esm::Plugin::parse(&bytes, "RedrawTest.esm".into()).unwrap();
+        let script = ScriptState::over_plugins(&[plugin]);
+        let rt = script.rt.as_ref().unwrap();
+        let sim = SimState { forms: rt.game.world.forms, refs: rt.game.world.placed, world: fnv_sim::World::new(rt.game.world.forms, rt.game.world.placed, fnv_sim::SimConfig::default()) };
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(PlayState::Playing)
+            .insert_resource(script)
+            .insert_resource(sim)
+            .init_resource::<RecipeMenu>()
+            .init_resource::<crate::menu::ActiveMenu>()
+            .add_message::<UiSound>()
+            .add_systems(Update, scripts_open);
+
+        // Initial open queues a recipe request; scripts_open opens it and syncs recipe_menu.
+        app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.recipe_requests.push(fnv_game::crafting::RecipeRequest { station: None, category: FormId(CAT) });
+        app.update();
+        assert!(app.world().resource::<RecipeMenu>().is_open());
+        assert_eq!(app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.other.jip12.recipe_menu, Some((Some(FormId(CAT)), Some(FormId(RCPE_A)))));
+
+        // While already open in PlayState::Menu, a same-category ShowRecipeMenu request
+        // (e.g. from OnCrafting) is consumed in place without leaving a stale request.
+        app.world_mut().resource_mut::<NextState<PlayState>>().set(PlayState::Menu);
+        app.update();
+        assert_eq!(*app.world().resource::<State<PlayState>>().get(), PlayState::Menu);
+        app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.recipe_requests.push(fnv_game::crafting::RecipeRequest { station: Some(FormId::PLAYER_REF), category: FormId(CAT) });
+        app.update();
+        assert!(app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.recipe_requests.is_empty(), "same-category re-open request must be consumed while menu is open");
+        assert!(app.world().resource::<RecipeMenu>().is_open());
+        assert_eq!(app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.other.jip12.recipe_menu, Some((Some(FormId(CAT)), Some(FormId(RCPE_A)))));
     }
 }

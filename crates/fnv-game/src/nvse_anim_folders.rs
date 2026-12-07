@@ -129,9 +129,8 @@ struct CachedActorPicks {
     chosen: HashMap<PoolKey, String>,
 }
 
-/// Candidate entries in authored order [design]. The index is rebuilt for each
-/// periodic refresh so it reflects every edit to the public entries list.
-#[derive(Default)]
+/// Candidate entries in authored order [design].
+#[derive(Debug, Default)]
 struct FolderIndex {
     global: Vec<usize>,
     by_form: HashMap<FormId, Vec<usize>>,
@@ -166,11 +165,42 @@ impl FolderIndex {
     }
 }
 
+/// The authored entries and their lazily built form index. Mutable access to
+/// the list invalidates the index before an entry or its forms can change [design].
+#[derive(Debug, Default)]
+pub struct FolderEntries {
+    entries: Vec<FolderEntry>,
+    index: Option<FolderIndex>,
+}
+
+impl FolderEntries {
+    fn indexed(&mut self) -> (&[FolderEntry], &FolderIndex) {
+        let entries = self.entries.as_slice();
+        let index = self.index.get_or_insert_with(|| FolderIndex::new(entries));
+        (entries, index)
+    }
+}
+
+impl std::ops::Deref for FolderEntries {
+    type Target = Vec<FolderEntry>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl std::ops::DerefMut for FolderEntries {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.index = None;
+        &mut self.entries
+    }
+}
+
 /// What the folders give.
 #[derive(Debug)]
 pub struct AnimFolders {
     loaded: bool,
-    pub entries: Vec<FolderEntry>,
+    pub entries: FolderEntries,
     /// Indices into `entries` of non-polled (`!poll_condition`) entries that matched each
     /// actor at the last full `REFRESH_FRAMES` (or `refresh_anim_folders_for`) evaluation,
     /// reused on intermediate frames so per-frame polling evaluates strictly
@@ -204,7 +234,7 @@ impl AnimFolders {
     pub(crate) fn with_seed(seed: u64) -> Self {
         Self {
             loaded: false,
-            entries: Vec::new(),
+            entries: FolderEntries::default(),
             cached_non_polled: HashMap::new(),
             active: HashMap::new(),
             warned: HashSet::new(),
@@ -751,7 +781,7 @@ impl Game<'_> {
     fn load_anim_folders(&mut self) {
         if !self.anim_folders.loaded && crate::mod_files::data_dir().is_some() {
             self.anim_folders.loaded = true;
-            self.anim_folders.entries = load(self);
+            self.anim_folders.entries = FolderEntries { entries: load(self), index: None };
         }
     }
 
@@ -938,12 +968,12 @@ impl Game<'_> {
         if !actors.contains(&FormId::PLAYER_REF) {
             actors.push(FormId::PLAYER_REF);
         }
-        let entries = std::mem::take(&mut self.anim_folders.entries);
-        let index = FolderIndex::new(&entries);
+        let mut entries = std::mem::take(&mut self.anim_folders.entries);
+        let (authored, index) = entries.indexed();
         let mut cached_non_polled = HashMap::new();
         let mut active = HashMap::new();
         for &a in &actors {
-            self.eval_anim_folders_for(&entries, Some(&index), a, &mut cached_non_polled, &mut active);
+            self.eval_anim_folders_for(authored, Some(index), a, &mut cached_non_polled, &mut active);
         }
         self.anim_folders.picks.retain(|a, _| actors.contains(a));
         self.anim_folders.entries = entries;
@@ -977,10 +1007,11 @@ impl Game<'_> {
         if self.anim_folders.entries.is_empty() {
             return;
         }
-        let entries = std::mem::take(&mut self.anim_folders.entries);
+        let mut entries = std::mem::take(&mut self.anim_folders.entries);
+        let (authored, index) = entries.indexed();
         let mut cached_non_polled = std::mem::take(&mut self.anim_folders.cached_non_polled);
         let mut active = std::mem::take(&mut self.anim_folders.active);
-        self.eval_anim_folders_for(&entries, None, actor, &mut cached_non_polled, &mut active);
+        self.eval_anim_folders_for(authored, Some(index), actor, &mut cached_non_polled, &mut active);
         self.anim_folders.entries = entries;
         self.anim_folders.cached_non_polled = cached_non_polled;
         self.anim_folders.active = active;
@@ -990,9 +1021,11 @@ impl Game<'_> {
     /// conditions with them [documented: "including conditions and other attributes"].
     pub(crate) fn copy_folder_entries(&mut self, from: FormId, to: FormId) {
         self.load_anim_folders();
-        for e in &mut self.anim_folders.entries {
+        let folders = &mut self.anim_folders.entries;
+        for e in &mut folders.entries {
             if e.forms.contains(&from) && !e.forms.contains(&to) {
                 e.forms.push(to);
+                folders.index = None;
             }
         }
     }
@@ -1001,6 +1034,77 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn immediate_refresh_matches_the_scan_in_authored_order() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = fnv_esm::Schema::load_dir(root.join("fnv")).unwrap();
+        let load_order = fnv_esm::LoadOrder::new(&[]).unwrap();
+        let forms = fnv_sim::FormStore::build(&load_order, &schema);
+        let refs = fnv_sim::RefTable::build(&load_order, &schema);
+        let path = root.join("script/functions.json");
+        let catalog = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let table = fnv_script::FunctionTable::load(&path).unwrap();
+        let data = crate::data::GameData::build(&load_order, &schema, table, &catalog, &refs);
+        let new_game = || Game::new(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
+        let mut g = new_game();
+        g.anim_folders.loaded = true;
+
+        let player = FormId::PLAYER_REF;
+        let base = crate::functions::base_of(&g, player).unwrap();
+        let donor = FormId(0x1234);
+        let entries = [
+            (vec![base], "base", false, Some("GetRandomPercent >= 0")),
+            (vec![donor], "copied", false, Some("GetRandomPercent >= 0")),
+            (vec![player, base, player], "actor", true, Some("GetRandomPercent >= 0")),
+            (vec![], "excluded", false, Some("0")),
+            (vec![], "global", false, None),
+        ];
+        for (forms, file, poll_condition, condition) in entries {
+            g.anim_folders.entries.push(FolderEntry {
+                forms,
+                third: vec![file.into()],
+                poll_condition,
+                condition: condition.map(str::to_owned),
+                ..Default::default()
+            });
+        }
+
+        let mut scan_matches = HashMap::new();
+        let mut scan_active = HashMap::new();
+        let entries = g.anim_folders.entries.to_vec();
+        let mut scan = new_game();
+        scan.eval_anim_folders_for(&entries, None, player, &mut scan_matches, &mut scan_active);
+        g.refresh_anim_folders_for(player);
+        assert!(scan.rng.get_word_pos() > 0, "matching conditions must advance the RNG");
+        assert_eq!(g.rng.get_word_pos(), scan.rng.get_word_pos());
+        assert_eq!(g.anim_folders.active, scan_active);
+        assert_eq!(g.anim_folders.cached_non_polled, scan_matches);
+        assert_eq!(g.anim_overrides(player, false), ["base", "actor", "global"]);
+        assert_eq!(g.anim_folders.cached_non_polled[&player], [0, 4]);
+
+        g.anim_folders.entries.push(FolderEntry { forms: vec![player], third: vec!["added".into()], ..Default::default() });
+        g.refresh_anim_folders_for(player);
+        assert_eq!(g.anim_overrides(player, false), ["base", "actor", "global", "added"]);
+
+        g.copy_folder_entries(donor, player);
+        g.refresh_anim_folders_for(player);
+        assert_eq!(g.anim_overrides(player, false), ["base", "copied", "actor", "global", "added"]);
+
+        g.anim_folders.entries.last_mut().unwrap().forms[0] = donor;
+        g.refresh_anim_folders_for(player);
+        assert_eq!(g.anim_overrides(player, false), ["base", "copied", "actor", "global"]);
+
+        let restored = Game::restore(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default(), &g.snapshot()).unwrap();
+        for mut fresh in [restored, new_game()] {
+            assert!(fresh.anim_folders.entries.index.is_none());
+            assert!(fresh.anim_folders.entries.is_empty());
+            fresh.anim_folders.loaded = true;
+            fresh.anim_folders.entries.push(entries[4].clone());
+            fresh.refresh_anim_folders_for(player);
+            assert_eq!(fresh.anim_overrides(player, false), ["global"]);
+        }
+    }
 
     #[test]
     fn mod_folder_mask_parses_single_and_combined_slots() {

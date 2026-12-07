@@ -180,6 +180,10 @@ mod slots_view;
 mod caravan_pot;
 mod caravan_view;
 mod card_shape;
+mod fillet_stage;
+mod darts_arm;
+mod darts_world;
+mod pool_world;
 mod slots_seat;
 mod lod;
 mod locomotion;
@@ -1394,6 +1398,8 @@ fn report_mo2_folders(args: &Args) -> Vec<(std::path::PathBuf, &'static str)> {
 
 /// Start the engine from the desktop command line.
 pub fn run() -> AppExit {
+    // The opt-in mimalloc build's purge delay (crash.rs); nothing in a default build.
+    crash::tune_allocator();
     // Started as this run's exit watcher (exit_watch.rs): wait for the game's process, no game.
     if exit_watch::run_if_watcher() {
         return AppExit::Success;
@@ -2836,6 +2842,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(npc_combat::NpcCombatPlugin);
             // NPCs heal with the stimpaks they carry (npc_stimpaks.rs).
             app.add_plugins(npc_stimpaks::NpcStimpaksPlugin);
+            // Co-op matches in the world: the Five Finger Fillet table, the darts' models and
+            // arm, the pool balls and cue (idle outside a match).
+            app.add_plugins((fillet_stage::FilletStagePlugin, darts_world::DartsWorldPlugin, pool_world::PoolWorldPlugin));
             // A slot machine played in the world: the body's idles and win celebration
             // (slots_seat.rs).
             app.add_plugins(slots_seat::SlotsSeatPlugin);

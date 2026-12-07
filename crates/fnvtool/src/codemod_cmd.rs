@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
+mod package;
+mod watch;
+
 const TARGET: &str = "wasm32-wasip2";
 
 #[derive(Subcommand)]
@@ -45,6 +48,18 @@ pub enum Cmd {
         #[arg(default_value = ".")]
         folder: PathBuf,
     },
+    /// Create a reproducible mod-manager ZIP.
+    Package {
+        folder: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Rebuild and check the guest when the project changes.
+    Watch {
+        folder: PathBuf,
+        #[arg(long)]
+        once: bool,
+    },
 }
 
 pub fn run(cmd: Cmd) -> Result<Value> {
@@ -66,6 +81,8 @@ pub fn run(cmd: Cmd) -> Result<Value> {
         Cmd::Doctor { install } => doctor(install),
         Cmd::New { id } => scaffold(&id),
         Cmd::Build { folder } => build(&folder),
+        Cmd::Package { folder, out } => package::package(&folder, out.as_deref()),
+        Cmd::Watch { folder, once } => watch::watch(&folder, once),
     }
 }
 
@@ -153,15 +170,17 @@ fn scaffold(id: &str) -> Result<Value> {
     guard_write(&folder, None)?;
     let template = include_str!("../../../examples/codemods/hello/codemod.toml");
     // Prefix with an ASCII letter and encode hyphens for the script identifier.
+    let prefix = format!("Mod_{}_", id.replace('-', "_"));
     let manifest = template
         .replace("\"hello\"", &format!("\"{id}\""))
         .replace("\"Hello\"", &format!("\"{id}\""))
-        .replace("Hello_", &format!("Mod_{}_", id.replace('-', "_")));
+        .replace("Hello_", &prefix);
     Manifest::parse(&manifest)?;
     // The Cargo package name stays fixed. Code mod IDs may begin with a digit
     // or a hyphen, both of which are invalid Cargo package names.
     let guest = include_str!("../../../examples/codemods/hello/src/lib.rs")
-        .replace("../../../schemas/codemod/wit", "wit");
+        .replace("../../../schemas/codemod/wit", "wit")
+        .replace("Hello_", &prefix);
     let files = [
         (
             "Cargo.toml",

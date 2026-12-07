@@ -4013,8 +4013,9 @@ what the feature mostly shows.
   test aid `NVF_PLAY_TEST_PIPELINE_LOG=1` the pipeline log names it once compiled:
   `distant lights pipeline <n> ready` (pipeline_gate.rs, from a fragment definition the
   material adds, `NVF_DISTANT_LIGHTS`). Smoke: `distant-lights`, `distant-lights-switch`.
-  Log lines, only with the row on: `distant lights: on (reach 12 cells, cap 400)` when it
-  turns on, `distant lights: off` when it is turned off again, and at the exit `distant
+  Log lines, only with the row on: `distant lights: on (reach 12 cells, cap 400)` (under
+  Physical lighting `reach 24 cells, cap 600`) when it turns on, `distant lights: off`
+  when it is turned off again, and at the exit `distant
   lights summary: <cells> cells listed (<refs> references), <lights> lights, <g> glow
   statics, <a> glow activators, <c> glow collections (<m> glowing models of <k> read), <d>
   disabled at the start, <drawn> drawn at most, skipped: <x> deleted, <y> no colour, <z>
@@ -4023,6 +4024,31 @@ what the feature mostly shows.
   listed yet). With the row off nothing runs past the switch's check and the log is as on
   main. The graphics
   line names it (`..., distant lights`) only when it is on.
+- **Under Physical lighting** (§3.25, #6073; the lighting mode is fixed at the start, so the
+  limits are chosen once, `distant_lights.rs` `Limits::active`): the run takes
+  `Limits::PHYSICAL` in place of the constants above (`Limits::DISPLAY`) [design: look and
+  budget choices of ours, fitted by picture, not taken from the original]:
+
+  | Limit | Display-value lighting | Physical lighting |
+  |---|---|---|
+  | reach (`reach_cells`) | 12 cells (`REACH_CELLS`) | 24 cells |
+  | glows drawn at most (`cap`) | 400 (`CAP`) | 600 |
+  | core peak (`peak`) | 1.0 (`PEAK`) | 1.95 |
+  | cells a listing job reads (`cells_per_job`) | 32 (`CELLS_PER_JOB`) | 64 |
+  | models one scan reads (`models_per_scan`) | 1,024 (`MODELS_PER_SCAN`) | 2,048 |
+
+  Twice the reach covers about four times the cells (so far landmarks such as the Strip
+  still glow across the basin at dusk), listed in about as many jobs as before with the
+  doubled budgets; the fade band stays the reach's last 2 cells (`FADE_CELLS`) and the
+  kept lists reach 3 cells beyond it (`KEEP_BEYOND_CELLS`). The shader (`NVF_PHYSICAL_PBR`
+  in distant_lights.wesl) adds the glows to the HDR frame as linear light with no
+  display-value sum and no ceiling of 2, so bright cores feed the bloom: the colour is made
+  linear with an exponent of 1.85 (2.2 in the display-value path) and the card's profile
+  multiplies the linear value; from 35,000 to 82,000 units (a smoothstep) cards are drawn
+  up to 2.15 times wider with 0.72 of the light per pixel, and round cards and placed
+  lights' cores and halos fade toward a wider soft spot (e^(-3.2 r^2) (1 - r^2) x 0.65 plus
+  e^(-1.8 r^2) (1 - r^2) x 0.35, by 0.85 of that band), so a far town reads as a soft haze
+  [design]. Its cost is to be measured with the rest of the row's (§3.25).
 - **Cost**: not measured yet (to be measured on the Goodsprings to Primm route at night,
   #3013): one draw of at most 400 cards, each fragment reading the frame behind once; the
   record listing on a worker, 32 cells a job, and each static model in reach read once for
@@ -4995,15 +5021,54 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   light from cube maps built each time the sky changes (`physical_ibl.rs`): outdoors the
   sky dome's zenith, middle and horizon colours, a sunlit ground below and the sun's disc
   and aureole for the specular; indoors the cell's ambient as ceiling and floor and its
-  directional colour as a lobe.
+  directional colour as a lobe. Under the physical sky the weather's Ambient colour adds a
+  fill as the sun sets (`twilight_fill`): the weather sets only how bright it is (its
+  luminance, 0.75 of the outdoor ambient level at night); its direction and colour are the
+  physical sky's while that sky still holds light (bright toward the sunset horizon, the
+  upper sky's colour from above), and it turns into the weather's flat Ambient colour from
+  every direction only as the physical sky runs out toward night. At twilight and night
+  the ground below reflects the cube's own upper hemisphere times the Mojave ground albedo
+  (`atmo_luts.rs` `MOJAVE_GROUND_ALBEDO`); by day it keeps the fitted day sky and the
+  sun's light [design].
 - *Sky*: a single-scattering atmosphere (Rayleigh, Mie and ozone) for the sky's colour and
   the sun's light (`sky.rs`, `sky.wesl`) [documented: Bruneton and Neyret 2008, "Precomputed
   Atmospheric Scattering"; Hillaire 2020, "A Scalable and Production Ready Sky and
   Atmosphere Rendering Technique", for the model and the Earth and atmosphere radii].
+  Since #6073 the sky, the sun's transmittance and the image-based light read Hillaire's
+  transmittance table and multiple-scattering table (atmo_luts.rs, baked on the CPU and
+  shared with sky.wesl as one texture), and the aerial perspective a 32 × 16 × 32 froxel
+  table filled each frame (physical_aerial.rs, view bindings 53-55) [documented: Hillaire
+  2020 for the method; sizes and constants in the table below, [design] unless marked].
+  Within about 6 degrees of sunset and sunrise a twilight glow is added to it (a horizon
+  band, brighter on the sun's side, and a broad arch above), whose colours are the weather's
+  own at its sunset (or sunrise) key times the sky's display scale, the Horizon colour in
+  the band and the Fog colour in the arch (`SkyState::twilight_colours`; NVWastelandClear's
+  SkyUpper and SkyLower there are blue and gave a blue upper sky), and whose shape and gains
+  (`atmo_luts.rs` `TWILIGHT_GATE`, `TWILIGHT_HORIZON_GAIN`, `TWILIGHT_ARCH_GAIN`) are look
+  choices [design]. It replaced three fixed colours (peach, mauve, violet) on 2026-12-04:
+  their mauve arch outweighed the scattering four to six times above 8 degrees, so the
+  dusk sky was a flat magenta [hypothesis: worked from a CPU simulation of our own sky
+  shader]. The dome, the
+  clouds' daylight, the horizon colour of the fog and the image-based light all add the
+  same glow; the physical aerial perspective leans the air toward that horizon colour at
+  twilight (`physical_aerial_lut.wesl` `TWILIGHT_AIR_SHARE`).
 - *Fog*: the game's fog (fog.rs), with the Desert haze and Aerial perspective rows over it
   as in the display-value look, and with Volumetric light its air [design: agreed with the
   volumetric work, 2026-11-26]; outdoors its colour is the physical dome's horizon
   (sky.rs `physical_horizon_color`), so far land fades into the sky behind it.
+  The physical aerial perspective (`physical_aerial.rs`, `physical_aerial_lut.wesl`) keeps
+  the clear air near the camera thin (`near_clarity`, the first ~34,000 units) and, from
+  30,000 to 80,000 units on, hides far land at least `AIR_FLOOR_SHARE` (0.6) of what the
+  weather's own fog curve (WTHR fog near, far, power) hides at that distance, the added part in the
+  dome's horizon colour, and only in the low air (none once the ray has risen 20,000 units)
+  [design]. Without that floor a range 250,000 units away kept about 0.73 of its light in
+  NVWastelandClear, whose fog (far 200,000, power 0.6) hides it all; the air's own optics
+  at the LUT's scale (1/6,000 km per unit times the weather's and preset's factors, about
+  26 km for those 250,000 units; the game's own scale is 70 units per metre, 3.6 km) hide
+  far less than the original's fog does [hypothesis: worked from the shader's constants].
+  At twilight the light that floor and the air's lean toward the horizon colour add is
+  dimmed (`TWILIGHT_AIR_DIM`, 0.9 at the twilight gate's peak, none by day), so far ranges
+  stay dark silhouettes against the bright dusk horizon [design].
 - *Exposure and tone*: the world view keeps Bevy's Tony McMapface curve in place of the
   display-value clip (lights.rs `physical_tony`), the curve the volumetric clouds and the
   air are matched to [design: agreed with the volumetric work, 2026-11-26; a choice of
@@ -5014,7 +5079,10 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   own limits (`eye_adapt.rs`), and runs with the row even when Glow is off; the game's
   settings page keeps the row live then (#5135). The view is HDR under the row.
 - *Bloom*: with Glow on, the bloom takes the HDR picture's linear light (post.rs
-  `new_with_hdr_glow`).
+  `new_with_hdr_glow`). Under this row it is an HDR-prefiltered, additive pyramid with a
+  low-frequency boost (post.rs `bloom_for_mode`), so only light far above a sunlit surface
+  (the sun's disc and glare, lamps, neon) spreads wide, less indoors; without the row it is
+  Bevy's `NATURAL` preset as before [design, #6073; constants in the table below].
 - *Materials* (nif_material.wesl and .rs `NVF_PHYSICAL_PBR`, terrain.wesl): the shade light
   is mixed in linear light and returned as such; a shape's hot (emissive) light is added
   on top; the environment map is weighted by its Fresnel term; blended unlit colours are
@@ -5027,6 +5095,14 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   metallic channel counts. #3828's branch changed the shade light's return, the unlit
   colours' place before the fog and the decals' fade for every view; here they are under
   this row only, so the default look is unchanged.
+  Dry desert surfaces (#6073): unauthored opaque and alpha-tested dielectric NIF shapes take
+  a higher roughness floor by their diffuse texture's path (nif_spawn.rs
+  `physical_unauthored_roughness`), fold a weak specular mask into more roughness, hold
+  their reflectance to 0.38 and filter the normal's change across the pixel into the
+  roughness (specular antialiasing after Kaplanyan and Hill 2016), as terrain.wesl does for
+  the land, so rock, roads and adobe do not glint wet under a low sun; authored sets,
+  env-mapped metals, glass, outfits, skin, eyes and hair are left as they were [design;
+  constants in the table below].
 - The weather sources' daylight brightness (the window light rays' weather regions) is kept
   for the indoor image-based light's day lift (`emittance.rs` `weather_daylight_luma`); the
   rays themselves are drawn as in the display-value look.
@@ -5119,14 +5195,35 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | `PHYSICAL_SUN_GAIN`, `PHYSICAL_MOON_GAIN`, `PHYSICAL_INTERIOR_DIR_GAIN` (sky.rs) | 6.8, 1.2, 0.85 | [design] the display-value shares (world.md §8) carried into linear light |
 | `ATMO_RE`, `ATMO_RA` (sky.rs, sky.wesl) | 6360, 6460 km | [documented: Bruneton and Neyret 2008; Hillaire 2020] |
 | `ATMO_H0` | 1.1 km | [hypothesis] the Mojave floor's height above the sea |
-| `ATMO_HR`, `ATMO_HM` | 8.0, 1.0 km | [design] Rayleigh's usual 8 km scale height [documented: Bruneton and Neyret 2008]; Mie lowered from their 1.2 km for desert air |
-| `BETA_R`, `BETA_O` | (4.60, 13.00, 35.50)·10⁻³, (1.10, 2.35, 0.06)·10⁻³ per km | [design] tuned from the published sea-level coefficients for the desert's colour |
-| `ATMO_SUN_IRRADIANCE` | 8.2 | [design] |
+| `ATMO_HR`, `ATMO_HM` (atmo_luts.rs, sky.wesl, physical_aerial_lut.wesl) | 8.0, 1.25 km | [design] Rayleigh's usual 8 km scale height [documented: Bruneton and Neyret 2008]; Mie a little above their 1.2 km for a lofted desert boundary layer (1.0 km before #6073) |
+| `BETA_R`, `BETA_O` | (5.802, 13.558, 33.100)·10⁻³, (0.650, 1.881, 0.085)·10⁻³ per km | [documented: Hillaire 2020, Table 1] since #6073, in place of the tuned (4.60, 13.00, 35.50)·10⁻³ and (1.10, 2.35, 0.06)·10⁻³ |
+| `ATMO_SUN_IRRADIANCE` | 9.0 (8.2 before #6073) | [design] matched to the physical exposure and physical_ibl.rs |
+| atmosphere LUTs (atmo_luts.rs, #6073) | one `Rgba16Float` texture of 256 × 96: transmittance 256 × 64 (40 steps a texel) over a 32 × 32 multi-scattering table; baked on the CPU, again when the weather's clearness moves by `CLEARNESS_STEP` (0.02) | [documented: Hillaire 2020 for the two tables]; sizes and step [design] cost |
+| `MIE_CLEAR`, `MIE_HAZY` | 2.7·10⁻³, 18.0·10⁻³ per km | [design, #6073] fitted by picture |
+| `LIMB_SHADOW_BELOW_KM`, `LIMB_SHADOW_ABOVE_KM` | 18, 4 km | [design, #6073] the Earth's shadow on the sun's transmittance softened, not a physical penumbra |
+| `SKY_MARCH_STEPS` | 32 | [design, #6073] |
+| `MOJAVE_GROUND_ALBEDO` | (0.32, 0.24, 0.16) | [design, #6073] the ground bounce of the multi-scattering table and the night ground of the image-based light |
+| `TWILIGHT_GATE`, `TWILIGHT_HORIZON_GAIN`, `TWILIGHT_ARCH_GAIN` (atmo_luts.rs, sky.wesl) | sun elevation sines −0.11, −0.01, 0.015, 0.11; 2.4; 0.5 | [design, #6073] look choices |
+| aerial perspective LUT (physical_aerial.rs `AERIAL_LUT_X/Y/Z`, `AERIAL_MAX_DISTANCE`, `AERIAL_KM_PER_UNIT`) | 32 × 16 × 32, filled each frame by one compute pass; to 360,000 units; 1/6,000 km a unit | [design, #6073] cost and look |
+| `AIR_FLOOR_SHARE`, `AIR_FLOOR_START`, `AIR_FLOOR_FULL`, `AIR_FLOOR_RISE_START`, `AIR_FLOOR_RISE_END` (physical_aerial_lut.wesl) | 0.6; 30,000, 80,000; 8,000, 20,000 units | [design, #6073] |
+| `TWILIGHT_AIR_SHARE`, `TWILIGHT_AIR_DIM` (physical_aerial_lut.wesl) | 0.8, 0.9 | [design, #6073] |
 | `OUTDOOR_IBL_SCALE`, `INDOOR_IBL_SCALE` (physical_ibl.rs) | 0.62, 0.45 | [design] |
+| `NIGHT_FILL_SHARE`, `SKY_FILL_PRESENCE` (physical_ibl.rs) | 0.75; 0.05 to 0.35 of the night fill's luminance | [design] the night fill as before; the hand-over a look choice, to be fitted by picture |
 | cube map sizes (physical_ibl.rs) | 16 (diffuse), 32 with 5 mips (specular), 16-step sky table | [design] cost |
 | `PHYSICAL_LOW_REF`, `PHYSICAL_HIGH_REF` (eye_adapt.rs) | −6.0, −1.2 EV | [design] |
 | `PHYSICAL_LIFT_SLOPE`, `PHYSICAL_MAX_LIFT`, `PHYSICAL_DARKEN_SLOPE`, `PHYSICAL_MAX_DARKEN` | 0.68, 2.6, 0.45, 1.4 | [design] |
 | `PHYSICAL_METER_FILTER` | 10-98 % | [design] the display-value meter's 10-100 % (eye_adapt.rs `METER_FILTER`) less the brightest 2 % |
+| bloom under this row (post.rs `bloom_for_mode`): `PHYSICAL_BLOOM_THRESHOLD`, `PHYSICAL_BLOOM_SOFTNESS` | 1.25 (linear HDR brightness), 0.35 knee; Bevy's `Additive` composite | [design, #6073] the HDR prefilter: sunlit sand and night skies stay under the knee, the sun's disc, lamps and neon feed the wide mips |
+| `PHYSICAL_BLOOM_LOW_FREQ_BOOST`, `PHYSICAL_BLOOM_LOW_FREQ_CURVATURE` (outdoors) | 0.58, 0.85 | [design, #6073] the wide wrap round the sun |
+| `PHYSICAL_BLOOM_INTERIOR_LOW_FREQ_BOOST`, `PHYSICAL_BLOOM_INTERIOR_LOW_FREQ_CURVATURE` | 0.25, 0.70 | [design, #6073] restrained so lamps do not wash out rooms |
+| `PHYSICAL_BLOOM_ADDITIVE_SCALE` | 0.55 of the image space's glow strength | [design, #6073] the additive composite adds on top of the whole picture |
+| a visual preset's `[bloom] halation` (#5558) on this row (post.rs `halation_boost`) | the mode's low-frequency boost plus the halation, held to 0 up to the larger of 0.7 (`BLOOM_HALATION_RANGE`'s top) and the mode's boost; the default preset (halation 0) leaves `bloom_for_mode` as it is | [design, #6073] display values add it to `GLOW_LOW_FREQUENCY_BOOST` (0), as before; a preset never lowers the mode's wrap |
+| dry desert roughness floor, unauthored NIF shapes (nif_spawn.rs `physical_unauthored_roughness`) | at least 0.84 for a diffuse path naming a dry material (rock, road, concrete, adobe, wood and the rest of its list) and no shiny token; else at least 0.76 for gloss 15 or under | [design, #6073] the token lists and floors fitted by picture; env-mapped, unlit, refracting, blended and outfit shapes keep `gloss_roughness` |
+| specular-mask fold (nif_material.wesl, same shapes) | roughness at least `mix(0.94, r, smoothstep(0.10, 0.85, mask))`, the mask the normal map's alpha | [design, #6073] |
+| dielectric reflectance cap (nif_material.wesl, same shapes) | 0.38 (F0 at most about 0.023) | [design, #6073] |
+| specular antialiasing (nif_material.wesl, same shapes; terrain.wesl) | α² + min(0.25 · (\|∂N/∂x\|² + \|∂N/∂y\|²), 0.18), α² held to 0.002-1; roughness held to the unfiltered value up to 0.98 (NIF) or 0.99 (terrain) | [design, #6073] after Kaplanyan and Hill 2016, "Filtering Distributions of Normals for Shading Antialiasing", which the code names; the 0.25 variance scale and the 0.18 cap are not checked against the paper |
+| distant lights' limits (distant_lights.rs `Limits::PHYSICAL`) | reach 24 cells, cap 600, peak 1.95, 64 cells a job, 2,048 models a scan (12, 400, 1.0, 32, 1,024 otherwise) | [design, #6073] §3.22, "Under Physical lighting" |
+| distant lights' far haze (distant_lights.wesl) | 35,000 to 82,000 units: cards up to 2.15 times wider at 0.72 of the light per pixel; linear exponent 1.85 | [design, #6073] fitted by picture |
 | `MACRO_RADIUS`, `MACRO_STEPS` (ssao.wesl) | 220 units, 8 | [design] about 3 m of architecture |
 | the macro horizon's far steps | §3.1's depth pyramid from 8 pixels out (mip ⌊log₂(reach / 4)⌋), its erosion taps one pyramid texel out on the diagonal | [design: engineering choice, #5170] |
 | `MACRO_FALLOFF_START`, `MACRO_THIN_RISE`, `MACRO_THIN_DECAY` | 0.35, 0.22, 0.55 | [design] |

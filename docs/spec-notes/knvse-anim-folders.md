@@ -170,3 +170,12 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
 - An observer check in the original: which of two holding entries wins at equal and at
   different priorities, whether a script's SetActorAnimationPath beats a folder, and exact
   tie-breaking across simultaneous `Mod1`/`Mod2`/`Mod3` subfolders.
+
+### Candidate lookup
+
+[design] Periodic full refresh and immediate refresh share a lazy index keyed by
+reference, base and equipped weapon, with a separate global list. Candidates are
+deduplicated and visited in authored order. Conditions and weighted picks keep
+their existing evaluation rules. Mutating the entry list or copying new form
+memberships invalidates the index. New and restored games build from their own
+folder entries on demand.

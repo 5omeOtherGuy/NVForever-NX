@@ -118,19 +118,36 @@ pub(crate) fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVa
         },
         // 1 when the setting exists and was changed, 0 otherwise [documented:
         // SetNumericINISetting; observed: nvse-sixth, ini.set.numeric 1, missing 0].
+        // Built-in camera FOV INI keys (`fDefaultWorldFOV:Display`,
+        // `fDefault1stPersonFOV:Display`) are also accepted when no Fallout.ini was
+        // loaded and notify `g.ui.camera` immediately [hypothesis: `SetNumericINISetting`
+        // on these keys updates live camera FOV immediately; 20–150 clamp is [design]].
         "setnumericinisetting" => {
             let value = match args.get(1) {
                 Some(XVal::Num(x)) => *x,
                 _ => return Some(Ok(XVal::Num(0.0))),
             };
             let ok = match key(args) {
-                Some(k) => match g.ini.values(&texts).get_mut(&k) {
-                    Some(slot) => {
-                        *slot = crate::nvse_settings::number_text(value);
-                        true
+                Some(k) => {
+                    let is_cam_fov = matches!(k.as_str(), "fdefaultworldfov:display" | "fdefault1stpersonfov:display");
+                    if is_cam_fov {
+                        if let Some(clamped) = crate::functions::camera::clamp_ini_fov(value) {
+                            g.ini.values(&texts).insert(k.clone(), crate::nvse_settings::number_text(f64::from(clamped)));
+                            crate::functions::camera::apply_ini_fov(g, &k, f64::from(clamped));
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        match g.ini.values(&texts).get_mut(&k) {
+                            Some(slot) => {
+                                *slot = crate::nvse_settings::number_text(value);
+                                true
+                            }
+                            None => false,
+                        }
                     }
-                    None => false,
-                },
+                }
                 None => false,
             };
             XVal::Num(f64::from(u8::from(ok)))

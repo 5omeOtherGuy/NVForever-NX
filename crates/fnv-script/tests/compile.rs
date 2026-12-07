@@ -1224,6 +1224,29 @@ end",
 }
 
 #[test]
+fn lutana_nvse_plugin_alias_reports_installed_case_insensitively() {
+    let h = run(
+        "float lo
+float hi
+float v_lo
+float v_mix
+float ln
+begin GameMode
+let lo := IsPluginInstalled \"lutana_nvse\"
+let hi := IsPluginInstalled \"LUTANA_NVSE\"
+let v_lo := GetPluginVersion \"lutana_nvse\"
+let v_mix := GetPluginVersion \"Lutana_NVSE\"
+let ln := GetLNVersion
+end",
+    );
+    assert_eq!(h.0[&1], Value::Num(1.0));
+    assert_eq!(h.0[&2], Value::Num(1.0));
+    assert_eq!(h.0[&3], Value::Num(19.0));
+    assert_eq!(h.0[&4], Value::Num(19.0));
+    assert_eq!(h.0[&5], Value::Num(57.3));
+}
+
+#[test]
 fn fatan_follows_the_games_approximation() {
     // [observed: jip-probes rules1 and rules2 (#1025), eight and ten decimals].
     let h = run(
@@ -2629,4 +2652,96 @@ fn inline_declarations_in_if_testexpr_and_typed_colon_equals() {
     assert!(warnings(&c, "assignment_to_a_value").is_empty(), "{:?}", c.diags);
     assert!(warnings(&c, "unknown_function").is_empty(), "{:?}", c.diags);
     assert!(c.variables.iter().any(|v| v.name == "iElem"), "{:?}", c.variables);
+}
+
+#[test]
+fn computed_goto_variable_and_expression_targets() {
+    // Literal `GoTo n` and bare `GoTo` keep emitting `Stmt::GoTo`, while non-literal
+    // targets emit `Stmt::GoToExpr`.
+    let (_, p) = build(
+        "int dst\nbegin GameMode\nLabel 0\nGoTo\nGoTo 1\nGoTo dst\nLabel 1\nend",
+    );
+    let b = body(&p);
+    assert!(matches!(b[1], Stmt::GoTo { n: 0 }), "{:?}", b[1]);
+    assert!(matches!(b[2], Stmt::GoTo { n: 1 }), "{:?}", b[2]);
+    assert!(matches!(b[3], Stmt::GoToExpr { .. }), "{:?}", b[3]);
+
+    // Computed trampoline jump via a variable target (`goTo iStackPointer`).
+    let src = "int iStackPointer
+int iStack
+int iOut
+begin GameMode
+  set iStackPointer to 10
+  label 1
+  if iStackPointer
+    set iStack to iStack + 1
+    goTo iStackPointer
+  endif
+  return
+  label 10
+    set iOut to iOut + 10
+    set iStackPointer to 20
+    goTo 1
+  label 20
+    set iOut to iOut + 20
+    set iStackPointer to 0
+    goTo 1
+end";
+    let h = run(src);
+    assert_eq!(h.0[&1], Value::Num(0.0), "iStackPointer");
+    assert_eq!(h.0[&2], Value::Num(2.0), "iStack");
+    assert_eq!(h.0[&3], Value::Num(30.0), "iOut");
+
+    // Arithmetic expression target `GoTo (idx + 1)` with float truncation (`9.9 + 1` -> 10).
+    let expr_src = "float idx
+int hit
+begin GameMode
+  let idx := 9.9
+  GoTo (idx + 1)
+  let hit := 999
+  Label 10
+  let hit := 42
+end";
+    let h = run(expr_src);
+    assert_eq!(h.0[&2], Value::Num(42.0));
+
+    // Unmatched computed target exits cleanly.
+    let miss_src = "int dst
+int after
+begin GameMode
+  let dst := -7
+  GoTo dst
+  let after := 1
+end";
+    let h = run(miss_src);
+    assert_eq!(h.0.get(&2).copied().unwrap_or(Value::Num(0.0)), Value::Num(0.0));
+}
+
+#[test]
+fn multiline_open_paren_before_begin_function_lambda() {
+    let src = "scn TestMultilineLambda
+begin function {}
+\tref rPromptUDF = (
+\t\tbegin function { int iButton }
+\t\t\tif (iButton == 0)
+\t\t\t\treturn
+\t\t\tendif
+\t\tend)
+end
+";
+    let c = fnv_script::compile::compile_mod_runtime(src, &table(), &World);
+    assert_eq!(c.errors().count(), 0, "unexpected compile errors: {:?}", c.diags);
+}
+
+#[test]
+fn get_is_used_item_equip_type_resolves_equip_type_enum() {
+    let src = "scn TestEquipType
+begin GameMode
+\tif player.GetIsUsedItemEquipType UnarmedWeapons != 1
+\t\treturn
+\tendif
+end
+";
+    let c = fnv_script::compile::compile_mod_runtime(src, &table(), &World);
+    assert_eq!(c.errors().count(), 0, "unexpected compile errors: {:?}", c.diags);
 }

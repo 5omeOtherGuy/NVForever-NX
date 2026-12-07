@@ -1808,6 +1808,15 @@ impl Vm<'_, '_> {
                 xbinary(*op, a, b)?
             }
             XExpr::Assign { op, target, value } if !matches!(target.as_ref(), XExpr::Var { .. }) => {
+                // `let s[i] := v` / `let s[a:b] := v` on a `string_var`
+                // [documented: NVSE Expressions, Subscript / Slice].
+                if let XExpr::Binary { op: XOp::Subscript, l, r } = target.as_ref() {
+                    if let XExpr::Var { var, .. } = l.as_ref() {
+                        if self.host.var_kind(var) == VarKind::String {
+                            return self.assign_string_subscript(var, r, *op, value);
+                        }
+                    }
+                }
                 // `let a[k] := v`, `let m->key := v` [documented: Let; NVSE Expressions].
                 let (holder, key) = match target.as_ref() {
                     XExpr::Binary { op: XOp::Subscript, l, r } => (self.xeval(l)?, self.xeval(r)?),
@@ -2089,6 +2098,60 @@ impl Vm<'_, '_> {
             store.release(&o);
         }
         Ok(())
+    }
+
+    /// `let s[i] := v` and `let s[a:b] := v` on a `string_var` [documented: NVSE
+    /// Expressions, Subscript / Slice]: positive and negative character indices match the
+    /// read path (`position` / inclusive clamped slice); empty string deletes the indexed
+    /// span, multi-character string splices in place, and out-of-bounds indices leave the
+    /// string unchanged without panicking [hypothesis: splice and out-of-bounds no-op].
+    fn assign_string_subscript(
+        &mut self,
+        var: &VarRef,
+        index: &XExpr,
+        op: XAssign,
+        value: &XExpr,
+    ) -> Result<XVal, VmError> {
+        let XVal::Str(cur) = self.read_var(var)? else {
+            return Err(VmError::Type("a string variable takes a string (use $)".into()));
+        };
+        let mut chars: Vec<char> = cur.chars().collect();
+        let range = if let XExpr::Binary { op: XOp::Slice, l: lo, r: hi } = index {
+            let (a, b) = (self.xeval(lo)?.num()?, self.xeval(hi)?.num()?);
+            let n = chars.len() as i64;
+            let resolve = |x: f64| {
+                let idx = x.trunc() as i64;
+                if idx < 0 { n + idx } else { idx }
+            };
+            let (a, b) = (resolve(a), resolve(b));
+            if n == 0 || b < 0 || a >= n {
+                None
+            } else {
+                let lo = a.max(0) as usize;
+                let hi = b.min(n - 1) as usize;
+                (lo <= hi).then_some(lo..hi + 1)
+            }
+        } else {
+            let i = self.xeval(index)?.num()?;
+            position(i, chars.len()).map(|p| p..p + 1)
+        };
+        let rhs = self.xeval(value)?;
+        let v = match op {
+            XAssign::Set => rhs,
+            other => {
+                let slice: String = range.as_ref().map(|r| chars[r.clone()].iter().collect()).unwrap_or_default();
+                xbinary(assign_op(other), XVal::Str(slice), rhs)?
+            }
+        };
+        let XVal::Str(ref rep) = v else {
+            return Err(VmError::Type("a string variable takes a string (use $)".into()));
+        };
+        if let Some(rng) = range {
+            chars.splice(rng, rep.chars());
+            let updated: String = chars.into_iter().collect();
+            self.write_var(var, XVal::Str(updated))?;
+        }
+        Ok(v)
     }
 
     /// `a[i:j]`: a copy of the elements from key i to key j, both included [documented:

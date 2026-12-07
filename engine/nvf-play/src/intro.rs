@@ -293,7 +293,7 @@ impl Plugin for IntroPlugin {
             .add_audio_source::<IntroSound>()
             // After the main menu's choice, so New Game's PlayIntro is read and the film's
             // black cover spawned in the frame the menu is taken down (#6233).
-            .add_systems(Update, (take_films, start, play).chain().in_set(PlaySet::Ui).after(crate::main_menu::choose));
+            .add_systems(Update, (take_films, start, play).chain().in_set(PlaySet::Ui).after(crate::main_menu::MenuChoice));
     }
 }
 

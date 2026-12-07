@@ -281,7 +281,7 @@ impl Plugin for MainMenuPlugin {
             }
             aid.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
-        app.init_resource::<MainMenu>().insert_resource(MenuAid(aid)).add_systems(Update, (follow_coop, open_at_start, choose, slideshow, relabel, show_entries, continue_picture, theme).chain().in_set(PlaySet::Ui));
+        app.init_resource::<MainMenu>().insert_resource(MenuAid(aid)).add_systems(Update, (follow_coop, open_at_start, choose.in_set(MenuChoice), slideshow, relabel, show_entries, continue_picture, theme).chain().in_set(PlaySet::Ui));
     }
 }
 
@@ -681,6 +681,11 @@ fn relabel(
 /// What [`choose`] reads and keeps besides its menu: the tweaks, whether the auto aid ran,
 /// the Co-op screen, split screen's ask, the save a Split Screen load goes on, and player 2's
 /// mark.
+/// The main menu's choice of an entry: what reads its messages (the intro's New Game)
+/// runs after it, in the same frame (#6233).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MenuChoice;
+
 type ChooseParts<'w, 's> = (
     Option<Res<'w, crate::tweaks::TweakSettings>>,
     Local<'s, bool>,
@@ -692,7 +697,7 @@ type ChooseParts<'w, 's> = (
 );
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn choose(
+fn choose(
     keys: crate::pad::ActionButtons<KeyCode>,
     time: AidTime,
     mut aid: ResMut<MenuAid>,

@@ -1811,6 +1811,9 @@ pub struct Game<'a> {
     pub ui_files: Option<Box<dyn fnv_ui::Source + Send + Sync>>,
     /// The menu an engine page stands for while [`Game::page_tick`] runs its blocks.
     pub(crate) page_menu: Option<u16>,
+    /// The menu code currently firing `OnMenuClose` so `GetActiveMenuMode` sees the
+    /// closing menu ID during handler dispatch and reverts to `0` once it returns [design].
+    pub(crate) closing_menu: Option<u16>,
     /// The clock of [`Game::page_tick`]'s frames (their `frame_seconds`): GetSecondsPassed
     /// in a block run there counts it [hypothesis: the original's MenuMode 1013 blocks see
     /// time pass under its start menu, for Just Assorted Mods' half-second MenuMode timer
@@ -3342,6 +3345,7 @@ impl<'a> Game<'a> {
             ui_dialogue_hook: None,
             ui_files: None,
             page_menu: None,
+            closing_menu: None,
             page_time: 0.0,
             ui_hud_pending: None,
             ui_hud_item_preview: Default::default(),
@@ -6402,8 +6406,16 @@ impl<'a> Game<'a> {
     /// JIP's menu-open and menu-close events, with the menu's code [documented:
     /// SetOnMenuOpenEventHandler, SetOnMenuCloseEventHandler: the handler gets the menu
     /// ID; without one it runs for any menu].
-    fn jip_menu_event(&mut self, event: &str, code: u16) {
+    pub(crate) fn jip_menu_event(&mut self, event: &str, code: u16) {
+        let prev_closing = if event == "menuclose" {
+            self.closing_menu.replace(code)
+        } else {
+            None
+        };
         self.jip_event(event, None, vec![fnv_script::vm::XVal::Num(f64::from(code))]);
+        if event == "menuclose" {
+            self.closing_menu = prev_closing;
+        }
     }
 
     /// `ShowMessage` of a message box: it opens at once in play or over the Pip-Boy

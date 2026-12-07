@@ -794,6 +794,8 @@ impl<'a> Game<'a> {
             self.dialogue = Some(Conversation { actor, through, line: None, choices, topic_list: true, lines: 0, then: None, ending: false });
             self.consume_wake_talk(actor);
             self.emit(EventKind::DialogueStarted { actor, topic });
+            self.dialogue_transition();
+            self.jip_menu_event("menuopen", crate::game::menus::DIALOGUE);
             return Ok((first, Some(serial)));
         }
         let listener = Some(FormId::PLAYER_REF);
@@ -850,6 +852,8 @@ impl<'a> Game<'a> {
         self.consume_wake_talk(actor);
         self.extra.entry(actor).or_default().talked_to_pc = true;
         self.emit(EventKind::DialogueStarted { actor, topic });
+        self.dialogue_transition();
+        self.jip_menu_event("menuopen", crate::game::menus::DIALOGUE);
         self.speak(actor, topic, info);
         Ok((info, Some(serial)))
     }
@@ -1821,6 +1825,7 @@ impl<'a> Game<'a> {
             self.emit(EventKind::LineEnded { speaker: c.actor, info: l.info, cut: true });
         }
         self.emit(EventKind::DialogueEnded { actor: c.actor, reason, lines: c.lines });
+        self.jip_menu_event("menuclose", crate::game::menus::DIALOGUE);
         // A force greet held by the last line's end script ([`Game::hold_force_greet`]),
         // only when that line closed the conversation: not when the end script itself ended
         // it some other way (a ForceFlee after the StartConversation) [design]. Refusals (the

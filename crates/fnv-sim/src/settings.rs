@@ -57,6 +57,20 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     ("fSandboxDurationMultWandering", Setting::Float(0.5)),
     ("iMinSandboxRescanSeconds", Setting::Int(3)),
     ("iMaxSandboxRescanSeconds", Setting::Int(6)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings;
+    // hypothesis: unprobed in running original]
+    // Activation, combat search, stealth, and weapon sound defaults absent from FalloutNV.esm.
+    ("iActivatePickLength", Setting::Int(150)),
+    ("fCombatSearchSightRadius", Setting::Float(1536.0)),
+    ("fDetectionSneakLightMod", Setting::Float(0.0)),
+    ("fSneakAlertMod", Setting::Float(0.2)),
+    ("fSneakLightMoveMult", Setting::Float(0.01)),
+    ("fSneakLightRunMult", Setting::Float(0.2)),
+    ("fSneakLostMin", Setting::Float(-20.0)),
+    ("fSneakSleepBonus", Setting::Float(-0.2)),
+    ("fSneakSoundsMult", Setting::Float(1.6)),
+    ("iSoundLevelLoud", Setting::Int(100)),
+    ("iSoundLevelNormal", Setting::Int(50)),
 ];
 
 /// Look up a built-in engine-default GMST by Editor ID (ASCII case-insensitive).
@@ -140,7 +154,48 @@ mod tests {
         assert_eq!(builtin_default("fCharacterDefaultTurningSpeed"), Some(&Setting::Float(90.0)));
         assert_eq!(builtin_default("iAntiCheatDuration"), Some(&Setting::Int(60)));
         assert_eq!(builtin_default("fSeenDataUpdateRadius"), Some(&Setting::Float(1024.0)));
+        assert_eq!(builtin_default("iActivatePickLength"), Some(&Setting::Int(150)));
+        assert_eq!(builtin_default("iactivatepicklength"), Some(&Setting::Int(150)));
+        assert_eq!(builtin_default("fCombatSearchSightRadius"), Some(&Setting::Float(1536.0)));
+        assert_eq!(builtin_default("fDetectionSneakLightMod"), Some(&Setting::Float(0.0)));
+        assert_eq!(builtin_default("fSneakAlertMod"), Some(&Setting::Float(0.2)));
+        assert_eq!(builtin_default("fSneakLightMoveMult"), Some(&Setting::Float(0.01)));
+        assert_eq!(builtin_default("fSneakLightRunMult"), Some(&Setting::Float(0.2)));
+        assert_eq!(builtin_default("fSneakLostMin"), Some(&Setting::Float(-20.0)));
+        assert_eq!(builtin_default("fSneakSleepBonus"), Some(&Setting::Float(-0.2)));
+        assert_eq!(builtin_default("fSneakSoundsMult"), Some(&Setting::Float(1.6)));
+        assert_eq!(builtin_default("iSoundLevelLoud"), Some(&Setting::Int(100)));
+        assert_eq!(builtin_default("isoundlevelnormal"), Some(&Setting::Int(50)));
         assert_eq!(builtin_default("uSyntheticUnknownSetting"), None);
         assert_eq!(builtin_default("fOwnedUnknownSetting"), None);
+    }
+
+    #[test]
+    fn stealth_and_activation_defaults_resolve_via_world_and_yield_to_plugin_overrides() {
+        let mut forms = crate::FormStore::default();
+        let refs = crate::RefTable::default();
+        let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(world.setting_value("iActivatePickLength"), Some(&Setting::Int(150)));
+        assert_eq!(world.setting_value("iactivatepicklength"), Some(&Setting::Int(150)));
+        assert_eq!(world.setting_value("fCombatSearchSightRadius"), Some(&Setting::Float(1536.0)));
+        assert_eq!(world.setting_value("fDetectionSneakLightMod"), Some(&Setting::Float(0.0)));
+        assert_eq!(world.setting_value("fSneakAlertMod"), Some(&Setting::Float(0.2)));
+        assert_eq!(world.setting_value("fSneakLightMoveMult"), Some(&Setting::Float(0.01)));
+        assert_eq!(world.setting_value("fSneakLightRunMult"), Some(&Setting::Float(0.2)));
+        assert_eq!(world.setting_value("fSneakLostMin"), Some(&Setting::Float(-20.0)));
+        assert_eq!(world.setting_value("fSneakSleepBonus"), Some(&Setting::Float(-0.2)));
+        assert_eq!(world.setting_value("fSneakSoundsMult"), Some(&Setting::Float(1.6)));
+        assert_eq!(world.setting_value("iSoundLevelLoud"), Some(&Setting::Int(100)));
+        assert_eq!(world.setting_value("iSoundLevelNormal"), Some(&Setting::Int(50)));
+
+        forms.settings.insert("iactivatepicklength".into(), Setting::Int(200));
+        forms.settings.insert("fsneaksoundsmult".into(), Setting::Float(2.5));
+        forms.settings.insert("isoundlevelnormal".into(), Setting::Int(65));
+        let overridden = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(overridden.setting_value("iActivatePickLength"), Some(&Setting::Int(200)));
+        assert_eq!(overridden.setting_value("fSneakSoundsMult"), Some(&Setting::Float(2.5)));
+        assert_eq!(overridden.setting_value("iSoundLevelNormal"), Some(&Setting::Int(65)));
+        // Unoverridden siblings continue to resolve from BUILTIN_DEFAULTS.
+        assert_eq!(overridden.setting_value("iSoundLevelLoud"), Some(&Setting::Int(100)));
     }
 }

@@ -324,6 +324,10 @@ pub fn install(data: &Path, previous_running: bool) {
     set_hook();
     test_panic();
     crate::native_crash::install(&dir, &run_stamp);
+    // A main loop that stops drawing frames (#5370): logged, and dumped by the exit watcher.
+    if let Some(dump) = crate::native_crash::dump_path().filter(|_| path.is_file()) {
+        crate::stall_watch::install(&path, dump);
+    }
     crate::events_log::install(&dir, &run_stamp);
     // Said once the log plugin is up (`report_start`).
     let unclean = previous.filter(|_| !previous_running).and_then(|p| {
@@ -411,10 +415,12 @@ fn alloc_failed(size: usize) {
         let s = t % 86_400;
         let _ = writeln!(
             f,
-            "{y:04}{m:02}{d:02}-{:02}{:02}{:02} ERROR nvforever::crash: out of memory: an allocation of {size} bytes failed (the process aborts when its caller cannot go on without it)",
+            "{y:04}{m:02}{d:02}-{:02}{:02}{:02} ERROR nvforever::crash: out of memory: an allocation of {size} bytes failed (the process aborts when its caller cannot go on without it); {}",
             s / 3600,
             s / 60 % 60,
-            s % 60
+            s % 60,
+            // Read and written without allocating (#5687).
+            nvf_play::mem_status::MemNow::read()
         );
         let _ = f.flush();
     });
@@ -718,16 +724,40 @@ pub struct FaultAt<'a> {
     pub offset: usize,
 }
 
+/// The crashing thread's stack, as the crash handler unwound it (native_crash.rs, #6058):
+/// whether any frame was in NVForever's own program, and the modules its frames were in,
+/// file names only, in the order met from the fault outwards.
+pub struct ThreadFrames<'a> {
+    pub ours: bool,
+    pub modules: &'a [String],
+}
+
+/// The start of the line saying the crashing thread ran no NVForever code (#6058).
+pub const FOREIGN_THREAD: &str = "native crash on a thread that ran no NVForever code: ";
+
+/// Modules named in that line at most [design].
+const THREAD_MODULES_AT_MOST: usize = 8;
+
 /// The run log's lines for a native crash: the exception, the dump and where the code was;
-/// then, when that was in a known overlay, which and what the player can do.
-fn native_lines(code: u32, dump: Option<&str>, at: Option<&FaultAt<'_>>) -> Vec<String> {
+/// then, when that was in a known overlay, which and what the player can do; then, when
+/// none of the crashing thread's frames were NVForever's, the modules they were in.
+fn native_lines(code: u32, dump: Option<&str>, at: Option<&FaultAt<'_>>, thread: Option<&ThreadFrames<'_>>) -> Vec<String> {
     let dump = dump.map_or_else(|| "no dump written".to_string(), |p| format!("dump written to {p}"));
     let mut line = format!("native crash, exception 0x{code:08X}; {dump}");
-    let Some(at) = at else { return vec![line] };
-    line.push_str(&format!("; at 0x{:X} {}+0x{:X}", at.address, at.module, at.offset));
+    if let Some(at) = at {
+        line.push_str(&format!("; at 0x{:X} {}+0x{:X}", at.address, at.module, at.offset));
+    }
     let mut lines = vec![line];
-    if let Some(what) = overlay_of(at.module) {
-        lines.push(format!("{OVERLAY_CRASH}{what}, in {}. If it happens again, turn that overlay off or exclude nvforever.exe from it", at.module));
+    if let Some(what) = at.and_then(|at| overlay_of(at.module).map(|w| (w, at.module))) {
+        lines.push(format!("{OVERLAY_CRASH}{}, in {}. If it happens again, turn that overlay off or exclude nvforever.exe from it", what.0, what.1));
+    }
+    if let Some(t) = thread.filter(|t| !t.ours && !t.modules.is_empty()) {
+        let shown = t.modules.iter().take(THREAD_MODULES_AT_MOST).cloned().collect::<Vec<_>>().join(", ");
+        let more = t.modules.len().saturating_sub(THREAD_MODULES_AT_MOST);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        lines.push(format!(
+            "{FOREIGN_THREAD}its frames were in {shown}{more}. Code another program put into the game (see the \"foreign modules\" line) is the likely cause: test without it"
+        ));
     }
     lines
 }
@@ -738,9 +768,9 @@ fn native_lines(code: u32, dump: Option<&str>, at: Option<&FaultAt<'_>>) -> Vec<
 /// rather than hang.
 // Called only by native_crash.rs's Windows filter.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn native_crash_line(code: u32, dump: Option<&Path>, at: Option<&FaultAt<'_>>) {
+pub fn native_crash_line(code: u32, dump: Option<&Path>, at: Option<&FaultAt<'_>>, thread: Option<&ThreadFrames<'_>>) {
     let dump = dump.map(|p| redact(&p.display().to_string()).into_owned());
-    let lines = native_lines(code, dump.as_deref(), at);
+    let lines = native_lines(code, dump.as_deref(), at, thread);
     // The console too, after its queued lines when they can be had at once: the smoke runner
     // reads it.
     let to_console = |e: &mut dyn Write| {
@@ -1033,17 +1063,34 @@ mod tests {
     #[test]
     fn a_native_crash_names_its_module_and_a_known_overlay() {
         let at = FaultAt { address: 0x7FFA_1234_271E, module: "RTSSHooks64.dll", offset: 0x7271E };
-        let lines = native_lines(0xC000_0005, Some("<home>\\logs\\crash-1.dmp"), Some(&at));
+        let lines = native_lines(0xC000_0005, Some("<home>\\logs\\crash-1.dmp"), Some(&at), None);
         assert_eq!(lines[0], "native crash, exception 0xC0000005; dump written to <home>\\logs\\crash-1.dmp; at 0x7FFA1234271E RTSSHooks64.dll+0x7271E");
         assert!(lines[1].starts_with(OVERLAY_CRASH) && lines[1].contains("RivaTuner Statistics Server") && lines[1].contains("exclude nvforever.exe"), "{lines:?}");
         let log = format!("20261128-213823 ERROR nvforever::crash: {}\n", lines.join("\n20261128-213823 ERROR nvforever::crash: "));
         assert!(overlay_said(&log).is_some_and(|s| s.starts_with("RivaTuner Statistics Server")), "{log}");
         // Our own code, or no module found: no overlay line.
         let ours = FaultAt { address: 0x10, module: "nvforever.exe", offset: 0x10 };
-        assert_eq!(native_lines(0xC000_0005, None, Some(&ours)).len(), 1);
-        assert_eq!(native_lines(0xC000_0005, None, None), ["native crash, exception 0xC0000005; no dump written"]);
+        assert_eq!(native_lines(0xC000_0005, None, Some(&ours), None).len(), 1);
+        assert_eq!(native_lines(0xC000_0005, None, None, None), ["native crash, exception 0xC0000005; no dump written"]);
         assert_eq!(overlay_of("C:\\Program Files (x86)\\RivaTuner Statistics Server\\RTSSHooks64.dll"), overlay_of("rtsshooks64.dll"));
         assert!(overlay_said("no such line\n").is_none());
+    }
+
+    #[test]
+    fn a_crash_on_a_thread_of_foreign_code_says_so() {
+        // #6058: an access violation in bcrypt.dll called from OptiScaler's runtime.
+        let at = FaultAt { address: 0x7FFA_0000_6A5B, module: "bcrypt.dll", offset: 0x6A5B };
+        let modules: Vec<String> = ["bcrypt.dll", "MochizukiNrRuntime.dll", "D3D12Core.dll", "D3D12.dll", "KERNEL32.DLL", "ntdll.dll"].map(String::from).to_vec();
+        let lines = native_lines(0xC000_0005, None, Some(&at), Some(&ThreadFrames { ours: false, modules: &modules }));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[1].starts_with(FOREIGN_THREAD) && lines[1].contains("its frames were in bcrypt.dll, MochizukiNrRuntime.dll, D3D12Core.dll, D3D12.dll, KERNEL32.DLL, ntdll.dll."), "{lines:?}");
+        // A frame of our own: nothing more said; nor with no frames found.
+        assert_eq!(native_lines(0xC000_0005, None, Some(&at), Some(&ThreadFrames { ours: true, modules: &modules })).len(), 1);
+        assert_eq!(native_lines(0xC000_0005, None, Some(&at), Some(&ThreadFrames { ours: false, modules: &[] })).len(), 1);
+        // A long stack is cut and counted.
+        let many: Vec<String> = (0..11).map(|i| format!("m{i}.dll")).collect();
+        let lines = native_lines(0xC000_0005, None, None, Some(&ThreadFrames { ours: false, modules: &many }));
+        assert!(lines[1].contains("m7.dll and 3 more."), "{lines:?}");
     }
 
     struct ReportDir(PathBuf);

@@ -357,7 +357,12 @@ location, in cell (radius ignored), near reference; the radius is editable.
   and forth) and start at the nearest point; non-repeatable ones start at the first point
   and are done at the last; data on the points (Idle Markers, XMarkerHeading: idle time,
   topic, result script, facing). In New Vegas a patrolling actor never re-evaluates its
-  package list.
+  package list. A point that is furniture is used for its idle time; a non-repeatable
+  patrol that ends at furniture with no idle time uses it and stays (Pvt. Morales's
+  patrol to her linked VBench01 0x000FC46F at Camp McCarran, #5912) [observed: capture
+  o36d_morales_5912, 2026-12-06, `coc CampMCTermInt01` at 11:00: her package
+  DefaultPatrolWeaponDrawn 0x00023619 within 10 s, `GetSitting` 2 then 3 from 20 s on and
+  for the whole minute after, 53.7 units from the bench's reference point].
 - **Sleep**: find a bed within the location radius and sleep for the duration.
 - **Eat**: travel to the eat location and eat (sitting if furniture is free), search for
   food if allowed, else wander there.

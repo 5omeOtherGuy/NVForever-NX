@@ -21,8 +21,8 @@ game yet (§5).
 - Only the folder's own files run unless registered: of the 203, 202 lie directly in the
   folder and one in a subfolder [observed], and a subfolder's file needs RegisterSRScript
   (§3) [documented: "must include at least one subfolder"].
-- The order of the files at one moment is not documented: NVForever runs them in the
-  order of their names, any case [hypothesis].
+- NVForever runs the folder's files in lifecycle prefix buckets (§2), with
+  case-insensitive filename order within each bucket [design].
 - Text is UTF-8 when it is, else 8-bit text in the run's code page, as CompileScript reads
   its files.
 - The folder is read in NVForever's own layer first, then in Data (an MO2 run sees the
@@ -46,8 +46,8 @@ A file with another prefix (or none) never runs [hypothesis].
 **Moments in NVForever.** A load while playing starts a new run of the engine, so the
 game restart comes again after every load, as GetGameRestarted does
 (docs/design/save-load.md). With a save: the save is restored, then the `gr_` files run,
-then the LoadGame and PostLoadGame events, then the `gl_` and `ln_` files. Without one:
-the `gr_` files, then the `gn_` and `ln_` files. Both come after the menus' tile tree is
+then the LoadGame and PostLoadGame events, then the `ln_` files before the `gl_` files. Without one:
+the `gr_` files, then the `ln_` files before the `gn_` files. Both come after the menus' tile tree is
 built, so a file can set UI traits [decision]. Without a save the `gn_` and `ln_` files
 wait for the first frame the scripts run, when the new game begins: the world behind the
 main menu is a new game held, and Continue or Load there starts another run, so running
@@ -66,6 +66,16 @@ NVForever starts a fresh process on save load or return to the main menu (`hando
 and ends the old process with `AppExit`, `gx_` also runs as the handed-off process exits
 so in-memory cached writes are not lost [design; in the original game a load stays in the
 same process, hypothesis].
+
+[design, #3705] Folder scripts run in `gr_ -> ln_ -> gn_` order for a
+new game and `gr_ -> ln_ -> gl_` order when loading a save. The shared
+`ln_` bucket runs before the event-specific `gn_` or `gl_` bucket so
+the same initialization order applies to both paths. Within each bucket,
+files run in case-insensitive alphabetical order. Registered files follow
+the folder files in registration order. This implements the lifecycle
+ordering requested in [#3705](https://github.com/LootJunkieAzza/NVForever/issues/3705).
+A committed runtime probe on main has yet to establish the original
+game's order.
 
 ## 3. RegisterSRScript `filePath` (JIP 57.15)
 

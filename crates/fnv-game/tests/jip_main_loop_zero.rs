@@ -25,6 +25,8 @@ use tracing_subscriber::{
     prelude::*,
 };
 
+mod admission;
+
 const COUNTER: FormId = FormId(0x0000_0810);
 const LOOP_FN: u32 = 0x0000_0820;
 const REGISTRAR_ZERO: u32 = 0x0000_0821;
@@ -162,6 +164,10 @@ fn scpt(table: &FunctionTable, id: u32, name: &str, text: &str) -> Vec<u8> {
 }
 
 fn fixture() -> Fixture {
+    fixture_with_plugin("OwnedMainLoop.esm")
+}
+
+fn fixture_with_plugin(plugin: &str) -> Fixture {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
     let schema = Schema::load_dir(root.join("fnv")).unwrap();
     let functions = root.join("script/functions.json");
@@ -214,7 +220,7 @@ fn fixture() -> Fixture {
         top(b"SCPT", &scripts),
     ]
     .concat();
-    let plugins = [Plugin::parse(&bytes, "OwnedMainLoop.esm".into()).unwrap()];
+    let plugins = [Plugin::parse(&bytes, plugin.into()).unwrap()];
     let lo = LoadOrder::new(&plugins).unwrap();
     let forms = FormStore::build(&lo, &schema);
     let refs = RefTable::build(&lo, &schema);

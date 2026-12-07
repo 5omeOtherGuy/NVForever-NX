@@ -663,13 +663,33 @@ PAGELESS += [
     _x("GetVATSRightAreaFree", "GECK1", "float", ref="reference", cat="VATS Functions"),
 ]
 
-# NVSE degree atan2 inherited from OBSE [documented:
-# https://obse.silverlock.org/obse_command_doc.html (`(atan2:float) datan2 arg1:float arg2:float`,
-# "ATan2 and DATan2 use degrees"); cross-referenced on
-# https://geckwiki.com/index.php?title=Fatan2 ("significantly faster than dATan2")].
+# NVSE degree trig functions inherited from OBSE [documented:
+# https://obse.silverlock.org/obse_command_doc.html (`dsin`, `dcos`, `dtan`, `dasin`,
+# `dacos`, `datan`, and `datan2`: "All of the trig functions now use degrees" / "ATan2
+# and DATan2 use degrees"); cross-referenced on
+# https://geckwiki.com/index.php?title=Fatan2 ("significantly faster than dATan2");
+# hypothesis: xNVSE retains the single-float OBSE signatures for dSin/dCos/dTan/dASin/dACos/dATan].
 PAGELESS += [
+    {"name": "dACos", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "value", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
+    {"name": "dASin", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "value", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
+    {"name": "dATan", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "value", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
     {"name": "dATan2", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
      "params": [{"name": "y", "type": "float", "kind": "float"}, {"name": "x", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
+    {"name": "dCos", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "angle", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
+    {"name": "dSin", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "angle", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
+    {"name": "dTan", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "angle", "type": "float", "kind": "float"}],
      "categories": ["Functions (NVSE)", "Math Functions"]},
 ]
 

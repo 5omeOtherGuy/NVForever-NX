@@ -3309,9 +3309,15 @@ pub(crate) fn canonical_event_name(event: &str) -> String {
 }
 
 /// Normalize the save filename passed to xNVSE `SaveGame` / `LoadGame` handlers to the
-/// canonical `<stem>.fos` form [documented: NVSE Event Handling (`SaveGame` / `LoadGame`
-/// pass the `.fos` filename; mods strip the 4-char `.fos` suffix via `sSaveName[0:-5]`)]:
-/// strips a trailing `.nvfsave` suffix if present and appends `.fos` when missing.
+/// `<stem>.fos` form [documented: GECK wiki SetEventHandlerAlt example,
+/// `https://geckwiki.com/index.php?title=SetEventHandlerAlt`, checked 2026-12-07:
+/// `SetEventHandlerAlt "LoadGame" FnOnLoadGame 1::"Save 185 c69 Primm 01 54 17.fos"`].
+/// Normalizing both `SaveGame` (bare stem from `engine/nvf-play/src/save.rs`) and
+/// `LoadGame` (`.nvfsave` filename from `engine/nvf-play/src/script.rs`, `run_scripts`) inside
+/// `dispatch_event` covers both firing points uniformly while leaving `GetSaveName`
+/// (`docs/spec-notes/ext-sup4.md`) untouched [design: pending a committed original-game
+/// probe]. Strips any leading path and trailing `.nvfsave` suffix, appending `.fos` when
+/// missing and preserving already-`.fos` names.
 fn canonical_save_event_name(name: &str) -> String {
     let base = name.trim().rsplit(['/', '\\']).next().unwrap_or("").trim();
     if base.is_empty() {
@@ -10346,6 +10352,13 @@ End
         )
         .expect("register event handlers");
 
+        // Rewriting in `dispatch_event` covers both real engine firing shapes uniformly:
+        // `SaveGame` receives a bare stem (`engine/nvf-play/src/save.rs`, e.g.
+        // `"quicksave"`) and `LoadGame` receives a `.nvfsave` filename
+        // (`engine/nvf-play/src/script.rs`, `run_scripts`, e.g. `"quicksave.nvfsave"`), while
+        // already-`.fos` names are preserved and non-save events stay untouched.
+        assert_eq!(game.dispatch_event("SaveGame", vec![XVal::Str("quicksave".into())], None), 1);
+        assert_eq!(game.dispatch_event("LoadGame", vec![XVal::Str("quicksave.nvfsave".into())], None), 1);
         assert_eq!(game.dispatch_event("SaveGame", vec![XVal::Str("saves/slot_01.nvfsave".into())], None), 1);
         assert_eq!(game.dispatch_event("LoadGame", vec![XVal::Str("slot_01".into())], None), 1);
         assert_eq!(game.dispatch_event("LoadGame", vec![XVal::Str(r"saves\AutoSave.FOS".into())], None), 1);
@@ -10366,6 +10379,8 @@ End
         assert_eq!(
             got,
             vec![
+                "save:quicksave.fos".to_string(),
+                "load:quicksave.fos".to_string(),
                 "save:slot_01.fos".to_string(),
                 "load:slot_01.fos".to_string(),
                 "load:AutoSave.FOS".to_string(),

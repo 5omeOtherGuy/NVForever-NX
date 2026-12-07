@@ -200,6 +200,11 @@ fn take_requests(
     if let Some((world, first_deg)) = fov {
         if let Projection::Perspective(p) = &mut *proj {
             // Not a conversation's zoom: what lies under it (`crate::dialogue_zoom`).
+            // Runtime `SetNumericINISetting` writes on `fDefaultWorldFOV:Display` /
+            // `fDefault1stPersonFOV:Display` arrive here via `asked.fov` [hypothesis:
+            // INI FOV writes update live camera FOV immediately]; when only a first-person
+            // value is requested (`world == None`), fall back to the Settings slider before
+            // the startup default [design].
             let base = *default_vfov.get_or_insert(talk.as_deref().map_or(p.fov, |t| t.underlying(p.fov)));
             let fallback = asked.settings_fov.0.map(vertical_fov).unwrap_or(base);
             p.fov = world.map_or(fallback, vertical_fov);
@@ -469,5 +474,43 @@ mod tests {
         };
         assert!((cam_fov - vertical_fov(85.0)).abs() < 1e-6, "1P-only INI write must preserve Settings World FOV 85°");
         assert_eq!(app.world().resource::<FirstPersonFov>().0, Some(60.0));
+    }
+
+    #[test]
+    fn set_camera_fov_first_person_only_falls_back_to_settings_world_fov_slider() {
+        let script = ScriptState::over_plugins(&[]);
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<FreeCam>()
+            .init_resource::<FirstPersonFov>()
+            .init_resource::<MenusHidden>()
+            .init_resource::<PlayerControl>()
+            .insert_resource(script)
+            .add_systems(Update, take_requests);
+        let cam = app
+            .world_mut()
+            .spawn((PlayerCamera, Transform::IDENTITY, Projection::Perspective(PerspectiveProjection { fov: vertical_fov(75.0), ..default() })))
+            .id();
+
+        // Seed default_vfov at startup 75°, then simulate user moving Settings World FOV slider to 88°.
+        {
+            let mut st = app.world_mut().resource_mut::<ScriptState>();
+            st.rt.as_mut().unwrap().game.ui.camera.fov = Some((None, None));
+        }
+        app.update();
+        {
+            let mut st = app.world_mut().resource_mut::<ScriptState>();
+            let g = &mut st.rt.as_mut().unwrap().game;
+            g.ui.camera.settings_fov = (Some(88.0), Some(55.0));
+            // `SetCameraFOV 0 62` requests default world FOV (None) and 62° first-person FOV.
+            g.run_source("SetCameraFOV 0 62\n", Default::default()).unwrap();
+        }
+        app.update();
+        let cam_fov = match app.world().get::<Projection>(cam).unwrap() {
+            Projection::Perspective(p) => p.fov,
+            _ => panic!("expected perspective projection"),
+        };
+        assert!((cam_fov - vertical_fov(88.0)).abs() < 1e-6, "SetCameraFOV 0 62 must fall back to Settings World FOV 88°");
+        assert_eq!(app.world().resource::<FirstPersonFov>().0, Some(62.0));
     }
 }

@@ -22,7 +22,8 @@ pub struct CameraRequests {
     pub fov_set: (Option<f32>, Option<f32>),
     /// Runtime INI FOV overrides written via `SetNumericINISetting` for
     /// `fDefaultWorldFOV:Display` (world, `.0`) and `fDefault1stPersonFOV:Display`
-    /// (first person, `.1`), clamped to [`INI_FOV_MIN`]..=[`INI_FOV_MAX`] [design].
+    /// (first person, `.1`) [hypothesis: `SetNumericINISetting` on these keys updates
+    /// live camera FOV immediately], clamped to [`INI_FOV_MIN`]..=[`INI_FOV_MAX`] [design].
     pub ini_fov: (Option<f32>, Option<f32>),
     /// The world's and the first-person field of view the player set on the engine's
     /// settings page (Field of view, Viewmodel field of view; `--fov`, `--viewmodel-fov`),
@@ -148,8 +149,9 @@ pub fn clamp_ini_fov(value: f64) -> Option<f32> {
 
 /// Apply a runtime `SetNumericINISetting` write for `fDefaultWorldFOV:Display` or
 /// `fDefault1stPersonFOV:Display` onto `g.ui.camera` so the live camera projection and
-/// first-person viewmodel FOV update dynamically [design]. Returns `true` if `key_lower`
-/// is one of the two recognized camera FOV INI keys.
+/// first-person viewmodel FOV update immediately [hypothesis: `SetNumericINISetting` on
+/// these keys updates live camera FOV immediately; 20–150 clamp is [design]]. Returns
+/// `true` if `key_lower` is one of the two recognized camera FOV INI keys.
 pub fn apply_ini_fov(g: &mut Game, key_lower: &str, value: f64) -> bool {
     let is_first = match key_lower {
         "fdefaultworldfov:display" => false,

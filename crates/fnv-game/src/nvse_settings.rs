@@ -120,7 +120,8 @@ pub(crate) fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVa
         // SetNumericINISetting; observed: nvse-sixth, ini.set.numeric 1, missing 0].
         // Built-in camera FOV INI keys (`fDefaultWorldFOV:Display`,
         // `fDefault1stPersonFOV:Display`) are also accepted when no Fallout.ini was
-        // loaded and dynamically notify `g.ui.camera` [design].
+        // loaded and notify `g.ui.camera` immediately [hypothesis: `SetNumericINISetting`
+        // on these keys updates live camera FOV immediately; 20–150 clamp is [design]].
         "setnumericinisetting" => {
             let value = match args.get(1) {
                 Some(XVal::Num(x)) => *x,

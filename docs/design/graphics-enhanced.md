@@ -5032,11 +5032,14 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   `Hardware2x2`) keeps the usual filter on every cascade, size or not: the branch is
   compiled out under that view's `SHADOW_FILTER_METHOD_HARDWARE_2X2` [design, #6076: the row
   is the cheap choice; the soft path costs up to 25 taps a fragment]. The steps:
-  - *Blocker search*: 8 taps of Bevy's shadow sample pattern (`D3D_SAMPLE_POINT_POSITIONS`)
-    turned by its per-pixel rotation (`random_rotation_matrix`, per frame under the
-    Temporal filter), over a radius of 2.5 + 180 × size / texel size texels (a blocker 180
+  - *Blocker search*: a tap at the fragment and 8 on a Vogel disk (golden angle) turned by
+    the filter's interleaved gradient noise (per frame under temporal jitter or the Temporal
+    filter), point-sampled (`textureLoad`) with the uphill receiver-plane depth adjustment,
+    over a radius of 2.5 + 180 × size / texel size texels (a blocker 180
     units away assumed), held to 2.5 up to the cascade's largest penumbra. A pixel whose
-    taps find no blocker is lit at once.
+    taps find no blocker takes the camera's plain filter (§3.9) at the fragment, as Bevy's
+    own PCSS still filters there: a thin caster (a wire, a fence rail, grass) falling between
+    the taps keeps its shadow instead of the pixel being lit at once [design, #6076].
   - *Blocker distance in world units*: the cascade is an orthographic projection, so the
     mean blocker depth's difference from the receiver's is divided by the projection's
     depth change per world unit (the length of the depth row of the cascade's

@@ -327,8 +327,9 @@ fn nvf_load_directional_depth(
 
 // NVForever Physical lighting directional PCSS (sky.rs `physical_sun_pcss_size`, Cascades 0 & 1):
 // orthographic world-unit blocker search (tap 0 at the fragment plus 8 rotated Vogel taps,
-// point-sampled via `textureLoad`, with uphill receiver-plane depth adjustment `dz_dtexel` and
-// open-sky early-out) followed by an IGN-rotated Vogel-disk variable-penumbra PCF.
+// point-sampled via `textureLoad`, with uphill receiver-plane depth adjustment `dz_dtexel`; the
+// plain filter where it finds no blocker) followed by an IGN-rotated Vogel-disk
+// variable-penumbra PCF.
 // The 1+8 search taps, the search radius (2.5 texels plus a blocker 180 units away), the
 // penumbra limits (0.75 to 9.5 texels on cascade 0, 6 on cascade 1, held to the search
 // radius), and the 16 filter taps (12 under temporal jitter or the temporal filter) are
@@ -374,8 +375,11 @@ fn nvf_sample_directional_pcss(
             blocker_count += 1.0;
         }
     }
+    // No blocker among the search taps: the camera's plain filter at the fragment, as Bevy's
+    // own PCSS still filters there; a thin caster (a wire, a fence rail, grass) between the
+    // taps keeps its shadow instead of the fragment being lit at once.
     if (blocker_count <= 0.0) {
-        return 1.0;
+        return sample_shadow_map(light_local, depth, array_index, frag_coord_xy, texel_size);
     }
 
     let blocker_dist = (blocker_dz_sum / blocker_count) / max(z_per_unit, 1e-7);

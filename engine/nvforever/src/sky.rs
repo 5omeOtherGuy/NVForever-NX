@@ -4762,6 +4762,25 @@ mod tests {
         assert_eq!(body.matches("nvf_sample_directional_pcss(").count(), 1, "the guarded branch is the only soft path");
     }
 
+    /// #6076 review: where the soft sun shadow's search taps find no blocker the fragment takes
+    /// the camera's plain filter, never lit at once, so thin casters between the taps keep
+    /// their shadow (as Bevy's own PCSS still filters there).
+    #[test]
+    fn soft_sun_shadow_without_a_blocker_takes_the_plain_filter() {
+        let src = include_str!("../../vendor/bevy_pbr/src/render/shadow_sampling.wesl");
+        let start = src.find("fn nvf_sample_directional_pcss(").expect("nvf_sample_directional_pcss");
+        let body = &src[start..];
+        let body = &body[..body.find("\nfn ").unwrap_or(body.len())];
+        let no_blocker = body.find("if (blocker_count <= 0.0) {").expect("the no-blocker branch");
+        let branch = &body[no_blocker..];
+        let branch = &branch[..branch.find('}').expect("the branch's end")];
+        assert!(
+            branch.contains("return sample_shadow_map(light_local, depth, array_index, frag_coord_xy, texel_size);"),
+            "the no-blocker branch filters: {branch}"
+        );
+        assert!(!branch.contains("return 1.0"), "never lit at once: {branch}");
+    }
+
     #[test]
     fn visual_preset_sky_color_and_fog_density_keep_default_exact() {
         let c = [0.25, 0.5, 0.8];

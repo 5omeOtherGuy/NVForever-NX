@@ -793,7 +793,9 @@ docs/design/graphics-enhanced.md §3.17 "Rewrite of 2026-11-24"):
   `nvf_sample_directional_pcss`) and `src/render/shadows.wesl` (`sample_directional_cascade`):
   when `soft_shadow_size > 0` on cascades 0 and 1, runs a world-unit orthographic blocker
   search (1 centre tap + 8 rotated Vogel taps via point-sampled `textureLoad`, with uphill
-  receiver-plane depth adjustment `dz_dtexel` and open-sky early-out) followed by a 16-tap
+  receiver-plane depth adjustment `dz_dtexel`; where no tap finds a blocker, the camera's
+  plain filter `sample_shadow_map` at the fragment, so thin casters keep their shadow)
+  followed by a 16-tap
   (12 under `TEMPORAL_JITTER` or `SHADOW_FILTER_METHOD_TEMPORAL`) IGN-rotated Vogel-disk
   PCF held to the search radius. Under `SHADOW_FILTER_METHOD_HARDWARE_2X2` (the Fast shadow
   filter row) the branch is compiled out (`@if(!SHADOW_FILTER_METHOD_HARDWARE_2X2)`) and

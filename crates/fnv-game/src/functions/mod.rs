@@ -296,6 +296,20 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
     static REGISTRY: &[(u16, &str, Kind)] = {
         use Kind::*;
         &[
+            // New Vegas Drivables 1.0.2 lifecycle commands.
+            (0x42E1, "DrvRepairVehicle", Impl(crate::drivables::lifecycle_command)),
+            (0x42E2, "DrvRefuel", Impl(crate::drivables::lifecycle_command)),
+            (0x42E6, "DrvSetFuel", Impl(crate::drivables::lifecycle_command)),
+            (0x42E7, "DrvSpawnVehicle", Impl(crate::drivables::lifecycle_command)),
+            (0x42E8, "DrvMount", Impl(crate::drivables::lifecycle_command)),
+            (0x42E9, "DrvDismount", Impl(crate::drivables::lifecycle_command)),
+            (0x42EA, "DrvRecoverVehicle", Impl(crate::drivables::lifecycle_command)),
+            (0x42EB, "DrvDamageVehicle", Impl(crate::drivables::lifecycle_command)),
+            (0x42EC, "DrvPopTyre", Impl(crate::drivables::lifecycle_command)),
+            (0x42ED, "DrvSetVehicleLocked", Impl(crate::drivables::lifecycle_command)),
+            (0x42F2, "DrvSetVehicleFault", Impl(crate::drivables::lifecycle_command)),
+            (0x42F4, "DrvSetVehicleRestoration", Impl(crate::drivables::lifecycle_command)),
+            (0x42F5, "DrvRestoreVehicle", Impl(crate::drivables::lifecycle_command)),
             // Quests.
             (0x1039, "SetStage", Impl(quest::set_stage)),
             (0x103A, "GetStage", Impl(quest::get_stage)),
@@ -791,6 +805,27 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x1227, "FadeSFX", Impl(fo3::fade_sfx)),
             (0x1231, "KillQuestUpdates", Impl(fo3::kill_quest_updates)),
             (0x116F, "GetLastPlayerAction", Impl(fo3::get_last_player_action)),
+            // New Vegas Drivables 1.0.2 status queries.
+            (0x42E3, "DrvGetPlayerVehicle", Impl(crate::drivables::query)),
+            (0x42E4, "DrvGetVehicleHealth", Impl(crate::drivables::query)),
+            (0x42E5, "DrvGetFuel", Impl(crate::drivables::query)),
+            (0x42F3, "DrvHasVehicleFault", Impl(crate::drivables::query)),
+            (0x42FA, "IsDriving", Impl(crate::drivables::query)),
+            (0x42FB, "IsRiding", Impl(crate::drivables::query)),
+            (0x42FC, "DrvGetActorVehicle", Impl(crate::drivables::query)),
+            (0x42FD, "DrvGetVehicleDriver", Impl(crate::drivables::query)),
+            (0x42FE, "IsPassenger", Impl(crate::drivables::query)),
+            (0x42FF, "IsInVehicle", Impl(crate::drivables::query)),
+            (0x4301, "DrvGetVehicleType", Impl(crate::drivables::query)),
+            (0x4302, "DrvGetPassengerCount", Impl(crate::drivables::query)),
+            (0x4303, "DrvGetPassenger", Impl(crate::drivables::query)),
+            (0x4304, "DrvGetVehicleSpeed", Impl(crate::drivables::query)),
+            (0x4305, "IsEngineRunning", Impl(crate::drivables::query)),
+            (0x4306, "IsVehicleLocked", Impl(crate::drivables::query)),
+            (0x4307, "IsVehicleOccupied", Impl(crate::drivables::query)),
+            (0x4308, "IsVehicleWrecked", Impl(crate::drivables::query)),
+            (0x4309, "DrvGetVehicleCondition", Impl(crate::drivables::query)),
+            (0x430A, "DrvGetFuelCapacity", Impl(crate::drivables::query)),
         ]
     };
     REGISTRY

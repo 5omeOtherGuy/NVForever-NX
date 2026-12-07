@@ -547,6 +547,13 @@ class TestEmitAndReadOnlyBoundary(unittest.TestCase):
             tdp = Path(td)
             for cat_path in nvse_harness.iter_catalog_paths(catalog_dir=nvse_harness.DEFAULT_CATALOG_DIR):
                 out_dir = tdp / cat_path.stem
+                cat_data = json.loads(cat_path.read_text(encoding="utf-8"))
+                staging_mutating_pids = {
+                    p.get("id")
+                    for b in cat_data.get("batches", [])
+                    for p in b.get("probes", [])
+                    if p.get("requires_isolated_staging") and p.get("mutates_state")
+                }
                 info = nvse_harness.emit_catalog(cat_path, out_dir)
                 self.assertEqual(info["output_mode"], "console")
                 self.assertGreater(info["emitted_probes"], 0)
@@ -554,7 +561,14 @@ class TestEmitAndReadOnlyBoundary(unittest.TestCase):
                 self.assertTrue(script_files)
                 for sf in script_files:
                     txt = sf.read_text(encoding="ascii")
-                    writers = nvse_harness.find_forbidden_writer_commands(txt.splitlines())
+                    allow_staging = any(
+                        isinstance(pid, str) and sf.stem == f"nvseprobe_s_{pid}"
+                        for pid in staging_mutating_pids
+                    )
+                    writers = nvse_harness.find_forbidden_writer_commands(
+                        txt.splitlines(),
+                        allow_isolated_staging_writers=allow_staging,
+                    )
                     self.assertEqual(writers, [], f"Forbidden writer in emitted {sf.name}: {writers}")
             # Confirm multi-step extra_steps + *np_keepmenu emitted cleanly for Wave 1 & jip_39
             w1_loop = (tdp / "wave1_parity_probes" / "Data" / "NVSE" / "user_defined_functions" / "nvseprobe_loop.gek").read_text(encoding="ascii")

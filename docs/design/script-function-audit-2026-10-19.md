@@ -62,6 +62,7 @@ observer session 2026-10-19), §4 what is left and why.
 | SetUnconscious | on a dead actor only set the flag | brings it back first, no get-up animation | wiki SetUnconscious notes |
 | SetCriticalStage | stored only | GooEnd and DisintegrateEnd hide the reference and take its hit volume and ragdoll out (it stays enabled [hypothesis]); GooStart/DisintegrateStart ragdoll effects and static collision of culled non-actors not built | wiki SetCriticalStage |
 | GetAngle X on the player | always 0 | the view pitch, −89 looking up, 89 at the feet; things placed at or moved onto the player stay upright [hypothesis] | wiki GetAngle |
+| SetAngle / SetAngleEx / Rotate on the player (Z heading) | stored on `PLAYER_REF` only, never read back into the live view | Z axis (heading) mirrored and applied to `Player::heading` around `PlaySet::Scripts` via `sync_player_heading_to_sim` and `apply_script_player_heading` in `engine/nvf-play/src/script.rs` (`rem_euclid(TAU)` normalization, non-finite skip, and dropping writes under `ViewDriven(true)` are [design]); X axis (pitch) left untouched pending `docs/handoff/observer-checks.md` check #124 | wiki SetAngle; `docs/handoff/observer-checks.md` #124 |
 | SetSecuritronExpression | lost on load | kept in saves (`GameSnapshot::securitron_faces`, old saves load) | wiki: "persists across saves and game restarts" |
 | MoveToMarkerWithFade | a plain MoveTo (273 shipped calls) | fades out, waits `FADE_OUT_HOLD` [hypothesis, capture asked], moves, fades in; the player and disabled references move at once [hypothesis]; pending moves are saved | wiki MoveToMarkerWithFade |
 | RemoveScriptPackage ending a ForceFlee | dropped only the script package; the flight went on (`IsFleeing` 1, procedure 16 `FLEE`) | also ends a flight a function started (`Flight::forced`, set by `ForceFlee`), with or without an earlier AddScriptPackage, and the actor chooses its package again; the combat AI's own morale flights stay [design]; see `crates/fnv-game/src/functions/actor.rs::remove_script_package` | `schemas/script/notes.json` RemoveScriptPackage: "it cancels one a function started" [documented] |
@@ -88,8 +89,8 @@ stays as it is until the answer comes back.
 
 ## 4. Left, with the reason
 
-- **Low, not done here**: player SetAngle read back into the view,
-  SetFactionRank on the base of non-unique actors,
+- **Low, not done here**: player SetAngle X (pitch) read back into the view (pending
+  observer check #124), SetFactionRank on the base of non-unique actors,
   SetItemValue and SetMinimalUse (stored, never read),
   GetLineOfSight from the player to objects, PlayBink `muteAudio 0`, StartConversation's
   walk to the target, PlayMagicShaderVisuals' perspective, ShowMessage's per-FormID text,

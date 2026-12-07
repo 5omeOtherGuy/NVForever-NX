@@ -9,13 +9,13 @@
 // game's.
 
 import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::view};
-import nvforever::medium_upsample::{medium_screen_uv, medium_far};
+import nvforever::medium_upsample::{medium_screen_uv, medium_far, medium_far_bicubic};
 import nvf_assets::tone_input::to_tonemap_input_each;
 
 // volumetric_clouds.rs CloudComposeUniform: x the view's tonemapper curve (lights.rs
 // `ToneCurve::code`: 1 the colour goes in as it is, for display values clipped or, under
 // Physical lighting, linear light; 0 the Tony inverse); y 1 to hold (nothing added: the proxy is drawn so that its pipeline is
-// made, while the flat layers still show); z, w unused.
+// made, while the flat layers still show); z 1 for bicubic upsampling (Physical lighting); w unused.
 struct CloudCompose {
     flags: vec4<f32>,
 }
@@ -34,7 +34,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
     }
     let uv = medium_screen_uv(view.unjittered_clip_from_world, in.world_position.xyz);
-    let c = medium_far(far_light, far_sampler, uv);
+    var c: vec4<f32>;
+    if compose.flags.z > 0.5 {
+        c = medium_far_bicubic(far_light, far_sampler, uv);
+    } else {
+        c = medium_far(far_light, far_sampler, uv);
+    }
     // A texel with next to no coverage (a bilinear silhouette's edge) adds nothing: its colour
     // cannot be divided out to convert, and passed on unconverted it would add linear light in
     // the framebuffer's tonemapper-input space. Premultiplied, zero leaves the sky as it was

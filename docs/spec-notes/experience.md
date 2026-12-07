@@ -258,3 +258,10 @@ as they are until one of these comes:
 
 The same video, with an enemy still searching, would also show whether the level-up menu
 waits out [CAUTION] as the owner described (§3).
+
+
+### Code mod XP reward hook
+[design] After the experience perk and player multiplier, before rounding and
+crediting positive awards, `XpRewardInput { source: u32, base: f64 }` yields
+`XpRewardOutput { xp: f64 }` in nonnegative experience points. Source codes
+0–8 are kill, lock, terminal, mine, speech, discovery, script, repair and pickpocket.

@@ -1082,6 +1082,306 @@ fn a_line_runs_its_begin_script_says_its_responses_in_order_and_runs_its_end_scr
     assert!(h.is_talking(actor()));
 }
 
+const P_STAY: u32 = 0xFB0;
+const P_LEAVE: u32 = 0xFB1;
+
+/// Talker's greeting runs `TalkerREF.EvaluatePackage` as its begin script (the shape of a
+/// quest line that sends its speaker off); Talker's list package is P_STAY and a script
+/// package P_LEAVE is waiting for it.
+fn leaving_speaker_fixture() -> Fixture {
+    let evp = unit(0, &[le16(0x1C), le16(1), st(0x105E, &le16(0))].concat(), &[], &[NPC1_REF]);
+    let extra = topic(0x9B0, "SendsOff", "", topic_type::TOPIC, 0, 50.0, vec![L { id: 0xFB2, quest: QA, begin_raw: Some(evp), ..L::default() }]);
+    let mut f = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat());
+    let begin = f.data.infos[&FormId(0xFB2)].begin.unwrap();
+    f.data.infos.get_mut(&FormId(A_FIRST)).unwrap().begin = Some(begin);
+    for p in [P_STAY, P_LEAVE] {
+        f.data.package_defs.insert(FormId(p), fnv_game::package::PackageDef::default());
+    }
+    f.data.actors.get_mut(&FormId(NPC1)).unwrap().packages = vec![FormId(P_STAY)];
+    f
+}
+
+fn current_package(g: &Game) -> Option<FormId> {
+    g.extra.get(&actor()).and_then(|e| e.current_package)
+}
+
+/// Co-op: a line's script that changes its speaker's package (here EvaluatePackage, run by
+/// the line's begin script as it starts) does not move the speaker while its conversation
+/// runs: the package changes once the conversation closes. A co-op host's world goes on
+/// behind the conversation, so without the hold the speaker walked off in the middle of
+/// its line. Single player is as it was: the package changes at once (time stands still
+/// behind the conversation there).
+#[test]
+fn a_package_change_of_the_speaker_waits_for_the_conversation_to_close_in_co_op() {
+    let f = leaving_speaker_fixture();
+    let mut g = game(&f);
+    g.coop_game = true;
+    g.evaluate_package(actor());
+    assert_eq!(current_package(&g), Some(FormId(P_STAY)));
+    g.extra.entry(actor()).or_default().script_package = Some(FormId(P_LEAVE));
+    g.start_dialogue(actor(), None).unwrap();
+    g.world_runs_in_menu = true;
+    // The begin script ran as the line started, and asked for the new package.
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::ResultScript { on: Some(a), .. } if a == actor())));
+    assert_eq!(current_package(&g), Some(FormId(P_STAY)), "held at the line start");
+    listen(&mut g);
+    g.frames(120);
+    assert!(!g.paused(), "the world runs behind the conversation");
+    assert!(g.dialogue.is_some(), "the conversation is still open");
+    assert_eq!(current_package(&g), Some(FormId(P_STAY)), "held while it is open");
+    g.end_dialogue();
+    g.frames(2);
+    assert_eq!(current_package(&g), Some(FormId(P_LEAVE)), "chosen once it is closed");
+}
+
+#[test]
+fn single_player_speaker_changes_its_package_as_the_script_asks() {
+    let f = leaving_speaker_fixture();
+    let mut g = game(&f);
+    g.evaluate_package(actor());
+    g.extra.entry(actor()).or_default().script_package = Some(FormId(P_LEAVE));
+    g.start_dialogue(actor(), None).unwrap();
+    assert_eq!(current_package(&g), Some(FormId(P_LEAVE)), "single player is unchanged");
+}
+
+/// Co-op: an actor in another player's conversation (the host's `coop_talking`) is held the
+/// same way, and ResetAI waits with it.
+#[test]
+fn a_speaker_in_another_players_conversation_keeps_its_package_and_ai() {
+    let f = leaving_speaker_fixture();
+    let mut g = game(&f);
+    g.coop_game = true;
+    g.world_runs_in_menu = true;
+    g.evaluate_package(actor());
+    g.coop_talking.insert(actor());
+    g.extra.entry(actor()).or_default().script_package = Some(FormId(P_LEAVE));
+    g.extra.entry(actor()).or_default().ai_reset = true;
+    g.evaluate_package(actor());
+    g.frames(60);
+    assert_eq!(current_package(&g), Some(FormId(P_STAY)));
+    assert!(!g.take_ai_reset(actor()), "ResetAI is not taken up while the talk runs");
+    g.coop_talking.clear();
+    g.frames(2);
+    assert_eq!(current_package(&g), Some(FormId(P_LEAVE)));
+    assert!(g.take_ai_reset(actor()), "and is taken up after it");
+}
+
+/// Co-op: RemoveScriptPackage waits with the rest; GetIsCurrentPackage meanwhile reads what the
+/// script asked for, so a later line of the conversation sees it.
+#[test]
+fn removing_a_script_package_waits_and_a_later_line_reads_the_asked_package() {
+    let f = leaving_speaker_fixture();
+    let mut g = game(&f);
+    g.coop_game = true;
+    g.world_runs_in_menu = true;
+    g.extra.entry(actor()).or_default().script_package = Some(FormId(P_LEAVE));
+    g.evaluate_package(actor());
+    assert_eq!(current_package(&g), Some(FormId(P_LEAVE)));
+    let is_current = |g: &mut Game, p: u32| call(g, 0x10A1, NPC1_REF, &[ArgValue::Value(Value::Ref(p))]);
+    g.start_dialogue(actor(), None).unwrap();
+    g.world_runs_in_menu = true;
+    call(&mut g, 0x1098, NPC1_REF, &[]);
+    g.frames(60);
+    assert_eq!(current_package(&g), Some(FormId(P_LEAVE)), "held");
+    assert_eq!(is_current(&mut g, P_STAY), 1.0, "a condition sees the package asked for");
+    assert_eq!(is_current(&mut g, P_LEAVE), 0.0);
+    g.end_dialogue();
+    g.frames(2);
+    assert_eq!(current_package(&g), Some(FormId(P_STAY)), "taken up after the close");
+    assert_eq!(is_current(&mut g, P_STAY), 1.0);
+}
+
+/// Co-op: a later choice that lands on the package the speaker already has drops what an
+/// earlier line asked for, so a condition reads the current package again.
+#[test]
+fn choosing_the_current_package_again_drops_the_package_held_back() {
+    let f = leaving_speaker_fixture();
+    let mut g = game(&f);
+    g.coop_game = true;
+    g.evaluate_package(actor());
+    assert_eq!(current_package(&g), Some(FormId(P_STAY)));
+    g.start_dialogue(actor(), None).unwrap();
+    g.world_runs_in_menu = true;
+    g.extra.entry(actor()).or_default().script_package = Some(FormId(P_LEAVE));
+    g.evaluate_package(actor());
+    assert_eq!(g.asked_package(actor()), Some(FormId(P_LEAVE)), "asked for, held back");
+    g.extra.entry(actor()).or_default().script_package = None;
+    g.evaluate_package(actor());
+    assert_eq!(g.asked_package(actor()), Some(FormId(P_STAY)), "the later choice is the current package again");
+    g.end_dialogue();
+    g.frames(2);
+    assert_eq!(current_package(&g), Some(FormId(P_STAY)));
+}
+
+/// Co-op: the package held back is chosen as the conversation closes, by the release step
+/// (`Game::release_conversation_packages`), not by the next periodic choice: with the
+/// periodic interval far off, the first package chosen after the close is still the one asked
+/// for, on the frame of the close, and nothing was chosen while it was held.
+#[test]
+fn the_held_package_is_chosen_as_the_conversation_closes_not_at_the_next_periodic_choice() {
+    let f = leaving_speaker_fixture();
+    let mut g = game(&f);
+    g.cfg.package_interval = Some(10_000.0);
+    g.coop_game = true;
+    g.evaluate_package(actor());
+    g.extra.entry(actor()).or_default().script_package = Some(FormId(P_LEAVE));
+    g.start_dialogue(actor(), None).unwrap();
+    g.world_runs_in_menu = true;
+    g.frames(120);
+    let chosen = |g: &Game| g.events.iter().filter_map(|e| if let EventKind::PackageChosen { actor: a, package } = e.kind { (a == actor()).then_some(package) } else { None }).collect::<Vec<_>>();
+    assert!(!chosen(&g).contains(&Some(FormId(P_LEAVE))), "nothing was chosen while it was held: {:X?}", chosen(&g));
+    let before = chosen(&g).len();
+    g.end_dialogue();
+    g.tick();
+    assert_eq!(chosen(&g).get(before), Some(&Some(FormId(P_LEAVE))), "chosen on the close: {:X?}", chosen(&g));
+}
+
+/// Single player: ResetAI and RemoveScriptPackage choose the package once, as they did
+/// before the co-op hold: the extra choice for the held package (which would draw one more
+/// GetRandomPercent and move every later roll) is made only for a co-op speaker in a talk.
+#[test]
+fn single_player_package_changes_draw_the_random_roll_once() {
+    use fnv_game::cond::{Cmp, Condition, Operand, RunOn};
+    let mut f = leaving_speaker_fixture();
+    f.data.package_defs.get_mut(&FormId(P_STAY)).unwrap().conditions =
+        vec![Condition { cmp: Cmp::Ge, or: false, run_on: RunOn::Subject, function: 0x104D - 0x1000, params: Vec::new(), rhs: Operand::Value(0.0) }];
+    let mut g = game(&f);
+    g.cfg.package_interval = Some(10.0);
+    g.evaluate_package(actor());
+    for (opcode, name) in [(0x1098u16, "RemoveScriptPackage"), (0x11FA, "ResetAI")] {
+        g.extra.entry(actor()).or_default().script_package = Some(FormId(P_LEAVE));
+        let p0 = g.rng.get_word_pos();
+        call(&mut g, opcode, NPC1_REF, &[]);
+        let p1 = g.rng.get_word_pos();
+        g.evaluate_package(actor());
+        let p2 = g.rng.get_word_pos();
+        assert_eq!(p1 - p0, p2 - p1, "{name}: one choice, as EvaluatePackage makes");
+        assert!(p2 > p1, "{name}: the condition rolls, so the fixture can tell");
+    }
+}
+
+// Lines for the co-op timing and combat tests: T_STAGE's line sets TestGate to 7 as it ends
+// (the stage of a quest) and its choices lead to T_UNLOCKED, whose line needs that.
+const T_STAGE: u32 = 0x9C1;
+const T_UNLOCKED: u32 = 0x9C2;
+const L_STAGE: u32 = 0xFC1;
+const L_UNLOCKED: u32 = 0xFC2;
+
+fn staging_fixture() -> Fixture {
+    let set_gate = unit(0, &set(var(b'G', 1), ex(&[a("7")])), &[], &[G_GATE]);
+    let me = Some(NPC1);
+    let one = |t: &'static str| vec![(1u8, t, 0u32)];
+    let stage = topic(T_STAGE, "TestStage", "Stage", topic_type::TOPIC, 0, 50.0, vec![L { id: L_STAGE, quest: QA, speaker: me, responses: one("Ready."), choices: vec![T_UNLOCKED], end_raw: Some(set_gate), ..L::default() }]);
+    let unlocked = topic(T_UNLOCKED, "TestUnlocked", "Unlocked", topic_type::TOPIC, 0, 50.0, vec![L { id: L_UNLOCKED, quest: QA, speaker: me, conds: vec![gate(EQ, 7.0)], responses: one("Now."), ..L::default() }]);
+    fixture_bytes(&[plugin_bytes(), top(b"DIAL", &[stage, unlocked].concat())].concat())
+}
+
+/// Co-op: a line's end script keeps its time (the line's end), so what it sets (a quest
+/// stage) opens the next topic in the same conversation, as in the original.
+#[test]
+fn a_stage_set_by_a_line_unlocks_the_next_topic_in_the_same_conversation() {
+    let f = staging_fixture();
+    for coop in [false, true] {
+        let mut g = game(&f);
+        g.coop_game = coop;
+        g.world_runs_in_menu = coop;
+        assert_eq!(g.start_dialogue(actor(), Some(FormId(T_STAGE))), Ok(FormId(L_STAGE)));
+        listen(&mut g);
+        assert!(g.dialogue.is_some(), "the conversation is open");
+        assert_eq!(g.world.global(FormId(G_GATE)).unwrap(), 7.0, "the end script ran as the line ended (co-op: {coop})");
+        assert!(offered(&g).contains(&T_UNLOCKED), "the topic the stage unlocks is offered (co-op: {coop}): {:X?}", offered(&g));
+    }
+}
+
+/// Co-op: the speaker goes into combat while the player is choosing (no line is being said):
+/// the conversation closes at once, nothing more runs, and the actor fights.
+#[test]
+fn combat_between_lines_closes_the_conversation_in_co_op() {
+    let f = staging_fixture();
+    let mut g = game(&f);
+    g.coop_game = true;
+    g.world_runs_in_menu = true;
+    assert_eq!(g.start_dialogue(actor(), Some(FormId(T_STAGE))), Ok(FormId(L_STAGE)));
+    listen(&mut g);
+    assert!(g.dialogue.as_ref().is_some_and(|c| !c.choices.is_empty()), "the player is choosing");
+    g.start_combat(actor(), FormId::PLAYER_REF);
+    g.frames(2);
+    assert!(g.dialogue.is_none(), "closed between lines");
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::DialogueEnded { reason, .. } if reason == "combat")));
+    assert_eq!(g.world.global(FormId(G_GATE)).unwrap(), 7.0, "the line's end script had run, once");
+    assert!(g.awareness.state(actor()).in_combat());
+}
+
+/// Co-op: the speaker is attacked while it says a line: the line finishes (its end script
+/// runs, nothing is rolled back), the conversation closes and the actor is free to fight; the
+/// next talk offers what the stage opened. Single player does not break the conversation off.
+#[test]
+fn an_attack_mid_line_ends_the_line_then_the_conversation_in_co_op() {
+    let f = staging_fixture();
+    let mut g = game(&f);
+    g.coop_game = true;
+    g.world_runs_in_menu = true;
+    assert_eq!(g.start_dialogue(actor(), Some(FormId(T_STAGE))), Ok(FormId(L_STAGE)));
+    g.frames(5);
+    assert!(g.is_talking(actor()));
+    g.start_combat(actor(), FormId::PLAYER_REF);
+    assert_eq!(g.world.global(FormId(G_GATE)).unwrap(), 0.0, "the line is still being said");
+    for _ in 0..2000 {
+        if g.dialogue.is_none() {
+            break;
+        }
+        g.tick();
+    }
+    assert!(g.dialogue.is_none(), "the conversation closed after the line");
+    assert_eq!(g.world.global(FormId(G_GATE)).unwrap(), 7.0, "the line's end script ran");
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::DialogueEnded { reason, .. } if reason == "combat")));
+    assert!(g.awareness.state(actor()).in_combat(), "and the actor fights");
+    g.stop_combat(actor());
+    assert_eq!(g.start_dialogue(actor(), Some(FormId(T_STAGE))), Ok(FormId(L_STAGE)), "it talks again");
+    listen(&mut g);
+    assert!(offered(&g).contains(&T_UNLOCKED), "from the stage it reached");
+
+    let mut s = game(&f);
+    s.start_dialogue(actor(), Some(FormId(T_STAGE))).unwrap();
+    s.frames(5);
+    s.start_combat(actor(), FormId::PLAYER_REF);
+    listen(&mut s);
+    assert!(s.dialogue.is_some(), "single player goes on as before");
+}
+
+/// Co-op: a third actor fights the player while the speaker is not in combat: the line
+/// finishes (its end script runs) and the conversation breaks off after it. Single player
+/// does not break it off.
+#[test]
+fn something_else_fighting_the_player_breaks_the_conversation_off_after_the_line_in_co_op() {
+    let f = staging_fixture();
+    let other = FormId(NPC2_REF);
+    let mut g = game(&f);
+    g.coop_game = true;
+    g.world_runs_in_menu = true;
+    assert_eq!(g.start_dialogue(actor(), Some(FormId(T_STAGE))), Ok(FormId(L_STAGE)));
+    g.frames(5);
+    g.start_combat(other, FormId::PLAYER_REF);
+    assert!(!g.awareness.state(actor()).in_combat(), "the speaker itself is not in combat");
+    assert_eq!(g.world.global(FormId(G_GATE)).unwrap(), 0.0, "the line is still being said");
+    for _ in 0..2000 {
+        if g.dialogue.is_none() {
+            break;
+        }
+        g.tick();
+    }
+    assert!(g.dialogue.is_none(), "the conversation closed after the line");
+    assert_eq!(g.world.global(FormId(G_GATE)).unwrap(), 7.0, "the line's end script ran");
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::DialogueEnded { reason, .. } if reason == "combat")));
+
+    let mut s = game(&f);
+    s.start_dialogue(actor(), Some(FormId(T_STAGE))).unwrap();
+    s.frames(5);
+    s.start_combat(other, FormId::PLAYER_REF);
+    listen(&mut s);
+    assert!(s.dialogue.is_some(), "single player goes on as before");
+}
+
 #[test]
 fn a_conversation_pauses_the_game_behind_it() {
     let f = fixture();

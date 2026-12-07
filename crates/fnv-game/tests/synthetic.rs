@@ -3488,6 +3488,31 @@ let TestGlobal := 9"), 9.0);
 }
 
 #[test]
+fn con_setgamesetting_resolves_gmst_form_ref_edid() {
+    let gmst = record(
+        b"GMST",
+        0,
+        0x0003_3BC2,
+        &[sub(b"EDID", z("fSneakBaseValue")), sub(b"DATA", (-25.0f32).to_le_bytes().to_vec())],
+    );
+    let plugin = [tes4(), top(b"GMST", &gmst)].concat();
+    let plugins = vec![Plugin::parse(&plugin, "Gmst.esm".into()).unwrap()];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let schema = schema();
+    let (table, j) = catalogue();
+    let forms = FormStore::build(&lo, &schema);
+    let refs = RefTable::build(&lo, &schema);
+    let data = GameData::build(&lo, &schema, table, &j, &refs);
+    let f = Fixture { data, forms, refs };
+    let mut g = game(&f);
+    g.cfg.strict = false;
+    g.run_source("con_SetGameSetting fSneakBaseValue -10", Default::default()).expect("compiles");
+    assert_eq!(g.world.setting_f32("fSneakBaseValue"), Some(-10.0));
+    let errs: Vec<_> = g.events.iter().filter(|e| matches!(e.kind, EventKind::ScriptError { .. })).collect();
+    assert!(errs.is_empty(), "expected zero script errors, got: {errs:?}");
+}
+
+#[test]
 fn deeper_than_thirty_calls_is_refused() {
     let f = udf_fixture();
     let mut g = game(&f);

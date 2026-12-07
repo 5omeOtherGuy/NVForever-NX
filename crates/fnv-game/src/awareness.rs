@@ -1927,11 +1927,13 @@ impl Game<'_> {
             self.fighting.remove(&r);
             if !self.is_dead(r) && self.world.is_enabled(r).unwrap_or(false) {
                 self.ref_event(r, event::ON_COMBAT_END, None, None);
+                self.queue_code_mod_event(crate::code_mod::Event::Combat { actor: r, target: None, started: false });
             }
         }
         for (r, target) in started {
             self.fighting.insert(r);
             self.ref_event(r, event::ON_START_COMBAT, target.map(|t| Value::Ref(t.0)), target);
+            self.queue_code_mod_event(crate::code_mod::Event::Combat { actor: r, target, started: true });
         }
     }
 }

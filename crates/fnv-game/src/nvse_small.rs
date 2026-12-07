@@ -422,7 +422,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         "getcamerafov" => {
             let first = num(args, 0, 0.0) != 0.0;
             let c = &g.ui.camera;
-            let set = if first { c.fov_set.1.or(c.settings_fov.1) } else { c.fov_set.0.or(c.settings_fov.0) };
+            let set = if first { c.fov_set.1.or(c.ini_fov.1).or(c.settings_fov.1) } else { c.fov_set.0.or(c.ini_fov.0).or(c.settings_fov.0) };
             match set {
                 Some(v) => XVal::Num(f64::from(v)),
                 None => {

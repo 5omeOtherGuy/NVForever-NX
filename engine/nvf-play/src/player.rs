@@ -2117,10 +2117,16 @@ fn sync_sim(
             s.pos = c.feet;
             s.cell = cell.map(FormId);
             // The reference's z rotation is its compass heading in radians [hypothesis:
-            // as door teleport markers' rotations are read for Travel].
+            // as door teleport markers' rotations are read for Travel]. Script writes to
+            // the player's Z heading (`SetAngle`, `SetAngleEx`, `RotateAroundPoint`,
+            // `Rotate`) are read back into `Player::heading` in
+            // `script::apply_script_player_heading` (TAU heading normalization,
+            // non-finite skips, and dropping writes under `ViewDriven(true)` are
+            // NVForever choices, [design]).
             s.rot[2] = player.heading;
-            // Its x rotation is the view's pitch (`sim_pitch`); a script's SetAngle of the
-            // player is not read back into the view [design: no shipped call].
+            // Its x rotation is the view's pitch (`sim_pitch`); a script's SetAngle X on
+            // the player is not read back into the view pending observer check #124
+            // (`docs/handoff/observer-checks.md`).
             s.rot[0] = sim_pitch(player.pitch);
         }
         Err(e) => warn_once!("simulation player reference: {e}"),

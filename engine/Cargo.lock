@@ -5276,6 +5276,7 @@ dependencies = [
  "serde_json",
  "swash",
  "tempfile",
+ "toml",
  "windows-sys 0.61.2",
 ]
 

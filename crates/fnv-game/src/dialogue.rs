@@ -952,7 +952,7 @@ impl<'a> Game<'a> {
     /// own lines go on [owner statement 2026-10-10]; a menu opened on top of it (a
     /// message box from a result script) holds it [hypothesis]. The responses of the
     /// line are said one after another, in
-    /// response-number order [documented: xEdit "Response number"]; when the last is
+    /// stored order ([`crate::data::InfoDef::response_order`], #6461); when the last is
     /// over the line ends ([`Game::finish_line`]). An actor that died, was disabled or
     /// deleted ends the conversation [hypothesis].
     pub(crate) fn update_dialogue(&mut self, dt: f64) {

@@ -30,7 +30,8 @@ or the base add-ons, yet mods and console commands read or mutate them at run ti
 Each seeded default below is absent as a `GMST` record in `FalloutNV.esm` and is
 documented with its default value on the GECK wiki
 (`https://geckwiki.com/index.php?title=FCombatEnvironmentBloodChance` and
-`https://geckwiki.com/index.php?title=Complete_List_of_GameSettings`). Settings already
+`https://geckwiki.com/index.php?title=Complete_List_of_GameSettings`), or uses
+NVForever's `[design]` default where noted. Settings already
 shipped in `FalloutNV.esm` (such as `fKnockbackForceMax`) are not seeded here.
 
 | Editor ID | Type | Default | Provenance | Live engine consumer |
@@ -69,6 +70,7 @@ shipped in `FalloutNV.esm` (such as `fKnockbackForceMax`) are not seeded here.
 | `fSneakSoundsMult` | `Float` | `1.6` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakSoundsMult, 1.600000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sounds_mult`, already `1.6`) |
 | `iSoundLevelLoud` | `Int` | `100` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iSoundLevelLoud, 100.000000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sound_loud`, already `100`) |
 | `iSoundLevelNormal` | `Int` | `50` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iSoundLevelNormal, 50.000000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sound_normal`, already `50`) |
+| `fPlayerPipBoyLightTimer` | `Float` | `1.0` | `[design: matches nvf_play::flashlight::HOLD_SECONDS (1.0s); not seeded at 0.8 from the bulk GECK wiki GMST list so unmodded vanilla hold is unchanged]` | `engine/nvf-play/src/flashlight.rs` (`menu_key` hold threshold via `World::setting_f32`) |
 
 Presence in `FalloutNV.esm` was checked via `docs/spec-notes/combat-rules.md` §17
 (`[observed, fnvtool esm decode]` for `fWeaponConditionJam1`–`4`) and
@@ -87,8 +89,10 @@ wiki table).
 
 ## 3. Vanilla impact
 
-Unmodded vanilla gameplay is unchanged:
-
+- `fPlayerPipBoyLightTimer` (`1.0`) is read by `engine/nvf-play/src/flashlight.rs`
+  (`menu_key` hold threshold via `World::setting_f32`): unmodded vanilla Pip-Boy light hold
+  duration stays at the owner's `1.0`s (`nvf_play::flashlight::HOLD_SECONDS`), while any
+  plugin, script, or modular INI overriding `fPlayerPipBoyLightTimer` takes effect.
 - `fCombatEnvironmentBloodChance` already defaulted to `0.75` (`WORLD_BLOOD_CHANCE`) when
   absent from the load order.
 - The 8 stealth and weapon-sound defaults (`fDetectionSneakLightMod`, `fSneakAlertMod`,

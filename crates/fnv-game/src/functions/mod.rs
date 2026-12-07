@@ -389,7 +389,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x117F, "AddToFaction", Impl(actor::add_to_faction)),
             (0x1180, "RemoveFromFaction", Impl(actor::remove_from_faction)),
             (0x1049, "GetFactionRank", Impl(actor::get_faction_rank)),
-            (0x1089, "SetFactionRank", Impl(actor::add_to_faction)),
+            (0x1089, "SetFactionRank", Impl(actor::set_faction_rank)),
             (0x11AB, "GetIsVoiceType", Impl(actor::get_is_voice_type)),
             (0x1046, "GetIsSex", Impl(actor::get_is_sex)),
             (0x102C, "SameSex", Impl(actor::same_sex)),

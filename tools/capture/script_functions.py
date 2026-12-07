@@ -559,7 +559,16 @@ PAGELESS += [
     _x("GetCurrentDialogue", _IT, "int"), _x("GetEligiblePerksEx", _IT, "array", [_R("actor"), _I("flag", True)]),
     _x("SetDismemberedLimbVelocity", _IT, "int", [_I("limb"), _F("x"), _F("y"), _F("z"), _I("a", True), _I("b", True)], ref="reference", aliases=["SetDismLimbVel"]),
     _x("GetLimbGoneType", _IT, "int", [_I("limb")], ref="reference"),
-    _x("SpawnTempParticle", _IT, "int", [_F(f"v{i}") for i in range(1, 10)]),
+    # ITR 2.3.0 opcode 0x40DE [observed: itr230.steps.json]; Nexus changelog states only
+    # "a temporary particle NIF at a world position aligned to a surface normal".
+    # Parameter list (nifPath x y z nx ny nz scale duration [opt]) is [hypothesis]
+    # pending a live call probe (ext-itr.md, #5737). Specifically, `scale`, `duration`,
+    # and the optional 10th numeric argument (and parameter order) are our own guess
+    # ([hypothesis]) awaiting a live call probe.
+    dict(_x("SpawnTempParticle", _IT, "int",
+            [_S("nifPath")] + [_F(n) for n in ("x", "y", "z", "nx", "ny", "nz", "scale", "duration")]
+            + [_p("opt", "float", "float/int", True)], ref="reference"),
+         opcodes=["0x40DE"], opcode_evidence="observed"),
     _x("GetCameraShotPath", _JG, "int", [_p("cameraShot", "form")]),
     _x("SetCameraShotPath", _JG, "int", [_p("cameraShot", "form"), _S("path")]),
     _x("GetCasinoDeckTexture", _JG, "string_var", [_p("casino", "form"), _I("deck", True)]),

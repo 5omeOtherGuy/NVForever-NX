@@ -206,9 +206,15 @@ Category:Dialogue for the meanings]:
   28,608, Anger 2,660, Happy 2,158, Disgust 973, Surprise 947, Sad 859, Fear 773,
   Pained 425.
 - Response numbers: 874 lines are not numbered 1…n, and 583 store their responses out
-  of ascending number order. The runtime says responses in number order
-  [documented: xEdit "Response number" for the field; hypothesis that the number
-  decides where it differs from the stored order].
+  of ascending number order (531 of them in FalloutNV.esm alone) [observed: `fnvtool
+  dialogue lines`]. The responses are said in the order their TRDT subrecords are
+  stored, not by number (#6461): INFO 0x00129324 (Julie Farkas) stores numbers 1, 4,
+  2, 3, and only the stored order reads as one speech (its closing question
+  is the fourth response stored, number 3); in a sample of the other out-of-order lines
+  the stored order reads right and the number order does not [observed: the texts, 2026-12-07;
+  the reporter of #6461 observed the original saying them in stored order]. The number
+  only names the response's voice and lip files (voice.md §2.3)
+  [documented: xEdit "Response number" for the field].
 - 1,707 lines have a prompt. 8,114 have choices (28,215 links); 924 have link-from
   topics (1,293 links); 1,759 have follow-ups (2,477 links); 472 add topics (827
   links). 15 lines have both follow-ups and choices.

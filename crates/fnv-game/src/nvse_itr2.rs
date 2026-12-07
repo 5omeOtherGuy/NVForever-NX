@@ -38,7 +38,68 @@ pub struct RagdollAsk {
     pub flags: i64,
 }
 
-/// ITR's batch-2 session state (cleared by a load).
+/// A temporary NIF effect at a position and normal in game space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TempParticleRequest {
+    pub nif_path: String,
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub scale: f32,
+    pub duration: f32,
+}
+
+// [design, #5737] NVForever's own plain diagnostic wording for a missing or null caller.
+// Only opcode 0x40DE is observed in tools/capture/jip-probes/itr230.steps.json and the
+// Nexus changelog states only "a temporary particle NIF at a world position aligned to a
+// surface normal"; the parameter list (nifPath x y z nx ny nz scale duration [opt]) is
+// [hypothesis] pending a live call probe. Specifically, `scale`, `duration`, and the
+// optional 10th numeric argument (and parameter order) are our own guess ([hypothesis])
+// awaiting a live call probe.
+const TEMP_PARTICLE_CALLER_ERROR: &str = "SpawnTempParticle: missing or null calling reference";
+
+fn spawn_temp_particle(
+    g: &mut Game,
+    caller: Option<FormId>,
+    path: Option<&str>,
+    num: impl Fn(usize) -> Option<f64>,
+) -> Result<bool, String> {
+    let Some(caller) = caller.filter(|caller| caller.0 != 0) else {
+        return Err(TEMP_PARTICLE_CALLER_ERROR.into());
+    };
+    let valid_caller = match g.world.peek(caller) {
+        Some(state) => !state.deleted(),
+        None => caller == FormId::PLAYER_REF || g.world.placed.get(caller).is_some() || g.temp_item(caller).is_some(),
+    };
+    if !valid_caller {
+        return Err(TEMP_PARTICLE_CALLER_ERROR.into());
+    }
+    let Some(path) = path.map(str::trim).filter(|path| !path.is_empty()) else { return Ok(false) };
+    let mut floats = [0.0; 8];
+    for (i, value) in floats.iter_mut().enumerate() {
+        let Some(n) = num(i + 1).map(|n| n as f32).filter(|n| n.is_finite()) else { return Ok(false) };
+        *value = n;
+    }
+    if !path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("nif")) || !crate::nvse_anim::file_exists(path) {
+        return Ok(false);
+    }
+    let [x, y, z, nx, ny, nz, scale, duration] = floats;
+    let path = crate::nvse_anim::path_key(path);
+    let nif_path = if path.starts_with("meshes\\") { path } else { format!("meshes\\{path}") };
+    queue(&mut g.other.itr2.temp_particles, TempParticleRequest {
+        nif_path, position: [x, y, z], normal: [nx, ny, nz], scale, duration,
+    });
+    Ok(true)
+}
+
+impl Game<'_> {
+    /// Drain the pending requests once the current world's renderer can consume them.
+    pub fn take_temp_particle_requests(&mut self) -> Vec<TempParticleRequest> {
+        std::mem::take(&mut self.other.itr2.temp_particles)
+    }
+}
+
+/// ITR's batch-2 state. The session keeps pending temporary particle requests.
+/// Loading clears the remaining state.
 #[derive(Debug, Clone, Default)]
 pub struct Itr2State {
     /// AddDialogueTopicEntry's entries (prompt, id) for the dialogue menu now shown.
@@ -66,6 +127,8 @@ pub struct Itr2State {
     pub start_new_game: bool,
     /// ToggleAllPrimitives: primitives and markers shown.
     pub primitives_shown: bool,
+    /// Waiting for the live renderer to consume them.
+    pub(crate) temp_particles: Vec<TempParticleRequest>,
 }
 
 /// AddDialogueTopicEntry's limits [documented: "between 0 and 16777215", "Up to 16"].
@@ -746,6 +809,14 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
     let zero = XVal::Num(0.0);
     let actor = subject.filter(|&a| g.itr_is_actor(a));
     let v = match name {
+        "spawntempparticle" => {
+            let path = match args.first() {
+                Some(XVal::Str(path)) => Some(path.as_str()),
+                _ => None,
+            };
+            return Some(spawn_temp_particle(g, subject, path, |i| args.get(i)?.num().ok()).map(|queued| XVal::Num(f64::from(u8::from(queued)))));
+        }
+
         // ---- the dialogue menu ----
         // `prompt id`: while the menu is open (or being built), id 0-16777215, at most 16
         // [documented: AddDialogueTopicEntry]. The engine's menu shows them (follow-up).

@@ -1330,11 +1330,10 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                 None
             };
             let found = published.unwrap_or_else(|| {
-                !want.is_empty()
-                    && (g.jippp.has_inserted_node(f, &want)
-                        || model_of(g, f)
-                            .and_then(|m| crate::mod_files::read_data(&format!("meshes\\{m}")))
-                            .is_some_and(|bytes| crate::mod_files::nif_has_name(&bytes, &want)))
+                (!want.is_empty() && g.jippp.has_inserted_node(f, &want))
+                    || model_of(g, f)
+                        .and_then(|m| crate::mod_files::read_data(&format!("meshes\\{m}")))
+                        .is_some_and(|bytes| crate::mod_files::nif_has_name(&bytes, &want))
             });
             XVal::Num(f64::from(u8::from(found)))
         }

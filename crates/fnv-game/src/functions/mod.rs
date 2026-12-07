@@ -296,6 +296,20 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
     static REGISTRY: &[(u16, &str, Kind)] = {
         use Kind::*;
         &[
+            // New Vegas Drivables 1.0.2 lifecycle commands.
+            (0x42E1, "DrvRepairVehicle", Impl(crate::drivables::lifecycle_command)),
+            (0x42E2, "DrvRefuel", Impl(crate::drivables::lifecycle_command)),
+            (0x42E6, "DrvSetFuel", Impl(crate::drivables::lifecycle_command)),
+            (0x42E7, "DrvSpawnVehicle", Impl(crate::drivables::lifecycle_command)),
+            (0x42E8, "DrvMount", Impl(crate::drivables::lifecycle_command)),
+            (0x42E9, "DrvDismount", Impl(crate::drivables::lifecycle_command)),
+            (0x42EA, "DrvRecoverVehicle", Impl(crate::drivables::lifecycle_command)),
+            (0x42EB, "DrvDamageVehicle", Impl(crate::drivables::lifecycle_command)),
+            (0x42EC, "DrvPopTyre", Impl(crate::drivables::lifecycle_command)),
+            (0x42ED, "DrvSetVehicleLocked", Impl(crate::drivables::lifecycle_command)),
+            (0x42F2, "DrvSetVehicleFault", Impl(crate::drivables::lifecycle_command)),
+            (0x42F4, "DrvSetVehicleRestoration", Impl(crate::drivables::lifecycle_command)),
+            (0x42F5, "DrvRestoreVehicle", Impl(crate::drivables::lifecycle_command)),
             // Quests.
             (0x1039, "SetStage", Impl(quest::set_stage)),
             (0x103A, "GetStage", Impl(quest::get_stage)),
@@ -672,6 +686,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x1091, "IsTrespassing", Impl(crate::crime::is_trespassing)),
             (0x103D, "GetAlarmed", Impl(crate::crime::get_alarmed)),
             (0x1075, "GetMajorCrimeCount", Impl(crate::crime::get_major_crime_count)),
+            (0x1076, "GetActorAggroRadiusViolated", Impl(crate::aggro::get_actor_aggro_radius_violated)),
             (0x1074, "GetMinorCrimeCount", Impl(crate::crime::get_minor_crime_count)),
             (0x11CB, "GetActorCrimePlayerEnemy", Impl(crate::crime::get_actor_crime_player_enemy)),
             (0x113A, "IsActorAVictim", Impl(crate::crime::is_actor_a_victim)),

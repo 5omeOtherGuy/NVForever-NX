@@ -2993,8 +2993,13 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
             let shape = &uses[p].part.shapes[s];
             if let Some(part) = shape.name.as_deref().and_then(crate::pipboy_arm::part) {
                 // The CPU copy: the pointer is followed onto the posed shape
-                // (`pipboy_arm::follow_pointer`).
+                // (`pipboy_arm::follow_pointer`). Keep Pip-Boy glow quads unculled so tiny
+                // button glow meshes on ARMS_LAYER cannot be frustum-culled after warm-up
+                // [design].
                 commands.entity(e).insert((part, crate::pipboy_arm::PartMesh(shape.cpu.clone())));
+                if matches!(part, crate::pipboy_arm::PipBoyPart::Glow(_)) {
+                    commands.entity(e).insert(NoFrustumCulling);
+                }
             }
         }
     }

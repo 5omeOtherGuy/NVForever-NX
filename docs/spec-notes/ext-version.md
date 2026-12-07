@@ -170,7 +170,16 @@ low.
   implements that plugin's functions (C2's per-plugin modules), with the version that
   module claims; otherwise 0 and -1 [decision: claiming a plugin whose functions are
   missing would let mods take paths that then fail]. The names in §2 are the keys.
-  Reported (`fnv_script::vm::jip::PLUGINS`): JIP LN 57.3, ShowOff 184, kNVSE 37,
+  Reported (`fnv_script::vm::jip::PLUGINS`): JIP LN 57.3 (and its legacy `"lutana_nvse"`
+  alias at `19.0` [design: any version above 12 passes the JIP Selective-Fire gate; 19 is
+  NVForever's pick]; Lutana NVSE was merged into JIP LN NVSE in v40.00 on 2017-03-21
+  [documented: JIP LN NVSE Nexus mod 58277 changelog, v40.00], and [observed: JIP
+  Selective-Fire.esm v1.21 (Nexus mod 49478), QUST JIPSFMain (0x01000ADE) stage 0 result
+  script, read with fnvtool esm decode] checks `IsPluginInstalled "lutana_nvse"` before
+  checking `GetLNVersion > 12`; what original FNV with current standalone JIP LN NVSE and
+  no `lutana_nvse.dll` returns for `IsPluginInstalled "lutana_nvse"` is unobserved here
+  [hypothesis], so reporting `1` / `19.0` alongside JIP LN is an explicit [design]
+  compatibility choice for legacy Lutana-gating mods), ShowOff 184, kNVSE 37,
   JohnnyGuitar 528, MCM Extensions 1 [observed: the owner's install], and since
   2026-11-08 `"lStewieAl's Tweaks"` 941 and `"ttw_nvse"` 1 [design, owner: "technically
   the dll is present, just in engine"]: Tale of Two Wastelands' start-up checks

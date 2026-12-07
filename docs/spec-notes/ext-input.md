@@ -52,7 +52,8 @@ onto scancodes for D6; the mapping is D6's design, not a parity question.
 
 **IsKeyPressed** `IsKeyPressed scanCode[, ignoreStatus]`: 1 while that key is held. With
 `ignoreStatus` 2 it also counts a key disabled by DisableKey or DisableControl
-(xNVSE 6.4.5) [documented: IsKeyPressed; GetKeyPress notes].
+(xNVSE 6.4.5) [documented: IsKeyPressed; GetKeyPress notes]. NVForever tests bit 2, so
+any value with that bit set (6, for instance) also counts disabled keys [hypothesis].
 
 **IsControlPressed** `IsControlPressed controlCode[, ignoreStatus]`: 1 while the key or
 mouse button bound to that control is held; with 2, even when disabled (the argument

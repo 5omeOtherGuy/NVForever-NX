@@ -1010,12 +1010,14 @@ pub enum Decision {
 /// asked only under Physical lighting with both rows on). With the display-value lighting it
 /// is the two rows: the reflection gate is in `pbr_functions` in every run, and the opt-in
 /// def changes nothing in a view without a cube. Under Physical lighting the state also
-/// decides who has the world views' environment map (graphics-enhanced.md §3.25): on, the
-/// reflection cube ([`decide`] then makes it) with the gate after the physical light loop
-/// and no sky image-based light (physical_ibl.rs); off, the sky's image-based light on every
-/// surface. So there it is on only where the mount has an authored set, the one case in
-/// which [`decide`] makes a cube: without one, the run lights as with the row off (#5131)
-/// [design].
+/// decides what the world view's environment map holds (graphics-enhanced.md §3.25): on, the
+/// sky's image-based diffuse light with the reflection cube's specular paired onto it
+/// ([`decide`] then makes the cube; physical_ibl.rs `select_specular_map`) and the pairing
+/// after the physical light loop (lights.rs, lights/reflection_gate.rs `PHYSICAL_PAIR_EDITS`:
+/// authored materials alone read the cube); off, the sky's image-based light, diffuse and
+/// specular, on every surface. So there it is on only where the mount has an authored set,
+/// the one case in which [`decide`] makes a cube: without one, the run lights as with the row
+/// off (#5131) [design].
 pub fn run_switch(row: bool, authored: bool, physical: bool, has_sets: impl FnOnce() -> bool) -> bool {
     row && authored && (!physical || has_sets())
 }

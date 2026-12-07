@@ -6,7 +6,6 @@ use crate::catalog::rule_holds;
 use crate::launch::{self, Start};
 use crate::news::{self, Post, Source};
 use crate::theme::{self, BAD, CARD, GOLD, GOOD, LINE, WEAK};
-use crate::tools::{self, Tool};
 use crate::update::{self, Msg, Phase};
 use nvf_settings_layout::menu;
 use eframe::egui::{self, load::Bytes, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2};
@@ -301,16 +300,6 @@ pub struct App {
     /// Why an install's archive was not copied into Downloads, shown after the install's own
     /// message (`keep_download` runs before `finish_import` writes that).
     keep_note: Option<String>,
-    /// The Tools tab's outside programs, from the home's `tools.txt`.
-    tools: Vec<Tool>,
-    /// The name typed for a new tool.
-    tool_name: String,
-    /// The tool whose name, path, arguments and folder are being edited.
-    tool_edit: Option<usize>,
-    tool_edit_name: String,
-    tool_edit_path: String,
-    tool_edit_args: String,
-    tool_edit_work: String,
     /// Apply is asking before it writes the lists.
     apply_ask: bool,
     /// The name typed for a profile. It is saved under the launcher's profiles folder, next to mods.
@@ -521,7 +510,6 @@ type ModRow = fnv_install::mod_order::ModLine;
 const TAB_PLUGINS: u8 = 0;
 const TAB_CONFLICTS: u8 = 1;
 const TAB_LIBRARY: u8 = 3;
-const TAB_TOOLS: u8 = 5;
 const TAB_PROFILE: u8 = 6;
 const TAB_FAQ: u8 = 7;
 const TAB_RESOURCES: u8 = 8;
@@ -531,7 +519,6 @@ const MOD_TABS: &[(u8, &str, &str)] = &[
     (TAB_PLUGINS, "Plugins", "Load order. An ESM should sit above the plugins that need it."),
     (TAB_CONFLICTS, "Conflicts", "Which mod wins each file two enabled mods both have."),
     (TAB_LIBRARY, "Downloads", "Archives kept from installs."),
-    (TAB_TOOLS, "Tools", "Outside programs."),
     (TAB_PROFILE, "Profile", "Switch, add, duplicate and back up profiles."),
     (TAB_FAQ, "FAQ", "Short answers."),
     (TAB_RESOURCES, "Resources", "Guides and tools."),
@@ -561,8 +548,6 @@ const MOD_COL_MARGIN: f32 = 6.0;
 const PROFILE_LOCKS: &str = "locks.txt";
 /// Each mod's tags, in the launcher home: the same file for every profile.
 const MOD_TAGS: &str = "mod-tags.txt";
-/// The Tools tab's outside programs, in the launcher home.
-const TOOLS: &str = "tools.txt";
 /// The Downloads tab's archives, in the launcher home: a copy of each installed archive.
 const DOWNLOADS: &str = "downloads";
 /// The side file of the home list's locked mods, beside `mod-order.txt`.
@@ -597,16 +582,6 @@ enum ModAct {
     SetSelected(bool),
     /// A dated copy of the mod list and the load order. Not a copy of the mod files.
     Backup,
-}
-
-/// What a click on a Tools tab row asked for. Applied after the rows are drawn.
-enum ToolAct {
-    Run(usize),
-    Locate(usize),
-    Edit(usize),
-    Remove(usize),
-    Save,
-    Cancel,
 }
 
 /// An install held back until the player has seen which loose files would lose.
@@ -887,13 +862,6 @@ impl App {
             keep_quit_ok: false,
             own_close: None,
             keep_note: None,
-            tools: Vec::new(),
-            tool_name: String::new(),
-            tool_edit: None,
-            tool_edit_name: String::new(),
-            tool_edit_path: String::new(),
-            tool_edit_args: String::new(),
-            tool_edit_work: String::new(),
             apply_ask: false,
             profile_name: String::new(),
             profile_choices: Vec::new(),
@@ -3427,7 +3395,6 @@ impl App {
         self.drop_gone_plugins();
         self.mod_rows = load_mod_rows(&home);
         self.mod_tags = std::fs::read_to_string(home.root.join(MOD_TAGS)).ok().map(|text| fnv_install::mod_tags::read_tags(&text)).unwrap_or_default();
-        self.tools = std::fs::read_to_string(home.root.join(TOOLS)).ok().map(|text| tools::read_tools(&text)).unwrap_or_default();
         self.refresh_plugin_notes();
         self.keep_data_plugins();
         self.drop_inactive_mod_plugins();
@@ -3850,7 +3817,6 @@ impl App {
             TAB_CONFLICTS => self.conflicts_tab(ui),
             TAB_LOG => self.log_tab(ui),
             TAB_LIBRARY => self.library_tab(ui),
-            TAB_TOOLS => self.tools_tab(ui),
             TAB_PROFILE => {
                 egui::ScrollArea::vertical().id_salt("profile-tab").auto_shrink([false, false]).show(ui, |ui| self.profile_row(ui));
             }
@@ -4238,234 +4204,6 @@ impl App {
             self.own_close = None;
             self.keep_quit_ok = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-    }
-
-    /// The Tools tab: outside programs the player sets (plan item 33), each with its own
-    /// arguments and folder. A tool sees the game folder's Data as it is; the mod list's
-    /// layers are not visible to it.
-    fn tools_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Programs started here see the game folder's Data as it is: files a mod adds are not visible to them yet.").small().color(WEAK)).on_hover_text("Nothing is downloaded or bundled: every path is one the player picked.");
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - 190.0).max(80.0);
-            ui.add(egui::TextEdit::singleline(&mut self.tool_name).hint_text("Name the tool").desired_width(width));
-            if ui.button("Add a tool…").on_hover_text("Pick a program, a .sh file or an AppImage. Nothing is copied.").clicked() {
-                if let Some(path) = pick_file("Add a tool") {
-                    self.add_tool(&path);
-                }
-            }
-        });
-        ui.add_space(6.0);
-        if self.tools.is_empty() {
-            ui.label(RichText::new("No tools yet. FNVEdit, BSArch, bsatool and an archive tool can be added here; each keeps its own arguments and folder.").small().color(WEAK));
-            return;
-        }
-        let mut act: Option<ToolAct> = None;
-        let game_root = self.game().map(|g| g.root);
-        egui::ScrollArea::vertical().id_salt("tools-list").auto_shrink([false, false]).show(ui, |ui| {
-            for (index, tool) in self.tools.iter().enumerate() {
-                let path = tools::resolved_path(&tool.path, game_root.as_deref());
-                let found = path.is_file();
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&tool.name).strong());
-                    let shown = if tool.path.trim().is_empty() { path.display().to_string() } else { tool.path.clone() };
-                    ui.add(egui::Label::new(RichText::new(shown).small().color(WEAK)).truncate()).on_hover_text(path.display().to_string());
-                    if !found {
-                        ui.label(RichText::new("not found").small().color(BAD));
-                    }
-                    if ui.add_enabled(found, egui::Button::new("Run")).on_hover_text("Starts the program with the arguments on its row.").clicked() {
-                        act = Some(ToolAct::Run(index));
-                    }
-                    if !found && ui.button("Locate…").clicked() {
-                        act = Some(ToolAct::Locate(index));
-                    }
-                    if ui.button("Edit…").clicked() {
-                        act = Some(ToolAct::Edit(index));
-                    }
-                    if ui.button("Remove").clicked() {
-                        act = Some(ToolAct::Remove(index));
-                    }
-                });
-                if !tool.args.trim().is_empty() || !tool.workdir.trim().is_empty() {
-                    let mut line = tool.args.trim().to_string();
-                    if !tool.workdir.trim().is_empty() {
-                        line = format!("{line} · in {}", tool.workdir.trim());
-                    }
-                    ui.label(RichText::new(line).small().color(WEAK));
-                }
-                ui.separator();
-            }
-        });
-        if let Some(index) = self.tool_edit {
-            self.tool_edit_card(ui, index, &mut act);
-        }
-        match act {
-            Some(ToolAct::Run(index)) => self.run_tool(index),
-            Some(ToolAct::Locate(index)) => {
-                if let Some(path) = pick_file("Locate the tool") {
-                    self.set_tool_path(index, &path);
-                }
-            }
-            Some(ToolAct::Edit(index)) => self.begin_tool_edit(index),
-            Some(ToolAct::Remove(index)) => self.remove_tool(index),
-            Some(ToolAct::Save) => self.save_tool_edit(),
-            Some(ToolAct::Cancel) => self.tool_edit = None,
-            None => {}
-        }
-    }
-
-    /// The row of boxes the Tools tab edits a tool with.
-    fn tool_edit_card(&mut self, ui: &mut egui::Ui, index: usize, act: &mut Option<ToolAct>) {
-        if index >= self.tools.len() {
-            self.tool_edit = None;
-            return;
-        }
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(format!("Edit {}", self.tool_edit_name)).small().color(GOLD));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Name").small().color(WEAK));
-                ui.add(egui::TextEdit::singleline(&mut self.tool_edit_name).desired_width((ui.available_width() - 60.0).max(80.0)));
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Program").small().color(WEAK));
-                ui.add(egui::TextEdit::singleline(&mut self.tool_edit_path).desired_width((ui.available_width() - 130.0).max(80.0)));
-                if ui.button("Locate…").clicked() {
-                    if let Some(path) = pick_file("Locate the tool") {
-                        let game_root = self.game().map(|g| g.root);
-                        self.tool_edit_path = tools::stored_path(&path, game_root.as_deref());
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Arguments").small().color(WEAK));
-                ui.add(egui::TextEdit::singleline(&mut self.tool_edit_args).hint_text("for example -FNV -edit").desired_width((ui.available_width() - 90.0).max(80.0)));
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Folder").small().color(WEAK));
-                ui.add(egui::TextEdit::singleline(&mut self.tool_edit_work).hint_text("the program's own folder when empty").desired_width((ui.available_width() - 90.0).max(80.0)));
-            });
-            ui.horizontal(|ui| {
-                if ui.add(gold_button("Save", true)).clicked() {
-                    *act = Some(ToolAct::Save);
-                }
-                if ui.button("Cancel").clicked() {
-                    *act = Some(ToolAct::Cancel);
-                }
-            });
-        });
-    }
-
-    /// Adds a tool the player picked, under the typed name or the program's own.
-    fn add_tool(&mut self, path: &Path) {
-        let name = if self.tool_name.trim().is_empty() {
-            path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Tool".to_string())
-        } else {
-            self.tool_name.trim().to_string()
-        };
-        let game_root = self.game().map(|g| g.root);
-        self.tools.push(Tool { name: name.clone(), path: tools::stored_path(path, game_root.as_deref()), args: String::new(), workdir: String::new() });
-        self.tool_name.clear();
-        self.after_tools(format!("Added {name}. Set its arguments on its row."));
-    }
-
-    fn begin_tool_edit(&mut self, index: usize) {
-        let Some(tool) = self.tools.get(index).cloned() else { return };
-        self.tool_edit_name = tool.name;
-        self.tool_edit_path = tool.path;
-        self.tool_edit_args = tool.args;
-        self.tool_edit_work = tool.workdir;
-        self.tool_edit = Some(index);
-    }
-
-    fn save_tool_edit(&mut self) {
-        let Some(index) = self.tool_edit else { return };
-        let name = self.tool_edit_name.trim().to_string();
-        let path = self.tool_edit_path.trim().to_string();
-        if name.is_empty() || path.is_empty() {
-            self.message = Some(("A tool needs a name and a program.".into(), true));
-            return;
-        }
-        let Some(tool) = self.tools.get_mut(index) else {
-            self.tool_edit = None;
-            return;
-        };
-        tool.name = name.clone();
-        tool.path = path;
-        tool.args = self.tool_edit_args.trim().to_string();
-        tool.workdir = self.tool_edit_work.trim().to_string();
-        self.tool_edit = None;
-        self.after_tools(format!("Saved {name}."));
-    }
-
-    fn remove_tool(&mut self, index: usize) {
-        if index >= self.tools.len() {
-            return;
-        }
-        let tool = self.tools.remove(index);
-        if self.tool_edit.is_some_and(|i| i == index) {
-            self.tool_edit = None;
-        }
-        self.after_tools(format!("Removed {}. The program was not deleted.", tool.name));
-    }
-
-    fn set_tool_path(&mut self, index: usize, path: &Path) {
-        let game_root = self.game().map(|g| g.root);
-        let Some(tool) = self.tools.get_mut(index) else { return };
-        tool.path = tools::stored_path(path, game_root.as_deref());
-        let (name, path) = (tool.name.clone(), tool.path.clone());
-        self.after_tools(format!("Found {name} at {path}."));
-    }
-
-    /// Starts a tool with its arguments, in its folder or its own. Nothing waits on it: it keeps
-    /// running beside the launcher, and a thread reaps it when it ends.
-    fn run_tool(&mut self, index: usize) {
-        let Some(tool) = self.tools.get(index).cloned() else { return };
-        let game_root = self.game().map(|g| g.root);
-        let path = tools::resolved_path(&tool.path, game_root.as_deref());
-        if !path.is_file() {
-            self.message = Some((format!("{} is not at {}. Use Locate… to set it.", tool.name, path.display()), true));
-            return;
-        }
-        let mut command = std::process::Command::new(&path);
-        command.args(tools::split_args(&tool.args));
-        let workdir = tools::resolved_path(&tool.workdir, game_root.as_deref());
-        if !tool.workdir.trim().is_empty() && workdir.is_dir() {
-            command.current_dir(&workdir);
-        } else if let Some(parent) = path.parent() {
-            command.current_dir(parent);
-        }
-        match command.spawn() {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                self.message = Some((format!("Started {}.", tool.name), false));
-            }
-            Err(e) => self.message = Some((format!("{}: {e}", path.display()), true)),
-        }
-    }
-
-    /// Writes the whole tools file: a temporary file beside it is renamed over it, so a failed
-    /// write leaves the old list in place.
-    fn write_tools(&self) -> Result<(), String> {
-        let Some(home) = self.home.clone() else { return Ok(()) };
-        let path = home.root.join(TOOLS);
-        guard_write(&path, self.game().as_ref()).map_err(|e| e.to_string())?;
-        let temp = home.root.join(format!("{TOOLS}.tmp"));
-        std::fs::write(&temp, tools::tools_text(&self.tools)).map_err(|e| format!("{}: {e}", temp.display()))?;
-        std::fs::rename(&temp, &path).map_err(|e| {
-            let _ = std::fs::remove_file(&temp);
-            format!("{}: {e}", path.display())
-        })
-    }
-
-    /// Saves the tools file and says so, or reports why it was not saved.
-    fn after_tools(&mut self, done: String) {
-        match self.write_tools() {
-            Ok(()) => self.message = Some((done, false)),
-            Err(e) => self.message = Some((e, true)),
         }
     }
 

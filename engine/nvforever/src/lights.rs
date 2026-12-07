@@ -143,7 +143,25 @@ impl Plugin for LightsPlugin {
             .insert_resource(FunctionsShader { handle: functions, patched: false })
             .insert_resource(TonemapShader { handle: tonemapping, patched: false, hdr: false })
             .add_systems(PreUpdate, patch_clip)
-            .add_systems(Update, (patch_attenuation, patch_display_sum, sync_script_lights, dropped_lights, animate_lights.run_if(nvf_play::photo_mode::view_live), bind_model_lights, animate_model_lights.run_if(nvf_play::photo_mode::view_live)).chain().after(nvf_play::PlaySet::Scripts));
+            // Run after `PlaySet::Sync` (`nvf_play::dropped::sync_drawn`) so dynamic
+            // script-spawned `DroppedLight` entities get their `PointLight`/`SpotLight`
+            // (and any session edits via `sync_script_lights`) on the same frame before
+            // rendering, including scripts that spawn or alternate `PlaceAtMe` LIGH
+            // references every frame.
+            .add_systems(
+                Update,
+                (
+                    patch_attenuation,
+                    patch_display_sum,
+                    dropped_lights,
+                    sync_script_lights,
+                    animate_lights.run_if(nvf_play::photo_mode::view_live),
+                    bind_model_lights,
+                    animate_model_lights.run_if(nvf_play::photo_mode::view_live),
+                )
+                    .chain()
+                    .after(nvf_play::PlaySet::Sync),
+            );
     }
 }
 
@@ -285,19 +303,24 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
     let Some(shader) = shaders.get(&state.handle) else { return };
     state.patched = true;
     let physical = nvf_assets::authored::physical_pbr();
-    // The reflection gate goes in with the display-value sum, and under Physical lighting when
-    // this run's world camera gets the reflection cube (main.rs fixes `reflection_cube::enabled`
-    // under Physical lighting only where the mount has authored sets): then the cube keeps the
-    // view's environment map, authored materials alone read its reflection, and every surface
-    // takes the light loop's flat ambient (reflection_gate.rs `PHYSICAL_GATE_EDITS`).
-    // Otherwise the sky's image-based light reaches every surface (physical_ibl.rs;
-    // graphics-enhanced.md §3.25).
-    let gating = !physical || nvf_assets::reflection_cube::enabled();
+    // Display-value lighting gates the environment map behind `NVF_PBR_REFLECT` so only authored
+    // materials read the reflection cube. Under Physical lighting (#5367), `PhysicalIblPlugin`
+    // always puts the sky's diffuse light on `EnvironmentMapLight.diffuse_map`, and in a run
+    // whose world camera gets the reflection cube (main.rs fixes `reflection_cube::enabled`
+    // under Physical lighting only where the mount has authored sets) it pairs the cube's
+    // specular onto `specular_map`. Then the pairing goes in (reflection_gate.rs
+    // `PHYSICAL_PAIR_EDITS`): every surface keeps the sky's diffuse light, authored materials
+    // alone read the cube's specular, and every other surface takes the sky's linear diffuse
+    // cube along its reflection. Without the cube the sky's light reaches every surface as it
+    // is (graphics-enhanced.md §3.25).
+    let gate_shader = !physical;
+    let pairing = physical && nvf_assets::reflection_cube::enabled();
+    let report_gate = !physical || pairing;
     let bevy::shader::Source::Wesl(source) = &shader.source else {
         error!("{PBR_FUNCTIONS}: not WESL; surfaces keep Bevy's linear lighting sum");
         crate::ssao_lighting::set_hook_state(crate::ssao_lighting::HookState::Failed);
         crate::rtgi_volume::set_hook_state(crate::rtgi_volume::HookState::Failed);
-        if gating {
+        if report_gate {
             reflection_gate_failed();
         }
         return;
@@ -307,7 +330,7 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
         error!("{PBR_FUNCTIONS}: apply_pbr_lighting not as expected (Bevy changed?); surfaces keep Bevy's linear lighting sum");
         crate::ssao_lighting::set_hook_state(crate::ssao_lighting::HookState::Failed);
         crate::rtgi_volume::set_hook_state(crate::rtgi_volume::HookState::Failed);
-        if gating {
+        if report_gate {
             reflection_gate_failed();
         }
         return;
@@ -367,12 +390,17 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
     } else {
         patched
     };
-    // The reflection gate last (lights/reflection_gate.rs): the view's environment map light
-    // reaches only fragments that opt in. Made whether or not reflections are on in this run;
-    // without the opt-in def its text compiles to what Bevy's did without a cube. Under
-    // physical PBR (the Physical lighting row), PhysicalIblPlugin provides full-scene IBL directly.
-    let (patched, gated) = if !gating {
-        (patched, false)
+    // The reflection gate last (lights/reflection_gate.rs): in display-value mode, the view's
+    // environment map light reaches only fragments that opt in. Under physical PBR (#5367),
+    // the diffuse light stays ungated and the pairing keeps the cube's specular to the
+    // fragments that opt in; without a cube in the run nothing is edited.
+    let (patched, gated) = if pairing {
+        match reflection_gate::physical_pair_patched(&patched) {
+            Some(paired) => (paired, true),
+            None => (patched, false),
+        }
+    } else if !gate_shader {
+        (patched, true)
     } else {
         match reflection_gate::gate_patched(&patched) {
             Some(gated) => (gated, true),
@@ -386,7 +414,7 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
         error!("{PBR_FUNCTIONS}: the patched shader could not be stored ({e:?}); surfaces keep Bevy's lighting sum");
         crate::ssao_lighting::set_hook_state(crate::ssao_lighting::HookState::Failed);
         crate::rtgi_volume::set_hook_state(crate::rtgi_volume::HookState::Failed);
-        if gating {
+        if report_gate {
             reflection_gate_failed();
         }
         return;
@@ -404,10 +432,14 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
         crate::rtgi_volume::set_hook_state(crate::rtgi_volume::HookState::Installed);
         info!("lights: RTGI volume hook installed");
     }
-    if gating {
+    if report_gate {
         if gated {
             nvf_assets::reflection_cube::set_gate_state(nvf_assets::reflection_cube::GateState::Installed);
-            info!("lights: reflection gate installed (the environment map light reaches opted-in fragments only)");
+            if gate_shader {
+                info!("lights: reflection gate installed (the environment map light reaches opted-in fragments only)");
+            } else {
+                info!("lights: physical PBR reflection pairing installed (the sky's diffuse light on every surface; the cube's specular on opted-in fragments only, the sky's diffuse cube along the reflection on the rest)");
+            }
         } else {
             reflection_gate_failed();
         }
@@ -1084,48 +1116,54 @@ mod tests {
         // multi-bounce fit, never the display-value sum's decoded one (#5169).
         assert_eq!(ao.matches("nvf_ao_multibounce_linear(").count(), 3, "the lamps, nvf_ibl_diff_ao, nvf_ambient_lin");
         assert!(!ao.contains("nvf_ao_multibounce_display"), "no display-value fit under Physical lighting");
-        // Authored reflections under physical lighting: the reflection gate goes in after them.
-        assert!(reflection_gate::gate_patched(&ao).is_some(), "the reflection gate applies after the physical hooks");
+        // Under physical lighting (#5367) the display-value gate never applies; the pairing
+        // does, after the physical hooks.
+        assert!(reflection_gate::gate_patched(&ao).is_none(), "display-mode reflection gate does not rewrite physical hooks");
+        assert!(reflection_gate::physical_pair_patched(&ao).is_some(), "the reflection pairing applies after the physical hooks");
     }
 
-    /// Physical lighting with the reflection cube (#5131): the gate after the physical light
-    /// loop, with and without the subsurface scattering hook between them, leaves the ambient
-    /// paths under no environment-map condition, so a NIF fragment with the opt-in takes the
-    /// flat ambient (Bevy's ambient call and the display weights' flat diffuse) as terrain
-    /// does; the cube's reflection stays behind the opt-in, and an opted-in fragment that reads
-    /// it drops the ambient call's highlight. Braces stay balanced and the gate goes in once.
+    /// Physical lighting with the reflection cube on the world camera (#5367): the pairing
+    /// after the physical light loop and its hooks (the sun's, the ambient occlusion's, with
+    /// and without the subsurface scattering hook, lights.rs's order) leaves the sky's diffuse
+    /// light on every fragment, reads the cube's specular only in an opted-in fragment with a
+    /// weight above 0, and gives every other fragment the sky's diffuse cube along its
+    /// reflection. The display-value gate never applies to the physical loop.
     #[test]
-    fn physical_gate_gives_every_fragment_the_flat_ambient() {
-        use reflection_gate::{gate_patched, ungated_blocks, PHYSICAL_GATE_EDITS};
+    fn physical_pairing_keeps_the_cube_to_authored_fragments() {
+        use reflection_gate::{gate_patched, physical_pair_patched, ungated_blocks, PHYSICAL_PAIR_EDITS};
         let functions_src = unix_lines(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../vendor/bevy_pbr/src/render/pbr_functions.wesl")).expect("vendored pbr_functions.wesl"));
         let physical = crate::sun_visibility::hook_patched(&physical_patched(&functions_src).expect("physical_patched succeeds")).expect("sun hook");
-        let with_sss = crate::sss::hook_patched(&physical, true).expect("the physical sss hook applies");
-        for input in [physical, with_sss] {
-            let gated = gate_patched(&input).expect("the gate applies after the physical light loop");
-            assert!(ungated_blocks(&gated).is_empty());
-            assert!(crate::sun_visibility::tests::balanced(&gated));
-            let body = &gated[gated.find("fn nvf_apply_pbr_lighting(").expect("the physical light loop")..];
+        let ao = crate::ssao_lighting::physical_hook_patched(&physical).expect("the physical ambient occlusion hook applies");
+        let with_sss = crate::sss::hook_patched(&ao, true).expect("the physical sss hook applies");
+        for input in [physical, ao, with_sss] {
+            assert!(crate::sun_visibility::tests::balanced(&input));
+            assert!(!ungated_blocks(&input).is_empty(), "physical loop retains full ENVIRONMENT_MAP IBL");
+            assert!(gate_patched(&input).is_none(), "display-mode reflection gate does not rewrite physical loop");
+            let paired = physical_pair_patched(&input).expect("the pairing's anchor matches");
+            assert!(crate::sun_visibility::tests::balanced(&paired));
+            let body = &paired[paired.find("fn nvf_apply_pbr_lighting(").expect("the physical light loop")..];
             let body = &body[..body.find("\nfn ").unwrap_or(body.len())];
-            // Only the two environment blocks and the cube reader's highlight test are gated.
-            assert_eq!(body.matches("@if(ENVIRONMENT_MAP && NVF_PBR_REFLECT) {").count(), 2, "the reflection and the transmitted light");
-            assert_eq!(body.matches("@if(ENVIRONMENT_MAP && NVF_PBR_REFLECT)\n    if specular_occlusion > 0.0 { nvf_ambient_f0 = vec3(0.0); }").count(), 1);
-            assert!(!body.contains("@if(ENVIRONMENT_MAP)") && !body.contains("@if(!ENVIRONMENT_MAP"), "no ambient path depends on the environment map");
-            assert!(!body.contains("view_cubemap_index"), "no fallback keyed on the cube's index");
-            // The ambient call, once, unconditional, with the cube reader's F0.
-            let ambient = "    if (enable_ambient) {\n        indirect_light += ambient::ambient_light(in.world_position, in.N, in.V, NdotV, select(diffuse_color, vec3(0.0), nvf_display), nvf_ambient_f0, perceptual_roughness, diffuse_occlusion) * select(vec3(1.0), nvf_ambient_ratio(), nvf_display);\n    }";
-            assert_eq!(body.matches(ambient).count(), 1);
-            assert_eq!(body.matches("indirect_light += ambient::ambient_light(").count(), 1, "the ambient light is added once");
-            // The flat diffuse ambient in the display weights' block, once, in a plain block.
-            assert_eq!(body.matches("// nvf_physical_fallback_ambient").count(), 1);
-            let flat = body.find("// nvf_physical_fallback_ambient").unwrap();
-            let opened = body[..flat].rfind("        {\n").expect("the flat ambient's block");
-            assert!(body[..opened].ends_with("(the reflection cube, black diffuse light).\n"), "{}", &body[opened.saturating_sub(200)..flat]);
+            // The sky's diffuse light: once, before the pairing and outside it. With the
+            // subsurface scattering hook the line stays under `@if(!NVF_SKIN_SSS)` beside the
+            // skin's and the outfit's lines (sss/hook.rs `ENV_DIFFUSE_SKIN_TEXT`), so it is not
+            // followed by the specular block there.
+            let diffuse = "    indirect_light += environment_light.diffuse * nvf_ibl_diff_ao;\n";
+            assert_eq!(body.matches(diffuse).count(), 1, "the sky's diffuse light, once");
+            assert!(body.find(diffuse) < body.find("        var nvf_reads_cube = false;\n"), "the diffuse light before the pairing");
+            // The cube's specular: once, behind the reader test, which only the opt-in sets.
+            assert_eq!(body.matches("+= environment_light.specular").count(), 1, "the cube's specular is added once");
+            assert_eq!(body.matches("        if nvf_reads_cube {\n            indirect_light += environment_light.specular * nvf_ibl_spec_ao;\n").count(), 1);
+            assert_eq!(body.matches("        var nvf_reads_cube = false;\n        @if(NVF_PBR_REFLECT)\n        nvf_reads_cube = specular_occlusion > 0.0;\n").count(), 1);
+            // Every other fragment: the sky's diffuse cube along the reflection, once.
+            assert_eq!(body.matches("// nvf_physical_sky_specular").count(), 1);
+            assert_eq!(body.matches("nvf_sky_layer.N = R;").count(), 1);
+            assert_eq!(body.matches("environment_map::compute_radiances(").count(), 1);
             // Applied twice it refuses: never doubled.
-            assert!(gate_patched(&gated).is_none());
-            // Undo: each replacement back to its anchor gives the input.
-            let mut undone = gated.clone();
-            for (anchor, text) in PHYSICAL_GATE_EDITS {
-                let at = undone.find(text).expect("each replacement present");
+            assert!(physical_pair_patched(&paired).is_none());
+            // Undo: the replacement back to its anchor gives the input.
+            let mut undone = paired.clone();
+            for (anchor, text) in PHYSICAL_PAIR_EDITS {
+                let at = undone.find(text).expect("the replacement present");
                 undone.replace_range(at..at + text.len(), anchor);
             }
             assert_eq!(undone, input);
@@ -1756,6 +1794,134 @@ mod tests {
             }
             assert_eq!(app.world().resource::<crate::sky::SkyState>().hour, hour);
             assert_eq!(instances(&mut app), 2);
+        }
+
+        #[test]
+        fn dynamic_ping_pong_lights_emit_point_light_same_frame_and_track_moves_and_despawn() {
+            #[derive(Resource, Default)]
+            struct ScriptFrame {
+                step: u32,
+                cell: Option<Entity>,
+                active: Option<Entity>,
+            }
+
+            const LIGHT_A: u32 = 0xFF00_002C;
+            const LIGHT_B: u32 = 0xFF00_002D;
+
+            fn mock_sync_drawn(mut commands: Commands, mut state: ResMut<ScriptFrame>, mut transforms: Query<&mut Transform>) {
+                let cell = state.cell.expect("cell spawned");
+                match state.step {
+                    0 => {
+                        let root = commands
+                            .spawn((
+                                nvf_play::dropped::DroppedRoot(LIGHT_A),
+                                nvf_play::dropped::DroppedLight { reference: LIGHT_A, base: POINT },
+                                Transform::from_xyz(100.0, 200.0, 300.0),
+                                Visibility::default(),
+                                ChildOf(cell),
+                            ))
+                            .id();
+                        state.active = Some(root);
+                    }
+                    1 => {
+                        if let Some(old) = state.active.take() {
+                            commands.entity(old).try_despawn();
+                        }
+                        let root = commands
+                            .spawn((
+                                nvf_play::dropped::DroppedRoot(LIGHT_B),
+                                nvf_play::dropped::DroppedLight { reference: LIGHT_B, base: POINT },
+                                Transform::from_xyz(150.0, 250.0, 350.0),
+                                Visibility::default(),
+                                ChildOf(cell),
+                            ))
+                            .id();
+                        state.active = Some(root);
+                    }
+                    2 => {
+                        if let Some(root) = state.active {
+                            if let Ok(mut t) = transforms.get_mut(root) {
+                                t.translation = Vec3::new(200.0, 300.0, 400.0);
+                            }
+                        }
+                    }
+                    _ => {
+                        if let Some(old) = state.active.take() {
+                            commands.entity(old).try_despawn();
+                        }
+                    }
+                }
+                state.step += 1;
+            }
+
+            let (mut app, _files) = light_app();
+            app.add_plugins(bevy::transform::TransformPlugin)
+                .init_resource::<Time>()
+                .init_resource::<ScriptFrame>()
+                .configure_sets(Update, (nvf_play::PlaySet::Scripts, nvf_play::PlaySet::Ui, nvf_play::PlaySet::Sync).chain())
+                .add_systems(Update, mock_sync_drawn.in_set(nvf_play::PlaySet::Sync))
+                .add_systems(Update, (dropped_lights, sync_script_lights, animate_lights).chain().after(nvf_play::PlaySet::Sync));
+
+            let cell_entity = cell(&mut app);
+            app.world_mut().resource_mut::<ScriptFrame>().cell = Some(cell_entity);
+
+            let live_lights = |app: &mut App| -> Vec<(u32, PointLight, Vec3)> {
+                let mut q = app.world_mut().query::<(&RefVisual, &PointLight, &GlobalTransform)>();
+                q.iter(app.world()).map(|(v, p, gt)| (v.0, *p, gt.translation())).collect()
+            };
+
+            let expected_color = display_color(RECORD_COLOUR[..3].try_into().map(|b: [u8; 3]| b.map(|v| v as f32 / 255.0)).unwrap());
+            let expected_intensity = lumens(1.0, crate::sky::light_unit());
+
+            // Frame 1: model-less LIGH A spawned in PlaySet::Sync -> PointLight live same frame.
+            app.update();
+            let f1 = live_lights(&mut app);
+            assert_eq!(f1.len(), 1, "frame 1 should have 1 live PointLight");
+            assert_eq!(f1[0].0, LIGHT_A);
+            assert_eq!(f1[0].1.color, expected_color);
+            assert_eq!(f1[0].1.range, 300.0);
+            assert_eq!(f1[0].1.intensity, expected_intensity);
+            assert_eq!(f1[0].2, Vec3::new(100.0, 200.0, 300.0));
+
+            // Frame 2: ping-pong despawns A and spawns B in PlaySet::Sync -> B lit same frame, A gone.
+            app.update();
+            let f2 = live_lights(&mut app);
+            assert_eq!(f2.len(), 1, "frame 2 ping-pong must keep 1 live PointLight");
+            assert_eq!(f2[0].0, LIGHT_B);
+            assert_eq!(f2[0].2, Vec3::new(150.0, 250.0, 350.0));
+
+            // Frame 3: MoveTo / SetPos updates root Transform -> child PointLight moves live.
+            app.update();
+            let f3 = live_lights(&mut app);
+            assert_eq!(f3.len(), 1);
+            assert_eq!(f3[0].0, LIGHT_B);
+            assert_eq!(f3[0].2, Vec3::new(200.0, 300.0, 400.0));
+
+            // Frame 4: Disable / MarkForDelete despawns root -> PointLight removed cleanly.
+            app.update();
+            assert!(live_lights(&mut app).is_empty(), "disabled/removed dynamic light must despawn its PointLight");
+        }
+
+        #[test]
+        fn dynamic_off_by_default_light_emits_no_point_light() {
+            let (mut app, _files) = light_app();
+            app.init_resource::<Time>()
+                .configure_sets(Update, (nvf_play::PlaySet::Scripts, nvf_play::PlaySet::Sync).chain())
+                .add_systems(Update, (dropped_lights, sync_script_lights).chain().after(nvf_play::PlaySet::Sync));
+
+            let cell_entity = cell(&mut app);
+            app.world_mut().spawn((
+                nvf_play::dropped::DroppedRoot(0xFF00_0050),
+                nvf_play::dropped::DroppedLight { reference: 0xFF00_0050, base: OFF },
+                Transform::default(),
+                Visibility::default(),
+                ChildOf(cell_entity),
+            ));
+
+            app.update();
+            let mut points = app.world_mut().query::<&PointLight>();
+            assert_eq!(points.iter(app.world()).count(), 0, "OFF_BY_DEFAULT dynamic LIGH must not emit a PointLight");
+            assert_eq!(instances(&mut app), 1, "dormant SessionLight is still registered for script flag toggles");
         }
     }
 

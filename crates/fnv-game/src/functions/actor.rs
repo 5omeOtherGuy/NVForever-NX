@@ -1465,6 +1465,7 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
     // still runs changes nothing, so a script adding it every frame does not restart it.
     if e.current_package == Some(p) && e.package_goal_met {
         e.package_goal_met = false;
+        e.package_reached = false;
         e.ai_reset = true;
     }
     e.script_package = Some(p);

@@ -2408,14 +2408,17 @@ fn settings_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, l
     root.spawn((SwitchNote, Text::new(note.clone()), Node { display: Display::None, ..default() }));
     let shown = (entries.len() - first.min(entries.len())).min(lines) as f32;
     let note_top = top + shown * OPTION_ROW + NOTE_GAP;
-    let appearance_row = selected.and_then(|id| match id { RowId::Setting(i) => list.get(i), _ => None })
-        .is_some_and(|s| crate::dialogue_touch::appearance::is_row(s.key));
+    let selected_key = selected.and_then(|id| match id { RowId::Setting(i) => list.get(i), _ => None }).map(|s| s.key);
+    let appearance_row = selected_key.is_some_and(crate::dialogue_touch::appearance::is_row);
+    // The crosshair's rows show their preview the same way (`crate::reticle::look`, #6663).
+    let crosshair_row = selected_key.is_some_and(crate::reticle::look::is_row);
+    let min_preview = if appearance_row { crate::dialogue_touch::appearance::MIN_PREVIEW_UNITS } else { crate::reticle::look::MIN_PREVIEW_UNITS };
     let preview_height = (note_bottom() - note_top).clamp(0.0, NOTE_STEP * NOTE_LINES as f32);
     // Keep the actual note, rail, scrollbar and all action rows available. This
     // passive sample lives only beside the note, above Report/Back/version.
     let preview_width = 200.0;
     let preview_note = ListBox{width:lb.width-preview_width-20.0,..lb};
-    let fits_note = appearance_row && lb.width >= 520.0 && preview_height >= crate::dialogue_touch::appearance::MIN_PREVIEW_UNITS && {
+    let fits_note = (appearance_row || crosshair_row) && lb.width >= 520.0 && preview_height >= min_preview && {
         let width=note_width(preview_note);
         // Test original glyph advances before note_wrapped can add CUT_MARK.
         let lines=f.small.font.lines(&note,Some(width));
@@ -2424,7 +2427,11 @@ fn settings_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, l
     if fits_note {
         note_lines(root, f, &note, preview_note, note_top);
         let node=from_middle(lb.left+lb.width-preview_width,note_top,preview_width,preview_height);
-        crate::dialogue_touch::appearance::preview(root,Node{flex_direction:FlexDirection::Column,padding:UiRect::all(u(6.)),border:UiRect::all(u(1.)),overflow:Overflow::clip(),..node});
+        if appearance_row {
+            crate::dialogue_touch::appearance::preview(root,Node{flex_direction:FlexDirection::Column,padding:UiRect::all(u(6.)),border:UiRect::all(u(1.)),overflow:Overflow::clip(),..node});
+        } else {
+            crate::reticle::look::preview(root,Node{border:UiRect::all(u(1.)),overflow:Overflow::clip(),..node});
+        }
     } else {
         note_lines(root, f, &note, lb, note_top);
     }
@@ -3357,7 +3364,7 @@ fn open(
     mut next: ResMut<NextState<PlayState>>,
     wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
     (script, mut seen, mut request): (Option<Res<crate::script::ScriptState>>, Local<u64>, ResMut<PageRequest>),
-    photo: Option<Res<crate::photo_mode::PhotoMode>>,
+    (photo, live_tool): (Option<Res<crate::photo_mode::PhotoMode>>, Option<Res<crate::live_tool::LiveTool>>),
 ) {
     let keys = keys.snapshot();
     let by_aid = fire(&mut aid.open, time.elapsed_secs());
@@ -3384,8 +3391,8 @@ fn open(
         };
     }
     // Esc closes the weapon wheel (`crate::weapon_wheel`), not the game, and photo mode
-    // (`crate::photo_mode`).
-    if (wheel.is_some_and(|w| w.holds_input()) || photo.is_some_and(|p| p.on)) && !by_aid && by_script.is_none() {
+    // (`crate::photo_mode`) and a live tool (`crate::live_tool`, also in the frame it closed).
+    if (wheel.is_some_and(|w| w.holds_input()) || photo.is_some_and(|p| p.on) || live_tool.is_some_and(|t| t.holds())) && !by_aid && by_script.is_none() {
         return;
     }
     if by_aid {
@@ -3945,7 +3952,7 @@ fn collect_search_keys(
     paused: Option<Res<Paused>>,
     page: Option<Res<Page>>,
     view: Option<Res<PauseView>>,
-    form: Option<Res<FormOver>>,
+    (form, live_tool): (Option<Res<FormOver>>, Option<Res<crate::live_tool::LiveTool>>),
     mut out: ResMut<SearchKeys>,
     mut capture: ResMut<crate::bindings::KeyboardCapture>,
 ) {
@@ -3954,7 +3961,9 @@ fn collect_search_keys(
     let open = paused.is_some_and(|p| p.0) && page.is_some_and(|p| matches!(*p, Page::Settings { .. })) && view.is_some_and(|v| v.scope == SettingsScope::Search);
     let modifiers = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::AltLeft, KeyCode::AltRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
     out.0 = if open { search_keys(&events, modifiers) } else { Vec::new() };
-    capture.set_if_neq(crate::bindings::KeyboardCapture(open || form.is_some_and(|f| f.0)));
+    // A live tool's text field (nvforever's visual preset editor) holds the keys too.
+    let typing = live_tool.is_some_and(|t| t.typing());
+    capture.set_if_neq(crate::bindings::KeyboardCapture(open || form.is_some_and(|f| f.0) || typing));
 }
 
 /// A key the pause menu aid presses: its code, what it types and its text.
@@ -6428,6 +6437,37 @@ mod tests {
                 assert!(!app.world().resource::<crate::graphics_resume::GraphicsResume>().pending());
             }
         }
+    }
+
+    /// Esc over a live tool (`crate::live_tool`) is the tool's: no pause menu, also in the
+    /// frame the tool closed on it; the next Esc pauses.
+    #[test]
+    fn esc_over_a_live_tool_opens_no_pause_menu() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>().init_resource::<Time>().init_resource::<PlayClock>()
+            .init_resource::<PauseAid>().init_resource::<Paused>().init_resource::<Page>()
+            .init_resource::<PauseView>().init_resource::<PauseStatus>().init_resource::<NextState<PlayState>>()
+            .init_resource::<PageRequest>().init_resource::<crate::live_tool::LiveTool>()
+            .add_systems(PreUpdate, crate::live_tool::settle)
+            .add_systems(Update, open);
+        let esc = |app: &mut App| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.release(KeyCode::Escape);
+            keys.clear();
+            keys.press(KeyCode::Escape);
+        };
+        app.world_mut().resource_mut::<crate::live_tool::LiveTool>().open("test");
+        esc(&mut app);
+        app.update();
+        assert!(!app.world().resource::<Paused>().0, "open: the tool's Esc");
+        // The tool closes on this Esc before the menu looks: still the tool's.
+        app.world_mut().resource_mut::<crate::live_tool::LiveTool>().close();
+        esc(&mut app);
+        app.world_mut().run_schedule(Update);
+        assert!(!app.world().resource::<Paused>().0, "the closing frame: the tool's Esc");
+        esc(&mut app);
+        app.update();
+        assert!(app.world().resource::<Paused>().0, "the next Esc pauses");
     }
 
     #[test]

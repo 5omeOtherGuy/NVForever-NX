@@ -807,12 +807,16 @@ pub struct InventoryTiles {
     pub modal: bool,
     /// Another menu took this frame's tile input (`super::input::feed`).
     pub others: bool,
+    /// Last `(tab, selected_index, row_tile, navigated)` synced into `ui_pointer` by non-pointer
+    /// navigation so repeated frames never steal hover/clicks from tabs, buttons, or modals
+    /// [design].
+    last_key_focus: Option<(usize, usize, TileId, u32)>,
     written: Written,
 }
 
 impl Default for InventoryTiles {
     fn default() -> Self {
-        InventoryTiles { navigation_scroll:None,ready: None, shown: None, pieces: Vec::new(), view: MenuTiles::new(&PATHS), cut: None, cut_until: None, modal: false, others: false, written: Written::default() }
+        InventoryTiles { navigation_scroll:None,ready: None, shown: None, pieces: Vec::new(), view: MenuTiles::new(&PATHS), cut: None, cut_until: None, modal: false, others: false, last_key_focus: None, written: Written::default() }
     }
 }
 impl InventoryTiles {
@@ -1101,6 +1105,8 @@ fn pass(p: &mut ItemsPage<'_, '_>, late: bool) -> Option<Result<TileId, String>>
     let rt = script.rt.as_mut()?;
     let ui = &mut rt.game.ui_tree;
     let result = page(ui, new, late, &mut p.tiles, &mut p.fonts);
+    sync_keyboard_focus(&mut rt.game, &mut p.tiles, model, tab, late, result.is_ok());
+    let ui = &mut rt.game.ui_tree;
     if late && result.is_ok() && rt.game.tweaks.menu_search && p.search.as_ref().is_some_and(|s| s.focused) {
         if let Some(bar) = ui.find_tile(search_input::BAR) {
             if let Some(caret) = super::draw::inventory_search_caret(ui, bar, &mut p.fonts) {
@@ -1110,6 +1116,55 @@ fn pass(p: &mut ItemsPage<'_, '_>, late: bool) -> Option<Result<TileId, String>>
         }
     }
     Some(result)
+}
+
+/// Sync `ui_pointer` focus onto the selected inventory row when keyboard or script navigation
+/// moves selection, without stealing active pointer hover on repeated frames [design: ensures
+/// `GetActiveUIComponentID`, `mouseoverchange`, and `SetOnKBCTrlUIDeltaHandler` see keyboard
+/// row navigation identically to pointer hover].
+fn sync_keyboard_focus(
+    game: &mut fnv_game::Game<'_>,
+    tiles: &mut InventoryTiles,
+    model: Option<&crate::menu::model::MenuModel>,
+    tab: usize,
+    late: bool,
+    page_ok: bool,
+) -> bool {
+    if late {
+        return false;
+    }
+    match model {
+        Some(m) if !m.pointer_pick && page_ok && !tiles.modal && !tiles.others && m.quantity.is_none() => {
+            if m.selected_row(Side::Player).is_some() {
+                let sel = m.selected[Side::Player as usize];
+                if let Some(row) = tiles.view.rows[Side::Player as usize].get(sel) {
+                    let target = row.tile;
+                    let key = (tab, sel, target, m.navigated);
+                    if tiles.last_key_focus != Some(key) {
+                        let nav_changed = tiles.last_key_focus.is_some_and(|(_, _, _, prev_nav)| prev_nav != m.navigated);
+                        let has_hover = game.ui_pointer.active(&game.ui_tree).is_some();
+                        let focused = if nav_changed || !has_hover {
+                            fnv_game::ui_input::focus_tile(game, target, nav_changed)
+                        } else {
+                            false
+                        };
+                        tiles.last_key_focus = Some(key);
+                        return focused;
+                    }
+                }
+            }
+            false
+        }
+        Some(m) if m.pointer_pick => {
+            tiles.last_key_focus = None;
+            false
+        }
+        None => {
+            tiles.last_key_focus = None;
+            false
+        }
+        _ => false,
+    }
 }
 
 /// The trait writes so far, while `NVF_PLAY_TEST_TILE_COUNTS` asks for them.
@@ -2951,5 +3006,171 @@ mod tests {
         assert!(ui.set_float(glow!("IM_MainRect/visible"), 1.0));
         let err = usable(&ui, menu, &t.view, &t.written.tabs, 0, &[]).expect_err("visible IM_MainRect with no visible rows must fail");
         assert_eq!(err, "no row shows whole");
+    }
+
+    #[test]
+    fn keyboard_focus_sync_respects_navigation_hover_and_gates() {
+        let make_row = |id: u32, name: &str| Row {
+            item: FormId(id),
+            at: None,
+            name: name.into(),
+            count: 1,
+            weight: Some(1.0),
+            value: Some(10),
+            kind: None,
+            equipped: false,
+            quest: false,
+            condition: None,
+            icon: None,
+            price: None,
+            bartered: false,
+            loaded: false,
+            dim: false,
+            mods: 0,
+            mods_value: 0,
+            folder: None,
+            reference: None,
+            live: false,
+            ysi: None,
+        };
+
+        let mut state = ScriptState::over_no_plugins();
+        let game = &mut state.rt.as_mut().unwrap().game;
+        game.ui_tree = tree();
+        let mut tiles = InventoryTiles::default();
+        run(&mut game.ui_tree, Some(shown(2, 0)), &mut tiles).unwrap();
+        let row_a = rows(&tiles)[0].tile;
+        let row_b = rows(&tiles)[1].tile;
+        let drop_btn = resolve_tile(&game.ui_tree, &button_path("IM_DropButton")).unwrap();
+
+        let mut model = MenuModel::empty_inventory();
+        model.lists[Side::Player as usize].rows = vec![make_row(0x1001, "Row A"), make_row(0x1002, "Row B")];
+        model.selected[Side::Player as usize] = 0;
+
+        // 1) Late pass never syncs focus.
+        assert!(!sync_keyboard_focus(game, &mut tiles, Some(&model), 0, true, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), None);
+
+        // 2) Modal / others / quantity / pointer_pick gates skip focus sync.
+        tiles.modal = true;
+        assert!(!sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), None);
+        tiles.modal = false;
+
+        tiles.others = true;
+        assert!(!sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), None);
+        tiles.others = false;
+
+        model.pointer_pick = true;
+        assert!(!sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), None);
+        model.pointer_pick = false;
+
+        // 3) Empty hover on a non-late, non-modal pass syncs Row A.
+        assert!(sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), Some(row_a));
+
+        // 4) Pointer moves onto a button; repeated frame with unchanged `navigated` must NOT steal hover.
+        assert!(fnv_game::ui_input::focus_tile(game, drop_btn, false));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), Some(drop_btn));
+        assert!(!sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), Some(drop_btn));
+
+        // Even if selection index changes without `navigated` advancing (e.g. tab/list rebuild),
+        // active pointer hover is preserved.
+        model.selected[Side::Player as usize] = 1;
+        assert!(!sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), Some(drop_btn));
+
+        // 5) Explicit keyboard navigation (`navigated` increments) moves focus onto Row B.
+        model.navigated = 1;
+        assert!(sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), Some(row_b));
+
+        // 6) `pointer_pick` resets `last_key_focus`; once hover clears, next sync re-applies focus.
+        model.pointer_pick = true;
+        assert!(!sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(tiles.last_key_focus, None);
+    }
+
+    #[test]
+    fn opening_inventory_without_key_press_does_not_fire_keyboard_selection_event() {
+        let make_row = |id: u32, name: &str| Row {
+            item: FormId(id),
+            at: None,
+            name: name.into(),
+            count: 1,
+            weight: Some(1.0),
+            value: Some(10),
+            kind: None,
+            equipped: false,
+            quest: false,
+            condition: None,
+            icon: None,
+            price: None,
+            bartered: false,
+            loaded: false,
+            dim: false,
+            mods: 0,
+            mods_value: 0,
+            folder: None,
+            reference: None,
+            live: false,
+            ysi: None,
+        };
+
+        let mut state = ScriptState::over_no_plugins();
+        let game = &mut state.rt.as_mut().unwrap().game;
+        game.ui_tree = tree_changed(|xml| {
+            xml.replace(
+                r#"<menu name="InventoryMenu">"#,
+                r#"<menu name="InventoryMenu"><class>&InventoryMenu;</class><_overs>0</_overs><_kb>0</_kb><_kbMenu>0</_kbMenu>"#,
+            )
+        });
+        let mut tiles = InventoryTiles::default();
+        run(&mut game.ui_tree, Some(shown(2, 0)), &mut tiles).unwrap();
+        let row_a = rows(&tiles)[0].tile;
+        let row_b = rows(&tiles)[1].tile;
+
+        game.run_query(
+            r#"Begin Function { }
+SetOnMouseoverChangeEventHandler (Begin Function {int m}
+ModUIFloat "InventoryMenu/_overs" 1
+End) 1 1002
+SetOnKBCTrlUIDeltaHandler 1 (Begin Function {int m}
+ModUIFloat "InventoryMenu/_kb" 1
+SetUIFloat "InventoryMenu/_kbMenu" m
+End) 0 1002
+End
+"#,
+            fnv_game::game::RunCtx::default(),
+        )
+        .unwrap();
+
+        let ui_num = |g: &fnv_game::Game<'_>, name: &str| {
+            let root = g.ui_tree.find_tile("InventoryMenu").unwrap();
+            g.ui_tree.tile(root).get(name).map(fnv_ui::Value::num).unwrap_or(0.0)
+        };
+
+        let mut model = MenuModel::empty_inventory();
+        model.lists[Side::Player as usize].rows = vec![make_row(0x1001, "Row A"), make_row(0x1002, "Row B")];
+        model.selected[Side::Player as usize] = 0;
+
+        // Menu open with NO key pressed: initial highlight moves to Row A (mouseoverchange fires),
+        // but SetOnKBCTrlUIDeltaHandler / jg8_keyboard_selection must NOT fire.
+        assert!(sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), Some(row_a));
+        assert_eq!(ui_num(game, "_overs"), 1.0);
+        assert_eq!(ui_num(game, "_kb"), 0.0);
+
+        // Real keyboard step (`navigated` advances): focus moves to Row B and fires both handlers.
+        model.selected[Side::Player as usize] = 1;
+        model.navigated = 1;
+        assert!(sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), Some(row_b));
+        assert_eq!(ui_num(game, "_overs"), 2.0);
+        assert_eq!(ui_num(game, "_kb"), 1.0);
+        assert_eq!(ui_num(game, "_kbMenu"), 1002.0);
     }
 }

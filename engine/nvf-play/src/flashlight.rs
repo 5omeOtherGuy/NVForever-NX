@@ -33,6 +33,16 @@ use bevy::prelude::*;
 /// seconds", at the quick end].
 pub const HOLD_SECONDS: f32 = 1.0;
 
+/// Resolve the Menu Mode hold threshold (seconds) from `fPlayerPipBoyLightTimer`:
+/// finite values are clamped non-negative (`>= 0.0`) so fast/instant overrides work
+/// cleanly; missing or non-finite values fall back to [`HOLD_SECONDS`] [design].
+pub fn hold_seconds(gmst: Option<f32>) -> f32 {
+    match gmst {
+        Some(v) if v.is_finite() => v.max(0.0),
+        _ => HOLD_SECONDS,
+    }
+}
+
 /// Whether the flashlight is on.
 #[derive(Resource, Debug, Default, Clone, Copy)]
 pub struct Flashlight {
@@ -77,6 +87,12 @@ impl MenuKeyHold {
     /// [`MenuKeyHold::step`], the hold switching the light only when `light_on_hold` (off:
     /// Toggle Light has its own controller binding).
     pub fn step_with(&mut self, down: bool, pressed_now: bool, dt: f32, playing: bool, light_on_hold: bool) -> KeyOutcome {
+        self.step_with_threshold(down, pressed_now, dt, playing, light_on_hold, HOLD_SECONDS)
+    }
+
+    /// [`MenuKeyHold::step_with`] with an explicit hold threshold in seconds (from
+    /// `fPlayerPipBoyLightTimer`, via [`hold_seconds`]).
+    pub fn step_with_threshold(&mut self, down: bool, pressed_now: bool, dt: f32, playing: bool, light_on_hold: bool, hold_secs: f32) -> KeyOutcome {
         if !playing {
             self.held = None;
             return KeyOutcome::Nothing;
@@ -87,7 +103,8 @@ impl MenuKeyHold {
         let Some(t) = self.held.as_mut() else { return KeyOutcome::Nothing };
         if down {
             *t += dt;
-            if light_on_hold && !self.toggled && *t >= HOLD_SECONDS {
+            let threshold = hold_secs.max(0.0);
+            if light_on_hold && !self.toggled && *t >= threshold {
                 self.toggled = true;
                 return KeyOutcome::ToggleLight;
             }
@@ -117,6 +134,7 @@ impl Plugin for FlashlightPlugin {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn menu_key(
     input: ControlInput,
     time: Res<Time<Real>>,
@@ -125,6 +143,7 @@ pub(crate) fn menu_key(
     mut light: ResMut<Flashlight>,
     mut inventory: MessageWriter<OpenInventory>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
+    sim: Option<Res<crate::sim::SimState>>,
 ) {
     // The player's Night Vision Toggle tweak: with a night-vision scope up, the light's
     // key switches its night vision instead [design: docs/design/tweaks.md].
@@ -138,7 +157,8 @@ pub(crate) fn menu_key(
     };
     let playing = *state.get() == PlayState::Playing;
     let light_on_hold = !input.bindings.split_moved(Control::ToggleLight);
-    match hold.step_with(input.pressed(Control::MenuMode), input.just_pressed(Control::MenuMode), time.delta_secs(), playing, light_on_hold) {
+    let threshold = hold_seconds(sim.as_ref().and_then(|s| s.world.setting_f32("fPlayerPipBoyLightTimer")));
+    match hold.step_with_threshold(input.pressed(Control::MenuMode), input.just_pressed(Control::MenuMode), time.delta_secs(), playing, light_on_hold, threshold) {
         KeyOutcome::Nothing => {}
         KeyOutcome::OpenInventory => {
             inventory.write(OpenInventory);
@@ -229,5 +249,42 @@ mod tests {
         h.step(true, true, 0.016, true);
         h.step(true, false, 0.016, false);
         assert_eq!(h.step(false, false, 0.016, true), KeyOutcome::Nothing);
+    }
+
+    #[test]
+    fn hold_seconds_uses_gmst_with_clamping_and_vanilla_fallback() {
+        assert_eq!(hold_seconds(None), HOLD_SECONDS);
+        assert_eq!(hold_seconds(Some(f32::NAN)), HOLD_SECONDS);
+        assert_eq!(hold_seconds(Some(f32::INFINITY)), HOLD_SECONDS);
+        assert_eq!(hold_seconds(Some(-0.5)), 0.0);
+        assert_eq!(hold_seconds(Some(0.0)), 0.0);
+        assert_eq!(hold_seconds(Some(0.3)), 0.3);
+        assert_eq!(hold_seconds(Some(0.15)), 0.15);
+    }
+
+    #[test]
+    fn faster_pipboy_light_timer_threshold_toggles_sooner() {
+        let dt = 1.0 / 60.0;
+        let mut h = MenuKeyHold::default();
+        // With fPlayerPipBoyLightTimer = 0.3: a 0.35s hold toggles the light,
+        // whereas a 0.15s tap still opens the Pip-Boy.
+        let mut hold_for_threshold = |secs: f32, threshold: f32| {
+            let mut out = vec![h.step_with_threshold(true, true, dt, true, true, threshold)];
+            let mut t = dt;
+            while t < secs {
+                out.push(h.step_with_threshold(true, false, dt, true, true, threshold));
+                t += dt;
+            }
+            out.push(h.step_with_threshold(false, false, dt, true, true, threshold));
+            out.retain(|o| *o != KeyOutcome::Nothing);
+            out
+        };
+        assert_eq!(hold_for_threshold(0.35, 0.3), vec![KeyOutcome::ToggleLight]);
+        assert_eq!(hold_for_threshold(0.15, 0.3), vec![KeyOutcome::OpenInventory]);
+        // At default 1.0s, 0.35s is still a tap.
+        assert_eq!(HOLD_SECONDS, 1.0);
+        assert_eq!(hold_for_threshold(0.35, HOLD_SECONDS), vec![KeyOutcome::OpenInventory]);
+        // At 0.0s, the first held frame toggles immediately.
+        assert_eq!(hold_for_threshold(0.02, 0.0), vec![KeyOutcome::ToggleLight]);
     }
 }

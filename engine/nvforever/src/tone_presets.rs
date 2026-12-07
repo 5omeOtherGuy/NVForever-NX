@@ -1039,7 +1039,7 @@ impl TonePreset {
 
     /// Human-readable one-line summary for `info!` logs. Preserves the exact stage-1 format
     /// when only exposure/contrast/highlights are set.
-    fn log_summary(&self, linear_tonemap: bool) -> String {
+    pub(crate) fn log_summary(&self, linear_tonemap: bool) -> String {
         let mut parts = Vec::new();
         if self.curve != PresetCurve::Default {
             if self.curve.held_by_display_mode(linear_tonemap) {
@@ -1089,7 +1089,7 @@ pub struct PresetSource {
     pub unread_stamp: Option<(SystemTime, u64)>,
 }
 
-fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+pub(crate) fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?;
     Some((modified, meta.len()))
@@ -1172,11 +1172,16 @@ pub struct TonePresets {
     pub bypassed: bool,
     /// Disk paths and file stamps keyed by lowercased preset name for live reload.
     pub sources: HashMap<String, PresetSource>,
+    /// The visual preset editor's unsaved edits of the active preset (`crate::preset_editor`):
+    /// while set, every lookup sees it in the active preset's place, the file watcher waits
+    /// and [`apply_preset`] does not log each change. Always of the active preset; picking
+    /// a preset drops it [design].
+    pub draft: Option<TonePreset>,
 }
 
 impl Default for TonePresets {
     fn default() -> Self {
-        Self { presets: Vec::new(), active: DEFAULT_NAME.into(), bypassed: false, sources: HashMap::new() }
+        Self { presets: Vec::new(), active: DEFAULT_NAME.into(), bypassed: false, sources: HashMap::new(), draft: None }
     }
 }
 
@@ -1206,12 +1211,26 @@ impl TonePresets {
         self.find_ref(name).cloned()
     }
 
-    /// [`Self::active_preset`], borrowed.
+    /// [`Self::active_preset`], borrowed: the editor's draft while one exists, so every
+    /// consumer sees the edits with no second path.
     pub fn active_preset_ref(&self) -> &TonePreset {
+        match &self.draft {
+            Some(d) => d,
+            None => self.base_preset_ref(),
+        }
+    }
+
+    /// The active preset as built in or read from its file, without the editor's draft.
+    pub fn base_preset_ref(&self) -> &TonePreset {
         match self.find_ref(&self.active) {
             Some(p) => p,
             None => TonePreset::default_static(),
         }
+    }
+
+    /// The editor's draft differs from the preset it was taken from.
+    pub fn is_dirty(&self) -> bool {
+        self.draft.as_ref().is_some_and(|d| d != self.base_preset_ref())
     }
 
     /// The selected preset (Default when its name is gone). Ignores [`Self::bypassed`].
@@ -1293,16 +1312,17 @@ impl TonePresets {
         !self.active_preset_ref().name.eq_ignore_ascii_case(DEFAULT_NAME)
     }
 
-    /// Make the preset of this name active and clear any A/B bypass; false: no such preset.
+    /// Make the preset of this name active and clear any A/B bypass and the editor's draft;
+    /// false: no such preset.
     pub fn pick(&mut self, name: &str) -> bool {
-        match self.find_ref(name) {
-            Some(p) => {
-                self.active = p.name.clone();
-                self.bypassed = false;
-                true
-            }
-            None => false,
+        let Some(found) = self.find_ref(name).map(|p| p.name.clone()) else { return false };
+        if self.is_dirty() {
+            info!("tonemapping presets: unsaved edits of {} dropped", self.active);
         }
+        self.draft = None;
+        self.active = found;
+        self.bypassed = false;
+        true
     }
 
     /// Flip A/B bypass for the active preset. Returns `None` when `Default` is active (nothing
@@ -1327,7 +1347,8 @@ impl TonePresets {
     /// [`Self::reload_active_from_disk`] with the file read by `read` (tests stand in a
     /// failing read).
     fn reload_active_with(&mut self, read: impl FnOnce(&Path) -> std::io::Result<String>) -> ReloadOutcome {
-        if self.bypassed {
+        // The editor's draft waits on nothing outside: the file is read again after it goes.
+        if self.bypassed || self.draft.is_some() {
             return ReloadOutcome::Unchanged;
         }
         let key = self.active.to_ascii_lowercase();
@@ -1583,7 +1604,7 @@ fn watch_active_preset(
     mut messages: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
 ) {
     let cur = state.as_ref();
-    if cur.bypassed || cur.sources.is_empty() || TonePreset::is_builtin_name(&cur.active) {
+    if cur.bypassed || cur.draft.is_some() || cur.sources.is_empty() || TonePreset::is_builtin_name(&cur.active) {
         *elapsed = 0.0;
         return;
     }
@@ -1642,10 +1663,12 @@ pub(crate) fn apply_preset(
                 *tm = want_tm;
             }
         }
-        if !shown {
+        // Not each change of the editor's draft (a dragged slider changes it every frame);
+        // the editor logs its own lines.
+        if !shown && state.draft.is_none() {
             info!("tonemapping presets: {}", state.effective_for_scene_ref(in_studio).log_summary(linear));
-            shown = true;
         }
+        shown = true;
     }
 }
 
@@ -2155,6 +2178,100 @@ mod tests {
         app.update();
         assert_eq!(*app.world().get::<ColorGrading>(cam).unwrap(), ColorGrading::default());
         assert_eq!(*app.world().get::<Tonemapping>(cam).unwrap(), Tonemapping::TonyMcMapface);
+    }
+
+    /// A state with the smoke preset as a file in `dir` and active.
+    fn with_smoke_file(dir: &Path) -> (TonePresets, PathBuf) {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let file = dir.join("smoke-dusk.toml");
+        let seed = TonePreset { name: TEST_PRESET_NAME.into(), exposure: 0.5, contrast: 1.1, highlights: 0.3, ..TonePreset::default_preset() };
+        std::fs::write(&file, seed.to_toml()).unwrap();
+        let loaded = read_dir_with_sources(dir);
+        let mut s = TonePresets { presets: loaded.presets, sources: loaded.sources, ..Default::default() };
+        assert!(s.pick(TEST_PRESET_NAME));
+        (s, file)
+    }
+
+    #[test]
+    fn a_draft_is_what_every_lookup_sees() {
+        let mut s = TonePresets::default();
+        assert!(s.pick(MOJAVE_FILMIC_NAME));
+        let mut d = s.active_preset();
+        d.exposure = 1.25;
+        d.post.vignette = 0.4;
+        s.draft = Some(d.clone());
+        assert!(s.is_dirty());
+        assert_eq!(s.active_preset_ref(), &d);
+        assert_eq!(s.effective_preset_ref(), &d);
+        assert_eq!(s.effective_values(false).post.vignette, 0.4);
+        assert_eq!(s.base_preset_ref(), &TonePreset::mojave_filmic_preset());
+        // The creator's studio and the A/B bypass still show Default.
+        assert_eq!(s.effective_for_scene_ref(true), TonePreset::default_static());
+        assert!(s.toggle_bypass().is_some());
+        assert_eq!(s.effective_preset_ref(), TonePreset::default_static());
+        // A draft equal to its base is not dirty.
+        s.draft = Some(TonePreset::mojave_filmic_preset());
+        assert!(!s.is_dirty());
+    }
+
+    #[test]
+    fn revert_restores_the_look_bit_for_bit() {
+        let mut s = TonePresets::default();
+        assert!(s.pick(MOJAVE_FILMIC_NAME));
+        let before = (camera_look(&s, false, true), s.effective_values(false));
+        let mut d = s.active_preset();
+        (d.contrast, d.bloom.halation, d.shadows.lift) = (1.3, 0.5, -0.1);
+        s.draft = Some(d);
+        assert_ne!(camera_look(&s, false, true), before.0);
+        s.draft = None;
+        assert_eq!((camera_look(&s, false, true), s.effective_values(false)), before);
+    }
+
+    #[test]
+    fn picking_drops_the_draft() {
+        let mut s = TonePresets::default();
+        assert!(s.pick(AGX_NEUTRAL_NAME));
+        s.draft = Some(TonePreset { exposure: 0.7, ..s.active_preset() });
+        assert!(!s.pick("No Such Look"), "a missing name keeps the draft");
+        assert!(s.draft.is_some());
+        assert!(s.pick(MOJAVE_FILMIC_NAME));
+        assert!(s.draft.is_none());
+        assert_eq!(s.active_preset_ref(), &TonePreset::mojave_filmic_preset());
+    }
+
+    #[test]
+    fn the_watcher_waits_while_a_draft_exists() {
+        let dir = std::env::temp_dir().join(format!("nvf-tone-draft-watch-{}", std::process::id()));
+        let (mut s, file) = with_smoke_file(&dir);
+        let draft = TonePreset { exposure: -1.0, ..s.active_preset() };
+        s.draft = Some(draft.clone());
+        std::fs::write(&file, "format = 1\nname = \"Smoke Dusk\"\n[tonemapping]\nexposure = 0.9\n").unwrap();
+        assert_eq!(s.reload_active_from_disk(), ReloadOutcome::Unchanged);
+        assert_eq!(s.draft.as_ref(), Some(&draft), "the draft is kept");
+        s.draft = None;
+        assert!(matches!(s.reload_active_from_disk(), ReloadOutcome::Reloaded { .. }), "read once the draft goes");
+        assert_eq!(s.active_preset_ref().exposure, 0.9);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_preset_lays_the_draft_on_the_camera() {
+        let mut app = App::new();
+        app.insert_resource(TonePresets::default());
+        app.add_systems(Update, apply_preset);
+        let cam = app
+            .world_mut()
+            .spawn((FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }, ColorGrading::default(), Tonemapping::TonyMcMapface))
+            .id();
+        app.update();
+        let draft = TonePreset { exposure: 0.8, temperature: 0.1, ..TonePreset::default_preset() };
+        app.world_mut().resource_mut::<TonePresets>().draft = Some(draft.clone());
+        app.update();
+        assert_eq!(*app.world().get::<ColorGrading>(cam).unwrap(), draft.grading());
+        app.world_mut().resource_mut::<TonePresets>().draft = None;
+        app.update();
+        assert_eq!(*app.world().get::<ColorGrading>(cam).unwrap(), ColorGrading::default());
     }
 
     #[test]

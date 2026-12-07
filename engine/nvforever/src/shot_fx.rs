@@ -138,7 +138,7 @@ pub fn casing_filter() -> Filter {
     Filter { no_actors: true, no_dynamic: true, exclude_layers: layers::character_ignores(), ..Default::default() }
 }
 
-/// A muzzle flash or an impact effect and how long it has left.
+/// A short-lived effect and how long it has left.
 #[derive(Component)]
 struct Flash {
     left: f32,
@@ -246,6 +246,8 @@ impl Plugin for ShotFxPlugin {
             // The casings' knocks are sounds: before sfx plays them.
             .configure_sets(Update, ShotFxSet.before(nvf_play::sfx::SfxSet))
             .add_systems(Update, (preload, flash, draw_flying, casings, impacts, explosions).chain().in_set(ShotFxSet).after(nvf_play::PlaySet::Activation).run_if(resource_exists::<Combat>))
+            .add_systems(Update, temp_particles.in_set(ShotFxSet).after(flash).after(nvf_play::PlaySet::Scripts))
+            .add_systems(Update, age_flashes.in_set(ShotFxSet).before(flash))
             .add_systems(Last, report);
     }
 }
@@ -485,7 +487,6 @@ fn flash(
     world: Option<Res<WorldData>>,
     mut models: ModelCtx,
     mut fx: ResMut<ShotFx>,
-    mut flashes: Query<(Entity, &mut Flash)>,
     mut flash_lights: Query<(&mut FlashLight, &mut PointLight)>,
     root: Query<Entity, With<WorldRoot>>,
     muzzles: Query<(Entity, &Muzzle, &GlobalTransform)>,
@@ -493,12 +494,6 @@ fn flash(
     script: Option<Res<nvf_play::script::ScriptState>>,
 ) {
     let dt = time.delta_secs();
-    for (e, mut f) in &mut flashes {
-        f.left -= dt;
-        if f.left <= 0.0 {
-            commands.entity(e).try_despawn();
-        }
-    }
     for (mut f, mut l) in &mut flash_lights {
         f.age += dt;
         l.intensity = f.full * flash_light_share(f.age, f.life);
@@ -894,6 +889,51 @@ fn explosions(
     }
 }
 
+/// The maximum temporary effect lifetime on the game clock (ext-itr.md).
+const MAX_TEMP_PARTICLE_SECONDS: f64 = 86_400.0;
+
+#[derive(Component)]
+struct TempParticleExpiry(f64);
+
+/// Play the script's temporary NIF using the shot effect models and emitters.
+fn temp_particles(
+    mut commands: Commands,
+    time: Res<Time>,
+    effects: Query<(Entity, &TempParticleExpiry)>,
+    mut script: Option<ResMut<nvf_play::script::ScriptState>>,
+    mut models: ModelCtx,
+    mut fx: ResMut<ShotFx>,
+    root: Query<Entity, With<WorldRoot>>,
+) {
+    let now = time.elapsed_secs_f64();
+    for (entity, expiry) in &effects {
+        if now >= expiry.0 {
+            commands.entity(entity).try_despawn();
+        }
+    }
+    let (Ok(root), Some(rt)) = (root.single(), script.as_deref_mut().and_then(|st| st.rt.as_mut())) else { return };
+    for request in rt.game.take_temp_particle_requests() {
+        let path = &request.nif_path;
+        let Some(model) = load(&mut models, &mut fx, "temporary particle", path) else { continue };
+        let normal = Vec3::from_array(request.normal).normalize_or(Vec3::Z);
+        let place = Transform::from_translation(Vec3::from_array(request.position))
+            .with_rotation(Quat::from_rotation_arc(Vec3::Z, normal))
+            .with_scale(Vec3::splat(request.scale));
+        let (holder, _) = spawn_effect(&mut commands, &mut fx, root, &model, place, path, false);
+        let duration = f64::from(request.duration).clamp(0.0, MAX_TEMP_PARTICLE_SECONDS);
+        commands.entity(holder).insert((TempParticleExpiry(now + duration), crate::particles::ModelEmitter::new(path.clone())));
+    }
+}
+
+fn age_flashes(mut commands: Commands, time: Res<Time>, mut flashes: Query<(Entity, &mut Flash)>) {
+    for (entity, mut flash) in &mut flashes {
+        flash.left -= time.delta_secs();
+        if flash.left <= 0.0 {
+            commands.entity(entity).try_despawn();
+        }
+    }
+}
+
 /// EXPL DATA flag 1 [documented: schema combat.json, xEdit EXPL].
 pub const WORLD_ORIENTATION: &str = "Always Uses World Orientation";
 
@@ -934,6 +974,10 @@ fn report(mut exit: MessageReader<AppExit>, fx: Res<ShotFx>) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "shot_fx/temp_particle_tests.rs"]
+mod temp_particle_tests;
 
 #[cfg(test)]
 mod tests {

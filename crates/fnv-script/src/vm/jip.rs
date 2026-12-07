@@ -142,7 +142,7 @@ pub const JIP_NAMES: [&str; 1] = ["JIP NVSE Plugin"];
 /// functions are built, its menus are not, and a mod that finds it goes on to read its
 /// tiles), and the plugins whose registered name no page gives (ITR, One111, ppNVSE,
 /// vheyes-nvse and the smaller ones): ext-version.md §6.
-pub const PLUGINS: [(&str, f64); 20] = [
+pub const PLUGINS: [(&str, f64); 21] = [
     ("JIP NVSE Plugin", JIP_VERSION),
     ("JIP LN NVSE", JIP_VERSION),
     // Legacy Lutana NVSE alias: Lutana NVSE was merged into JIP LN NVSE in v40.00
@@ -177,6 +177,10 @@ pub const PLUGINS: [(&str, f64); 20] = [
     // "Engine Optimizations; version 100", "HighResLocalMaps; version 12" (#4491)].
     ("Engine Optimizations", 100.0),
     ("HighResLocalMaps", 12.0),
+    // `"Plugins+"` (registered name in `docs/spec-notes/ext-version.md` §2a;
+    // correspondence with `ppNVSE` is [hypothesis]). Reports `UNOBSERVED_VERSION`
+    // pending an original-game capture [design].
+    ("Plugins+", UNOBSERVED_VERSION),
 ];
 
 /// The version reported for a plugin the engine builds whose own number is neither

@@ -152,6 +152,11 @@ pixels (the font's glyphs start a little after their pen position).
   texel for unit in the crosshair's colour: each bar's middle line on the view's middle,
   its solid end the spread of §6 from the middle and never nearer than 4 units. Off, or
   with any other weapon, the arrows as before; the filled crosshair is unchanged.
+- [design: owner 2026-12-07, #5369] The pictures were too big and thick (a player's
+  report: 32 by 8 units each, about 36 by 9 pixels at 1080p). NVForever now draws the
+  four bars itself as solid lines in the crosshair's colour, 2 units across and 14 long,
+  centred on the view's middle lines, the inner ends placed as above; the `target_*.dds`
+  pictures are no longer read, so the cross shows with or without them.
 - Log: `reticle: gun cross (four bars)` and `reticle: arrows` when it changes.
 - [design: owner 2026-10-30] A row of the settings page's Gameplay group under Dynamic
   crosshair, "Crosshair style" (`crosshair-style` in `NVForever.ini`), chooses between

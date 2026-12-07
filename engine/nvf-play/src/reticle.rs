@@ -17,12 +17,12 @@
 //!   A switch of the settings page's Gameplay group, on by default ([`DynamicCrosshair`];
 //!   owner 2026-10-25): off, the arrows stay together whatever is drawn.
 //! - **Gun cross**: with the switch on and such a weapon drawn, the plain crosshair is
-//!   the HUD's four bars `target_top/bottom/left/right.dds` put together as a cross, each
-//!   bar's inner end on the cone's edge, no nearer the middle than [`CROSS_REST`] [owner
-//!   2026-10-27; observed: each picture's bar is 5 texels across, its middle line texel 2,
-//!   its solid end at the picture's edge toward the middle]. Without the four pictures,
-//!   the arrows as before. The settings page's Crosshair style ([`CrosshairStyle`]; owner
-//!   2026-10-30) picks the cross or the parting arrows.
+//!   four thin solid bars put together as a cross, each bar's inner end on the cone's
+//!   edge, no nearer the middle than [`CROSS_REST`] [owner 2026-10-27]. The engine draws
+//!   them itself, [`BAR_WIDE`] across and [`BAR_LONG`] long, in the crosshair's colour, so
+//!   the cross needs no picture from the game [owner 2026-12-07, #5369: the HUD's
+//!   `target_*.dds` bars were too big and thick]. The settings page's Crosshair style
+//!   ([`CrosshairStyle`]; owner 2026-10-30) picks the cross or the parting arrows.
 //! - **Hostile**: over an actor hostile to the player the crosshair is red, the crime
 //!   colour (`crate::hud_target::AimHostile`) [owner's playtest list 5, item 58;
 //!   documented: GECK wiki IsCrimeOrEnemy, "the red color of the crosshair"].
@@ -54,19 +54,13 @@ const RETICLE: f32 = 64.0;
 /// The arrows' tips stand this far either side of the middle in the picture [observed:
 /// `glow_crosshair.dds`, the left arrow's tip at texel 30, the right's at 34].
 const TIP: f32 = 2.0;
-/// The gun cross's four bars, top, bottom, left and right [documented: the four pictures
-/// in Fallout - Textures2.bsa; owner 2026-10-27].
-const BARS: [(&str, Vec2); 4] = [
-    ("interface\\hud\\target_top.dds", Vec2::new(0.0, -1.0)),
-    ("interface\\hud\\target_bottom.dds", Vec2::new(0.0, 1.0)),
-    ("interface\\hud\\target_left.dds", Vec2::new(-1.0, 0.0)),
-    ("interface\\hud\\target_right.dds", Vec2::new(1.0, 0.0)),
-];
-/// A bar's picture, along and across, drawn texel for unit [observed: 32 by 8 and 8 by
-/// 32], and its middle line across from the picture's edge [observed: texel 2 of 5].
-const BAR_LONG: f32 = 32.0;
-const BAR_WIDE: f32 = 8.0;
-const BAR_MIDDLE: f32 = 2.5;
+/// The gun cross's four bars, top, bottom, left and right [owner 2026-10-27].
+const BARS: [Vec2; 4] = [Vec2::new(0.0, -1.0), Vec2::new(0.0, 1.0), Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0)];
+/// A bar's length and width in the interface's units (960 to the view's height), drawn
+/// solid and centred on the cross's middle line [design: owner 2026-12-07, #5369, thinner
+/// than the 5-texel bars of the HUD's `target_*.dds` drawn before].
+const BAR_LONG: f32 = 14.0;
+const BAR_WIDE: f32 = 2.0;
 /// The bars' inner ends stand at least this far from the middle [design].
 pub const CROSS_REST: f32 = 4.0;
 /// [documented: hud_main_menu.xml `_SpreadChangeSpeed`].
@@ -487,8 +481,6 @@ struct Kit {
     plain: Option<Picture>,
     filled: Option<Picture>,
     divider: Option<Picture>,
-    /// The gun cross's bars, all four or none.
-    bars: Option<[Picture; 4]>,
     /// NVForever's PlayStation face button glyphs, in [`crate::pad::Glyph::FACES`]'s order.
     glyphs: Vec<Handle<Image>>,
 }
@@ -498,10 +490,8 @@ impl Kit {
         let mut pictures = Pictures::load(data);
         let mut picture = |path: &str| pictures.picture(path, data, images, bc);
         let (plain, filled, divider) = (picture(PLAIN), picture(FILLED), picture(DIVIDER));
-        let bars: Vec<Picture> = BARS.iter().filter_map(|(path, _)| picture(path)).collect();
-        let bars = bars.try_into().ok();
         let glyphs = crate::pad::Glyph::FACES.iter().map(|g| images.add(g.image(GLYPH_PIXELS))).collect();
-        Kit { face: face(FONT, plain_font(36.0, 17.0), data, images, bc), plain, filled, divider, bars, glyphs }
+        Kit { face: face(FONT, plain_font(36.0, 17.0), data, images, bc), plain, filled, divider, glyphs }
     }
 }
 
@@ -522,14 +512,15 @@ struct Bar {
     dir: Vec2,
 }
 
-/// A bar's picture's top left corner and size from the view's middle, its inner end
-/// `gap` from the middle and its middle line on the cross's.
+/// A bar's top left corner and size from the view's middle, its inner end `gap` from the
+/// middle and centred on the cross's middle line.
 pub fn bar_rect(dir: Vec2, gap: f32) -> Rect {
+    let half = BAR_WIDE / 2.0;
     let (min, size) = match (dir.x as i32, dir.y as i32) {
-        (0, -1) => (Vec2::new(-BAR_MIDDLE, -gap - BAR_LONG), Vec2::new(BAR_WIDE, BAR_LONG)),
-        (0, _) => (Vec2::new(-BAR_MIDDLE, gap), Vec2::new(BAR_WIDE, BAR_LONG)),
-        (-1, _) => (Vec2::new(-gap - BAR_LONG, -BAR_MIDDLE), Vec2::new(BAR_LONG, BAR_WIDE)),
-        _ => (Vec2::new(gap, -BAR_MIDDLE), Vec2::new(BAR_LONG, BAR_WIDE)),
+        (0, -1) => (Vec2::new(-half, -gap - BAR_LONG), Vec2::new(BAR_WIDE, BAR_LONG)),
+        (0, _) => (Vec2::new(-half, gap), Vec2::new(BAR_WIDE, BAR_LONG)),
+        (-1, _) => (Vec2::new(-gap - BAR_LONG, -half), Vec2::new(BAR_LONG, BAR_WIDE)),
+        _ => (Vec2::new(gap, -half), Vec2::new(BAR_LONG, BAR_WIDE)),
     };
     Rect::from_corners(min, min + size)
 }
@@ -597,11 +588,9 @@ fn spawn(commands: &mut Commands, kit: &Kit) {
             Some(p) => r.spawn((Cross { filled: true, side: 0.0 }, at(-half, -half, RETICLE, RETICLE), picture_node(p, color), Visibility::Hidden, DrawnByTiles)),
             None => r.spawn((Cross { filled: true, side: 0.0 }, at(-3.0, -3.0, 6.0, 6.0), BackgroundColor(color), Visibility::Hidden, DrawnByTiles)),
         };
-        if let Some(bars) = &kit.bars {
-            for ((_, dir), p) in BARS.iter().zip(bars) {
-                let rect = bar_rect(*dir, CROSS_REST);
-                r.spawn((Bar { dir: *dir }, at(rect.min.x, rect.min.y, rect.width(), rect.height()), picture_node(p.clone(), color), Visibility::Hidden, DrawnByTiles));
-            }
+        for dir in BARS {
+            let rect = bar_rect(dir, CROSS_REST);
+            r.spawn((Bar { dir }, at(rect.min.x, rect.min.y, rect.width(), rect.height()), BackgroundColor(color), Visibility::Hidden, DrawnByTiles));
         }
         r.spawn((Texts, Node { position_type: PositionType::Absolute, ..default() }));
     });
@@ -653,7 +642,7 @@ fn draw(
     mut root: Query<&mut Visibility, With<Root>>,
     (mut crosses, mut bars): (
         Query<(&Cross, &mut Visibility, &mut Node, Option<&mut ImageNode>), Without<Root>>,
-        Query<(&Bar, &mut Visibility, &mut Node, &mut ImageNode), (Without<Root>, Without<Cross>)>,
+        Query<(&Bar, &mut Visibility, &mut Node, &mut BackgroundColor), (Without<Root>, Without<Cross>)>,
     ),
     (texts, (roots, mut rebuild), glance): (Query<Entity, With<Texts>>, (Query<Entity, With<Root>>, crate::interface::HudRebuild), Option<Res<crate::pipboy::glance::Glance>>),
 ) {
@@ -773,7 +762,7 @@ fn draw(
     }
     // A gun or thrown weapon drawn, with the switch on and the Cross style: the four bars
     // in place of the arrows (module notes).
-    let cross = dynamic && style == CrosshairStyle::Cross && kit.bars.is_some() && combat.as_ref().is_some_and(|c| c.crosshair_cone.is_some());
+    let cross = dynamic && style == CrosshairStyle::Cross && combat.as_ref().is_some_and(|c| c.crosshair_cone.is_some());
     if logged.5 != Some(cross) {
         info!("reticle: {}", if cross { "gun cross (four bars)" } else { "arrows" });
         logged.5 = Some(cross);
@@ -783,11 +772,9 @@ fn draw(
     let third = control.as_ref().is_some_and(|c| c.third_person_view());
     let view_hidden = tweaks.as_ref().is_some_and(|t| if third { t.hide_crosshair_third } else { t.hide_crosshair_first });
     let gap = spread.max(CROSS_REST);
-    for (b, mut v, mut node, mut image) in &mut bars {
+    for (b, mut v, mut node, mut fill) in &mut bars {
         v.set_if_neq(show(!view_hidden && !locks.movement && !aimed && cross));
-        if image.color != colour {
-            image.color = colour;
-        }
+        fill.set_if_neq(BackgroundColor(colour));
         if cross {
             place(&mut node, bar_rect(b.dir, gap));
         }
@@ -986,11 +973,11 @@ mod tests {
     #[test]
     fn the_bars_inner_ends_stand_the_gap_from_the_middle_on_one_line() {
         let gap = 10.0;
-        let [top, bottom, left, right] = BARS.map(|(_, d)| bar_rect(d, gap));
+        let [top, bottom, left, right] = BARS.map(|d| bar_rect(d, gap));
         assert_eq!((top.max.y, bottom.min.y, left.max.x, right.min.x), (-gap, gap, -gap, gap));
-        // Each bar's middle line (texel 2 of the 5 across) on the cross's middle.
-        assert_eq!((top.min.x + BAR_MIDDLE, bottom.min.x + BAR_MIDDLE), (0.0, 0.0));
-        assert_eq!((left.min.y + BAR_MIDDLE, right.min.y + BAR_MIDDLE), (0.0, 0.0));
+        // Each bar centred on the cross's middle line.
+        assert_eq!((top.center().x, bottom.center().x), (0.0, 0.0));
+        assert_eq!((left.center().y, right.center().y), (0.0, 0.0));
         assert_eq!((top.size(), left.size()), (Vec2::new(BAR_WIDE, BAR_LONG), Vec2::new(BAR_LONG, BAR_WIDE)));
     }
 

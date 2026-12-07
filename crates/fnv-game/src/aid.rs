@@ -727,6 +727,7 @@ impl Game<'_> {
                 if let Some(x) = self.extra.get_mut(&target) {
                     x.spells.retain(|&s| s != spell);
                 }
+                self.note_removed_base_spell(target, spell);
                 self.dispel(target, None, |e| e.source == spell);
                 self.emit(EventKind::AddictionCured { actor: target, spell });
             }

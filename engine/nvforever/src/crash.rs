@@ -938,6 +938,8 @@ fn set_hook() {
             // any DLL detaches (gpu_poll.rs), and `libc` is a Linux-only dependency. A real
             // loss reaches here by the same gate (wgpu's loss callback logs Bevy's line before
             // any panic); the smoke scenario covers the test aid's route, which logs it itself.
+            // A loss with no panic first takes `render_error` below instead (#2934): it sends
+            // `AppExit`, so `main` returns and stops the poll thread (`gpu_poll::stop`) first.
             #[cfg(target_os = "linux")]
             // SAFETY: libc's `_exit` ends the process at once with status 1; nothing after it runs.
             unsafe {

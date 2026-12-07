@@ -135,6 +135,7 @@ mod showoff3;
 mod set_class;
 mod showoff4;
 mod showoff5;
+mod showoff_aux_timer_frames;
 mod showoff_combat_events;
 mod showoff_impact_explosion_events;
 mod showoff_json_jaxn;

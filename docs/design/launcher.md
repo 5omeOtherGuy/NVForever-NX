@@ -65,7 +65,25 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
   `[Settings]` key the game's menu does not place (an older build's) is not shown. A slider the player
   moves is fitted onto its steps as the game fits it (from 0, to the thousandth); one only
   drawn keeps the INI's value, so opening a tab changes nothing. Save writes only the changed keys over the file as it is on disk then.
-- **Mods**: NVForever's own `plugins.txt` (turn on/off with the box or a click on the name; drag a row anywhere but its box to move it, with a gold line where it lands; FalloutNV.esm stays first). The new game's start is on the Game folder page (#4313). Opening the page runs
+- **Mods**: two panes, the mod list on the left and tabs on the right, with a splitter between
+  them (`[Launcher] ModsSplit`: the list's share of the width in percent, written when the drag
+  ends and put back by a double-click; a value that is not a finite number is read as the
+  default, 55; it is the launcher's own key, not a row of the
+  NVForever.ini card). Above the list: the profile switch, Save, Apply (after a confirm),
+  Refresh and a menu with Open mods folder… and Profiles…; under the lists: Install mod…,
+  Add staged mod… and Catch new files (the last two not built yet). Ctrl+F focuses the search
+  box, and the list beside it filters All, On, Off, Conflicts and Has plugin. Drag a row
+  anywhere but its box to move it, with a gold line where it lands. The tabs are **Plugins**
+  (NVForever's own `plugins.txt`: turn a plugin on and off with the box or a click on the name;
+  FalloutNV.esm stays first; the plugin backup row sits above the list), **Conflicts** (each
+  loose file two enabled mods both have, winner and losers, for every mod or the selected ones
+  only, a line expanded to its paths), **Saves**,
+  **Profile** (the profiles as a list a left click picks from, with add, load, duplicate,
+  rename and delete),
+  **FAQ**, **Resources** and **Log**
+  (`mods.log`'s newest lines, with Reload and Open logs folder); a tab whose feature has not
+  landed yet says so. The new game's start is in the Game folder page's NVForever.ini card
+  (#4313). Opening the page runs
   `fnv_install::plugins::sync`, as the game's start does, so new plugins get their lines.
 - **Game folder**: `[Game] Path` with the required-files check, the program to start
   (`[Launcher] Exe` unless it is inside the game folder, where it can only be the original
@@ -191,7 +209,7 @@ line-height setting for Markdown text, so the room comes from the font and its s
   them out of egui's output (eframe is built without its own link opener). Its own
   folders open through `launch::open_folder`.
 - Test aid: `NVF_LAUNCHER_SHOT=<file.png>` saves the window once the news has arrived and
-  closes; `NVF_LAUNCHER_PAGE=home|settings|mods|game|coop|benchmark` opens that page first (`settings:<tab>`: that tab; `delete-reports`: the reports question, open; `dlss-licence`: NVIDIA's licence before Download DLSS, open; `mods-notice`: the Mods page's work-in-progress notice, open (`mods` opens the page without it); `update`: the
+  closes; `NVF_LAUNCHER_PAGE=home|settings|mods|game|coop|benchmark` opens that page first (`settings:<tab>`: that tab; `delete-reports`: the reports question, open; `dlss-licence`: NVIDIA's licence before Download DLSS, open; `update`: the
   update dialog over Home, once a newer release is known); `NVF_LAUNCHER_ZOOM=0.6` draws everything smaller (a whole page in one shot).
   Only in debug builds and tests (`update::test_aids`, never in a release's launcher):
   `NVF_LAUNCHER_RELEASES=<url>` reads the release list from that address instead of GitHub (a
@@ -291,7 +309,9 @@ on fixture folders and a fixture zip/tar.gz (no real release is downloaded by an
   stray `.nvf-new` (a swap cut short while staging; the old release runs as before) and
   `.nvf-old` files. While the swap runs the window does not close (the close is cancelled with
   a word) and Play waits. Afterwards only the one previous version is kept under
-  `update/previous/`; the staging folder is deleted.
+  `update/previous/`: older ones are removed, and one that cannot be removed (a file in use)
+  stays, with a `warning:` line on stderr naming it, and is tried again at the next update
+  (#4593). The staging folder is deleted.
 - **Not while it runs.** The game, the viewer and fnvtool of the install must not be running:
   the launcher waits while the game it started runs ("installs as soon as the game is
   closed"), and before the swap opens each program for writing, which Windows (sharing

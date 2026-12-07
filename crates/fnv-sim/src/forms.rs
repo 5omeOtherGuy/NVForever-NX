@@ -564,24 +564,34 @@ impl FormStore {
         self.settings.get(&edid.to_ascii_lowercase())?.as_f32()
     }
 
-    /// Override an existing load-order game setting's value when `edid` exists in
-    /// `self.settings` and `value` matches its kind (`Float`, `Int`, or `Str`). Unknown
-    /// keys and kind mismatches are ignored and return `false`.
+    /// Override an existing load-order or built-in engine-default game setting's value
+    /// when `edid` exists in `self.settings` (or [`crate::settings::builtin_default`])
+    /// and `value` matches its kind (`Float`, `Int`, or `Str`). Unknown keys and kind
+    /// mismatches are ignored and return `false` [design].
     pub fn apply_setting_override(&mut self, edid: &str, value: Setting) -> bool {
         let k = edid.to_ascii_lowercase();
-        let Some(slot) = self.settings.get_mut(&k) else {
+        let kind_matches = |existing: &Setting, next: &Setting| {
+            matches!(
+                (existing, next),
+                (Setting::Float(_), Setting::Float(_))
+                    | (Setting::Int(_), Setting::Int(_))
+                    | (Setting::Str(_), Setting::Str(_))
+            )
+        };
+        if let Some(slot) = self.settings.get_mut(&k) {
+            if !kind_matches(slot, &value) {
+                return false;
+            }
+            *slot = value;
+            return true;
+        }
+        let Some(default) = crate::settings::builtin_default(&k) else {
             return false;
         };
-        let fits = matches!(
-            (&*slot, &value),
-            (Setting::Float(_), Setting::Float(_))
-                | (Setting::Int(_), Setting::Int(_))
-                | (Setting::Str(_), Setting::Str(_))
-        );
-        if !fits {
+        if !kind_matches(default, &value) {
             return false;
         }
-        *slot = value;
+        self.settings.insert(k, value);
         true
     }
 

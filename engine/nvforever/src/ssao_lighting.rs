@@ -436,11 +436,13 @@ mod tests {
         let bindings = vendored("mesh_view_bindings.rs");
         assert!(wesl.contains("@group(0) @binding(43) var<uniform> nvf_ao: NvfAmbientOcclusion;"));
         assert!(wesl.contains("@group(0) @binding(44) var nvf_ao_texture: texture_2d<f32>;"));
+        assert!(wesl.contains("@group(0) @binding(56) var nvf_bent_normal_texture: texture_2d<f32>;"));
         assert!(bindings.contains("(43, uniform_buffer_sized(false, None)),"), "binding 43 a uniform");
         assert!(bindings.contains("                44,\n                texture_2d(TextureSampleType::Float { filterable: false }),"), "binding 44 an unfilterable float 2D texture");
-        assert!(bindings.contains("(43, ao.uniform.as_entire_binding()), (44, &ao.texture)"), "the bind group's entries");
-        // 43 and 44 are used once each in the layout (no other feature has them).
-        for n in ["(43,", "                44,\n"] {
+        assert!(bindings.contains("                56,\n                texture_2d(TextureSampleType::Float { filterable: false }),"), "binding 56 an unfilterable float 2D texture");
+        assert!(bindings.contains("(43, ao.uniform.as_entire_binding()),\n                    (44, &ao.texture),\n                    (56, &ao.bent_normal),"), "the bind group's entries");
+        // 43, 44 and 56 are used once each in the layout (no other feature has them).
+        for n in ["(43,", "                44,\n", "                56,\n"] {
             assert_eq!(bindings.matches(n).count(), if n.starts_with('(') { 2 } else { 1 }, "{n:?}");
         }
         // The uniform: three vec4s in the Rust order.
@@ -471,7 +473,7 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{e:?}"));
-        for f in ["nvf_ambient_visibility", "nvf_ao_debug", "nvf_ao_multibounce_display", "nvf_ao_multibounce_linear", "nvf_ao_display_to_linear", "nvf_ao_linear_to_display", "nvf_lamp_visibility"] {
+        for f in ["nvf_ambient_visibility", "nvf_ao_debug", "nvf_ao_multibounce_display", "nvf_ao_multibounce_linear", "nvf_ao_display_to_linear", "nvf_ao_linear_to_display", "nvf_lamp_visibility", "nvf_physical_occlusion", "nvf_physical_bent_normal"] {
             assert!(module.functions.iter().any(|(_, func)| func.name.as_deref() == Some(f)), "{f}");
         }
     }
@@ -811,5 +813,165 @@ mod tests {
             }
         }
         assert_eq!(HIGHLIGHTS, 1.0);
+    }
+
+    /// WGSL's `smoothstep`.
+    fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// The occlusion texture (r open, g distance, b sky visibility, a contact) and the bent
+    /// normal texture (xyz world normal, w confidence) side by side, for the mirror below.
+    struct BentTexels {
+        size: (i32, i32),
+        ao: Vec<Vec4>,
+        bent: Vec<Vec4>,
+    }
+
+    impl BentTexels {
+        fn plane(w: i32, h: i32, ao: Vec4, bent: Vec4) -> Self {
+            BentTexels { size: (w, h), ao: vec![ao; (w * h) as usize], bent: vec![bent; (w * h) as usize] }
+        }
+    }
+
+    /// ssao_lighting.wesl `nvf_physical_bent_normal`, step for step (WGSL's `round` rounds
+    /// half to even). `occlusion_weight` false gives the pull before the occlusion weight
+    /// (#6076 review), for comparison.
+    fn bent_normal(tex: &BentTexels, frag: Vec2, dist: f32, shading_n: Vec3, u: &AmbientOcclusionLightingUniform, occlusion_weight: bool) -> Vec3 {
+        if u.extra.w <= 0.5 || dist.is_nan() || dist <= 0.0 || dist >= u.params.z {
+            return shading_n;
+        }
+        let t = (frag - 0.5) * 0.5;
+        let center = (t.x.round_ties_even() as i32, t.y.round_ties_even() as i32);
+        let dist_blur = smoothstep(110.0, 420.0, dist);
+        let tol_near = (0.08 + 0.30 * dist_blur) * dist + 10.0;
+        let tol_soft = 0.60 * dist + 110.0;
+        let (mut sum_near, mut weight_near, mut sum_soft, mut weight_soft) = (Vec4::ZERO, 0.0, Vec4::ZERO, 0.0);
+        let (mut occ_near, mut occ_soft, mut tent_sum) = (0.0f32, 0.0f32, 0.0f32);
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let q = ((center.0 + dx).clamp(0, tex.size.0 - 1), (center.1 + dy).clamp(0, tex.size.1 - 1));
+                let i = (q.1 * tex.size.0 + q.0) as usize;
+                let ao = tex.ao[i];
+                let off = (Vec2::new(q.0 as f32, q.1 as f32) - t).abs();
+                let tent = (1.5 - off.x).max(0.0) * (1.5 - off.y).max(0.0);
+                tent_sum += tent;
+                if ao.y <= 0.0 || ao.y >= 59000.0 {
+                    continue;
+                }
+                let bent = tex.bent[i];
+                if bent.w <= 0.01 {
+                    continue;
+                }
+                let gap = (ao.y - dist).abs();
+                let wn = tent * (1.0 - gap / tol_near).max(0.0);
+                let ws = tent * (1.0 - gap / tol_soft).max(0.0);
+                let occ = (1.0 - ao.x.min(ao.z)).clamp(0.0, 1.0);
+                sum_near += bent * wn;
+                weight_near += wn;
+                occ_near += occ * wn;
+                sum_soft += bent * ws;
+                weight_soft += ws;
+                occ_soft += occ * ws;
+            }
+        }
+        if weight_soft.is_nan() || weight_soft < MIN_WEIGHT {
+            return shading_n;
+        }
+        let avg_soft = sum_soft / weight_soft;
+        let avg_near = if weight_near >= MIN_WEIGHT { sum_near / weight_near } else { avg_soft };
+        let vol_blend = (dist_blur * 0.85).max(1.0 - smoothstep(0.35, 0.90, weight_near / tent_sum.max(1e-4)));
+        let chosen = avg_near.lerp(avg_soft, vol_blend);
+        let occ_soft_avg = occ_soft / weight_soft;
+        let occ_near_avg = if weight_near >= MIN_WEIGHT { occ_near / weight_near } else { occ_soft_avg };
+        let occlusion = occ_near_avg + (occ_soft_avg - occ_near_avg) * vol_blend;
+        let len2 = chosen.truncate().length_squared();
+        if len2.is_nan() || len2 <= 1e-4 {
+            return shading_n;
+        }
+        let bent_dir = chosen.truncate() / len2.sqrt();
+        let edge_conf = smoothstep(MIN_WEIGHT, 0.12, weight_soft);
+        let conf = chosen.w.clamp(0.0, 1.0) * edge_conf;
+        let align = smoothstep(-0.15, 0.35, bent_dir.dot(shading_n));
+        let pull = if occlusion_weight { 0.65 * conf * align * occlusion } else { 0.65 * conf * align };
+        if pull.is_nan() || pull <= 0.0 {
+            return shading_n;
+        }
+        let blended = shading_n.lerp(bent_dir, pull);
+        let b_len2 = blended.length_squared();
+        if b_len2 > 1e-5 { blended / b_len2.sqrt() } else { shading_n }
+    }
+
+    /// The WESL's bent-normal pull is the occlusion-weighted one the mirror follows (#6076
+    /// review): the occlusion from the larger of the texel's local (.r) and sky (.b)
+    /// occlusion, upsampled with the bent normal's weights, and no blend at zero pull.
+    #[test]
+    fn the_bent_normal_pull_is_weighted_by_the_occlusion_in_the_wesl() {
+        let wesl = wesl();
+        let start = wesl.find("fn nvf_physical_bent_normal(").expect("nvf_physical_bent_normal");
+        let body = &wesl[start..];
+        let body = &body[..body.find("\n}\n").expect("its end")];
+        for line in [
+            "let occ = clamp(1.0 - min(ao_texel.r, ao_texel.b), 0.0, 1.0);",
+            "occ_near += occ * wn;",
+            "occ_soft += occ * ws;",
+            "let occlusion = occ_near_avg + (occ_soft_avg - occ_near_avg) * vol_blend;",
+            "let pull = 0.65 * conf * align * occlusion;",
+            "if !(pull > 0.0) {\n        return shading_n;\n    }\n    let blended = mix(shading_n, bent_dir, pull);",
+        ] {
+            assert!(body.contains(line), "{line}");
+        }
+        assert_eq!(body.matches("textureLoad(nvf_ao_texture").count(), 1, "no new read of the occlusion texture");
+        assert!(!body.contains("0.65 * conf * align)"), "the unweighted pull is gone");
+    }
+
+    /// Physical lighting's uniform with the bent normal's channels on.
+    fn physical_uniform() -> AmbientOcclusionLightingUniform {
+        uniform().with_physical(true)
+    }
+
+    /// A tilted normal-mapped normal and a bent normal pointing up: the two the tests blend.
+    fn shading_and_bent() -> (Vec3, Vec4) {
+        (Vec3::new(0.3, 0.9, 0.1).normalize(), Vec4::new(0.0, 1.0, 0.0, 1.0))
+    }
+
+    /// #6076 review: on an open surface (local and sky occlusion both 1) the shading normal,
+    /// and so its normal map, is kept bit for bit, however confident the bent normal is.
+    #[test]
+    fn an_open_surface_keeps_its_shading_normal_bit_for_bit() {
+        let (n, bent) = shading_and_bent();
+        let tex = BentTexels::plane(8, 6, Vec4::new(1.0, 500.0, 1.0, 1.0), bent);
+        for frag in [Vec2::new(4.5, 4.5), Vec2::new(5.5, 4.5), Vec2::new(5.5, 5.5), Vec2::new(0.5, 0.5), Vec2::new(15.5, 11.5)] {
+            for dist in [60.0, 500.0, 2000.0] {
+                let got = bent_normal(&tex, frag, dist, n, &physical_uniform(), true);
+                assert_eq!(got.to_array().map(f32::to_bits), n.to_array().map(f32::to_bits), "{frag} {dist}");
+            }
+        }
+        // Before the weight the same surface was pulled toward the bent normal.
+        let old = bent_normal(&tex, Vec2::new(5.5, 5.5), 500.0, n, &physical_uniform(), false);
+        assert!(old.dot(Vec3::Y) > n.dot(Vec3::Y) + 0.01, "{old}");
+    }
+
+    /// Fully occluded texels (either channel closed) give exactly the old pull; half
+    /// occluded ones a pull in between.
+    #[test]
+    fn an_occluded_surface_takes_the_full_pull_and_a_half_one_less() {
+        let (n, bent) = shading_and_bent();
+        let u = physical_uniform();
+        let frag = Vec2::new(5.5, 5.5);
+        for ao in [Vec4::new(0.0, 500.0, 1.0, 1.0), Vec4::new(1.0, 500.0, 0.0, 1.0), Vec4::new(0.0, 500.0, 0.0, 1.0)] {
+            let tex = BentTexels::plane(8, 6, ao, bent);
+            let got = bent_normal(&tex, frag, 500.0, n, &u, true);
+            let old = bent_normal(&tex, frag, 500.0, n, &u, false);
+            assert_eq!(got.to_array().map(f32::to_bits), old.to_array().map(f32::to_bits), "{ao}");
+            assert!(got.dot(Vec3::Y) > n.dot(Vec3::Y) + 0.01, "{ao}: {got}");
+        }
+        let full = bent_normal(&BentTexels::plane(8, 6, Vec4::new(0.0, 500.0, 1.0, 1.0), bent), frag, 500.0, n, &u, true);
+        let half = bent_normal(&BentTexels::plane(8, 6, Vec4::new(0.5, 500.0, 0.8, 1.0), bent), frag, 500.0, n, &u, true);
+        let (up_n, up_half, up_full) = (n.dot(Vec3::Y), half.dot(Vec3::Y), full.dot(Vec3::Y));
+        assert!(up_n < up_half && up_half < up_full, "{up_n} {up_half} {up_full}");
+        // Without Physical lighting's channels nothing bends.
+        assert_eq!(bent_normal(&BentTexels::plane(8, 6, Vec4::new(0.0, 500.0, 0.0, 1.0), bent), frag, 500.0, n, &uniform(), true), n);
     }
 }

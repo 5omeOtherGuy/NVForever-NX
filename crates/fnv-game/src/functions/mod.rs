@@ -19,6 +19,7 @@ pub(crate) mod actor;
 mod ai_state;
 pub mod camera;
 pub mod console;
+pub mod codemod;
 mod fighting;
 pub(crate) mod fo3;
 pub mod toggles;
@@ -41,7 +42,7 @@ pub mod ui;
 
 pub use reputation::{change as reputation_change, crime_infamy, hide as reputation_hide, real as reputation_real, reputations_of, store as reputation_store, tiers as reputation_tiers};
 pub use actor::{actor_value, actor_value_capped, actor_value_parts, temporary as actor_value_temporary, add_damage as add_actor_value_damage, restore as restore_actor_value_damage, av_by_name, av_code, set_current as set_actor_value_current, weapon_anim_code, AV_NAMES};
-pub use actor::{essential, faction_rank, faction_relation, factions_of, factions_relation, mine_spares};
+pub use actor::{essential, inspect_actor_value, inspect_actor_value_base, faction_rank, faction_relation, factions_of, factions_relation, mine_spares};
 pub use misc::clock_now;
 pub use objects::scale_of;
 pub use player::refuse_power_armor;
@@ -119,6 +120,19 @@ pub fn begin_unread() -> Vec<Unread> {
 /// The unread arguments recorded since [`begin_unread`], the outer call's put back.
 pub fn end_unread(outer: Vec<Unread>) -> Vec<Unread> {
     UNREAD.with(|u| std::mem::replace(&mut *u.borrow_mut(), outer))
+}
+
+/// Run a host call with its own unread arguments, then discard those diagnostics.
+pub fn without_unread<T>(call: impl FnOnce() -> T) -> T {
+    struct UnreadScope(Vec<Unread>);
+    impl Drop for UnreadScope {
+        fn drop(&mut self) {
+            end_unread(std::mem::take(&mut self.0));
+        }
+    }
+
+    let _scope = UnreadScope(begin_unread());
+    call()
 }
 
 /// The name of an argument's kind in the report.
@@ -271,6 +285,8 @@ pub enum Kind {
     Stub(&'static str),
     /// Deliberately nothing to do on this engine; the text says why. Returns 0.
     NoOp(&'static str),
+    /// A name-only code mod function. sig refers to its runtime signature.
+    CodeMod { mod_index: usize, fn_id: u32, sig: codemod::SignatureId },
 }
 
 /// Every registered function: opcode, catalogue name, kind.
@@ -280,6 +296,20 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
     static REGISTRY: &[(u16, &str, Kind)] = {
         use Kind::*;
         &[
+            // New Vegas Drivables 1.0.2 lifecycle commands.
+            (0x42E1, "DrvRepairVehicle", Impl(crate::drivables::lifecycle_command)),
+            (0x42E2, "DrvRefuel", Impl(crate::drivables::lifecycle_command)),
+            (0x42E6, "DrvSetFuel", Impl(crate::drivables::lifecycle_command)),
+            (0x42E7, "DrvSpawnVehicle", Impl(crate::drivables::lifecycle_command)),
+            (0x42E8, "DrvMount", Impl(crate::drivables::lifecycle_command)),
+            (0x42E9, "DrvDismount", Impl(crate::drivables::lifecycle_command)),
+            (0x42EA, "DrvRecoverVehicle", Impl(crate::drivables::lifecycle_command)),
+            (0x42EB, "DrvDamageVehicle", Impl(crate::drivables::lifecycle_command)),
+            (0x42EC, "DrvPopTyre", Impl(crate::drivables::lifecycle_command)),
+            (0x42ED, "DrvSetVehicleLocked", Impl(crate::drivables::lifecycle_command)),
+            (0x42F2, "DrvSetVehicleFault", Impl(crate::drivables::lifecycle_command)),
+            (0x42F4, "DrvSetVehicleRestoration", Impl(crate::drivables::lifecycle_command)),
+            (0x42F5, "DrvRestoreVehicle", Impl(crate::drivables::lifecycle_command)),
             // Quests.
             (0x1039, "SetStage", Impl(quest::set_stage)),
             (0x103A, "GetStage", Impl(quest::get_stage)),
@@ -517,6 +547,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             // The player (player.rs).
             (0x1111, "EnableFastTravel", Impl(player::enable_fast_travel)),
             (0x125E, "UnlockChallenge", Impl(player::unlock_challenge)),
+            (0x125F, "ChallengeLocked", Impl(player::challenge_locked)),
             (0x1266, "GetChallengeCompleted", Impl(player::get_challenge_completed)),
             (0x126C, "RemoveRecurringFromChallenge", Impl(player::remove_recurring_from_challenge)),
             (0x10E7, "SetInCharGen", Impl(player::set_in_chargen)),
@@ -655,6 +686,7 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x1091, "IsTrespassing", Impl(crate::crime::is_trespassing)),
             (0x103D, "GetAlarmed", Impl(crate::crime::get_alarmed)),
             (0x1075, "GetMajorCrimeCount", Impl(crate::crime::get_major_crime_count)),
+            (0x1076, "GetActorAggroRadiusViolated", Impl(crate::aggro::get_actor_aggro_radius_violated)),
             (0x1074, "GetMinorCrimeCount", Impl(crate::crime::get_minor_crime_count)),
             (0x11CB, "GetActorCrimePlayerEnemy", Impl(crate::crime::get_actor_crime_player_enemy)),
             (0x113A, "IsActorAVictim", Impl(crate::crime::is_actor_a_victim)),
@@ -773,6 +805,27 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x1227, "FadeSFX", Impl(fo3::fade_sfx)),
             (0x1231, "KillQuestUpdates", Impl(fo3::kill_quest_updates)),
             (0x116F, "GetLastPlayerAction", Impl(fo3::get_last_player_action)),
+            // New Vegas Drivables 1.0.2 status queries.
+            (0x42E3, "DrvGetPlayerVehicle", Impl(crate::drivables::query)),
+            (0x42E4, "DrvGetVehicleHealth", Impl(crate::drivables::query)),
+            (0x42E5, "DrvGetFuel", Impl(crate::drivables::query)),
+            (0x42F3, "DrvHasVehicleFault", Impl(crate::drivables::query)),
+            (0x42FA, "IsDriving", Impl(crate::drivables::query)),
+            (0x42FB, "IsRiding", Impl(crate::drivables::query)),
+            (0x42FC, "DrvGetActorVehicle", Impl(crate::drivables::query)),
+            (0x42FD, "DrvGetVehicleDriver", Impl(crate::drivables::query)),
+            (0x42FE, "IsPassenger", Impl(crate::drivables::query)),
+            (0x42FF, "IsInVehicle", Impl(crate::drivables::query)),
+            (0x4301, "DrvGetVehicleType", Impl(crate::drivables::query)),
+            (0x4302, "DrvGetPassengerCount", Impl(crate::drivables::query)),
+            (0x4303, "DrvGetPassenger", Impl(crate::drivables::query)),
+            (0x4304, "DrvGetVehicleSpeed", Impl(crate::drivables::query)),
+            (0x4305, "IsEngineRunning", Impl(crate::drivables::query)),
+            (0x4306, "IsVehicleLocked", Impl(crate::drivables::query)),
+            (0x4307, "IsVehicleOccupied", Impl(crate::drivables::query)),
+            (0x4308, "IsVehicleWrecked", Impl(crate::drivables::query)),
+            (0x4309, "DrvGetVehicleCondition", Impl(crate::drivables::query)),
+            (0x430A, "DrvGetFuelCapacity", Impl(crate::drivables::query)),
         ]
     };
     REGISTRY

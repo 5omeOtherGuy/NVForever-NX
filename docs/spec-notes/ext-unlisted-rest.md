@@ -278,13 +278,18 @@ original's answer and changes nothing.
   switch node [observed: rest4.switchnode; observed: jg_37_casino_deck_and_switch_node: 0]. NVForever answers 0 [hypothesis: the index of
   a switch node's shown child, 0 for any other node].
 
+**Historical stub — SetDismemberedLimbVelocity (ITR).** The earlier probe
+returned 0 for the tested call [observed]. NVForever originally returned
+0 unconditionally. See the
+[replacement limb-state and velocity implementation](ext-itr.md#itr-limb-state-and-velocity-5725).
+
 **Constant answers** (each [observed] for the inputs probed; their meaning is open):
 
 | Answer | Commands |
 |---|---|
 | -1 | GetActorCoverState (ITR, Doc not in cover), GetWeapAdditionalFloat (One111, before and after the setter), HudBarSetForceHide (SUP) |
 | 1 | GetExtraAccuracyPenaltyMult (JG, no key); GetCameraShotPath (JG: 1, 3 after SetCameraShotPath); SetCameraShotPath, SetMusicTypePath, SetMediaLocationControllerOverride, ClearMediaLocationControllerOverride (JG); BaseCopyFaceGenFrom (ShowOff) |
-| 0 | SetDismemberedLimbVelocity (ITR); SetWeapAdditionalFloat, SetWeapAdditionalFlag, SetOnDamageCalcFlag (One111); IsTemporaryReference (ShowOff: 0 for the player, a placed Doc and a placed record reference alike); Get/SetLevelUpMenu…, Get/SetNoEquipShowOff (the getter read 0 after the setter), GetLiveEffectBaseTrait, SetLiveEffectMagnitudeModifier (ShowOff); `MessageExAltShowoff` returns 0 and increments `GetNumQueuedCornerMessages` [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN 57.30 + ShowOffNVSE Plugin 184, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated staging copy, read-only, `w6d13_10_corner_messages_queue_clear_and_message_traits` (`tools/capture/nvse/catalogs/wave6d13_ui_controls_camera_anim.json`): `q(0,1,2,so=0:3,clr=0)`; no DLL or source consulted] |
+| 0 | SetWeapAdditionalFloat, SetWeapAdditionalFlag, SetOnDamageCalcFlag (One111); IsTemporaryReference (ShowOff: 0 for the player, a placed Doc and a placed record reference alike); Get/SetLevelUpMenu…, Get/SetNoEquipShowOff (the getter read 0 after the setter), GetLiveEffectBaseTrait, SetLiveEffectMagnitudeModifier (ShowOff); `MessageExAltShowoff` returns 0 and increments `GetNumQueuedCornerMessages` [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN 57.30 + ShowOffNVSE Plugin 184, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated staging copy, read-only, `w6d13_10_corner_messages_queue_clear_and_message_traits` (`tools/capture/nvse/catalogs/wave6d13_ui_controls_camera_anim.json`): `q(0,1,2,so=0:3,clr=0)`; no DLL or source consulted] |
 | empty array | GetPipboyRadioVoiceEntryData (ShowOff), CompareNifBlocks (SUP) |
 | no form | SayTo_GetSpeakingActor, SayTo_GetQuest (ShowOff) outside a SayTo |
 
@@ -293,9 +298,11 @@ an empty array [observed for the inputs probed]. NVForever previously
 mirrored that result with an empty-array stub. See the
 [replacement implementation and typed probes](ext-itr.md#geteligibleperksex-5697).
 
+The earlier **GetActorCoverInfo** (ITR) probe counted five StringMap keys
+without reading them. The [actor cover spec note](ext-itr.md#actor-cover-queries-5724)
+records the later probe and the current implementation.
+
 **Answers NVForever does not match**, with what the original gave:
-- **GetActorCoverInfo** (ITR): a string map of five keys the probe did not read. NVForever
-  gives an empty one.
 - **GetNifChildrenIDsByName** (SUP): an array of 1 for `Bip01` and 2 for `Bip01 Head`;
   NVForever gives an empty array. **GetNifChildrenIDsByID** gave no array, and
   **GetNifTypeByID** and **GetNifStringByID** failed the call; NVForever gives no array, 0

@@ -637,7 +637,8 @@ impl Ai {
         let items: Vec<FormId> = carried(game, stock).into_iter().filter(|i| *i != CAPS && game.sells(vendor, *i) && item_wanted(game, stock, *i, wanted)).collect();
         let mut best: Option<(u32, FormId)> = None;
         for item in items {
-            let price = buying_price(game, buyer, item);
+            let base = buying_price(game, buyer, item);
+            let price = game.barter_quote(vendor, item, true, f64::from(base)).round() as u32;
             if price <= caps && best.is_none_or(|(p, i)| (price, item) < (p, i)) {
                 best = Some((price, item));
             }

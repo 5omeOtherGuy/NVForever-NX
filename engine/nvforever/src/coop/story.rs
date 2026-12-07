@@ -1,5 +1,7 @@
 //! The host's story on a guest (design):
-//! the host sends its quests' states and quest script variables (`nvf_coop::story`), and
+//! the host sends its quests' states, quest script variables, the placed references'
+//! variables other scripts read (`SomeREF.var`) and the deaths GetDeadCount is asked of
+//! (`nvf_coop::story`; `fnv_game::coop::StoryReads`), and
 //! a guest's game keeps them where the world's scripts read them
 //! (`fnv_game::coop::HostStory`). So a door or activator whose script asks the story (a
 //! gate that opens once a quest variable is set by talking to a guard, which the host
@@ -75,7 +77,8 @@ pub(super) fn entries(s: &HostStory) -> Vec<StoryEntry> {
             Value::Ref(r) => StoryValue::Ref(*r),
         },
     });
-    quests.chain(vars).collect()
+    let dead = s.dead.iter().map(|(b, n)| StoryEntry::Dead { base: b.0, count: *n });
+    quests.chain(vars).chain(dead).collect()
 }
 
 /// The host's texture swaps as entries for the link: every reference's last swap per shape.
@@ -99,6 +102,9 @@ pub(super) fn take(story: &mut HostStory, swaps: &mut fnv_game::functions::misc:
                     StoryValue::Ref(r) => Value::Ref(r),
                 };
                 story.vars.insert((FormId(quest), index), v);
+            }
+            StoryEntry::Dead { base, count } => {
+                story.dead.insert(FormId(base), count);
             }
             StoryEntry::Swap { reference, shape, texture } => {
                 if swaps.follow_host(FormId(reference), shape, texture.clone()) {
@@ -146,10 +152,15 @@ pub(super) fn share_story(time: Res<Time>, mut coop: ResMut<Coop>, mut script: O
     for (on, texture) in take(&mut g.coop_host_story, &mut g.texture_swaps, std::mem::take(&mut coop.story.heard)) {
         info!("co-op: the host's texture swap: {texture} on {on:#010X}");
     }
-    let n = g.coop_host_story.quests.len() + g.coop_host_story.vars.len();
+    let n = g.coop_host_story.quests.len() + g.coop_host_story.vars.len() + g.coop_host_story.dead.len();
     if coop.story.logged == 0 || n > coop.story.logged + coop.story.logged / 10 {
         let shown = g.coop_host_story.quests.values().filter(|q| !q.objectives.is_empty()).count();
-        info!("co-op: the host's story: {} quests ({shown} with objectives shown, for the quest list), {} quest variables (the world's scripts here read them)", g.coop_host_story.quests.len(), g.coop_host_story.vars.len());
+        info!(
+            "co-op: the host's story: {} quests ({shown} with objectives shown, for the quest list), {} quest and reference variables, {} death counts (the world's scripts here read them)",
+            g.coop_host_story.quests.len(),
+            g.coop_host_story.vars.len(),
+            g.coop_host_story.dead.len()
+        );
         coop.story.logged = n;
     }
 }
@@ -165,6 +176,10 @@ mod tests {
         s.quests.insert(FormId(0x0010_4C1D), HostQuestState { stage: 80, running: false, ended: true, done: vec![70, 80], failed: true, objectives: [(10, true)].into(), seen: 2 });
         s.vars.insert((FormId(0x1E00_2B11), 1), Value::Num(1.0));
         s.vars.insert((FormId(0x1E00_2B11), 2), Value::Ref(0x0010_C0DE));
+        // A placed reference's variable another script reads, and a death count (#5178).
+        s.vars.insert((FormId(0x0011_85D4), 1), Value::Num(1.0));
+        s.dead.insert(FormId(0x0011_8374), 0);
+        s.dead.insert(FormId(0x0011_8375), 3);
         let mut back = HostStory::default();
         let mut swaps = Default::default();
         assert!(take(&mut back, &mut swaps, entries(&s)).is_empty());

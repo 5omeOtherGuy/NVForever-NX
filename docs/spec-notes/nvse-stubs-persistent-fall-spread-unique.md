@@ -5,33 +5,53 @@ Part of #2272. Core-only implementations in `crates/fnv-game` replacing four
 
 ## 1. `SetPersistent` (`crates/fnv-game/src/nvse_gaps.rs`, `nvse_refs.rs`)
 
-- [documented: https://geckwiki.com/index.php?title=SetPersistent]
-  `reference.SetPersistent persistent:0/1` sets or clears the persistent record
-  flag (`0x400`, `fnv_sim::refs::FLAG_PERSISTENT`) on the calling reference for
-  the session.
-- [observed: `gaps6` probe `persistent.doc`] `SetPersistent` returns `0`.
-- [design] `SetPersistent` records an explicit per-reference boolean in
-  `OtherState::persistent_overrides` and keeps bit `0x400` in
-  `OtherState::flags` synchronized (starting from the reference's current
-  record flags and persistent-group status, including `FormId::PLAYER_REF`).
-  `Game::persistent` checks `OtherState::persistent_overrides` first and
-  otherwise falls back to `FormId::PLAYER_REF` (persistent by default) or static
-  placed flags (`0x400`) or `in_persistent_group`, so unrelated writes to
-  `OtherState::flags` via `SetReferenceFlag` or `SetFlagsLow` on a
-  persistent-group reference whose static record lacks bit `0x400` cannot
-  accidentally clear its persistence. `IsPersistent`, `GetPermanent`,
-  `GetReferenceFlag 1024`, `GetFlagsLow`, unloaded-cell walks
-  (`GetFirstRefInCell`/`GetNumRefsInCell`/`GetRefsInCell`), `GetFormRefs`, and
-  `PersistentRefCount` all stay synchronized with explicit `SetPersistent`
-  calls.
+- [documented: [GECK wiki SetPersistent](https://geckwiki.com/index.php/SetPersistent),
+  JIP NVSE Plugin version unspecified] “Sets/un-sets the persistent flag for the
+  calling reference.” The record bit is `0x400` (`fnv_sim::refs::FLAG_PERSISTENT`).
+- [hypothesis] NVForever retains the legacy `SetPersistent` return of `0`
+  from the pre-catalog `gaps6` entry `persistent.doc` in
+  `tools/capture/jip_probes.py:2959`. No committed catalog print probe
+  verifies the setter's return value.
+- [design, #3705] NVForever stores one explicit persistence override per
+  reference. `SetPersistent`, `SetReferenceFlag` and `SetFormFlag` all write
+  this override when they target the persistent bit on a reference.
+  `SetFlagsLow` updates it when the bit changes or when the requested bit
+  differs from a created reference's semantic persistence. An unchanged bit
+  on an authored reference preserves its persistent-group membership.
+  Masked writes to unrelated flag bits leave the override alone.
+  `GetReferenceFlag 1024` and `GetFlagsLow` use the bit from the override when present.
+  `IsPersistent`, receiver-form `GetPermanent`, unloaded-cell walks and
+  `GetFormRefs` use the same override before falling back to the authored
+  record flag, persistent-group membership, or the player's persistent default.
+  `PersistentRefCount` counts persistent placed refs, the player when
+  persistent, and live persistent created refs, including restored
+  `PlaceAtMe` refs.
 - [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-11-24,
   `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters,
-  `w4d_06_player_setpersistent_0` (`tools/capture/nvse/catalogs/wave4d_extenders.json`,
-  #3679): `PROBE|w4d_06_player_setpersistent_0|p0=1,after0=0,after1=1`; no DLL or source
-  consulted] `Player.IsPersistent` starts at `1`, `Player.SetPersistent 0` clears it to
-  `0`, and `Player.SetPersistent 1` restores `1`.
-- [hypothesis] Persistence changes made by `SetPersistent` are session-only and
-  do not persist across save/load.
+  `w4d_06_player_setpersistent_0` (#3679); no DLL or implementation source
+  consulted] `PROBE|w4d_06_player_setpersistent_0|p0=1,after0=0,after1=1`.
+  The committed print statement at
+  `tools/capture/nvse/catalogs/wave4d_extenders.json:488` labels the three
+  `IsPersistent` reads `p0`, `after0`, and `after1`. These are the live
+  persistence values before the toggle, after clearing, and after setting.
+  The statement does not print the setter's return value.
+- [hypothesis, superseded] The initial implementation treated `SetPersistent`
+  as session-only across save/load.
+- [design, #3705] `SetPersistent 1` and `SetPersistent 0` are explicit save-scoped
+  overrides in the NVForever snapshot. Explicit bit changes through the other
+  writers have the same NVForever save lifetime. Older saves without the field
+  use authored defaults. Temporary inventory handles support the same live
+  bit and semantic readers. Both gameplay and page frames discard semantic and raw
+  flag overrides for expired inventory handles. Allocation skips IDs occupied by
+  loaded or world references, and clears any leftover overrides on the free ID
+  before assigning it. Flag writes on inactive inventory handles are ignored.
+  Only authored refs, the player, and created world refs in the simulation snapshot
+  can carry an override through save/load.
+  Other runtime flag edits and session state remain independent of the save.
+  The historical `persistence_matrix` catalog (`23f97d451`) expects
+  `SAVED` for SetPersistent and `CLEARED_ON_LOAD` for SetEnableParent and
+  SetCombatDisabled. Those entries describe expected tiers. The probe
+  cited above captures the live toggle only.
 
 ## 2. `GetFallTimeRemaining` (`crates/fnv-game/src/nvse_jip11.rs`)
 

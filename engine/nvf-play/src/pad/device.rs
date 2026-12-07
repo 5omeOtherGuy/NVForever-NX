@@ -750,7 +750,7 @@ pub(crate) mod tests {
         use crate::control::{Orbit, PlayerControl};
         let (mut app, _) = playing_app(InputDevice::KeyboardMouse);
         let before = PlayerControl {
-            orbit: Orbit { held: true, moved: true, yaw: 0.7, pitch: 0.2, free: true },
+            orbit: Orbit { held: true, moved: true, yaw: 0.7, pitch: 0.2, free: true, ..default() },
             ready_held: Some(0.2), aiming: true, trigger: true, sneak: true, auto_move: true,
             ..default()
         };
@@ -891,6 +891,8 @@ pub(crate) mod tests {
     fn alt_release_after_two_switches_leaves_plain_enter_for_the_menu() {
         let (mut app, pad) = observed_app(InputDevice::KeyboardMouse);
         app.init_resource::<crate::full_screen_key::Alts>().init_resource::<crate::full_screen_key::Asked>();
+        // `read` watches the window's focus (#5520).
+        app.add_message::<bevy::window::WindowFocused>().add_message::<bevy::input::keyboard::KeyboardFocusLost>();
         app.add_systems(PreUpdate, crate::full_screen_key::read.after(automatic).before(super::super::menu_keys));
         for alt in [KeyCode::AltLeft, KeyCode::AltRight] {
             keyboard(&mut app, alt, true, false);

@@ -280,6 +280,20 @@ impl Game<'_> {
                 self.challenge_knockdown(r);
             }
         }
+        if cause == Cause::Essential {
+            // Essential knockout clears crippled limbs and the actor's active fight
+            // immediately [observed: npc-behaviour-compare.md §16.5, essential_getup].
+            // For a weapon hit that knocks out an essential neutral actor, the engine's
+            // subsequent `attacked_by` call still records an assault grudge so the
+            // victim can re-engage after waking [hypothesis: §16.5 tested DamageAV
+            // without an attacker].
+            for code in crate::actor_values::LIMB_CONDITIONS {
+                if actor::damage(self, r, code) > 0.0 {
+                    actor::restore(self, r, code, f64::MAX);
+                }
+            }
+            self.clear_essential_knockout_combat(r);
+        }
         true
     }
 

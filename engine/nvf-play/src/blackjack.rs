@@ -15,6 +15,11 @@
 //! - The first time, the help message `HelpBlackjack` comes up over the menu, as
 //!   lockpicking's (`crate::lockpick::help`).
 //! - It is a `PlayState::Menu`: the world and the game clock stand still.
+//! - In a co-op session the menu is at a table the host's game keeps for every player at
+//!   it (docs/spec-notes/coop-shared-tables.md, `crate::coop_tables::blackjack`): the
+//!   player watches the table, sits between hands, and is dealt in when anyone at the
+//!   table starts a hand; the host draws every card and each game plays its own seat from
+//!   the cards told ([`follow`]), with its own chips ([`Coop`]).
 //!
 //! Keys [documented: menus\black_jack_menu.xml `_PCButton_*`]: F Hit; W Double Down (Deal
 //! between rounds); E Split (Increase Bet); Q Switch Hands (Decrease Bet); S Surrender
@@ -25,13 +30,15 @@
 //! `chips:<casino hex>:<n>` (the player carries that many of the casino's chips),
 //! `earnings:<casino hex>:<n>`, `open:<casino hex>[:<min>:<max>]` (as the tables' script
 //! does), `stack:<card>-<card>-…` (the next cards out of the shoe, e.g. `Ah-9c-Kd-7s`),
-//! `bet:<n>`, `deal`, `hit`, `stay`, `double`, `split`, `switch`, `surrender`, `up`,
+//! `bet:<n>`, `join` (at a shared table), `deal`, `hit`, `stay`, `double`, `split`, `switch`, `surrender`, `up`,
 //! `down`, `max`, `help` (closes the help box), `auto` (rounds play by themselves: deal,
 //! hit under 17, stay), `exit`. At exit, when the menu was asked for: "blackjack
 //! summary: …".
 
 pub mod screen;
 
+use crate::coop_tables::blackjack::{BlackjackNet, Intent, Why};
+use crate::coop_tables::Tables;
 use crate::lockpick::Help;
 use crate::pause::{AidTime, Paused};
 use crate::script::{with_world, ScriptState};
@@ -42,6 +49,7 @@ use crate::PlayState;
 use crate::PlaySet;
 use bevy::prelude::*;
 use crate::ui_pointer::PointerState;
+use fnv_game::blackjack::shared::{apply_step, Mode, Step, View};
 use fnv_game::blackjack::{self as rules, Action, BlackjackRequest, CasinoDef, Card, Closed, Event, Outcome, Phase, Refusal, Rules, Seat, Table};
 use fnv_sim::FormId;
 use fnv_util::words::{tr, trf};
@@ -66,6 +74,12 @@ pub const SHUFFLE_SECONDS: f32 = 1.0;
 pub const END_SECONDS: f32 = 3.0;
 /// Seconds the menu takes to fade as it closes.
 pub const LEAVE_SECONDS: f32 = 0.5;
+/// Seconds the buttons wait for the host's answer to a choice at a shared table, then come
+/// back [design: a host that never answers must not freeze the menu].
+pub const ASK_SECONDS: f32 = 2.5;
+/// Seconds a shared table's menu waits for the host's first word before it gives up
+/// [design].
+pub const TABLE_WAIT_SECONDS: f32 = 10.0;
 
 /// Ask for the menu (the script function, the test aid).
 #[derive(Message, Clone, Copy, Debug)]
@@ -131,6 +145,8 @@ pub struct Session {
     auto: bool,
     /// Asked to leave during a round: the menu leaves once it is over.
     leave_after: bool,
+    /// Exit pressed in a hand was told to the host at once (the seat goes with the hand).
+    leave_told: bool,
     /// What the last round paid back (from when, how many chips): on the table at the
     /// seat until the next bet is set.
     pub paid: Option<(f32, u32)>,
@@ -138,6 +154,45 @@ pub struct Session {
     /// table and camera stand where it does, the room around it the backdrop (nvforever
     /// `blackjack_view.rs`).
     pub table_ref: Option<FormId>,
+    /// At a table the host's game keeps for every player at it (co-op), else `None`.
+    pub coop: Option<Coop>,
+}
+
+/// A session at a shared table: what the host last told, and how much of this seat's round
+/// this game has followed.
+pub struct Coop {
+    /// The table (its reference in the world).
+    pub table: u32,
+    /// This player in the session.
+    pub me: u8,
+    pub view: Option<View>,
+    /// The players' names, as the session knows them.
+    pub names: Vec<(u8, String)>,
+    /// The round whose steps of this seat were played, and how many of them.
+    round: u32,
+    applied: usize,
+    /// Asked of the host at this time (aid seconds): the buttons wait for its answer.
+    asked: Option<f32>,
+}
+
+impl Coop {
+    pub fn new(table: u32, me: u8) -> Coop {
+        Coop { table, me, view: None, names: Vec::new(), round: 0, applied: 0, asked: None }
+    }
+
+    /// This player's place at the table, as told.
+    pub fn mode(&self) -> Option<Mode> {
+        self.view.as_ref()?.seat(self.me).map(|s| s.mode)
+    }
+
+    /// A hand is under way at the table.
+    pub fn hand_on(&self) -> bool {
+        self.view.as_ref().is_some_and(|v| v.phase == Phase::Playing)
+    }
+
+    fn name(&self, player: u8) -> String {
+        self.names.iter().find(|(p, _)| *p == player).map_or_else(|| trf("Player {n}", &[("n", &(player + 1))]), |(_, n)| n.clone())
+    }
 }
 
 /// Seconds the chips a round paid stay before the buttons come back [design].
@@ -164,7 +219,13 @@ fn after_discard(discard: &Option<(f32, Vec<Shown>)>, t: f32) -> f32 {
 impl Session {
     /// The menu's buttons wait for the cards.
     pub fn busy(&self, now: f32) -> bool {
-        now < self.busy_until || self.help.is_some() || self.leaving.is_some() || self.banned_at.is_some()
+        now < self.busy_until || self.help.is_some() || self.leaving.is_some() || self.banned_at.is_some() || self.coop.as_ref().is_some_and(|c| c.asked.is_some_and(|t| now - t < ASK_SECONDS))
+    }
+
+    /// At a shared table with no hand of this player's under way, one may start (or sit
+    /// for) now: the table between hands, and the host has told it.
+    pub fn between_hands(&self) -> bool {
+        self.coop.as_ref().is_some_and(|c| c.view.is_some() && !c.hand_on()) && self.table.phase != Phase::Playing
     }
 
     pub fn betting(&self) -> bool {
@@ -201,6 +262,26 @@ impl Session {
     /// the key and the command; `None` for a button not drawn.
     pub fn buttons(&self) -> [Option<(&'static str, String, BlackjackInput)>; 6] {
         let h = |k: KeyCode| crate::pad::hint(&[k], crate::pad::at_menu(fnv_game::blackjack::MENU_CODE));
+        if let Some(c) = &self.coop {
+            // At a shared table the buttons depend on where this player is in it.
+            if self.table.phase != Phase::Playing && !self.between_hands() {
+                // Watching a hand, or the host has not told the table yet: only leaving.
+                return [None, None, None, None, None, Some((tr("Exit Game"), h(KeyCode::KeyR), BlackjackInput::Exit))];
+            }
+            if self.table.phase == Phase::Playing && self.table.waiting {
+                return [None, None, None, None, None, Some((tr("Exit Game"), h(KeyCode::KeyR), BlackjackInput::Exit))];
+            }
+            if self.betting() {
+                return [
+                    (c.mode() != Some(Mode::Seated)).then(|| (tr("Join"), h(KeyCode::KeyF), BlackjackInput::Join)),
+                    Some((tr("Deal"), h(KeyCode::KeyW), BlackjackInput::Deal)),
+                    Some((tr("Increase Bet"), h(KeyCode::KeyE), BlackjackInput::Bet { up: true })),
+                    Some((tr("Decrease Bet"), h(KeyCode::KeyQ), BlackjackInput::Bet { up: false })),
+                    Some((tr("Max Bet"), h(KeyCode::KeyS), BlackjackInput::MaxBet)),
+                    Some((tr("Exit Game"), h(KeyCode::KeyR), BlackjackInput::Exit)),
+                ];
+            }
+        }
         if self.betting() {
             [
                 None,
@@ -224,6 +305,44 @@ impl Session {
         }
     }
 
+    /// The lines of the table's panel at a shared table: the dealer, then every player at
+    /// the table with its bet, cards and chips (the live view a watcher has).
+    pub fn table_lines(&self) -> Vec<String> {
+        let Some(c) = &self.coop else { return Vec::new() };
+        let Some(v) = &c.view else { return Vec::new() };
+        let mut lines = Vec::new();
+        if !v.dealer.is_empty() {
+            let shown = if v.hole_shown || v.phase != Phase::Playing { v.dealer.len() } else { 1 };
+            let mut cards: Vec<String> = v.dealer.iter().take(shown).map(|c| c.short()).collect();
+            if shown < v.dealer.len() {
+                cards.push("##".into());
+            }
+            lines.push(trf("Dealer: {cards}", &[("cards", &cards.join(" "))]));
+        }
+        for seat in &v.seats {
+            let name = if seat.player == c.me { tr("You").to_string() } else { c.name(seat.player) };
+            if seat.steps.is_empty() {
+                lines.push(match seat.mode {
+                    Mode::Seated => trf("{name}: sits, bet {bet}, chips {chips}", &[("name", &name), ("bet", &seat.bet), ("chips", &seat.chips)]),
+                    _ => trf("{name}: watching", &[("name", &name)]),
+                });
+                continue;
+            }
+            let t = seat.table(v.rules);
+            let hands: Vec<String> = t
+                .hands
+                .iter()
+                .map(|h| {
+                    let cards: Vec<String> = h.cards.iter().map(|c| c.short()).collect();
+                    let word = h.outcome.map(|o| format!(" {}", outcome_word(o))).unwrap_or_default();
+                    format!("{} ({}){word}", cards.join(" "), h.total().0)
+                })
+                .collect();
+            lines.push(trf("{name}: bet {bet}, {hands}, chips {chips}", &[("name", &name), ("bet", &t.staked()), ("hands", &hands.join(" | ")), ("chips", &seat.chips)]));
+        }
+        lines
+    }
+
     /// The third row's title, with the casino's name as its record has it: "Won at
     /// Gommorah:" (NVForever's own words [design, #4495]).
     pub fn earnings_title(&self) -> String {
@@ -238,6 +357,8 @@ pub enum BlackjackInput {
     Bet { up: bool },
     MaxBet,
     SetBet(u32),
+    /// Sit at a shared table for the next hand.
+    Join,
     Play(Action),
     CloseHelp,
     Exit,
@@ -287,7 +408,7 @@ fn parse_aid(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
         .map(|(t, what)| {
             let (op, arg) = what.split_once(':').unwrap_or((what, ""));
             let parts: Vec<&str> = arg.split(':').collect();
-            let bad = || format!("{what:?}: expected seed:<n>, chips:<casino>:<n>, earnings:<casino>:<n>, open:<casino>[:<min>:<max>], stack:<cards>, bet:<n>, deal, hit, stay, double, split, switch, surrender, up, down, max, help, auto or exit");
+            let bad = || format!("{what:?}: expected seed:<n>, chips:<casino>:<n>, earnings:<casino>:<n>, open:<casino>[:<min>:<max>], stack:<cards>, bet:<n>, join, deal, hit, stay, double, split, switch, surrender, up, down, max, help, auto or exit");
             let num = |s: Option<&&str>| s.and_then(|s| s.trim().parse::<i64>().ok()).ok_or_else(bad);
             let step = match op {
                 "seed" => AidStep::Seed(num(parts.first())? as u64),
@@ -301,6 +422,7 @@ fn parse_aid(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
                 "stack" => AidStep::Stack(arg.split('-').map(|c| Card::parse(c.trim()).ok_or_else(bad)).collect::<Result<_, _>>()?),
                 "bet" => AidStep::Input(BlackjackInput::SetBet(num(parts.first())?.max(0) as u32)),
                 "deal" => AidStep::Input(BlackjackInput::Deal),
+                "join" => AidStep::Input(BlackjackInput::Join),
                 "hit" => AidStep::Input(BlackjackInput::Play(Action::Hit)),
                 "stay" => AidStep::Input(BlackjackInput::Play(Action::Stay)),
                 "double" => AidStep::Input(BlackjackInput::Play(Action::Double)),
@@ -333,13 +455,15 @@ impl Plugin for BlackjackPlugin {
             Err(_) => Vec::new(),
         };
         app.init_resource::<BlackjackScreen>()
+            .init_resource::<BlackjackNet>()
+            .init_resource::<Tables>()
             .init_resource::<BlackjackStats>()
             .insert_resource(BlackjackAid { steps, ..default() })
             .add_message::<OpenBlackjack>()
             .add_message::<BlackjackInput>()
             .add_systems(
                 Update,
-                (run_aid, scripts_open, open, (keys, buttons, auto_play, apply, step).chain().run_if(in_state(PlayState::Menu)), screen::draw, screen::fade)
+                (crate::coop_tables::blackjack::pump, run_aid, scripts_open, open, (keys, buttons, auto_play, follow, apply, step).chain().run_if(in_state(PlayState::Menu)), screen::draw, screen::fade)
                     .chain()
                     .after(crate::menu::open_menus)
                     .in_set(PlaySet::Ui),
@@ -358,6 +482,7 @@ fn run_aid(
     mut screen: ResMut<BlackjackScreen>,
     mut sim: ResMut<SimState>,
     mut script: Option<ResMut<ScriptState>>,
+    mut net: ResMut<BlackjackNet>,
 ) {
     if aid.steps.is_empty() {
         return;
@@ -395,6 +520,12 @@ fn run_aid(
                 open.write(OpenBlackjack(r));
             }
             AidStep::Stack(cards) => match screen.0.as_mut() {
+                // At a shared table the host's shoe gives the cards (the test aid works
+                // on the table this game keeps when it hosts).
+                Some(s) if s.coop.is_some() => {
+                    let table = s.coop.as_ref().map_or(0, |c| c.table);
+                    net.host.stack(table, &cards);
+                }
                 Some(s) => s.table.stack(&cards),
                 None => aid.stack.extend(cards),
             },
@@ -460,6 +591,7 @@ fn open(
     time: AidTime,
     (mut stats, mut corner, mut sounds, bindings): (ResMut<BlackjackStats>, Option<ResMut<crate::corner_messages::CornerMessages>>, MessageWriter<UiSound>, Res<crate::bindings::Bindings>),
     play: Option<Res<crate::PlayWorld>>,
+    (tables, mut net): (Option<Res<Tables>>, ResMut<BlackjackNet>),
 ) {
     let Some(OpenBlackjack(r)) = requests.read().last().copied() else { return };
     stats.asked += 1;
@@ -484,6 +616,12 @@ fn open(
         warn!("blackjack: {} is not a casino with a chip", r.casino);
         return;
     };
+    // At a shared table a player without chips may still watch (joining needs them).
+    let shared = Tables::in_session(tables.as_deref());
+    let opening = match opening {
+        Err(Closed::NoChips) if shared => Ok(()),
+        o => o,
+    };
     if let Err(why) = opening {
         stats.refused += 1;
         let line = refusal_line(why, &def.name, &chip_name);
@@ -498,6 +636,7 @@ fn open(
     let rng = ChaCha8Rng::seed_from_u64(aid.seed.unwrap_or_else(|| seed(r.casino, now)));
     let table_rules = Rules { min_bet: r.min_bet, max_bet: r.max_bet, payout: def.payout, stay_soft17: def.stay_soft17 };
     let mut table = Table::new(table_rules, def.decks, def.shuffle_share, rng);
+    table.hold_dealer = shared;
     table.stack(&std::mem::take(&mut aid.stack));
     let earnings = rt.game.player.casino_earnings.get(&r.casino).copied().unwrap_or(0);
     info!(
@@ -518,10 +657,19 @@ fn open(
     }
     let bet = table.clamp_bet(r.min_bet, chips);
     let table_ref = crate::roulette::world_table(&sim, play.as_deref(), r.table, def.table_model.as_deref(), "blackjack");
+    let coop = shared.then(|| {
+        let id = r.table.map_or(r.casino.0, |t| t.0);
+        net.arrive(id, r.casino.0, r.min_bet, r.max_bet, chips);
+        info!("blackjack: at the shared table {id:08X}: watching until joined or dealt in");
+        let mut c = Coop::new(id, tables.as_deref().and_then(|t| t.me).unwrap_or(0));
+        c.names = tables.as_deref().map(|t| t.names.keys().map(|&p| (p, t.name(p))).collect()).unwrap_or_default();
+        c
+    });
     match table_ref {
         Some(t) => info!("blackjack: at the table {t} in the world (asked by {:?})", r.table),
         None => info!("blackjack: no blackjack table near in the world; the menu draws its table alone"),
     }
+    let watch_line = (shared && chips == 0).then(|| refusal_line(Closed::NoChips, &def.name, &chip_name));
     screen.0 = Some(Session {
         casino: r.casino,
         def,
@@ -532,7 +680,7 @@ fn open(
         chips,
         earnings,
         max_winnings,
-        status: None,
+        status: watch_line,
         help,
         opened: now,
         shown: Vec::new(),
@@ -547,8 +695,10 @@ fn open(
         leaving: None,
         auto: false,
         leave_after: false,
+        leave_told: false,
         paid: None,
         table_ref,
+        coop,
     });
     sounds.write(UiSound { menu: UiMenu::Blackjack, event: UiEvent::Opened });
     next.set(PlayState::Menu);
@@ -609,6 +759,13 @@ fn auto_play(screen: Res<BlackjackScreen>, time: AidTime, mut out: MessageWriter
     if s.busy(time.elapsed_secs()) {
         return;
     }
+    // At a shared table: nothing to do while watching a hand or waiting for the others.
+    if s.coop.is_some() && s.table.phase != Phase::Playing && !s.between_hands() {
+        return;
+    }
+    if s.table.waiting {
+        return;
+    }
     let cmd = if s.betting() {
         if s.leave_after {
             return;
@@ -625,17 +782,21 @@ fn auto_play(screen: Res<BlackjackScreen>, time: AidTime, mut out: MessageWriter
     out.write(cmd);
 }
 
-/// The result line of a round [hypothesis: the words are NVForever's].
-pub fn result_line(outcomes: &[(Outcome, u32)], dealer: u32, net: i64) -> String {
-    let words = |o: Outcome| match o {
+/// What a hand's outcome is called on the screen [hypothesis: the words are NVForever's].
+pub fn outcome_word(o: Outcome) -> &'static str {
+    match o {
         Outcome::Blackjack => tr("Blackjack"),
         Outcome::Win => tr("You win"),
         Outcome::Push => tr("Push"),
         Outcome::Lose => tr("Dealer wins"),
         Outcome::Bust => tr("Bust"),
         Outcome::Surrendered => tr("Surrendered"),
-    };
-    let parts: Vec<&str> = outcomes.iter().map(|(o, _)| words(*o)).collect();
+    }
+}
+
+/// The result line of a round [hypothesis: the words are NVForever's].
+pub fn result_line(outcomes: &[(Outcome, u32)], dealer: u32, net: i64) -> String {
+    let parts: Vec<&str> = outcomes.iter().map(|(o, _)| outcome_word(*o)).collect();
     let net = match net {
         n if n > 0 => format!("+{n}"),
         n => n.to_string(),
@@ -653,6 +814,7 @@ fn apply(
     time: AidTime,
     mut stats: ResMut<BlackjackStats>,
     mut sounds: MessageWriter<UiSound>,
+    mut net: ResMut<BlackjackNet>,
 ) {
     let now = time.elapsed_secs();
     for &cmd in input.read() {
@@ -674,6 +836,12 @@ fn apply(
                 continue;
             }
             _ => {}
+        }
+        // At a shared table the host deals and plays the cards: this game asks, and plays
+        // what it is told (`follow`).
+        if s.coop.is_some() {
+            coop_input(s, cmd, now, &mut net, &mut sounds);
+            continue;
         }
         if matches!(cmd, BlackjackInput::Deal | BlackjackInput::Bet { .. } | BlackjackInput::MaxBet | BlackjackInput::SetBet(_)) && s.betting() && now >= s.busy_until {
             s.paid = None;
@@ -700,23 +868,7 @@ fn apply(
                 let bet = s.bet;
                 let chips = s.chips;
                 match s.table.deal(bet, chips) {
-                    Ok(events) => {
-                        // Last round's cards are swept off first.
-                        let mut t = after_discard(&s.discard, now.max(s.busy_until));
-                        s.collect_at = None;
-                        if sweep(&mut s.shown, &mut s.discard, now) {
-                            s.sounds.push((now, UiEvent::Collected { dealer: false }));
-                            s.sounds.push((now + 0.3, UiEvent::Collected { dealer: true }));
-                            t = after_discard(&s.discard, t);
-                        }
-                        s.reveal = None;
-                        s.status = None;
-                        take_chips(rt, &mut sim, s, bet);
-                        rt.game.count_stat(fnv_game::misc_stats::BLACKJACK_GAMES_PLAYED, 1.0);
-                        stats.rounds += 1;
-                        info!("blackjack: round {}: bet {bet} of {chips} chips", s.table.rounds);
-                        schedule(s, events, t, &mut stats, rt, &mut sim);
-                    }
+                    Ok(events) => dealt(s, events, bet, chips, now, &mut stats, rt, &mut sim),
                     Err(Refusal::Chips) => s.status = Some(trf("You don't have enough {chip}s.", &[("chip", &s.chip_name)])),
                     Err(e) => info!("blackjack: deal refused ({e:?})"),
                 }
@@ -740,6 +892,243 @@ fn apply(
             _ => {}
         }
     }
+}
+
+/// A round dealt (the single table's, or the shared table's as this seat is told it): last
+/// round's cards swept off, the bet taken, the cards put on the table.
+#[allow(clippy::too_many_arguments)]
+fn dealt(s: &mut Session, events: Vec<Event>, bet: u32, chips: u32, now: f32, stats: &mut BlackjackStats, rt: &mut crate::script::Runtime, sim: &mut SimState) {
+    // Last round's cards are swept off first.
+    let mut t = after_discard(&s.discard, now.max(s.busy_until));
+    s.collect_at = None;
+    if sweep(&mut s.shown, &mut s.discard, now) {
+        s.sounds.push((now, UiEvent::Collected { dealer: false }));
+        s.sounds.push((now + 0.3, UiEvent::Collected { dealer: true }));
+        t = after_discard(&s.discard, t);
+    }
+    s.reveal = None;
+    s.status = None;
+    take_chips(rt, sim, s, bet);
+    rt.game.count_stat(fnv_game::misc_stats::BLACKJACK_GAMES_PLAYED, 1.0);
+    stats.rounds += 1;
+    info!("blackjack: round {}: bet {bet} of {chips} chips", s.table.rounds);
+    schedule(s, events, t, stats, rt, sim);
+}
+
+/// A button pressed at a shared table: what to ask of the host (module notes).
+fn coop_input(s: &mut Session, cmd: BlackjackInput, now: f32, net: &mut BlackjackNet, sounds: &mut MessageWriter<UiSound>) {
+    let sitting = s.coop.as_ref().and_then(Coop::mode) == Some(Mode::Seated);
+    let between = s.between_hands() && now >= s.busy_until;
+    let ask = |s: &mut Session, net: &mut BlackjackNet, intent: Intent| {
+        net.ask(intent);
+        if let Some(c) = s.coop.as_mut() {
+            c.asked = Some(now);
+        }
+    };
+    match cmd {
+        BlackjackInput::Bet { .. } | BlackjackInput::MaxBet | BlackjackInput::SetBet(_) if between => {
+            let before = s.bet;
+            s.bet = match cmd {
+                BlackjackInput::Bet { up } => s.table.step_bet(s.bet, up, s.chips),
+                BlackjackInput::MaxBet => s.table.max_bet(s.chips),
+                BlackjackInput::SetBet(b) => s.table.clamp_bet(b, s.chips),
+                _ => before,
+            };
+            if s.bet != before && !matches!(cmd, BlackjackInput::SetBet(_)) {
+                sounds.write(UiSound { menu: UiMenu::Blackjack, event: UiEvent::Value { up: s.bet > before } });
+            }
+            // A seat's bet is the host's to know once the player sat.
+            if sitting {
+                net.ask(Intent::Seat { bet: s.bet, chips: s.chips });
+            }
+        }
+        BlackjackInput::Join if between => {
+            s.paid = None;
+            s.bet = s.table.clamp_bet(s.bet, s.chips);
+            ask(s, net, Intent::Seat { bet: s.bet, chips: s.chips });
+        }
+        BlackjackInput::Deal if between => {
+            s.paid = None;
+            s.bet = s.table.clamp_bet(s.bet, s.chips);
+            if s.chips < s.table.rules.min_bet {
+                s.status = Some(trf("You don't have enough {chip}s.", &[("chip", &s.chip_name)]));
+                return;
+            }
+            net.ask(Intent::Seat { bet: s.bet, chips: s.chips });
+            ask(s, net, Intent::Deal { chips: s.chips });
+        }
+        BlackjackInput::Play(a) if s.table.phase == Phase::Playing && !s.table.waiting && now >= s.busy_until => {
+            let chips = s.chips;
+            ask(s, net, Intent::Act { action: a, chips });
+        }
+        _ => {}
+    }
+}
+
+/// The host's tells, followed: the table as told (for the panel), this seat's round played
+/// on the menu's table step by step from the cards the host drew, its chips taken and paid
+/// as the single table does; a lost session or a refusal ends the menu.
+#[allow(clippy::too_many_arguments)]
+fn follow(
+    mut net: ResMut<BlackjackNet>,
+    tables: Option<Res<Tables>>,
+    mut screen: ResMut<BlackjackScreen>,
+    mut sim: ResMut<SimState>,
+    mut script: Option<ResMut<ScriptState>>,
+    time: AidTime,
+    mut stats: ResMut<BlackjackStats>,
+) {
+    let Some(s) = screen.0.as_mut() else { return };
+    if s.coop.is_none() {
+        return;
+    }
+    if s.leaving.is_some() {
+        // Getting up is told at once, not when the menu has faded: the table must not
+        // deal a player in who has gone.
+        if net.at.is_some() {
+            net.leave();
+        }
+        return;
+    }
+    let now = time.elapsed_secs();
+    if s.leave_after && !s.leave_told && net.at.is_some() {
+        // Exit pressed in a hand: told now so nobody deals this seat in again; the hand
+        // is played out before the menu closes [design].
+        s.leave_told = true;
+        net.leave();
+    }
+    let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { return };
+    if !Tables::in_session(tables.as_deref()) {
+        // The session is over: a bet taken for a hand not settled is given back.
+        let back = refund(rt, &mut sim, s);
+        info!("blackjack: the co-op session ended at the table: {back} chips given back");
+        s.status = Some(tr("The connection to the table was lost.").into());
+        s.begin_leaving(now, "the co-op session ended");
+        return;
+    }
+    if let Some(why) = net.refused.take() {
+        info!("blackjack: the host turned this player away from the table ({why:?})");
+        s.status = Some(match why {
+            Why::Closed => tr("This table is closed.").into(),
+            Why::Full => tr("The table is full.").into(),
+            Why::Chips => tr("Nobody at the table can cover the least bet.").into(),
+        });
+        // A refused start leaves the table open; a refused arrival ends the menu.
+        if s.coop.as_ref().is_some_and(|c| c.view.is_none()) {
+            s.begin_leaving(now, "turned away from the table");
+            return;
+        }
+    }
+    if net.view.is_none() && net.queue.is_empty() {
+        if now - s.opened > TABLE_WAIT_SECONDS && s.coop.as_ref().is_some_and(|c| c.view.is_none()) {
+            s.status = Some(tr("The host did not answer for the table.").into());
+            s.begin_leaving(now, "no answer from the host");
+        }
+        return;
+    }
+    // Every tell in the order it came: one that ended a hand, then one that dealt the next.
+    for view in std::mem::take(&mut net.queue) {
+        follow_view(s, rt, &mut sim, &mut stats, &view, tables.as_deref(), now);
+    }
+}
+
+/// One tell of the host's, followed (see [`follow`]).
+fn follow_view(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState, stats: &mut BlackjackStats, view: &View, tables: Option<&Tables>, now: f32) {
+    let (me, mut applied, new_round) = {
+        let c = s.coop.as_mut().expect("a shared table");
+        if c.view.as_ref() != Some(view) {
+            c.view = Some(view.clone());
+            c.asked = None;
+            if let Some(t) = tables {
+                c.names = t.names.keys().map(|&p| (p, t.name(p))).collect();
+            }
+        }
+        // A new hand: this seat's steps start again.
+        let new_round = view.round != c.round;
+        if new_round {
+            c.round = view.round;
+            c.applied = 0;
+        }
+        (c.me, c.applied, new_round)
+    };
+    // A hand of this seat that never got its settling (a tell lost) is given up with its
+    // stake back, so the menu is not stuck in it.
+    if new_round && s.table.phase == Phase::Playing {
+        let back = refund(rt, sim, s);
+        warn!("blackjack: a new hand came before this seat's last was settled: {back} chips given back");
+    }
+    s.table.rules = view.rules;
+    let steps: Vec<Step> = view.seat(me).map(|v| v.steps.clone()).unwrap_or_default();
+    while applied < steps.len() {
+        let step = steps[applied].clone();
+        applied += 1;
+        follow_step(s, rt, sim, stats, &step, now);
+    }
+    if let Some(c) = s.coop.as_mut() {
+        c.applied = applied;
+    }
+}
+
+/// One step of this seat's round, as the single table's inputs would play it.
+fn follow_step(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState, stats: &mut BlackjackStats, step: &Step, now: f32) {
+    match step {
+        Step::Deal { bet, shuffled, .. } => match apply_step(&mut s.table, step) {
+            Ok(mut events) => {
+                if *shuffled {
+                    events.insert(0, Event::Shuffled);
+                }
+                s.bet = *bet;
+                let chips = s.chips;
+                dealt(s, events, *bet, chips, now, stats, rt, sim);
+            }
+            Err(e) => warn!("blackjack: a deal told for this seat was refused ({e:?})"),
+        },
+        Step::Act { action, .. } => {
+            let bet = s.table.hands.get(s.table.active).map_or(0, |h| h.bet);
+            match apply_step(&mut s.table, step) {
+                Ok(events) => {
+                    if matches!(action, Action::Double | Action::Split) {
+                        take_chips(rt, sim, s, bet);
+                    }
+                    info!("blackjack: {} (hand {})", action.name(), s.table.active + 1);
+                    let t = now.max(s.busy_until);
+                    schedule(s, events, t, stats, rt, sim);
+                }
+                Err(e) => warn!("blackjack: a choice told for this seat ({}) was refused ({e:?})", action.name()),
+            }
+        }
+        Step::Settle { .. } => match apply_step(&mut s.table, step) {
+            Ok(events) => {
+                let t = now.max(s.busy_until);
+                schedule(s, events, t, stats, rt, sim);
+            }
+            Err(e) => warn!("blackjack: the dealer's turn told for this seat was refused ({e:?})"),
+        },
+    }
+    // The hands are done: the others are awaited.
+    if s.table.phase == Phase::Playing && s.table.waiting {
+        s.pending = Some((s.busy_until, tr("Waiting for the other players...").into()));
+    }
+}
+
+/// Give back the chips staked on a hand that will not be settled (the session ended);
+/// returns how many.
+fn refund(rt: &mut crate::script::Runtime, sim: &mut SimState, s: &mut Session) -> u32 {
+    if s.table.phase != Phase::Playing {
+        return 0;
+    }
+    let back = s.table.staked();
+    let chip = s.chip;
+    if back > 0 {
+        with_world(rt, sim, |rt| {
+            let _ = rt.game.world.add_item(FormId::PLAYER_REF, chip, back as i32);
+        });
+        s.chips += back;
+    }
+    s.table.hands.clear();
+    s.table.waiting = false;
+    s.table.phase = Phase::Betting;
+    back
 }
 
 /// Chips from the player to the table.
@@ -906,8 +1295,18 @@ fn step(time: AidTime, mut screen: ResMut<BlackjackScreen>, mut next: ResMut<Nex
     }
 }
 
-fn close(mut screen: ResMut<BlackjackScreen>, script: Option<ResMut<ScriptState>>, mut sounds: MessageWriter<UiSound>, mut corner: Option<ResMut<crate::corner_messages::CornerMessages>>) {
-    let Some(s) = screen.0.take() else { return };
+fn close(mut screen: ResMut<BlackjackScreen>, mut script: Option<ResMut<ScriptState>>, mut sounds: MessageWriter<UiSound>, mut corner: Option<ResMut<crate::corner_messages::CornerMessages>>, mut net: ResMut<BlackjackNet>, mut sim: ResMut<SimState>) {
+    let Some(mut s) = screen.0.take() else { return };
+    if s.coop.is_some() {
+        // Walking away from the table (a hand not settled is given back, the host stands it).
+        if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
+            let back = refund(rt, &mut sim, &mut s);
+            if back > 0 {
+                info!("blackjack: the menu closed in a hand: {back} chips given back");
+            }
+        }
+        net.leave();
+    }
     sounds.write(UiSound { menu: UiMenu::Blackjack, event: UiEvent::Closed });
     if s.banned_at.is_some() {
         if let Some(c) = corner.as_deref_mut() {
@@ -964,10 +1363,12 @@ pub fn report_progress_fixture(step: usize) -> BlackjackScreen {
         leaving: None,
         auto: false,
         leave_after: false,
+        leave_told: false,
         collect_at: None,
         wins: vec![],
         paid: None,
         table_ref: None,
+        coop: None,
     }))
 }
 
@@ -1031,7 +1432,9 @@ mod tests {
             leaving: None,
             auto: false,
             leave_after: false,
+            leave_told: false,
             paid: None,
+            coop: None,
         }
     }
 
@@ -1066,5 +1469,323 @@ mod tests {
     fn refusals_name_the_chip_and_the_casino() {
         assert_eq!(refusal_line(Closed::NoChips, "Gommorah", "Gomorrah Chip"), "You need Gomorrah Chips to play here.");
         assert!(refusal_line(Closed::Banned, "The Tops", "x").contains("The Tops"));
+    }
+
+    // ---- the menu at a shared table, through the real systems (`follow`, `apply`, `step`),
+    // the host's table played beside it and its tells fed in at chosen moments -----------
+
+    use crate::coop_tables::blackjack::TableHost;
+    use fnv_game::blackjack::shared::Mode as SeatMode;
+
+    const T: u32 = 0x777;
+    const CHIP: u32 = 0x300;
+    const ME: u8 = 1;
+
+    fn casino() -> CasinoDef {
+        CasinoDef { name: "Test".into(), decks: 1, shuffle_share: 0.5, payout: 1.5, stay_soft17: true, chip: Some(FormId(CHIP)), ..Default::default() }
+    }
+
+    fn lookup(id: u32) -> Option<CasinoDef> {
+        (id == 7).then(casino)
+    }
+
+    fn cards(s: &str) -> Vec<Card> {
+        s.split_whitespace().map(|c| Card::parse(c).unwrap()).collect()
+    }
+
+    /// This game's menu (player 1 of a session, a guest), and the host's tables beside it.
+    struct Rig {
+        app: App,
+        host: TableHost,
+        t: f32,
+    }
+
+    impl Rig {
+        fn new(chips: i32) -> Rig {
+            let mut script = ScriptState::over_plugins_with(&[], |d| {
+                d.casinos.insert(FormId(7), casino());
+            });
+            let mut sim = crate::sim::test_world::sim(vec![crate::sim::test_world::item_base(CHIP)], Vec::new());
+            with_world(script.rt.as_mut().unwrap(), &mut sim, |rt| {
+                let _ = rt.game.world.add_item(FormId::PLAYER_REF, FormId(CHIP), chips);
+            });
+            let mut s = session();
+            s.casino = FormId(7);
+            s.chip = FormId(CHIP);
+            s.chips = chips as u32;
+            s.def = casino();
+            s.table.rules = Rules { min_bet: 5, max_bet: 100, payout: 1.5, stay_soft17: true };
+            s.table.hold_dealer = true;
+            s.bet = 5;
+            let mut c = Coop::new(T, ME);
+            c.names = vec![(0, "Host".into()), (1, "Me".into()), (2, "Other".into())];
+            s.coop = Some(c);
+            let mut tables = Tables { on: true, me: Some(ME), host: false, ..Default::default() };
+            tables.names.insert(0, "Host".into());
+            tables.names.insert(1, "Me".into());
+            tables.names.insert(2, "Other".into());
+            let mut net = BlackjackNet::default();
+            net.arrive(T, 7, 5, 100, chips as u32);
+            let mut app = App::new();
+            app.init_resource::<Time>()
+                .init_resource::<crate::pause::PlayClock>()
+                .init_resource::<BlackjackStats>()
+                .init_resource::<NextState<PlayState>>()
+                .insert_resource(net)
+                .insert_resource(tables)
+                .insert_resource(BlackjackScreen(Some(s)))
+                .insert_resource(sim)
+                .insert_resource(script)
+                .add_message::<UiSound>()
+                .add_message::<Flourish>()
+                .add_message::<BlackjackInput>()
+                .add_systems(Update, (follow, apply, step).chain());
+            Rig { app, host: TableHost::default(), t: 0.0 }
+        }
+
+        /// One frame, `secs` on; then the link: what the menu asked goes to the host, and
+        /// the host's table, if it changed, is told to the menu (the next frame follows it).
+        fn frame(&mut self, secs: f32) {
+            self.t += secs;
+            self.app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(secs));
+            self.app.update();
+            let out = std::mem::take(&mut self.app.world_mut().resource_mut::<BlackjackNet>().out);
+            for (table, intent) in out {
+                if let Some(why) = self.host.handle(self.t, ME, table, &intent, &lookup) {
+                    self.app.world_mut().resource_mut::<BlackjackNet>().refused = Some(why);
+                }
+            }
+            self.tell();
+        }
+
+        fn tell(&mut self) {
+            for (id, v) in self.host.tells() {
+                if id == T {
+                    let mut net = self.app.world_mut().resource_mut::<BlackjackNet>();
+                    net.view = Some(v.clone());
+                    net.queue.push(v);
+                }
+            }
+        }
+
+        /// Time passes (the cards come down, the buttons come back).
+        fn wait(&mut self, secs: u64) {
+            self.t += secs as f32;
+            self.app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs(secs));
+        }
+
+        /// What the other player (2) asks, at the host.
+        fn other(&mut self, i: Intent) {
+            self.host.handle(self.t, 2, T, &i, &lookup);
+            self.tell();
+        }
+
+        fn press(&mut self, c: BlackjackInput) {
+            self.app.world_mut().write_message(c);
+            self.frame(0.1);
+            self.frame(0.1);
+        }
+
+        fn s(&mut self) -> &mut Session {
+            self.app.world_mut().resource_mut::<BlackjackScreen>().into_inner().0.as_mut().unwrap()
+        }
+
+        fn chips(&mut self) -> i32 {
+            self.app.world_mut().resource_mut::<SimState>().world.item_count(FormId::PLAYER_REF, FormId(CHIP)).unwrap_or(0)
+        }
+
+        fn labels(&mut self) -> Vec<&'static str> {
+            self.s().buttons().iter().flatten().map(|b| b.0).collect()
+        }
+    }
+
+    #[test]
+    fn a_player_who_walks_up_mid_hand_watches_it_and_is_dealt_in_by_the_next() {
+        let mut r = Rig::new(500);
+        // The other player is at the table already and starts a hand before this one arrives.
+        r.app.world_mut().resource_mut::<BlackjackNet>().out.clear();
+        r.host.handle(0.0, 2, T, &Intent::Arrive { casino: 7, min: 5, max: 100, chips: 300 }, &lookup);
+        r.host.stack(T, &cards("10h 9c 6d 7s 5c 8h 5h"));
+        r.host.handle(0.0, 2, T, &Intent::Deal { chips: 300 }, &lookup);
+        r.tell();
+        // Walks up now: watching.
+        r.app.world_mut().resource_mut::<BlackjackNet>().arrive(T, 7, 5, 100, 500);
+        r.frame(0.1);
+        r.frame(0.1);
+        assert_eq!(r.s().coop.as_ref().unwrap().mode(), Some(SeatMode::Watching));
+        assert!(r.s().coop.as_ref().unwrap().hand_on());
+        assert_eq!(r.labels(), vec!["Exit Game"], "a hand is under way: nothing to join");
+        assert_eq!(r.chips(), 500, "nothing taken from a watcher");
+        let lines = r.s().table_lines();
+        assert!(lines.iter().any(|l| l.contains("Other")), "the other player's seat is on the panel: {lines:?}");
+        assert!(lines.iter().any(|l| l.starts_with("Dealer: ")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("watching")), "{lines:?}");
+        // The hand ends.
+        r.other(Intent::Act { action: Action::Stay, chips: 295 });
+        r.frame(0.1);
+        r.frame(0.1);
+        assert!(!r.s().coop.as_ref().unwrap().hand_on());
+        assert_eq!(r.labels(), vec!["Join", "Deal", "Increase Bet", "Decrease Bet", "Max Bet", "Exit Game"]);
+        // Starting the next hand deals this player in with no second prompt.
+        r.host.stack(T, &cards("10h 9c 6d 7s 5c 8h"));
+        r.wait(10);
+        r.press(BlackjackInput::Deal);
+        assert_eq!(r.s().coop.as_ref().unwrap().mode(), Some(SeatMode::Playing));
+        assert_eq!(r.chips(), 495, "this player's own chips paid the bet");
+        assert_eq!(r.s().table.hands.len(), 1, "its seat is played on its own table");
+    }
+
+    #[test]
+    fn this_seat_is_played_from_the_hosts_cards_and_paid_in_its_own_chips() {
+        let mut r = Rig::new(500);
+        r.frame(0.1);
+        r.frame(0.1);
+        assert_eq!(r.labels()[0], "Join");
+        // This seat's first card, the dealer's up card, this seat's second, the hole, then the dealer's draw.
+        r.host.stack(T, &cards("10h 7s 9c 8h 3d"));
+        r.wait(10);
+        r.press(BlackjackInput::SetBet(10));
+        r.wait(10);
+        r.press(BlackjackInput::Deal);
+        // Dealt: 10 and 9 against the dealer's 7 + 8 = 15: stands, the dealer draws a 3 to 18.
+        assert_eq!(r.s().table.hands[0].cards, cards("10h 9c"));
+        assert_eq!(r.s().table.staked(), 10, "the bet was set to 10 before the hand");
+        assert_eq!(r.chips(), 490);
+        r.wait(10);
+        r.press(BlackjackInput::Play(Action::Stay));
+        r.wait(10);
+        r.frame(0.1);
+        r.frame(0.1);
+        assert_eq!(r.s().table.phase, Phase::Over);
+        assert_eq!(r.s().table.dealer, cards("7s 8h 3d"), "the host's dealer, the same cards");
+        assert_eq!(r.chips(), 510, "a win pays 2 to 1: 10 staked, 20 back");
+        let lines = r.s().table_lines();
+        assert!(lines.iter().any(|l| l.contains("You win")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_seat_that_has_stood_waits_for_the_other_players_and_a_repeated_tell_changes_nothing() {
+        let mut r = Rig::new(500);
+        r.host.handle(0.0, 2, T, &Intent::Arrive { casino: 7, min: 5, max: 100, chips: 300 }, &lookup);
+        r.frame(0.1);
+        r.host.stack(T, &cards("10h 9c 6d 7s 5c 8h 5h"));
+        r.wait(10);
+        r.press(BlackjackInput::Deal);
+        assert_eq!(r.chips(), 495);
+        r.wait(10);
+        r.press(BlackjackInput::Play(Action::Stay));
+        assert!(r.s().table.waiting);
+        assert_eq!(r.labels(), vec!["Exit Game"], "only leaving while the other plays");
+        // The same table told again and again: nothing is taken twice.
+        for _ in 0..3 {
+            let v = r.host.table(T).unwrap().view();
+            let mut net = r.app.world_mut().resource_mut::<BlackjackNet>();
+            net.view = Some(v.clone());
+            net.queue.push(v);
+            r.frame(0.1);
+        }
+        assert_eq!(r.chips(), 495);
+        assert_eq!(r.s().coop.as_ref().unwrap().applied, 2, "the deal and the stay, each once");
+        r.other(Intent::Act { action: Action::Stay, chips: 295 });
+        r.wait(10);
+        r.frame(0.1);
+        r.frame(0.1);
+        assert_eq!(r.s().table.phase, Phase::Over, "settled once the other is done");
+    }
+
+    #[test]
+    fn a_lost_session_gives_back_the_bet_of_an_unsettled_hand() {
+        let mut r = Rig::new(500);
+        r.frame(0.1);
+        r.host.stack(T, &cards("10h 9c 6d 7s 5c 8h 5h"));
+        r.host.handle(0.0, 2, T, &Intent::Arrive { casino: 7, min: 5, max: 100, chips: 300 }, &lookup);
+        r.wait(10);
+        r.press(BlackjackInput::Deal);
+        assert_eq!(r.chips(), 495);
+        r.app.world_mut().resource_mut::<Tables>().on = false;
+        r.frame(0.1);
+        assert_eq!(r.chips(), 500, "the bet is back");
+        assert!(r.s().leaving.is_some());
+        assert_eq!(r.s().status.as_deref(), Some("The connection to the table was lost."));
+        // The table was reset with the refund, so closing the menu gives nothing back twice.
+        assert_eq!(r.s().table.phase, Phase::Betting);
+        assert!(r.s().table.hands.is_empty());
+    }
+
+    #[test]
+    fn a_table_turned_away_or_never_answering_closes_the_menu() {
+        let mut r = Rig::new(500);
+        r.app.world_mut().resource_mut::<BlackjackNet>().refused = Some(Why::Full);
+        r.frame(0.1);
+        assert!(r.s().leaving.is_some());
+        assert_eq!(r.s().status.as_deref(), Some("The table is full."));
+        // The host never tells the table.
+        let mut r = Rig::new(500);
+        r.app.world_mut().resource_mut::<BlackjackNet>().out.clear();
+        for _ in 0..3 {
+            r.wait(4);
+            r.app.update();
+        }
+        assert!(r.s().leaving.is_some(), "no word from the host in {TABLE_WAIT_SECONDS} s");
+        assert_eq!(r.s().status.as_deref(), Some("The host did not answer for the table."));
+    }
+
+    #[test]
+    fn a_player_with_too_few_chips_can_only_watch() {
+        let mut r = Rig::new(3);
+        r.frame(0.1);
+        r.frame(0.1);
+        r.wait(10);
+        r.press(BlackjackInput::Deal);
+        assert!(r.s().leaving.is_none(), "the menu stays open: it can still watch");
+        assert_eq!(r.chips(), 3);
+        assert_eq!(r.s().coop.as_ref().unwrap().mode(), Some(SeatMode::Watching));
+    }
+
+    #[test]
+    fn two_tells_in_one_frame_play_every_step_of_both_hands() {
+        let mut r = Rig::new(500);
+        r.frame(0.1);
+        r.host.stack(T, &cards("10h 9c 6d 7s 8h"));
+        r.host.handle(0.0, 2, T, &Intent::Arrive { casino: 7, min: 5, max: 100, chips: 300 }, &lookup);
+        r.wait(10);
+        r.press(BlackjackInput::Deal);
+        r.wait(10);
+        r.press(BlackjackInput::Play(Action::Stay));
+        r.other(Intent::Act { action: Action::Stay, chips: 295 });
+        // The hand is over for everyone; the next deal comes in the same frame as its end.
+        r.host.stack(T, &cards("10h 9c 6d 7s 5c 8h"));
+        r.host.handle(0.0, 2, T, &Intent::Deal { chips: 300 }, &lookup);
+        r.tell();
+        r.wait(10);
+        r.frame(0.1);
+        assert_eq!(r.s().coop.as_ref().unwrap().round, 2);
+        assert_eq!(r.s().table.rounds, 2, "both hands were played here");
+        assert_eq!(r.s().table.phase, Phase::Playing);
+        assert_eq!(r.chips() as u32 + r.s().table.staked(), r.s().chips + r.s().table.staked(), "the carried chips are what the menu counts");
+    }
+
+    #[test]
+    fn leaving_is_told_to_the_host_as_the_menu_starts_to_go() {
+        let mut r = Rig::new(500);
+        r.frame(0.1);
+        r.frame(0.1);
+        r.wait(10);
+        r.press(BlackjackInput::Exit);
+        assert!(r.s().leaving.is_some());
+        assert!(r.host.table(T).is_none() || r.host.table(T).unwrap().seat_of(ME).is_none(), "got up at once");
+    }
+
+    #[test]
+    fn a_run_of_bet_changes_is_one_ask() {
+        let mut net = BlackjackNet::default();
+        net.arrive(T, 7, 5, 100, 50);
+        for b in [5, 6, 7, 8] {
+            net.ask(Intent::Seat { bet: b, chips: 50 });
+        }
+        net.ask(Intent::Deal { chips: 50 });
+        let seats: Vec<_> = net.out.iter().filter(|(_, i)| matches!(i, Intent::Seat { .. })).collect();
+        assert_eq!(seats.len(), 1);
+        assert!(matches!(seats[0].1, Intent::Seat { bet: 8, .. }), "the last one");
     }
 }

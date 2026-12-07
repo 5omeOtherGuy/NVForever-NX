@@ -266,6 +266,8 @@ pub struct TutorialView {
     pub page: usize,
     pub scroll: f32,
     pub hover: Option<TmButton>,
+    /// Tutorial had input when the script phase began, even if it closed in that phase.
+    pub(crate) owns_input: bool,
     /// How far the shown page can scroll (set when drawn).
     max_scroll: f32,
     kit: Option<Kit>,
@@ -351,6 +353,7 @@ pub fn keys(
 ) {
     let keys = keys.snapshot();
     use KeyCode::*;
+    view.owns_input = script.rt.as_ref().is_some_and(|rt| rt.game.top_menu() == Some(fnv_game::game::menus::TUTORIAL));
     let n = pages(&script, None).len();
     if n == 0 {
         wheel.clear();
@@ -773,7 +776,7 @@ mod tests {
             [&sig[..], &(payload.len() as u32).to_le_bytes(), &0u32.to_le_bytes(), &fid.to_le_bytes(), &[0; 4], &15u16.to_le_bytes(), &[0; 2], &payload].concat()
         };
         let hedr = [1.34f32.to_le_bytes(), 0i32.to_le_bytes(), 0x800u32.to_le_bytes()].concat();
-        let player = record(b"NPC_", 0x7, &[Subrecord { sig: *b"EDID", data: b"Player ".to_vec(), extended: false }]);
+        let player = record(b"NPC_", 0x7, &[Subrecord { sig: *b"EDID", data: b"Player\0".to_vec(), extended: false }]);
         let bytes = [
             record(b"TES4", 0, &[Subrecord { sig: *b"HEDR", data: hedr, extended: false }]),
             [&b"GRUP"[..], &((24 + player.len()) as u32).to_le_bytes(), b"NPC_", &0i32.to_le_bytes(), &[0; 8], &player].concat(),

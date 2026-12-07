@@ -672,12 +672,19 @@ fn nearest_object(game: &Game, actor: FormId, wanted: Wanted) -> Option<FormId> 
 fn follow(game: &Game, actor: FormId, def: &PackageDef) -> Goal {
     let linked = game.linked_ref(actor);
     let target = match def.target.map(|t| t.kind) {
+        // A companion a co-op guest leads follows that guest's stand-in where its package
+        // says "the player" (`fnv_game::coop_companions`).
+        Some(TargetKind::Reference(Some(r))) if r == FormId::PLAYER_REF => {
+            game.follow_target(actor)
+        }
         Some(TargetKind::Reference(Some(r))) => r,
         Some(TargetKind::LinkedReference) => match linked {
             Some(l) => l,
             None => return Goal::Missing("the actor has no linked reference to follow"),
         },
-        Some(TargetKind::Reference(None)) => return Goal::Missing("the reference to follow is not in the load order"),
+        Some(TargetKind::Reference(None)) => {
+            return Goal::Missing("the reference to follow is not in the load order")
+        }
         _ => return Goal::NotCarriedOut("a follow package without a reference to follow"),
     };
     if target == actor {
@@ -703,7 +710,9 @@ fn talk(game: &Game, nav: &NavGraph, actor: FormId, def: &PackageDef) -> Goal {
             Some(l) => l,
             None => return Goal::Missing("the actor has no linked reference to talk to"),
         },
-        Some(TargetKind::Reference(None)) => return Goal::Missing("the reference to talk to is not in the load order"),
+        Some(TargetKind::Reference(None)) => {
+            return Goal::Missing("the reference to talk to is not in the load order")
+        }
         _ => return Goal::NotCarriedOut("a dialogue package without a reference to talk to"),
     };
     let data = def.dialogue.unwrap_or_default();
@@ -762,7 +771,11 @@ fn wanted(game: &Game, actor: FormId, def: &PackageDef) -> Result<Wanted, Goal> 
         None | Some(TargetKind::Other(_)) | Some(TargetKind::ObjectType(0)) => Wanted::Nothing,
         Some(TargetKind::ObjectType(c)) => Wanted::Type(c),
         Some(TargetKind::ObjectId(Some(b))) => Wanted::Base(b),
-        Some(TargetKind::ObjectId(None)) => return Err(Goal::Missing("the package's target is not in the load order")),
+        Some(TargetKind::ObjectId(None)) => {
+            return Err(Goal::Missing(
+                "the package's target is not in the load order",
+            ))
+        }
         Some(_) => Wanted::Reference(target_ref(game, actor, def, "")?),
     })
 }
@@ -807,7 +820,9 @@ fn find(game: &Game, nav: &NavGraph, actor: FormId, def: &PackageDef) -> Goal {
         Err(g) => return g,
     };
     let wanted = match wanted(game, actor, def) {
-        Ok(Wanted::Reference(r)) if r == actor => return Goal::Missing("the actor would find itself"),
+        Ok(Wanted::Reference(r)) if r == actor => {
+            return Goal::Missing("the actor would find itself")
+        }
         Ok(w) => w,
         Err(g) => return g,
     };

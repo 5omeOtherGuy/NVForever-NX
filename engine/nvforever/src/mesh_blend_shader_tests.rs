@@ -449,10 +449,12 @@ fn shader_ground_lookup_reads_the_surface_squares() {
     assert!(lookup.contains("terrain_triangle(entry, quadrant, square, f, triangle)"));
     let square = bindings.split("fn terrain_square(").nth(1).unwrap().split("\n}\n").next().unwrap();
     for line in [
-        "let square = min(vec2<i32>(floor(local)), vec2(grid - 1));",
+        "let square = clamp(vec2<i32>(floor(local)), vec2(0), vec2(grid - 1));",
         "let f = local - vec2<f32>(square);",
         "return TerrainSquare(square, f, select(0, 1, f.y > f.x));",
     ] { assert!(square.contains(line), "{line}"); }
+    let material = include_str!("../../nvf-assets/src/nif_material.wesl");
+    assert!(material.contains("pbr_input.diffuse_occlusion = mix(pbr_input.diffuse_occlusion, vec3(1.0), w);"), "full terrain shading blends baked mesh occlusion toward the landscape");
     for line in [
         "@if(MESH_TERRAIN_BLEND) const HEIGHT_GRID: i32 = GRID * SUB;",
         "@if(MESH_TERRAIN_BLEND) const HEIGHT_SPACING: f32 = SPACING / f32(SUB);",
@@ -521,6 +523,12 @@ fn complete_nif_forward_and_prepass_compose_with_both_interfaces() {
             }
         }
     }}}
+    // Compose the blend forward pass with PBR reflections and an environment map active so
+    // the pre-blend reflect_occ capture and diffuse_occlusion mix are validated by naga.
+    let mut reflect_defs = nif_defs(true, true, false, false, HeightLayout::STORED);
+    reflect_defs.push("NVF_PBR_REFLECT".into());
+    reflect_defs.push("ENVIRONMENT_MAP".into());
+    compose(&modules, "embedded://nvf_assets/nif_material.wesl", &reflect_defs);
 }
 
 /// `nif_material.wesl` without the authored materials' debug code (#2981, nvf-assets
@@ -778,6 +786,14 @@ fn terrain_parallax_composes_with_every_folded_variant_and_is_absent_without_its
             let defs: Vec<ShaderDefVal> = terrain_defs(bindless, bake, height, anti, parallax).into_iter().filter(|d| *d != ShaderDefVal::from("VERTEX_UVS_B")).collect();
             compose(&modules, entry, &defs);
         }
+        // #6075: Physical lighting adds the parallax self-shadow wherever the def composes
+        // (the game never asks for the def with anti-tiling: terrain.rs `parallax_def`), and
+        // display-value mode holds none of it.
+        assert!(!on.contains("parallax_self_shadow"), "bindless={bindless} height={height} anti={anti}: no POM self-shadow in display-value mode");
+        let mut phys_defs = terrain_defs(bindless, false, height, anti, true);
+        phys_defs.push("NVF_PHYSICAL_PBR".into());
+        let phys_on = compose(&modules, entry, &phys_defs);
+        assert!(phys_on.contains("parallax_self_shadow"), "bindless={bindless} height={height} anti={anti}: POM self-shadow under Physical lighting");
     }}
     // A bake copy never takes the def (terrain.rs `parallax_def`), but the variant composes.
     compose(&modules, entry, &terrain_defs(true, true, false, false, true));

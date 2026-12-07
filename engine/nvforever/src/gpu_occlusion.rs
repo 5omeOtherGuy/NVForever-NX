@@ -81,6 +81,8 @@ pub fn add_row(app: &mut App, group: &'static str) {
             slider: None,
         },
     );
+    // Read once at the start ([`wanted`]): the row keeps the next start's choice.
+    nvf_play::settings::set_applies_at_start(app, KEY);
 }
 
 /// The plugin; `read_ini`: a `--play` run, whose saved row counts ([`wanted`]).

@@ -7,7 +7,11 @@
 //!   views, but for its head while the view is inside it.
 //! - **First person**: the camera stays fixed to the head: where it was against the head
 //!   bone when the player died, it stays, turning and falling with the head as the
-//!   ragdoll drops.
+//!   ragdoll drops. It never turns to look into the body (owner 2026-12-04, #5840):
+//!   the body is drawn without its head, and a view looking down it showed the cut at the
+//!   neck. No part of the picture, its corners included, comes nearer than [`OFF_BODY`]
+//!   to the way from the head to the neck, as that way is in each frame (the neck bends
+//!   as the ragdoll falls and rolls); held after the easing, so it holds every frame.
 //! - **Third person** (owner 2026-10-25: "don't reposition the camera, keep it where it
 //!   is"): the camera stays where it was when the player died and only turns, to look at
 //!   the body's chest over [`LOOK_IN`] and to keep looking at it if it slides or rolls.
@@ -94,6 +98,16 @@ pub const FOLLOW: f32 = 12.0;
 pub const FLOOR_EYE: f32 = 15.0;
 pub const SINK: f32 = 1.0;
 pub const ROLL: f32 = 1.2;
+/// The least angle between any part of the first-person death picture and the way from
+/// the head bone to the neck, radians [design, owner 2026-12-04 #5840: the view "cannot
+/// turn to certain angles", never down or back into the body]. 95 degrees: with the
+/// picture's edge only at a right angle, its lower edge still showed the collar and
+/// shoulders round the hidden head [observed: smoke frames of death-cam-first-looking-down,
+/// 2026-12-06], which lie a little below the neck's level. The view's forward is kept this
+/// plus half the picture's diagonal field of view off ([`half_diagonal`]).
+pub const OFF_BODY: f32 = 95.0 * std::f32::consts::PI / 180.0;
+/// The bones the head's "into the body" way points to, in order of preference.
+const NECK_BONES: [&str; 3] = ["Bip01 Neck1", "Bip01 Neck", "Bip01 Spine2"];
 /// The camera keeps this far in front of what it would go into, game units.
 pub const WALL_MARGIN: f32 = 8.0;
 /// Where a skipped death camera stands (real seconds after the death): past the fade to
@@ -167,6 +181,9 @@ struct Down {
     last: Option<Transform>,
     /// The ragdoll came to rest (told once).
     rested: bool,
+    /// First person: the least angle between the view and the way into the body, and
+    /// the frames it was kept off it (told when the body rests).
+    off_body: Option<(f32, u32)>,
     /// The fade to black started, and ended (each told once).
     fading: bool,
     black: bool,
@@ -174,8 +191,9 @@ struct Down {
 
 /// Where the camera is held, against what.
 enum View {
-    /// First person: the camera's place and turn in the head bone's frame.
-    Head { bone: usize, at: Vec3, turn: Quat },
+    /// First person: the camera's place and turn in the head bone's frame, and the neck
+    /// bone the view is kept off ([`OFF_BODY`]).
+    Head { bone: usize, at: Vec3, turn: Quat, neck: Option<usize> },
     /// Third person: the bone it looks at, the camera's place and turn when the player died.
     Body { bone: usize, at: Vec3, from: Quat, since: f32 },
     /// No body: the camera as placed when the player died, and the feet (Bevy space).
@@ -276,7 +294,7 @@ pub(crate) fn watch(
                 if cam.downed_in_coop { "no slow motion (down in co-op)".to_string() } else { format!("slow motion ×{SLOW} for {SLOW_END:.1} s") }
             );
             cam.deaths += 1;
-            cam.down = Some(Down { third, real: 0.0, game: 0.0, body, view: None, last: None, rested: false, fading: false, black: false });
+            cam.down = Some(Down { third, real: 0.0, game: 0.0, body, view: None, last: None, rested: false, off_body: None, fading: false, black: false });
         }
         (Some(d), true) => {
             if !virt.is_paused() {
@@ -287,6 +305,9 @@ pub(crate) fn watch(
                 if d.body.is_some() && p.world.ragdoll_asleep(player) {
                     d.rested = true;
                     info!("death camera: the body is on the ground {:.1} s after the death ({:.1} s of game time)", d.real, d.game);
+                    if let Some((least, kept)) = d.off_body {
+                        info!("death camera: the picture's nearest corner stayed {:.1} degrees or more off the way into the body (the view kept off it in {kept} frames)", least.to_degrees());
+                    }
                 }
             }
             // The player's Skip Death Camera tweak: Left Alt, or an attack once its wait is
@@ -399,6 +420,7 @@ fn follow(
     globals: Query<&GlobalTransform>,
     transforms: Query<&Transform, Without<PlayerCamera>>,
     mut cams: Query<&mut Transform, With<PlayerCamera>>,
+    projections: Query<&Projection, With<PlayerCamera>>,
 ) {
     let Some(d) = cam.down.as_mut() else { return };
     let Ok(mut t) = cams.single_mut() else { return };
@@ -409,13 +431,13 @@ fn follow(
         let head = bone(&[HEAD_BONE]).filter(|_| !d.third);
         let chest = bone(&BODY_BONES).filter(|_| d.third);
         d.view = Some(match (head.and_then(|h| Some((h, world(h)?))), chest.and_then(|c| Some((c, world(c)?)))) {
-            (Some((h, (at, turn))), _) => View::Head { bone: h, at: turn.inverse() * (t.translation - at), turn: turn.inverse() * t.rotation },
+            (Some((h, (at, turn))), _) => View::Head { bone: h, at: turn.inverse() * (t.translation - at), turn: turn.inverse() * t.rotation, neck: bone(&NECK_BONES) },
             (_, Some((c, _))) => View::Body { bone: c, at: t.translation, from: t.rotation, since: d.real },
             _ => View::Sink { start: *t, feet: space::to_bevy(player.as_ref().map_or(space::to_game(t.translation), |p| p.feet)) },
         });
     }
     let want = match d.view.as_ref() {
-        Some(View::Head { bone, at, turn }) => {
+        Some(View::Head { bone, at, turn, .. }) => {
             let Some((head, r)) = world(*bone) else { return };
             Transform::from_translation(clear(&mut phys, head, head + r * *at)).with_rotation(r * *turn)
         }
@@ -440,14 +462,62 @@ fn follow(
         None => return,
     };
     let k = 1.0 - (-real.delta_secs() * FOLLOW).exp();
-    let out = match d.last {
+    let mut out = match d.last {
         Some(l) => Transform { translation: l.translation.lerp(want.translation, k), rotation: l.rotation.slerp(want.rotation, k).normalize(), scale: Vec3::ONE },
         None => want,
     };
+    // First person: never looking into the body (`OFF_BODY`), after the easing.
+    if let Some(View::Head { bone, neck: Some(neck), .. }) = d.view.as_ref() {
+        if let (Some((head, _)), Some((neck, _))) = (world(*bone), world(*neck)) {
+            let edge = projections.single().map_or(DEFAULT_HALF_DIAGONAL, half_diagonal);
+            let (rotation, _) = keep_off_body(out.rotation, neck - head, OFF_BODY + edge);
+            let kept = rotation != out.rotation;
+            out.rotation = rotation;
+            let (least, n) = d.off_body.get_or_insert((std::f32::consts::PI, 0));
+            // Measured again on the view drawn: its nearest corner.
+            *least = least.min((rotation * Vec3::NEG_Z).angle_between(neck - head) - edge);
+            *n += u32::from(kept);
+        }
+    }
     if out.translation.is_finite() && out.rotation.is_finite() {
         d.last = Some(out);
         *t = out;
     }
+}
+
+/// Half the diagonal field of view of a camera's picture, radians: how far its corners
+/// are from its forward. An orthographic camera has none.
+pub fn half_diagonal(p: &Projection) -> f32 {
+    match p {
+        Projection::Perspective(p) => {
+            let v = (p.fov * 0.5).tan();
+            (v.hypot(v * p.aspect_ratio)).atan()
+        }
+        _ => 0.0,
+    }
+}
+/// [`half_diagonal`] when the camera's projection cannot be read: a 75 degree horizontal
+/// field of view at 16:10 [design].
+const DEFAULT_HALF_DIAGONAL: f32 = 0.73;
+
+/// `rot` (a camera's turn: forward is -Z) turned the least it takes for its forward to be
+/// `least` or more from `into_body`, and the angle its forward had from it. Left as it is
+/// when already that far off, or when `into_body` has no length.
+pub fn keep_off_body(rot: Quat, into_body: Vec3, least: f32) -> (Quat, f32) {
+    let f = rot * Vec3::NEG_Z;
+    let b = into_body.normalize_or_zero();
+    if b == Vec3::ZERO {
+        return (rot, std::f32::consts::PI);
+    }
+    let angle = f.angle_between(b);
+    if angle >= least {
+        return (rot, angle);
+    }
+    // Turning about b × f takes the forward straight away from b; looking straight into
+    // the body, about the view's own right.
+    let axis = b.cross(f);
+    let axis = if axis.length_squared() > 1e-10 { axis.normalize() } else { rot * Vec3::X };
+    ((Quat::from_axis_angle(axis, least - angle) * rot).normalize(), angle)
 }
 
 fn report(mut exit: MessageReader<AppExit>, cam: Res<DeathCam>) {
@@ -460,6 +530,41 @@ fn report(mut exit: MessageReader<AppExit>, cam: Res<DeathCam>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_view_is_turned_off_the_body_only_as_far_as_it_needs() {
+        let down = Vec3::NEG_Y;
+        let right = std::f32::consts::FRAC_PI_2;
+        // Level, facing -Z, kept a right angle off: left as it is.
+        let (r, a) = keep_off_body(Quat::IDENTITY, down, right);
+        assert!((r * Vec3::NEG_Z).distance(Vec3::NEG_Z) < 1e-4);
+        assert!((a - right).abs() < 1e-5);
+        // Looking 60 degrees down, kept 120 off: turned up to 30 above level, keeping its
+        // heading.
+        let looking_down = Quat::from_rotation_x(-60f32.to_radians());
+        let least = 120f32.to_radians();
+        let (r, a) = keep_off_body(looking_down, down, least);
+        assert!((a - 30f32.to_radians()).abs() < 1e-4);
+        let f = r * Vec3::NEG_Z;
+        assert!((f.angle_between(down) - least).abs() < 1e-4, "{f}");
+        assert!(f.x.abs() < 1e-4 && f.z < 0.0 && f.y > 0.0, "{f}");
+        // Straight down the neck: turned off it all the same.
+        let (r, _) = keep_off_body(Quat::from_rotation_x(-right), down, least);
+        assert!(((r * Vec3::NEG_Z).angle_between(down) - least).abs() < 1e-4);
+        // The way into the body behind the view (a body lying face up, the view looking
+        // up from it): left as it is.
+        let up = Quat::from_rotation_x(1.0);
+        assert_eq!(keep_off_body(up, Vec3::Z, least).0, up);
+        // No way into the body: nothing to keep off.
+        assert_eq!(keep_off_body(looking_down, Vec3::ZERO, least).0, looking_down);
+    }
+
+    #[test]
+    fn the_pictures_corner_is_half_its_diagonal_field_of_view_off_its_forward() {
+        // 90 degrees vertical, square: the corner is atan(sqrt(2)) off.
+        let p = Projection::Perspective(PerspectiveProjection { fov: std::f32::consts::FRAC_PI_2, aspect_ratio: 1.0, ..default() });
+        assert!((half_diagonal(&p) - 2f32.sqrt().atan()).abs() < 1e-5);
+    }
 
     #[test]
     fn the_clock_slows_holds_and_comes_back() {

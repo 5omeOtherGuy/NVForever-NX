@@ -375,7 +375,7 @@ pub fn is_player_action_active(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Val
         4 => yes(s.is_some_and(|s| s.throwing && s.mine)),
         9 => {
             let sights = s.is_some_and(|s| s.iron_sights);
-            yes(sights && !g.awareness.hunted(FormId::PLAYER_REF))
+            yes(sights && !g.player_in_combat())
         }
         _ => none(),
     }

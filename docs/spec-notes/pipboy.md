@@ -593,6 +593,27 @@ root's ECS `Visibility` synchronized with `Rig::shown`.
 
 ### 5.1 STATS
 
+NVForever capture (2026-12-03, 1280 × 720, screen mode): on the 255-plugin
+TTW profile with Vanilla UI Plus and Pip-Boy UI Tweaks, the page buttons
+overlapped the Stats figures and the Items carry-weight value.
+
+[documented: Vanilla UI Plus 9.48, `menus/main/stats_menu.xml` and
+`menus/main/inventory_menu.xml` in the versioned archive] The mod supplies
+its own Stats and Items headings. The Stats XML's `stats_hp_info` describes its
+sizing test as “Widest possible value: HP 333/333”. The changelog says it “Resized the heading
+stat cards at the Pip-Boy Stat and Item menus.” The XML and changelog were the
+sources for the mod layout.
+[Version 9.48 archive](https://www.moddb.com/mods/vanilla-ui-plus/downloads/vanilla-ui-plus-nv)
+and [changelog](https://www.moddb.com/mods/vanilla-ui-plus/news/vanilla-ui-plus-changelog).
+
+[design] The NVForever screen shell keeps its page buttons and matching
+hitboxes on the heading rule (`foot = MAIN.min.y + THICK`) for stock Stats,
+Items and Data pages so they look unchanged. Only when visible heading text
+actually intersects those on-the-line boxes (such as modded heading cards or
+long carry-weight values) does it lift the buttons and hitboxes above the
+heading rule with the tab's vertical padding as clearance (`foot = MAIN.min.y -
+TAB_VERBUF`), capping button height to the canvas top margin.
+
 Implementation: `pipboy/stats/mod.rs` (layout, keys, pointer, test aid), `model.rs` (the
 words and rules), `read.rs` (the records and the player's figures). Sources:
 `menus\main\stats_menu.xml` and the prefabs it includes (`list_box.xml`,
@@ -855,10 +876,20 @@ has the children `ListItemText`, `stats_list_template_number` and `stats_list_te
 |---|---|---|
 | `listindex` | 0 to 6 | the row's place |
 | `string` | the name | `Row::name` (AVIF FULL) |
-| `user1` | the value as text, or the template's -1 for none | `Row::value` (`model::whole`). "--" without the scripts' game: a text value keeps it (`fnv_ui::Value::text`) though it compares as 0 (`Value::num`), so a numeric write would lose it |
+| `user1` | the value as text, or the template's initial negative sentinel for none | `Row::value` (`model::whole`). "--" without the scripts' game: a text value keeps it (`fnv_ui::Value::text`) though it compares as 0 (`Value::num`), so a numeric write would lose it |
 | `user0`, `user2` | whether the mark shows, and the mark | `Row::mark` (`model::modified_mark`) |
 | `height` | a height the template gives is kept; otherwise the text's measured height + the row's `_VerticalSpacing`, or 20 where that reads 0 [hypothesis: the prefab's comment; the derived 52 above agrees at one size] | the row's text as measured |
 | `_y` | the height of the rows above | the same |
+
+[design] Restore the row template's initial finite negative no-value marker when
+a row has no display number. Use the stock -1 when the template supplies no such
+marker.
+
+[documented: Vanilla UI Plus 9.48, `menus/main/stats_menu.xml:2428–2459`]
+The mod's `user1` comment says “List item number (-999.99 means don't show)”.
+Its number tile compares `user1` against that marker to decide whether it is
+visible. Only the menu XML was consulted.
+[Version 9.48 archive](https://www.moddb.com/mods/vanilla-ui-plus/downloads/vanilla-ui-plus-nv).
 
 Everything else about a row, the list and the highlight box: the file works this out at run time.
 The hand-built constants are not transplanted. The template gives a row no `id` and no `xup` or
@@ -911,6 +942,17 @@ string rule, LEGAL.md: a word NVForever writes, none taken from the original's s
 What the original does with it: not known; capture.
 
 **What the page needs of `screen()`**, the question menu-xml.md §4.2 leaves open for the Pip-Boy.
+[design] Measure Globals text tiles without an authored width through the
+game-font measurement path before menu updates, including when the stock HUD
+defers its writes. Stats XML can use those samples to position signed modifiers.
+For example, [Vanilla UI Plus 9.48](https://www.moddb.com/mods/vanilla-ui-plus/downloads/vanilla-ui-plus-nv)
+copies the `width` of `child(font1)` into `_VUI+FontW_1` in
+`menus/globals.xml:84–99`. The extra-label expression in
+`menus/main/stats_menu.xml:2475–2487` comments that it sets the modifier
+“to the left of the value for better alignment” and subtracts a spacing
+computed from the selected font's sample [documented: the distributed menu XML].
+Only the menu XML was consulted.
+
 Neither `stats_menu.xml` nor any file it includes reads `screen()`; only `globals.xml` does, for
 `_line_thickness`: 2 on a PC, times `resolutionconverter`. The canvas comes from that file's
 `_pipboy_width` and `_pipboy_height` [observed: by fnvtool bsa extract, every include searched].

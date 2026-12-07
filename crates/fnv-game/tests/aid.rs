@@ -5,6 +5,9 @@
 
 use crate::common;
 
+#[path = "aid/threshold_reeval.rs"]
+mod threshold_reeval;
+
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::functions::{actor_value, add_actor_value_damage, set_actor_value_current, Ctx};
@@ -1205,8 +1208,6 @@ fn set_hardcore_stage_threshold_takes_effect_on_stage_evaluation() {
     assert!(has_stage(&g));
 
     run_q(&mut g, "SetHardcoreStageThreshold Water1 200");
-    assert!(has_stage(&g));
-    g.frames(1);
     assert!(!has_stage(&g));
 }
 

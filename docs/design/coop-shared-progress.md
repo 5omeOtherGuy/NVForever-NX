@@ -142,5 +142,21 @@ A guest's save never makes the host write a save of its own (`Progress::Save`, h
   (`Game::story_gate`, `STORY_NEAR`); a script's own StartConversation is not held.
 - **Story locks.** Only a story script's DisablePlayerControls (a quest's script or stage, a
   dialogue result, a trigger volume's script) holds the guests (`Game::story_locks`).
+- **A script's move of the host (`[design]`).** When a script moves the host's player
+  (`MoveTo`), the guests within `STORY_NEAR` of where it stood are summoned to the new spot
+  (one loading screen; the same spot again within 2 s is one trip). A guest farther off goes
+  too only if it was in the host's own place (the same worldspace or interior cell) and the
+  nav search finds no walkable way to the new spot (#5364: a bunker whose only door needs a
+  key); one in another worldspace or cell stays where it is (#6112: the Lucky 38 elevators
+  move the host to the penthouse behind locked doors). A guest in the host's cell far from
+  the host is still pulled. A guest summoned within the last 15 s counts as at the summon's
+  place while it loads. Single player has no guests and is unchanged.
 - **Story guards.** NVForever's fallbacks for scenes seen to stall with several players
   (`crate::story_guards`); they run only in a co-op game.
+
+## The world's pause (`[design]`)
+- The shared world pauses only when every player in play is in a menu at once; one player in a menu never stops it for the others. Single player is unchanged.
+- Which menus count: the pause menu, the Pip-Boy, other full menus and a conversation. The console's free camera and a photo view are not menus (they do not hold the world).
+- A player who is lost (no packets for a while) does not count as in play, so a dropped connection cannot keep the world running or hold it paused.
+- The symbol: two bars at the top left, shown while the whole world is paused.
+- The in-menu state travels as `more_flag::IN_MENU` in a player's state (protocol version 156); an older build refuses the join.

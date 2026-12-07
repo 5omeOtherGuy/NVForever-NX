@@ -15,14 +15,14 @@ fn acknowledge_materials_skips_when_settled_and_rechecks_on_rev_or_hold_change()
 
     // Empty set settles on the first frame (ready.len() == 0 == all_count).
     app.update();
-    assert!(shared.ready.lock().unwrap().is_empty());
+    assert!(shared.snapshot().is_empty());
 
     // Inject a sentinel into `shared.ready` to verify settled_state skips rewriting on steady frames.
     let sentinel = AssetId::<NifBlendMaterial>::default();
-    shared.ready.lock().unwrap().insert(sentinel);
+    shared.mark_ready(sentinel);
     app.update();
     assert!(
-        shared.ready.lock().unwrap().contains(&sentinel),
+        shared.usable(sentinel),
         "settled steady frame must skip rebuilding shared.ready",
     );
 
@@ -30,16 +30,16 @@ fn acknowledge_materials_skips_when_settled_and_rechecks_on_rev_or_hold_change()
     app.world_mut().resource_mut::<ReadinessInput>().ids_rev += 1;
     app.update();
     assert!(
-        !shared.ready.lock().unwrap().contains(&sentinel),
+        !shared.usable(sentinel),
         "ids_rev bump must re-run acknowledgement",
     );
 
     // Changing `hold` also invalidates `settled_state`.
-    shared.ready.lock().unwrap().insert(sentinel);
+    shared.mark_ready(sentinel);
     shared.hold(1);
     app.update();
     assert!(
-        !shared.ready.lock().unwrap().contains(&sentinel),
+        !shared.usable(sentinel),
         "hold step change must re-run acknowledgement",
     );
 }
@@ -101,7 +101,7 @@ fn follow_coverage_in_place_edit_and_asset_modified_invalidate_settled_readiness
     app.update();
 
     let sentinel = AssetId::<NifBlendMaterial>::default();
-    shared.ready.lock().unwrap().insert(sentinel);
+    shared.mark_ready(sentinel);
     blends.get_mut(&handle).unwrap().extension.mesh_terrain_origin.z = 2.0;
     for (_, applied) in variants.surfaces.values_mut() {
         *applied = None;
@@ -114,7 +114,7 @@ fn follow_coverage_in_place_edit_and_asset_modified_invalidate_settled_readiness
     }
     app.update();
     assert!(
-        !shared.ready.lock().unwrap().contains(&sentinel),
+        !shared.usable(sentinel),
         "in-place follow_coverage edit must invalidate settled_state and re-run acknowledgement",
     );
 }

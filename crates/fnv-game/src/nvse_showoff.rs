@@ -13,6 +13,9 @@ use fnv_sim::FormId;
 /// The events' names as SetEventHandler takes them, lower case.
 pub const ON_ADD: &str = "showoff:onadd";
 pub const ON_EXPLOSION_HIT: &str = "showoff:onexplosionhit";
+pub const ON_EXPLOSION_HIT_ANY_REF: &str = "showoff:onexplosionhitanyref";
+pub const ON_PRE_PROJECTILE_EXPLODE: &str = "showoff:onpreprojectileexplode";
+pub const ON_PROJECTILE_IMPACT: &str = "showoff:onprojectileimpact";
 pub const ON_PRE_SCRIPTED_ACTIVATE: &str = "showoff:onprescriptedactivate";
 pub const ON_PRE_ACTIVATE_INVENTORY_ITEM: &str = "showoff:onpreactivateinventoryitem";
 pub const ON_PRE_ACTIVATE_INVENTORY_ITEM_ALT: &str = "showoff:onpreactivateinventoryitemalt";
@@ -162,6 +165,77 @@ impl Game<'_> {
         let out = self.showoff.explosion_damage.unwrap_or(damage);
         self.showoff.explosion_damage = before;
         out
+    }
+
+    /// Whether a `ShowOff:OnExplosionHitAnyRef` handler is registered: the engine looks
+    /// for the references a blast reaches only then (docs/spec-notes/ext-showoff.md §2a).
+    pub fn explosion_hit_any_ref_heard(&self) -> bool {
+        self.handled(ON_EXPLOSION_HIT_ANY_REF)
+    }
+
+    /// ShowOff:OnExplosionHitAnyRef, before a blast's damage reaches any reference, an
+    /// actor or not: calling reference (`GetSelf`/`ThisAlt`) the live explosion, argument 1
+    /// the reference hit, argument 2 the source actor (`0` when none). Handlers read and
+    /// change the damage with `GetExplosionHitDamage` / `SetExplosionHitDamage`, a change
+    /// carrying on to later handlers [documented: GECK wiki ShowOff:OnExplosionHitAnyRef,
+    /// ShowOff 1.80, "runs before damage is applied"]. Returns the damage to deal; free
+    /// when no handler is registered. For an actor the engine runs it after
+    /// ShowOff:OnExplosionHit, with that event's damage [hypothesis: the order].
+    pub fn explosion_hit_any_ref(
+        &mut self,
+        explosion_ref: Option<FormId>,
+        target: FormId,
+        source: Option<FormId>,
+        damage: f64,
+    ) -> f64 {
+        if !self.handled(ON_EXPLOSION_HIT_ANY_REF) {
+            return damage;
+        }
+        let before = self.showoff.explosion_damage.replace(damage);
+        self.dispatch_event(
+            "ShowOff:OnExplosionHitAnyRef",
+            vec![XVal::Ref(target.0), XVal::Ref(source.map_or(0, |s| s.0))],
+            explosion_ref,
+        );
+        let out = self.showoff.explosion_damage.unwrap_or(damage);
+        self.showoff.explosion_damage = before;
+        out
+    }
+
+    /// ShowOff:OnPreProjectileExplode, as a projectile is about to explode: calling
+    /// reference the projectile, arguments `(owner, bIsDetonationNotPrevented)`; a
+    /// handler's `SetFunctionValue 0` prevents it, one handler preventing is enough, and
+    /// later handlers see `0` [documented: GECK wiki ShowOff:OnPreProjectileExplode,
+    /// ShowOff 1.70; filters `0::` the projectile's type, `2::` the flag, `"priority"::`].
+    /// Whether it goes off; free when no handler is registered.
+    pub fn pre_projectile_explode(&mut self, projectile: FormId, owner: Option<FormId>) -> bool {
+        if !self.handled(ON_PRE_PROJECTILE_EXPLODE) {
+            return true;
+        }
+        let owner = owner.map_or(0, |o| o.0);
+        self.dispatch_pre_event(
+            "ShowOff:OnPreProjectileExplode",
+            Some(projectile),
+            None,
+            true,
+            |allowed| vec![XVal::Ref(owner), XVal::Num(if allowed { 1.0 } else { 0.0 })],
+        )
+    }
+
+    /// ShowOff:OnProjectileImpact, when a shot hits anything, the terrain too: calling
+    /// reference the projectile, arguments `(owner, weapon, impacted reference)` (`0` for
+    /// the terrain) [documented: GECK wiki ShowOff:OnProjectileImpact, ShowOff 1.50;
+    /// filters by argument index, e.g. `1::SunnyREF 3::Player`]. Free when no handler is
+    /// registered.
+    pub(crate) fn showoff_projectile_impact(&mut self, projectile: FormId, owner: FormId, weapon: FormId, what: FormId) {
+        if !self.handled(ON_PROJECTILE_IMPACT) {
+            return;
+        }
+        self.dispatch_event(
+            "ShowOff:OnProjectileImpact",
+            vec![XVal::Ref(owner.0), XVal::Ref(weapon.0), XVal::Ref(what.0)],
+            Some(projectile),
+        );
     }
 
     /// Convenience wrapper for [`Game::explosion_hit_with_context`] when no live

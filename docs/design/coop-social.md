@@ -101,8 +101,69 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
   nothing and the wheel never opens; a session ending closes the wheel and ends the emote
   playing. Smoke: `emote-wheel-hosted` (a hosted lobby) and `emote-wheel-single-player`.
 
+## Explosions (`nvf_coop::repl::Blast`, nvforever `coop/replication.rs`)
+
+- [design] Every player's game shows and sounds a blast the others caused: a projectile's, a
+  throw's or a charge's (item kind 0x13, net `VERSION` 150), so a grenade or a missile
+  that goes off in one game is seen and heard in all. Damage is not part of it: it already
+  reaches the host's world as hits.
+- Authority: the host sends every blast its own player and its NPCs caused. A guest sends
+  only the blasts its own player caused. The host checks a guest's blast (the position
+  finite and within 30000 units of the guest's feet by its last state, an explosion
+  record when the host knows its forms), shows it and forwards it to the other guests,
+  never back to the guest that sent it. A game that receives a blast only shows it
+  (`ExplosionFx.own` false) and does not send it on.
+- Limits: a guest's blasts are rate-limited by the host's guard to a burst of 24 and
+  12 a second (a volley or a thrown handful, each with a water splash beside it).
+- Known limits: mines, scripts', destructibles' and gas clouds' blasts stay in their own game,
+  as they do outside co-op. The missile and Meltdown legs are covered by unit tests only.
+- A guest's Meltdown: the guest's stand-in holds no perks, so the guest's state carries
+  `more_flag::MELTDOWN` (0x10, net `VERSION` 162) while its player has the perk. For an
+  Energy Weapons kill by that guest the host gives off one Meltdown explosion at the killer's
+  place and sends it to every game like any other blast.
+- Single player is unchanged: `ExplosionFx.shared` only gates sending.
+- No smoke scenario: the test guest (`NVF_COOP_TEST_GUEST`) has no window and causes
+  nothing, so a hosted lobby can reach only the host's send (`replication: an explosion ...
+  goes to N guest(s)`), not a guest's send or either game showing a blast. The pieces are
+  unit-tested (the guard's rate, `check_blast`, which blasts are shared).
+
 ## Settings
 
-Gameplay > Co-op: `name-tags`, `name-tag-near`, `name-tag-far`, `kill-in-conversation`. All
-four are greyed while the Co-op switch is off. Their entries are in
-[settings-reference](../settings-reference.md).
+Gameplay > Co-op: `name-tags`, `name-tag-near`, `name-tag-far`. All three are greyed while the
+Co-op switch is off. Their entries are in [settings-reference](../settings-reference.md).
+
+## The Lobby menu (pause menu)
+
+With Co-op on, the pause menu has a **Lobby** entry between Co-op and Photo Mode (the same
+condition as the Co-op entry: the Co-op switch is on), also for a guest in a lobby. It opens the Lobby
+menu (`crate::lobby::Mode::Options`; smoke `coop-lobby-page`, `coop-lobby-settings-page`), one menu
+with three tabs; Back closes it to the pause menu. The Co-op screen has no Lobby button. What is on each tab is a row of the table in
+`nvf_play::lobby_settings` (one place to add a setting):
+
+- **Gameplay** (the host's): friendly fire (off by default), players can kill NPCs in conversation
+  (`kill-in-conversation`), asking before players join.
+- **Progression**: a guest's own switch, Quest Sync (and its Questlines): whether the host's quest progress
+  also counts in the guest's own save (`quest-sync`; a guest in a lobby with a character has it as the Quest
+  Sync button, the same answer). It does nothing for the host of an open lobby and is greyed there. The rest
+  of Progression is the host's (party mode lands here as a host row of its own, which does not need the
+  guest's switch).
+- **Social**: **Emotes** (the wheel's eight slots, a slot then its emote, each player's own, kept in their
+  home: `crate::emotes::EmoteSlots`; the list scrolls with the cursor (Up/Down, Page Up/Down, Home/End,
+  the mouse wheel), marks the emote now in the slot "(this slot)" and any other slot that has an emote
+  (choosing it swaps the two); one press assigns and returns to the slots, Back/Esc steps out one level),
+  and the host's games options (extra co-op games). Future settings go here.
+
+Who changes what: the host edits Gameplay, Progression and Social's games options; they are kept in
+`coop-lobby.ini` beside `NVForever.ini` so they stay as they are after a lobby closes, and new lobbies start
+from them (`nvf_play::lobby_settings`). A guest sees the host's values there, read-only and greyed with "Set by
+the host." (sent in `Effect::Lobby`). A guest changes exactly two things, both saved in its own home the same
+way: its progression switch (`coop-lobby.ini`) and its emotes (`emote-slots.txt`). Voice chat and the name
+tags stay where they are (the Settings page). The rows that were Settings rows on main (killing in
+conversation, asking before joining) start from their old `[Settings]` line, once.
+- **Extra co-op games** (`extra-coop-games`, off by default): the host's switch for every game NVForever
+  adds that the original does not have. **Nothing reads it yet**: no added game is in this build (a player
+  against player Caravan is planned), so the row has no effect today. The host's choice will count for the party: the host sends it
+  (`Effect::Games`, when it changes and when a guest's stream starts), a guest sees it greyed and its
+  own game follows it, and it is back to its own row when the session ends. Each added game gates on
+  `nvf_play::extra_games::enabled` or `on`: with it off, its wheel entry, table props and prompts do not
+  appear, and the host refuses a guest's message for it. The original's games are never gated.

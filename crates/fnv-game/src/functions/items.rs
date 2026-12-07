@@ -34,7 +34,9 @@ fn hide_flag(a: &Args, i: usize) -> bool {
 
 /// `Container.AddItem item count [silent]`: leveled lists resolve as in Layer 4; OnAdd
 /// runs on the item's script [documented: GECK wiki AddItem, once per item in the count;
-/// here once per call, hypothesis].
+/// here once per call, hypothesis]. A `count` of `0` adds nothing and is a silent no-op
+/// [hypothesis: matching RemoveItem count 0, #1113]; negative counts still fail with
+/// `BadCount`.
 /// The condition AddItem gives a weapon or armour (see [`add_item`]).
 pub const ADDED_CONDITION: f32 = 0.999;
 
@@ -50,6 +52,9 @@ pub fn add_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 fn add_item_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let to = ctx.subject()?;
     let count = a.int(1)?;
+    if count == 0 {
+        return none();
+    }
     let silent = hide_flag(a, 2);
     for item in items(g, a.form(0)?) {
         // A weapon or armour given by AddItem comes at 99.9% of its health [observed: the
@@ -83,12 +88,29 @@ fn mark_item_menu_refresh(g: &mut Game) {
 /// OnUnequip run for what changed (owner's playtest list 7 item 12: Trudy is given a
 /// shotgun by VMS16 stage 70 and fought unarmed).
 pub fn review_equipment(g: &mut Game, actor: FormId) {
+    review_equipment_for(g, actor, "given an item");
+}
+
+/// A living actor whose inventory the player changed in the container menu (a
+/// companion's trade screen: his outfit taken, armour given) reviews it as AddItem makes
+/// him, once the menu closes: he wears the best armour and holds the best weapon he
+/// carries (#6092: Boone, his Merc Grunt outfit taken, stayed unarmoured with armour in his
+/// pack until a cell change). Whether the original reviews on every trade or only when
+/// items are added is observer check 6092-companion-trade-rearm [hypothesis]; the review itself is AddItem's.
+pub fn review_after_trade(g: &mut Game, actor: FormId) {
+    if actor == FormId::PLAYER_REF || g.is_dead(actor) {
+        return;
+    }
+    review_equipment_for(g, actor, "his inventory changed in the container menu");
+}
+
+fn review_equipment_for(g: &mut Game, actor: FormId, why: &str) {
     let changed = g.world.review_equipment(actor);
     if changed.is_empty() {
         return;
     }
     for (item, off) in changed {
-        tracing::info!("equipment review: {} {actor} equips {} {item} (given an item){}", g.data.name(actor), g.data.name(item), if off.is_empty() { String::new() } else { format!(" in place of {}", off.iter().map(|o| g.data.name(*o)).collect::<Vec<_>>().join(", ")) });
+        tracing::info!("equipment review: {} {actor} equips {} {item} ({why}){}", g.data.name(actor), g.data.name(item), if off.is_empty() { String::new() } else { format!(" in place of {}", off.iter().map(|o| g.data.name(*o)).collect::<Vec<_>>().join(", ")) });
         for u in off {
             g.item_event(actor, u, event::ON_UNEQUIP, Some(Value::Ref(actor.0)));
         }
@@ -515,7 +537,9 @@ pub fn remove_all(g: &mut Game, from: FormId, how: &RemoveAll) -> Result<(), Str
 /// `container.AddItemHealthPercent item count health [hidden]`: AddItem with the items
 /// at that condition (a fraction, 0.85 for 85%) [documented: catalogue notes]. A
 /// leveled list resolves as AddItem, its items at the given condition rather than the
-/// list's own (`World::add_item_at_condition`).
+/// list's own (`World::add_item_at_condition`). A `count` of `0` adds nothing and is a
+/// silent no-op [hypothesis: matching RemoveItem count 0, #1113]; negative counts still
+/// fail with `BadCount`.
 pub fn add_item_health_percent(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     story_items(g, ctx, |g| add_item_health_percent_now(g, ctx, a))
 }
@@ -524,6 +548,9 @@ fn add_item_health_percent_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Valu
     let to = ctx.subject()?;
     let item = a.form(0)?;
     let count = a.int(1)?;
+    if count == 0 {
+        return none();
+    }
     let health = a.num(2)?.clamp(0.0, 1.0) as f32;
     if g.world.forms.leveled(item).is_some() {
         let silent = hide_flag(a, 3);

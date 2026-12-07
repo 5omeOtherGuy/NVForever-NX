@@ -1020,6 +1020,28 @@ fn a_place_near_loaded_collision_only_is_refused_and_a_character_goes_exactly_wh
     assert_eq!(p.npc_spot(7, [at[0] + 5.0, at[1], at[2]]), Err(NpcSpotRefused::NoRoom));
 }
 
+/// #5397: adding an actor read the drawn ground under it with a ray after the character had
+/// joined the world, and that ray rebuilt the whole broad and narrow phase for a ground it
+/// leaves characters out of. The ray now comes first, and the body sits where it did.
+#[test]
+fn adding_an_actor_reads_the_drawn_ground_without_a_query_rebuild() {
+    let (d, sim) = (play_data(), sim());
+    let ctx = LoadCtx { d: &d, sim: &sim, data: None };
+    let mut p = PhysState { fake: Some(fake_cell), loader: loader::Loader::manual(), ..Default::default() };
+    let start = centre(0, 0);
+    p.stream(&ctx, start, CELLS_PER_FRAME);
+    let at = [start[0] + 200.0, start[1] + 200.0, 200.0];
+    let ground = p.ground_below(at, 0.0, 400.0).expect("terrain under the place").point[2];
+    let before = p.world.refresh_stats().refreshes;
+    assert!(p.add_npc(7, [at[0], at[1], ground + 1.0]));
+    assert_eq!(p.world.refresh_stats().refreshes, before, "adding an actor rebuilt the world's queries");
+    let ch = p.npcs[&7].ch.clone();
+    let sink = p.npcs[&7].sink;
+    let later = super::drawn_sink(&ch, p.drawn_ground(&ch));
+    assert_eq!(p.world.refresh_stats().refreshes, before + 1, "the same ray after the add rebuilds the world: what the old order ran");
+    assert!((sink - later).abs() < 1e-4, "the sink is the drawn ground's: {sink} against {later}");
+}
+
 /// #3428: a placed item of several dynamic bodies (the teddy bear) becomes one dynamic
 /// body, which the grab key can hold; a fixture of several (a hanging lamp, base STAT or
 /// ACTI) is left for `hold_jointed`; an item of one body or with a fixed part is left too.

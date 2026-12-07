@@ -46,7 +46,7 @@ fn trait_path_cache_clears_on_shape_change_and_keeps_missing_visible_semantics()
     let menu = ui.load_menu(&src, "m.xml").unwrap();
     ui.update();
 
-    // Missing <visible> trait still returns None (vanilla behavior preserved).
+    // An implicit default for scripts does not add a slot to the authored tile.
     assert_eq!(ui.get_float("M/Box/visible"), None);
     assert!(!ui.set_float("M/Box/visible", 0.0));
 
@@ -59,7 +59,34 @@ fn trait_path_cache_clears_on_shape_change_and_keeps_missing_visible_semantics()
     ui.unload_tile(box_id);
     assert!(ui.trait_path_cache_last.is_empty());
     assert_eq!(ui.get_float("M/Box/x"), None);
+    assert_eq!(ui.missing_visibility_target("M/Box/visible", Count::FromLast), None);
     assert!(ui.is_live(menu));
+}
+
+#[test]
+fn authored_and_cloned_visibility_targets_require_unique_complete_paths() {
+    let src = MemSource::default().with("menu.xml", r#"
+        <menu name="M">
+            <rect name="Row"/><rect name="Row"><image name="Icon"/></rect>
+            <rect name="Row:Label"/>
+            <rect name="Hidden"><visible>&false;</visible></rect>
+            <template name="QuestRow"><rect name="Quest"/></template>
+        </menu>
+    "#);
+    let mut ui = Ui::new();
+    ui.load_menu(&src, "menu.xml").unwrap();
+    let target = |ui: &Ui, path: &str| ui.missing_visibility_target(path, Count::FromLast);
+    for path in ["M/Row/visible", "M/*/visible", "M/Hidden/visible", "M/QuestRow/visible", "strings()/visible"] {
+        assert_eq!(target(&ui, path), None, "{path}");
+    }
+    for path in ["M/Row:0", "M/Row:1", "M/Row:Label", "M/*/Icon"] {
+        assert_eq!(target(&ui, &format!("{path}/Visible")), ui.find_tile(path));
+        assert!(ui.find_tile(path).is_some(), "{path}");
+    }
+    assert_eq!(target(&ui, "M/Quest/visible"), None);
+    let quest = ui.add_from_template(&src, "M", "QuestRow", None).unwrap();
+    assert_eq!(target(&ui, "M/Quest/visible"), Some(quest));
+    assert_eq!(ui.get_float("M/Quest/visible"), None);
 }
 
 #[test]

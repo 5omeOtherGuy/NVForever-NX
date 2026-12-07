@@ -549,7 +549,7 @@ fn apply(world: &mut World, intent: Intent) {
                     if !s.active.eq_ignore_ascii_case(&w.read_back.name) {
                         // The Graphics row did not take it (greyed, or out of reach now): the
                         // presets' own pick, so the new file is what the panel shows.
-                        info!("visual preset editor: the Graphics row did not take {}; picked for this run", w.read_back.name);
+                        info!("visual preset editor: the Graphics row did not take {}; picked directly (the Graphics row saves it as the choice)", w.read_back.name);
                         s.pick(&w.read_back.name);
                     }
                     world.resource_mut::<PresetEditor>().modal = Modal::None;

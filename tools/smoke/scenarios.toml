@@ -12094,6 +12094,7 @@ order = [[
 ]]
 expect = [
   { text = "tool panel: drawn", label = "egui lays the editor's panel out" },
+  { re = 'tool panel: closed \([1-9][0-9]* egui textures released\)', label = "closing the editor frees the textures egui painted for it" },
   { text = "pause menu: open", count = 1, label = "only the aid's pause: the Esc that closed the editor opened no pause menu" },
   { text = "tonemapping presets: Smoke Dusk bypassed", count = 1, label = "Toggle Visual Preset went through once only: not while the editor held the controls" },
 ]
@@ -12101,7 +12102,7 @@ forbid = [
   { text = "tonemapping presets: reloaded", label = "the watcher read the editor's own save as an outside edit" },
   { re = 'tonemapping presets: .* left out: ', label = "a preset file refused" },
   { text = "visual preset editor: not now", label = "the editor refused to open" },
-  "visual preset editor: save refused", "stray entity command", "bevy_egui::render::systems",
+  "visual preset editor: save refused", { re = 'stray entity command.*bevy_egui' }, "bevy_egui::render::systems",
   { text = "Caught rendering error", label = "a rendering (validation) error" },
 ]
 

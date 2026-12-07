@@ -227,10 +227,21 @@ fn redeclaration_errors_and_new_game_or_reload_reset_console_locals() {
 fn implicit_let_bindings_compound_ops_ar_sv_construct_vars_and_reset() {
     let f = fixture();
     let mut g = game(&f);
-    let run = |g: &mut Game<'_>, line: &str| g.run_console_line(line, RunCtx::default()).unwrap().value;
+    let run = |g: &mut Game<'_>, line: &str| g.run_console_line_with_repl(line, RunCtx::default(), true).unwrap().value;
 
     let arrays_before = g.ext.arrays.len();
     let strings_before = g.ext.strings.len();
+
+    // Outside REPL mode (both 2-arg `run_console_line` and `run_console_line_with_repl(..., false)`),
+    // undeclared `let` / `:=` must NOT bind a local.
+    assert!(g.run_console_line("let count := 10", RunCtx::default()).is_err());
+    assert!(!g.has_console_local("count"));
+    assert!(g.run_console_line("bare_x := 10", RunCtx::default()).is_err());
+    assert!(!g.has_console_local("bare_x"));
+    assert!(g.run_console_line_with_repl("let count := 10", RunCtx::default(), false).is_err());
+    assert!(!g.has_console_local("count"));
+    assert!(g.run_console_line_with_repl("bare_x := 10", RunCtx::default(), false).is_err());
+    assert!(!g.has_console_local("bare_x"));
 
     // Implicit `let` infers numeric, ref, string_var, and array_var types from the RHS value.
     assert_eq!(run(&mut g, "let n := 20"), Some("20".into()));
@@ -272,7 +283,7 @@ fn implicit_let_bindings_compound_ops_ar_sv_construct_vars_and_reset() {
 
     // Inline function call (`GetInventoryWeight` on player).
     let on_player = RunCtx { self_ref: Some(FormId::PLAYER_REF), ..Default::default() };
-    assert!(g.run_console_line("GetInventoryWeight", on_player).unwrap().value.is_some());
+    assert!(g.run_console_line_with_repl("GetInventoryWeight", on_player, true).unwrap().value.is_some());
 
     // Existing global is updated in place rather than shadowed by an implicit local.
     assert_eq!(run(&mut g, "let ConsoleTestGlobal := 25"), Some("25".into()));
@@ -281,19 +292,19 @@ fn implicit_let_bindings_compound_ops_ar_sv_construct_vars_and_reset() {
 
     // Failing implicit `let` leaves REPL locals clean and sweeps temporary arrays on error.
     let arrays_now = g.ext.arrays.len();
-    assert!(g.run_console_line("let bad_rt := 1 / 0", RunCtx::default()).is_err());
+    assert!(g.run_console_line_with_repl("let bad_rt := 1 / 0", RunCtx::default(), true).is_err());
     assert!(!g.has_console_local("bad_rt"));
-    assert!(g.run_console_line("let bad_arr := (ar_Size (ar_List 1, 2)) / 0", RunCtx::default()).is_err());
+    assert!(g.run_console_line_with_repl("let bad_arr := (ar_Size (ar_List 1, 2)) / 0", RunCtx::default(), true).is_err());
     assert!(!g.has_console_local("bad_arr"));
-    assert!(g.run_console_line("let bad_syn := 1 +", RunCtx::default()).is_err());
+    assert!(g.run_console_line_with_repl("let bad_syn := 1 +", RunCtx::default(), true).is_err());
     assert!(!g.has_console_local("bad_syn"));
     assert_eq!(g.ext.arrays.len(), arrays_now);
 
     // Multi-byte UTF-8 input across byte 3 never panics in `parse_implicit_let`, and OBScript
     // keywords cannot be implicitly bound as REPL locals.
-    assert!(g.run_console_line("ab\u{00e9}", RunCtx::default()).is_err());
-    assert!(g.run_console_line("\u{00e9}\u{00e9}", RunCtx::default()).is_err());
-    assert!(g.run_console_line("let return := 1", RunCtx::default()).is_err());
+    assert!(g.run_console_line_with_repl("ab\u{00e9}", RunCtx::default(), true).is_err());
+    assert!(g.run_console_line_with_repl("\u{00e9}\u{00e9}", RunCtx::default(), true).is_err());
+    assert!(g.run_console_line_with_repl("let return := 1", RunCtx::default(), true).is_err());
     assert!(!g.has_console_local("return"));
 
     // `console_repl_vars` lists all persistent locals with types and formatted values.

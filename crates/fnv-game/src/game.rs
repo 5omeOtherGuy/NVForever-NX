@@ -4756,13 +4756,24 @@ impl<'a> Game<'a> {
     /// Compile and run one interactive console line with persistent console locals and
     /// transparent expression/statement result printing (`docs/design/console.md`).
     ///
+    /// Delegates to [`Self::run_console_line_with_repl`] with `repl_mode: false` so default
+    /// console execution never performs implicit undeclared `let` / `:=` REPL bindings.
+    pub fn run_console_line(&mut self, line: &str, ctx: RunCtx) -> Result<ConsoleLineResult, String> {
+        self.run_console_line_with_repl(line, ctx, false)
+    }
+
+    /// Compile and run one interactive console line with persistent console locals,
+    /// transparent expression/statement result printing (`docs/design/console.md`), and
+    /// explicit OBScript REPL mode gating.
+    ///
     /// Compile-mode selection happens strictly before execution so a failing side effect
     /// is never retried. Bare declarations (`int x`, `array_var a`, ...) persist their
-    /// slots with `value: None`; implicit `let <name> := <expr>` bindings infer their
-    /// REPL variable type (`float`, `ref`, `string_var`, `array_var`) from the evaluated
-    /// expression result; initializers, assignments, extender/vanilla calls, and bare
-    /// expressions return their formatted result value before temporary arrays are swept.
-    pub fn run_console_line(&mut self, line: &str, ctx: RunCtx) -> Result<ConsoleLineResult, String> {
+    /// slots with `value: None`; when `repl_mode` is `true`, implicit `let <name> := <expr>`
+    /// (or `<name> := <expr>`) bindings infer their REPL variable type (`float`, `ref`,
+    /// `string_var`, `array_var`) from the evaluated expression result [design]; initializers,
+    /// assignments, extender/vanilla calls, and bare expressions return their formatted
+    /// result value before temporary arrays are swept.
+    pub fn run_console_line_with_repl(&mut self, line: &str, ctx: RunCtx, repl_mode: bool) -> Result<ConsoleLineResult, String> {
         use fnv_script::compile::{lex, parse};
         use fnv_script::ir::XExpr;
         use fnv_script::vm::XVal;
@@ -4772,41 +4783,44 @@ impl<'a> Game<'a> {
             return Ok(ConsoleLineResult { value: None, warnings: Vec::new() });
         }
         // Implicit `let x := expr` (or `x := expr`) for an undeclared REPL variable [design]:
-        // evaluate RHS first so compile/runtime errors never pollute the REPL scope.
-        if let Some((name, rhs)) = Self::parse_implicit_let(line) {
-            if self.can_implicitly_bind_console_local(name) {
-                let expr_src = format!("eval ({rhs})");
-                let (c, ref_vars, d, warnings) = self.compile_console_candidate(&expr_src)?;
-                let new_vars = c.variables.clone();
-                let unit = self.leak_console_unit(&expr_src, c, d);
-                self.commit_console_locals(new_vars, ref_vars);
-                let val = self.run_console_unit_raw(unit, ctx)?.unwrap_or(XVal::Num(0.0));
-                let shown = crate::functions::console::expression_result(self, &val);
-                let (var_ty, is_ref, stored) = match &val {
-                    XVal::Num(n) => (VarType::FloatOrRef, false, Value::Num(*n)),
-                    XVal::Ref(r) => (VarType::FloatOrRef, true, Value::Ref(*r)),
-                    XVal::Str(s) => {
-                        let id = self.ext.new_string(s.clone());
-                        (VarType::Other("string_var".into()), false, Value::Num(id as f64))
+        // active only in REPL mode (`repl_mode == true`); evaluate RHS first so compile/runtime
+        // errors never pollute the REPL scope.
+        if repl_mode {
+            if let Some((name, rhs)) = Self::parse_implicit_let(line) {
+                if self.can_implicitly_bind_console_local(name) {
+                    let expr_src = format!("eval ({rhs})");
+                    let (c, ref_vars, d, warnings) = self.compile_console_candidate(&expr_src)?;
+                    let new_vars = c.variables.clone();
+                    let unit = self.leak_console_unit(&expr_src, c, d);
+                    self.commit_console_locals(new_vars, ref_vars);
+                    let val = self.run_console_unit_raw(unit, ctx)?.unwrap_or(XVal::Num(0.0));
+                    let shown = crate::functions::console::expression_result(self, &val);
+                    let (var_ty, is_ref, stored) = match &val {
+                        XVal::Num(n) => (VarType::FloatOrRef, false, Value::Num(*n)),
+                        XVal::Ref(r) => (VarType::FloatOrRef, true, Value::Ref(*r)),
+                        XVal::Str(s) => {
+                            let id = self.ext.new_string(s.clone());
+                            (VarType::Other("string_var".into()), false, Value::Num(id as f64))
+                        }
+                        XVal::Array(id) => {
+                            self.ext.retain(&XVal::Array(*id));
+                            (VarType::Other("array_var".into()), false, Value::Num(*id as f64))
+                        }
+                    };
+                    let index = self.console_locals.vars.iter().map(|v| v.index).max().unwrap_or(0) + 1;
+                    self.console_locals.vars.push(fnv_script::VarDecl {
+                        index,
+                        name: name.to_string(),
+                        ty: var_ty,
+                    });
+                    if is_ref {
+                        self.console_locals.ref_vars.insert(name.to_ascii_lowercase());
                     }
-                    XVal::Array(id) => {
-                        self.ext.retain(&XVal::Array(*id));
-                        (VarType::Other("array_var".into()), false, Value::Num(*id as f64))
-                    }
-                };
-                let index = self.console_locals.vars.iter().map(|v| v.index).max().unwrap_or(0) + 1;
-                self.console_locals.vars.push(fnv_script::VarDecl {
-                    index,
-                    name: name.to_string(),
-                    ty: var_ty,
-                });
-                if is_ref {
-                    self.console_locals.ref_vars.insert(name.to_ascii_lowercase());
+                    self.console_locals.values.insert(index as u16, stored);
+                    self.ext.hand_over(&val);
+                    self.ext.sweep();
+                    return Ok(ConsoleLineResult { value: Some(shown), warnings });
                 }
-                self.console_locals.values.insert(index as u16, stored);
-                self.ext.hand_over(&val);
-                self.ext.sweep();
-                return Ok(ConsoleLineResult { value: Some(shown), warnings });
             }
         }
         let is_single_call_or_expr = if line.contains(['\r', '\n']) {

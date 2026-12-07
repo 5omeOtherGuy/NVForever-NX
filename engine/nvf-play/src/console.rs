@@ -3004,7 +3004,7 @@ fn run_line(rt: &mut Runtime, call: &ConsoleCall) -> Result<ConsoleReply, String
 fn compiled(g: &mut fnv_game::Game, call: &ConsoleCall, on: Option<FormId>) -> Result<ConsoleReply, String> {
     let asked = g.toggles.asked.len();
     let ctx = fnv_game::game::RunCtx { self_ref: on, ..Default::default() };
-    let res = g.run_console_line(&call.line, ctx)?;
+    let res = g.run_console_line_with_repl(&call.line, ctx, call.repl_mode)?;
     if g.toggles.asked.len() > asked {
         return Ok(ConsoleReply::default());
     }
@@ -3498,8 +3498,14 @@ mod tests {
             .lines
         };
 
-        // Implicit `let`, `sv_Construct`, `ar_Construct` + indexing work in both default and REPL modes.
-        assert_eq!(call_repl(rt, "let count := 10", false), ["let count := 10 >> 10"]);
+        // Undeclared `let` does NOT implicitly bind outside REPL mode (`repl_mode == false`).
+        let non_repl_err = call_repl(rt, "let count := 10", false);
+        assert_ne!(non_repl_err, ["let count := 10 >> 10"]);
+        assert!(!rt.game.has_console_local("count"));
+
+        // Implicit `let`, `sv_Construct`, `ar_Construct` + indexing bind and persist in REPL mode.
+        assert_eq!(call_repl(rt, "let count := 10", true), ["let count := 10 >> 10"]);
+        assert!(rt.game.has_console_local("count"));
         assert_eq!(call_repl(rt, r#"let tag := sv_Construct "v%g" count"#, true), [r#"let tag := sv_Construct "v%g" count >> "v10""#]);
         assert_eq!(call_repl(rt, r#"let bag := ar_Construct "array""#, true), [r#"let bag := ar_Construct "array" >> []"#]);
         assert_eq!(call_repl(rt, "ar_Append bag 42", true), ["ar_Append bag 42 >> 0"]);

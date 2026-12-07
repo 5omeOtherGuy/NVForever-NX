@@ -107,7 +107,8 @@ question and is listed in docs/owner-review.md until a capture settles it.
   prompt if it has one, else the topic's name [documented: §4].
 - **Follow-up lines.** A line's follow-up is said next with no choice by the player
   [owner statement 2026-10-10].
-- **Saying a line.** Responses are said one after another in response-number order. The
+- **Saying a line.** Responses are said one after another in the order they are stored
+  in the record, not by response number (spec-notes/dialogue.md §2, #6461). The
   begin result runs when the line starts and the end result when it finishes
   [documented: §4; observed for SayTo]. Run Immediately moves the results to when the
   list is built [documented: §4].

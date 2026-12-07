@@ -47,6 +47,9 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
     // "fSeenDataUpdateRadius, 1024.000000"].
     ("fSeenDataUpdateRadius", Setting::Float(1024.0)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "fPlayerPipBoyLightTimer, 0.800000"].
+    ("fPlayerPipBoyLightTimer", Setting::Float(0.8)),
     // [documented: GECK Complete List of GameSettings / Unused Game Settings]
     // Sandbox defaults, including those that may be absent from a plugin.
     ("fSandboxDurationBase", Setting::Float(10.0)),

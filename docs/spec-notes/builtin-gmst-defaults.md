@@ -16,8 +16,9 @@ or the base add-ons, yet mods and console commands read or mutate them at run ti
   3. Seeded built-in engine defaults (`fnv_sim::settings::BUILTIN_DEFAULTS`), looked up
      ASCII case-insensitively (`fnv_sim::settings::builtin_default`).
   4. Unknown names are rejected (`SimError::MissingSetting`, `No game setting <name>`, or
-     `0` from `SetNumericGameSetting`), leaving `FormStore::settings` strictly limited to
-     loaded plugin records.
+     `0` from `SetNumericGameSetting`), leaving `FormStore::settings` restricted to loaded
+     plugin `GMST` records plus explicit modular INI overrides (`FormStore::apply_setting_override`)
+     for known built-in defaults.
 - **Case-insensitive GMST prefix decoding** `[hypothesis]`:
   `fnv_sim::settings::Setting::from_bytes` inspects the Editor ID's first ASCII byte
   case-insensitively (`f`/`F` -> `Float`, `i`/`I` -> `Int`, `s`/`S` -> `Str`), so a plugin
@@ -41,15 +42,20 @@ shipped in `FalloutNV.esm` (such as `fKnockbackForceMax`) are not seeded here.
 | `FCharacterDefaultTurningSpeed` | `Float` | `90.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fCharacterDefaultTurningSpeed, 90.000000"; setting name also on https://geckwiki.com/index.php?title=Settings, docs/spec-notes/actors.md §8.9]` | None yet (`actors.md §8.9` keeps `WALK_TURN_RATE`) |
 | `iAntiCheatDuration` | `Int` | `60` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iAntiCheatDuration, 60.000000"]` | None yet (script/console store parity) |
 | `fSeenDataUpdateRadius` | `Float` | `1024.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSeenDataUpdateRadius, 1024.000000"]` | None yet (script/console store parity) |
+| `fPlayerPipBoyLightTimer` | `Float` | `0.8` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fPlayerPipBoyLightTimer, 0.800000"]` | `engine/nvf-play/src/flashlight.rs` (`menu_key` hold threshold via `World::setting_f32`) |
 
 ## 3. Vanilla impact
 
-Unmodded vanilla gameplay is unchanged:
-
+- `fPlayerPipBoyLightTimer` (`0.8`) is read by `engine/nvf-play/src/flashlight.rs`
+  (`menu_key` hold threshold via `World::setting_f32`): unmodded vanilla Pip-Boy light hold
+  duration (`nvf_play::flashlight::HOLD_SECONDS`) intentionally changes from the prior `1.0`s
+  `[design]` placeholder to the GECK-wiki-documented `0.8`s `fPlayerPipBoyLightTimer` default.
 - `fCombatEnvironmentBloodChance` already defaulted to `0.75` (`WORLD_BLOOD_CHANCE`) when
   absent from the load order.
-- The other six settings have no gameplay consumer reading them yet, and `FormStore::settings`
-  continues to hold only loaded plugin `GMST` records.
+- The remaining six of the eight seeded settings listed above have no gameplay consumer
+  reading them yet and leave unmodded vanilla gameplay unchanged; `FormStore::settings` holds
+  loaded plugin `GMST` records (plus any explicit modular INI overrides targeting known
+  built-in defaults).
 - Unknown setting names continue to fail cleanly (`No game setting <name>` / `0`).
 
 ## Wave 6D-9 Live Economy & Lockpick GMST Baseline (2026-11-25)

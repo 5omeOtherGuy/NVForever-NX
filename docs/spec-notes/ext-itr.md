@@ -34,11 +34,10 @@ handlers (`ItrKept` in `Game::take_session`).
 | GetFallDamageMult `[actor]`, SetFallDamageMult `mult [actor]`, ClearFallDamageMult `[actor]` | the actor's override, else the global multiplier, 1 when unset; below 0 kept at 0; an actor's 1 clears its override; ClearFallDamageMult with no actor at all clears every override and the global one [documented; observed: itr probes, 2 global, 0.5 the player, -3 read back 0, all 1 after the clear]. The engine's falls (`nvf-play` `falls.rs`) multiply the damage by it. Kept across a load [documented] |
 | DisableCrouching `disable`, ForceCrouch `crouch` | `Game::sneaks` (read by IsSneaking and the engine's NPC stance) answers ForceCrouch's word, else DisableCrouching's "no", before every other rule [documented: "regardless of what the combat AI, follower behaviour, or movement packages request"; ForceCrouch "bypasses DisableCrouching"]; a new DisableCrouching call drops a forced stance [hypothesis]. 0 on a non-actor [documented] |
 | Set/GetNoWeaponSearch, Set/GetPreventWeaponSwitch `flag` | the switch, kept across a load [documented; observed: each setter returns 1 and the getter reads it back]. NVForever's combat AI has no mid-combat item search or weapon re-choice to switch off yet: follow-up for the combat AI to read `ItrKept` |
-| Set/GetOnContactWatch `flag` | the switch [documented; observed]; the ITR:OnContactBegin/End events need the engine's physics contacts: follow-up |
+| Set/GetOnContactWatch `flag` | the switch [documented; observed]; see Contact events below |
 | SetAlertNS `toggle [seconds]`, GetAlertNS | alert for the seconds (at most 86400) or until cleared; 0 clears it and its timer; a timer that runs out while the actor fights holds until combat ends [documented]. GetIsAlerted reads it (`Game::is_alerted`). GetAlertNS: seconds left, -1 with no timer, 0 untracked [documented; observed: 10, -1, GetIsAlerted 1, 0 after clearing] |
 | GetHairColorAlt `[channel] [npc]`, SetHairColorAlt `r g b [npc]` | the NPC base's HCLR: channel 1-3 red, green, blue, else red + green·256 + blue·65536 (GetHairColor's packing) [documented; the packing observed for GetHairColor]; the setter keeps each channel's low 8 bits [documented; observed: red 300 reads 44, Doc Mitchell's packed 12040127]; 0 for no NPC. The NPC given as an argument raised a script error in the game for both a base and a reference [observed]; the calling reference works. NVForever still reads the argument [decision: a superset that harms nothing] |
 | SetCreatureCombatSkill `value [creature]` | the creature base's DATA combat skill, at most 255 (below 0: 0 [hypothesis]); GetCreatureCombatSkill reads it [documented] |
-
 
 ### ITR:OnFrenzy (#5770)
 
@@ -61,6 +60,27 @@ itr-nvse.dll and plugin implementation source code were not consulted.
   save reload it starts from the restored actor values. The in-flight dispatch
   guard belongs to the active game and is fresh on reload.
 
+### Contact events
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] “0 for contacts against static geometry.”
+  [GECK Wiki OnContactBegin](https://geckwiki.com/index.php?title=ITR:OnContactBegin)
+- [documented] “0 = rigid body, 1 = character proxy, 2 = phantom, 3 = dead actor proximity.”
+  [Nexus description](https://www.nexusmods.com/newvegas/mods/96922?tab=description)
+- [documented] “Watch state does not persist across save/load.”
+  [GECK Wiki SetOnContactWatch](https://geckwiki.com/index.php?title=SetOnContactWatch)
+- [documented] The v1.0.8 changelog says SetOnContactWatch “can now watch a base form”.
+  [Nexus changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+- [design] Watching matches reference IDs. The base-form fan-out from v1.0.8
+  is pending. The watched reference is the calling reference and filter slot 0.
+  Active pairs use the other reference or static collider identity, plus the
+  channel. Static contacts pass zero only to the handler. Disabling the watch
+  or the watched reference drops active pairs without an end callback.
+- [design] Collection uses solver contacts, the controller skin plus 1/16 game
+  unit, loaded scripted trigger overlaps, and corpse volumes within one
+  extra capsule radius of the controller. These engine rules are unprobed.
+
 ## 3. Camera, keys, eyes (batch 1)
 
 | Function | NVForever |
@@ -72,9 +92,50 @@ itr-nvse.dll and plugin implementation source code were not consulted.
 | AddRaceEye `race eyes`, RemoveRaceEye, ClearRaceEyes `race` | the race's eye list (GetRaceEyes and the race menu read it, the generic list 1): only playable eyes join [documented: AddRaceEye]; 1 when the list changed [observed: EyeRaider added then removed, 1 and 1] |
 | SetEyeMesh `eyes left [right]`, ClearEyeMesh `eyes` | the meshes by eyes form, right = left when not given [documented]; both return 1 for an eyes form, ClearEyeMesh also when nothing was set [observed]; for the engine's head model on its next Update3D: follow-up |
 
+### ITR input events
+
+- [documented] ITR NVSE 1.0.0 introduced
+  [ITR:OnDoubleTap](https://geckwiki.com/index.php?title=ITR:OnDoubleTap) and
+  [ITR:OnKeyHeld](https://geckwiki.com/index.php?title=ITR:OnKeyHeld). Both
+  report a DirectInput scan code. The Nexus #96922 ITR NVSE v2.3.0 description lists
+  `iDoubleTapThresholdMs=300`, `iKeyHeldThresholdMs=500`, and `iKeyHeldRepeatMs=250` under Event Tuning. The
+  public hold event reports the scan code and total elapsed hold seconds. See the Input Events and Event Tuning sections of
+  the [Nexus Mods #96922 description](https://www.nexusmods.com/newvegas/mods/96922?tab=description).
+- [observed, operator report] On 2026-12-04, SetEventHandler returned 1.0 for both OnDoubleTap and OnKeyHeld on Fallout: New Vegas 1.4.0.525 (0x040020D0), xNVSE 6.4.9 (0x06040090), and itr-nvse 20300 after a fresh coc GSProspectorSaloonInterior. Probe: tools/capture/jip-probes/itr230.steps.json (PR #5742).
+- [design] Use fixed defaults of 0.30 seconds between two sampled presses of
+  the same key, 0.50 seconds to begin a hold, and 0.25 seconds between repeats,
+  measured by script input frame time. A double tap requires a sampled release
+  and consumes the pair. Hold callbacks get (iKeyCode, fElapsedSeconds).
+  Release stops repeats and re-arms the threshold. A late frame reports once
+  with actual elapsed time and skips missed deadlines. Tracking drops its
+  history when neither event is registered at a sample.
+
 **Engine follow-ups**: the aim zoom switch, the camera angle override and the whole
 dialogue camera (NVForever's dialogue view has no ITR camera yet), eye meshes, contact
 events.
+
+### VATS playback events
+
+Sources: [Nexus Mods #96922](https://www.nexusmods.com/newvegas/mods/96922),
+[ITR:OnVATSEnter](https://geckwiki.com/index.php?title=ITR:OnVATSEnter), and
+[ITR:OnVATSLeave](https://geckwiki.com/index.php?title=ITR:OnVATSLeave).
+No itr-nvse.dll or C++ source code was consulted for these events.
+
+- [hypothesis] Emit Enter once on committed firing playback with the first queued
+  target reference, or reference zero when unavailable. Opening targeting and
+  cancelling before playback emit neither event.
+- [documented] The [Nexus Mods #96922 v1.0.7 changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+  lists “Added ITR:OnVATSEnter (req. by Roy)” and “Added ITR:OnVATSLeave (req. by Roy)”.
+  The [GECK Wiki](https://geckwiki.com/index.php?title=ITR:OnVATSLeave) documents the
+  single integer kill-count argument, denoted `(iKillCount)` here. Its examples use `iKills`.
+- [observed, operator report] `tools/capture/jip-probes/itr230.steps.json` (#5722), 2026-12-04, Fallout: New Vegas 1.4.0.525 (`0x040020D0`), xNVSE 6.4.9 (`0x06040090`), ITR NVSE 2.3.0 (`20300`):
+  SetEventHandler returned 1.0 for both events. The registration check did not
+  measure the payload.
+- [design] Emit Leave once when firing playback ends, including interruptions.
+  Send the player's kill count minus the baseline captured at firing start,
+  as a nonnegative integer. A missing baseline yields zero.
+- [hypothesis] Use NVForever's firing state as the transition boundary and
+  dispatch these as global events without an implicit calling reference.
 
 ## 4. Records (batch 1)
 
@@ -85,6 +146,64 @@ events.
 | GetWorldspaceOffsetScale, …X, …Y `worldspace` | WRLD ONAM's world map scale, cell X and Y offsets [documented: the pages; the fields: xEdit wbWorldMapOffset; observed: WastelandNV 1, 0, 0]; 0 for no worldspace |
 | GetDialogueInfoFlags `info`, SetDialogueInfoFlags `info flags` | INFO DATA's two flag bytes, the second from bit 8 [documented: the flag table]; the setter writes all 16 bits for the session, read back by the getter (`Game::info_flags`) [observed: 4 and 0 on two greetings, 258 set and read back]; since SUP batch 2 the write is a dialogue edit (`crate::dialogue_edits`, ext-sup2.md §1): the dialogue's Say Once, Goodbye and Random rules read it, and it rides across a load |
 
+### Casino, theft and witness events (#5706)
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] The GECK handler examples specify the argument order and types.
+  - `{ref rCasino}` for ITR:OnCasinoBan (introduced in 1.0.6).
+    [GECK OnCasinoBan](https://geckwiki.com/index.php?title=ITR%3AOnCasinoBan)
+  - `{ref rThief, ref rTarget, ref rItem, ref rOwner, int iQty}` for
+    ITR:OnSteal (introduced in 1.0.0).
+    [GECK OnSteal](https://geckwiki.com/index.php?title=ITR%3AOnSteal)
+  - `{ref rWitness, ref rPerpetrator, int iCrimeType, ref rVictim, int iDetection}`
+    for ITR:OnWitnessed (introduced in 1.0.3). The page identifies the
+    witness as the calling reference.
+    [GECK OnWitnessed](https://geckwiki.com/index.php?title=ITR%3AOnWitnessed)
+
+- [observed] On 2026-12-04, after a fresh `coc GSProspectorSaloonInterior`
+  in Fallout: New Vegas 1.4.0.525 (`0x040020D0`), xNVSE 6.4.9
+  (`0x06040090`), and `itr-nvse` 20300 (2.3.0), `SetEventHandler`
+  returned 1.0 for `ITR:OnCasinoBan`, `ITR:OnSteal` and `ITR:OnWitnessed`.
+  PR #5742 contains the corresponding `itr230.register.ITR:*` steps in
+  `tools/capture/jip-probes/itr230.steps.json`. Callback timing and argument
+  values remain unprobed.
+
+- [hypothesis] Queue the casino form when a round or one of the two winnings
+  setters makes the level enter 4 at a positive limit. The ITR tick dispatches
+  it while the ban still holds, with no calling reference. Crossings for the same
+  casino coalesce before a tick. The No Casino Bans tweak, unbanning before
+  dispatch, and restoring a saved ban suppress the event.
+- [documented] “Fires for both player thefts and NPC thefts (including pickpocketing).”
+  [GECK OnSteal](https://geckwiki.com/index.php?title=ITR%3AOnSteal)
+- [design] Committed loose pickups, container transfers and successful
+  pickpockets report with the player as calling reference. Direct and scripted
+  activation pass the confirmed item and count to the reporter, even when
+  Quick Use or a script consumes the last copy. Each confirmed scripted pickup
+  reports in order, including repeated pickups of the same reference. A direct
+  pickup reports once even when the same activation also appears in script events.
+  Physics grabs keep their alarm path and do not emit OnSteal. Loose pickups
+  and containers without a world reference use target zero. A resolved
+  container or pickpocket victim supplies its reference. An unknown owner
+  uses zero. Zero or negative quantities and unowned or player-owned pickups
+  emit nothing. NPC inventory actions have no new theft reporting.
+- [hypothesis] The player is the perpetrator. Type values are theft 0,
+  pickpocket 1, trespass or owned lock 2, assault 3 and murder 4.
+- [design] Capture each witness's cached detection value before callbacks,
+  truncating to an integer and using zero for an absent pair. Grabs and
+  SendStealingAlarm report crime and karma independently of the transfer event.
+  A SendStealingAlarm call during witness dispatch skips repeat accounting.
+- [documented] The Nexus v2.0.0 changelog states “Changed ITR:OnWitnessed trespass alarms to fire max once per witness per 3 seconds”.
+  [Nexus #96922](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+- [hypothesis] Use the existing witnesses snapshot, including non-hostile
+  witnesses. Theft and owned locks use the ownership form as victim. A caught
+  pickpocket uses the victim actor. Qualifying trespass alarms use the ownership
+  form and can notify a witness who is already hostile. Assault includes the attacked actor
+  and murder excludes the killed actor. Cannibalism uses the assault type.
+  Scripted alarms with no detection and theft with alarms disabled emit no
+  witness event. No witness means no dispatch.
+- [design] Each hook checks for a listener before building event arguments.
+
 ## 5. The radio (batch 1)
 
 | Function | NVForever |
@@ -92,6 +211,27 @@ events.
 | IsRadioPlaying, GetPlayingRadioTrack, GetPlayingRadioTrackFileName, GetPlayingRadioText | what plays: a station's line from its start to its end (`Game::radio_line_begins`/`_ends`), or what the engine reports (`Game::set_radio_playing`); the track is the line's info (or a song's sound), the text the info's first response, "" for a song [documented]. The engine does not report songs and file names yet: follow-up |
 | ChangeRadioTrack | a skip for the engine; 0 with nothing playing [documented] |
 | PlayRadioFile `path`, QueueRadioTrack `path`, ClearRadioQueue, GetRadioQueueSize, SetRadioQueueLoop `on` | the injected queue: relative .wav/.ogg paths [documented] and .mp3 [observed: QueueRadioTrack "nvf\a.mp3" returns 1, against the page], an absolute path refused [observed], 8 tracks; PlayRadioFile puts its file first (the last dropped when full) and needs the Pip-Boy radio on a station; ClearRadioQueue returns how many it took off [documented; observed: 2]. Playing the queue is the engine's: follow-up |
+
+### Kill camera events
+
+Sources: [Nexus Mods #96922](https://www.nexusmods.com/newvegas/mods/96922),
+[ITR:OnKillCamStart](https://geckwiki.com/index.php?title=ITR:OnKillCamStart),
+and [ITR:OnKillCamEnd](https://geckwiki.com/index.php?title=ITR:OnKillCamEnd).
+No itr-nvse.dll or C++ source code was consulted for these events.
+
+- [documented] The [Nexus Mods #96922 v1.0.7 changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+  lists “Added ITR:OnKillCamStart (req. by Roy)” and “Added ITR:OnKillCamEnd (req. by Roy)”.
+- [observed, operator report] `tools/capture/jip-probes/itr230.steps.json`, 2026-12-04, Fallout: New Vegas 1.4.0.525 (`0x040020D0`), xNVSE 6.4.9 (`0x06040090`), ITR NVSE 2.3.0 (`20300`):
+  SetEventHandler returned 1.0 for each event. The registration check did not
+  measure the payload.
+- [documented] The Start page lists “the actor passed to StartKillcamForActor” and
+  describes a start only when the kill camera actually begins.
+- [hypothesis] In NVForever, begin at the first playing kill-camera shot and end
+  when that sequence clears, including early exits after it has begun. Declined
+  and disabled requests, unplayable sequences, and ordinary attack cameras emit
+  neither event.
+- [design] Start carries the playback target reference. End has an empty
+  payload. Both events are global, without an implicit calling reference.
 
 ## 6. UI and items (batch 1)
 
@@ -112,6 +252,27 @@ events.
 | ForceSay `topic [target]` | the topic's first line (`GameData::topics`' order), whatever its conditions, said as Say or SayTo; 0 for an actor not present [documented] |
 | IsSaying `topicOrInfo` | the line the actor says (Say, SayTo, or its line in the conversation with the player) is of the topic or is the line [documented] |
 | Gesture `type amplitude duration [speed]` | nod, shake or tilt in any case, speed 0.4 when 0 or left out, one per actor, 32 actors [documented; observed: "wave" 0, "Nod" 1]; kept for the engine's head bone (`Itr2State::gestures`): follow-up |
+
+### GetCurrentDialogue (#5696)
+
+The [Nexus Mods #96922](https://www.nexusmods.com/newvegas/mods/96922) changelog for version 2.2.2 says
+“add GetCurrentDialogue command”. See the [GECK ITR function index](https://geckwiki.com/index.php?title=Category:Functions_(itr-nvse)).
+Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
+
+- [observed] The earlier array probe did not compile and did not establish
+  a return type. See ext-unlisted-rest.md.
+- [observed] On 2026-12-04, the run catalogued in
+  [itr230.steps.json](../../tools/capture/jip-probes/itr230.steps.json)
+  used FNV 1.4.0.525, xNVSE 6.4.9 and ITR NVSE 20300/2.3.0 after fresh
+  coc to GSProspectorSaloonInterior and Goodsprings. GetCommandOpcode
+  returned 16610 (0x40E2). A missing or null calling reference failed in
+  xNVSE. PlayerREF and Trudy returned a String and empty text outside
+  dialogue. A Goodsprings settler also returned empty text after Say HELLO.
+- [design] Return the active response's text in the player conversation only
+  for its speaking actor. The response is already set before the Run
+  Immediately result scripts. Another actor, a choice list, and ambient
+  speech return an empty string. Missing and null callers raise the
+  required-calling-reference runtime error [observed].
 
 ## 8. Combat (batch 2)
 
@@ -169,6 +330,23 @@ is no path, no navmesh and no cover.
 | GetRefNextTeleportDoor `[ref] [refresh]` | the first load door on the fewest-doors way from the player's cell to the reference's, a worldspace's cells one place (`Game::door_route` takes every load door of the worldspace outdoors); 0 when already there or no way [observed: from GSGasStation to Doc Mitchell gives the gas station's door 0010903F; hypothesis: the fewest doors stands for the shortest path] |
 | GetRefsSortedByDistance `max [type] [depth] [taken] [heading] [count] [base]` | the references (the player left out) of the cells around the player's within `max` (3D), nearest first: type 0 any, 200 actors, 201 items, else a form type; depth -1 five cells, exteriors only; heading in degrees off the player's facing [hypothesis: the angle's measure]; count the most; base a base form [documented] |
 
+### ITR weather changes
+
+- [documented] The [Nexus Mods #96922 v2.0.0 changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+  says “Added ITR:OnWeatherChange event (FinalCatalyst)”. The public changelog
+  confirms the event name. This review could not verify an upstream payload
+  description on the [GECK Wiki event page](https://geckwiki.com/index.php?title=ITR:OnWeatherChange).
+- [observed, operator report] On 2026-12-04, SetEventHandler returned 1.0
+  after a fresh `coc GSProspectorSaloonInterior` in Fallout: New Vegas
+  1.4.0.525 (0x040020D0), xNVSE 6.4.9 (0x06040090), and itr-nvse 20300.
+  See `tools/capture/jip-probes/itr230.steps.json` (PR #5742).
+- [design] Send the previous and new weather forms when the sky confirms a
+  transition, whether from a script request or the world. The first sky report
+  establishes the event baseline whether it matches or differs from the default weather.
+  Absent forms, unchanged forms, and fade or rain flag updates alone do not
+  emit. Queue observed transitions only with a
+  listener and deliver them at the next game tick with the live world.
+
 ## 10. Perks (batch 2)
 
 | Function | NVForever |
@@ -184,6 +362,43 @@ GetPermanentActorValue, GetLevel, HasPerk and GetItemCount [documented]; with a 
 another function is indeterminate, without one the game's own condition answers it
 [documented]. Requirements are combined with their OR flags as conditions are
 (`cond::combine`); when they fail, each failed condition is a blocker [hypothesis].
+
+### GetEligiblePerksEx (#5697)
+
+The [Nexus Mods #96922](https://www.nexusmods.com/newvegas/mods/96922) changelog for version 2.1.3 says “Added GetEligiblePerksEx for
+runtime-compiled scripts and flag 256 to include requirement-blocked level-up
+perks”. See the [GECK ITR function index](https://geckwiki.com/index.php?title=Category:Functions_(itr-nvse)).
+Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
+
+- [observed] The 2026-12-04 probe catalogued in
+  [itr230.steps.json](../../tools/capture/jip-probes/itr230.steps.json)
+  used FNV 1.4.0.525, xNVSE 6.4.9, and ITR NVSE 20300/2.3.0 after fresh
+  coc to GSProspectorSaloonInterior and Goodsprings. The opcode is 16608
+  (0x40E0). The typed command accepts flags:int and optional
+  overrideLevel:int. Zero arguments and an actor argument failed to
+  compile. Callerless, player and Trudy calls evaluated the player.
+- [observed] The packed array's StringMap rows have perk, name, status,
+  eligible, ownedRank, nextRank, maxRank, blockers and indeterminate.
+  Blocker StringMaps have argForm, argValue, comparison, currentValue,
+  function, kind, missingValue, requiredValue and text. For the sampled
+  Level blocker, text was “Level 1/6, missing 5” and argForm was null.
+- [observed] Flags 0 returned five takeable playable, non-trait level-up
+  perks at level 2. Bit 4 adds traits, bit 8 exposes owned/maxed perks, bit
+  16 adds hidden/challenge perks, and bit 256 exposes requirement-blocked
+  rows. A positive overrideLevel overrides DATA.min_level. GetLevel CTDAs
+  use the actual player level.
+- [design] Flag 256 admits requirement-blocked rows that pass the metadata
+  filters and still have a rank available. The raw FNV count was 117 for
+  `GetEligiblePerksEx 256` and 120 for both `GetEligiblePerksEx 256 1` and
+  `GetEligiblePerksEx 256 2`. The three extra FormIDs and their admission
+  rule are undetermined. Reproducing that count delta with a positive
+  override remains a follow-up.
+- [design] Reuse level-up ordering and CTDA reporting, including non-Level
+  blocker kinds and indeterminate conditions. Treat hidden or non-trait
+  level-zero records as challenge candidates, and keep co-op perks
+  restricted to co-op. Unprobed bits have no effect. Label maxed entries
+  “maxed”, set eligible to 0, and clamp nextRank to maxRank. Missing or
+  unreadable requirements follow the existing eligibility evaluator.
 
 ## 11. Recipes, containers, references, menus (batch 2)
 
@@ -204,7 +419,7 @@ The navmesh answerer (`nav_ask::with_nav` around the script tick, as `ray::with_
 the radio's songs and file names (`Game::set_radio_playing`) and the injected queue,
 the dialogue camera and camera angle, the custom dialogue entries and their alphas, the
 barter filter, gestures, ragdolls, impacts, reloads, eye meshes, the weapon emissive
-colour, contact events, the new-game request and the primitives switch: each is kept on `Game::other.itr` / `itr2` for the engine to read.
+colour, the new-game request and the primitives switch: each is kept on `Game::other.itr` / `itr2` for the engine to read.
 The UI alpha maps and texture offsets are drawn by the tile renderer (#1833). The combat
 AI's weapon search and switch (`ItrKept`) waits on that system; the dialogue's
 own rules read SetDialogueInfoFlags since SUP batch 2 (ext-sup2.md §1).
@@ -229,3 +444,42 @@ others (the rows above say how). What still differs, explained:
   navmesh answerer (`nav_ask`, §9); in a game run the engine's navmesh answers.
 - `perkblockers.wildwasteland.kind.1`: an index past the end is a script error in the game
   (no row) and 0 in NVForever's VM (an extra row): the VM's array reads, not ITR.
+
+## 14. Active magic effect events (#5698)
+
+The [Nexus Mods #96922](https://www.nexusmods.com/newvegas/mods/96922) changelog for version 1.0.10 describes application as
+commitment past the “resist/reflect/absorb gates” and identifies
+“target, parent form, effect-item index, and caster”. See the [GECK ITR event index](https://geckwiki.com/index.php?title=Category:Event_Handlers_(itr-nvse)).
+Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
+
+- [observed] Original-game probe of 2026-12-04 in GSProspectorSaloonInterior
+  (FNV 1.4.0.525, xNVSE 6.4.9, ITR NVSE 20300/2.3.0), catalogued in
+  [itr230.steps.json](../../tools/capture/jip-probes/itr230.steps.json).
+  Equipping Stimpak (00015169) fired OnEffectApplied four times with
+  (00000014, 00015169, 0..3, 00000014). DispelAllSpells fired OnEffectRemoved
+  twice with the same target, parent and caster, for timed slots 2 and 3.
+- [design] Use the zero-based parent effect-list slot and the target as the
+  calling reference. An unassigned caster is reference zero.
+- [design] Application is queued at commitment and delivered after the
+  initial value change, archetype action and start script. Duration extensions
+  emit no new application. Ingestible slots report on initial application,
+  including slots with failing conditions. Their listed timed slots report on
+  expiry or dispel, including slots that were condition-inactive.
+- [design] Condition rechecks on other magic items report transitions into
+  and out of active state. Suspension dispatches after the finish script and
+  modifier release. Removing an already inactive spell effect emits no
+  duplicate removal.
+- [design] Expiry, dispel, unequip and death use the normal removal path.
+  Timed or persistent effects report removal after the finish script,
+  teardown and wear-off handling. Instant effects report application only.
+  Save restoration and missing-plugin cleanup emit neither event.
+- [design] Deliver transitions in FIFO order. Finish every listener for an
+  application before delivering a removal from a reentrant dispel. This also
+  holds for conditional activation. Check the event name before allocating
+  arguments, then apply listener filters during dispatch. Stop after 256
+  combined application and removal events per synchronous drain
+  and discard pending notifications if a handler cycle exhausts the budget.
+- [design] The live hit-effect path applies its existing dead-target, immunity,
+  effect condition and resistance checks. The regression exercises full
+  resistance at that boundary. Reflection and absorption are outside this
+  hit path's implemented gates.

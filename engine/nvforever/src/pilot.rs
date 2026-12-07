@@ -2011,6 +2011,7 @@ fn walk_to_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, switch: bool) -> 
                         let off = hdist(on, feet).hypot(on[2] - feet[2]);
                         info!("pilot: step {}: off the navmesh at ({:.0}, {:.0}, {:.0}): set on its nearest point, {off:.0} units off", p.i, feet[0], feet[1], feet[2]);
                         if off > 500.0 {
+                            // Not clumsiness: the ground went from under the player (#2846).
                             p.finding("no_navmesh_under", format!("no usable navmesh within 512 units of ({:.0}, {:.0}, {:.0}) in {:?}: set on the nearest, {off:.0} units off", feet[0], feet[1], feet[2], here.space));
                         }
                         return Walked::Going;
@@ -2605,7 +2606,13 @@ fn try_off_mesh_snap(
     rejected: &mut Option<Place>,
     put: impl FnOnce(Place) -> [f32; 3],
 ) -> Option<([f32; 3], bool)> {
+    // Off by height too: under the navmesh of the Jefferson Memorial's intake
+    // pipe the player stood 92 units below it, 0 units off across [observed].
     let distance = |a: [f32; 3], b: [f32; 3]| hdist(a, b).hypot(a[2] - b[2]);
+    // A few units off is left to the path search, which snaps its start from
+    // up to SNAP_RADIUS: put back from 6 units off every frame, the player never
+    // walked (Broken Steel's Powerworks, beside a triangle an obstacle cuts,
+    // 2026-11-19 [observed]).
     if distance(here.pos, on) <= OFF_MESH_PUT
         || rejected.is_some_and(|last| last.space == here.space && distance(last.pos, here.pos) <= OFF_MESH_PUT)
     {

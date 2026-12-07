@@ -397,6 +397,33 @@ itr-nvse.dll and plugin implementation source code were not consulted.
   Player death, fatal explosions, and VATS playback hits are observer-only.
   Other combat dismemberment and finisher exceptions remain unmodeled.
 
+### Actor cover queries (#5724)
+
+No plugin DLL or C++ source code was consulted.
+
+- [observed] In GSProspectorSaloonInterior on 2026-12-04 (FNV 1.4.0.525,
+  xNVSE 6.4.9, ITR NVSE 20300/2.3.0), GetCommandOpcode returned 0x40DC
+  (16604) for GetActorCoverState and 0x40DD (16605) for GetActorCoverInfo.
+  The session's `nvse.log` identified their registration calls as
+  RegisterCommand and RegTypedCommand, respectively. #5722's
+  [itr230.steps.json](../../tools/capture/jip-probes/itr230.steps.json)
+  records both opcode queries and returns the full five-key StringMap
+  for PlayerREF and Trudy via SetFunctionValue.
+- [observed] Both reference-called getters reported state -1 for PlayerREF
+  and Trudy (00104E85). GetActorCoverInfo returned a StringMap with numeric
+  hasCover and hasProcedure (both 0), numeric state, a reference-valued
+  navmesh (0010A1DA for both), and a numeric triangle (42 for the player,
+  107 for Trudy).
+- [design] Resolve position against winning enabled NAVM triangles in the
+  actor's loaded cell. If the NAVM DATA cell is zero or cannot resolve to a
+  CELL record, use the containing cell subgroup as the navigation loader does.
+  Pick the containing triangle with the nearest surface
+  within 64 game units vertically and use its zero-based record index.
+  With no matching triangle, return a null navmesh and triangle -1.
+- [design] NVForever does not keep an ITR-compatible cover procedure state.
+  Report no cover and no procedure with state -1. A missing or non-actor
+  caller returns state -1 and an empty StringMap.
+
 ## 9. Paths, navmeshes, ground, doors, references (batch 2)
 
 The navmeshes live in the engine (`nvforever` `nav.rs`), so the game asks through a

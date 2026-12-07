@@ -1685,3 +1685,44 @@ access violation before the first frame (#4951); with it all 29 ran. Frames a se
   on Low at 720p without MSAA, and a loading screen that waits for the world's own pipelines
   longer than 15 s on a slow GPU, would decide whether the game looks broken there.
 - **The GPU device lost above** (once in two launches).
+
+## 15. Blended fragments that draw nothing (#6502, 2026-12-07)
+
+The transparent pass lit, fogged and blended every fragment of a particle, mist, smoke or
+fire quad, its empty corners too (the Strip's fountain spray `ul_fountainnewfx.nif`,
+Gomorrah's roof fires `nvfiregomorrah01.nif`): full lighting, the post-lighting step twice
+for an added shape, a read of the frame behind and the display sum's `pow`s, for nothing.
+Two changes, each the same picture [design, #6502; nvf-assets nif_material.rs, "Blended
+fragments that draw nothing"]:
+
+- **The drop.** The main pass of a blended, added or multiplied shape that writes nothing but
+  its colour (no depth: hair, which writes it, is left out; no alpha to coverage, no stencil)
+  gets the shader def `NVF_BLENDED`, told by the key's blend bits and the pipeline as built
+  (no key bit, no view binding). Only that pipeline variant can drop a fragment: a runtime
+  test in every variant had cost the opaque pass 0.4-0.9 ms on an Intel N150 (its early depth
+  test) [observed, #6502]. The rules are exactly nothing under each blend equation, not
+  thresholds: alpha blend and multiply at alpha exactly 0; an added shape where the alpha it
+  adds by is 0 or below, or an unlit one exactly black outside a holes edge band; again after
+  the lighting, an added fragment whose lit colour came out exactly black. The issue's draft
+  thresholds (alpha 0.001, colour 0.0001) were not exact: a neon colour of 25 at alpha 0.001
+  adds 0.025 of linear light to an HDR frame, and the display-value add turns a colour of
+  0.0001 into about 0.015 of display value, some 4 levels over a mid-grey wall. Texture alpha
+  and colour are 8-bit, so the empty texels of a quad's corners are exactly 0, and so are the
+  falloff and the soft fade where they reach their ends; the fringe where filtering or vertex
+  colours leave a tiny non-zero value is still drawn.
+- **One post-lighting run.** An added shape ran the post-lighting step on its colour and on
+  black and added the difference (nif.md §6 "Fog on added light"). Where black through the
+  step stays exactly black (the shape's fog flag clear, no tonemapping in the shader, no
+  occlusion debug view) the run on black is skipped.
+
+What does not change: blended shapes write no depth and are in no prepass, so no motion
+vector, ambient occlusion or soft intersection reads them; the frame behind (the view
+transmission texture) is copied before they are drawn; the scope's picture is its own view.
+The drop sits after every screen derivative and implicit-level texture read the fragment's
+quad needs.
+
+Measured [observed, #6502, on the prototype with the draft thresholds, base a90f309df; Intel
+N150, Vulkan, 1920×1080, no MSAA, Low]: the Strip at 22:00, `main_transparent_pass_3d`
+54.2 → 35.6-38.8 ms; Goodsprings at 12:00, -4.1 ms; the opaque pass unchanged once the drop
+was its own variant. The exact rules drop fewer fragments than the thresholds did: to be
+measured again on the N150 and on a desktop GPU.

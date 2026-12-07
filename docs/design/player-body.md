@@ -882,6 +882,11 @@ and "Body in first person" on the settings page (key `first-person-body`).
   The player's heading and pitch are set to the level view nearest the leaning one.
   In third person the pivot is lifted up to 40 units (`LYING_PIVOT_UP`) so the camera
   clears the bed. Facts and what was seen: docs/spec-notes/furniture.md §7.
+- In a conversation's close-up (docs/design/dialogue-play.md §8.8, 2026-11-30) the
+  body is not drawn, upright, seated or lying, from the moment the zoom is wanted until
+  it has eased out; the conversation's aim has the view, so the seated and lying limits
+  above do not turn it back meanwhile, and a view left beyond them comes round at 4
+  rad/s afterwards. The shadow stays.
 - The shadow is the whole body's, head and arms included: §1.6.
 
 Checked 2026-10-10 on the owner's install [observed in NVForever: screenshots kept

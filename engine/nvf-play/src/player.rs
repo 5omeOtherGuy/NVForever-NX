@@ -13,7 +13,7 @@
 //! Safety nets ([`safe`]): an interior start or door destination with nothing under it
 //! moves to the nearest door arrival into the cell; a player who falls out of an
 //! interior's geometry goes back to where they last stood. Test aid
-//! `NVF_PLAY_TEST_NEAR=<reference FormID, hex>`: start on a standing spot from which that
+//! `NVF_PLAY_TEST_NEAR=<reference FormID, hex, or its editor id>`: start on a standing spot from which that
 //! reference can be activated, looking at it.
 
 pub mod safe;
@@ -97,7 +97,9 @@ pub struct Player {
     /// The rotation of the first-person view this frame (game space, of a node looking
     /// along its +Y with +Z up), when the body's animation turns the view (an idle that
     /// drives the camera node, a body lying on a bed); the heading and pitch give it
-    /// otherwise.
+    /// otherwise. A conversation's close-up eases all but an idle's out as it comes in,
+    /// and back as it goes (nvforever's `player_body::TalkZoom`,
+    /// docs/design/dialogue-play.md §8.8).
     pub body_view: Option<Quat>,
     /// Where the game last put the player (the start of a game, a door, a script's
     /// move), until the player moves by themselves. The collision may have pushed the
@@ -592,6 +594,12 @@ fn movement_weight_pick(w: &mut World, name: &str) -> bool {
 fn init_player(mut commands: Commands, d: Res<PlayWorld>, sim: Res<SimState>, mut near: ResMut<NearAid>) {
     let [x, y, z] = d.eye;
     let mut feet = [x, y, z - EYE_HEIGHT];
+    if let Some(name) = near.named.take() {
+        match sim.refs.by_edid(&name) {
+            Some(id) => near.target = Some(id.0),
+            None => warn!("NVF_PLAY_TEST_NEAR: no reference named {name:?} in the load order"),
+        }
+    }
     if let Some(id) = near.target {
         // Where the reference stands, so physics streams its cells; only in the space played.
         let here = sim.refs.get(FormId(id)).filter(|r| match d.interior {
@@ -1400,10 +1408,13 @@ fn place_initial(mut phys: ResMut<PhysState>, mut player: ResMut<Player>, mut ne
     );
 }
 
-/// Test aid `NVF_PLAY_TEST_NEAR=<reference FormID, hex>`: start next to this reference.
+/// Test aid `NVF_PLAY_TEST_NEAR=<reference FormID, hex or editor id>`: start next to this
+/// reference (an editor id is looked up in the load order when the world starts).
 #[derive(Resource, Default)]
 struct NearAid {
     target: Option<u32>,
+    /// An editor id still to look up.
+    named: Option<String>,
     /// The reference's position until the start is placed.
     pos: Option<[f32; 3]>,
     /// The start asked for (`--pos` or the cell's), kept when no spot is found.
@@ -1415,6 +1426,7 @@ impl NearAid {
         let Ok(v) = std::env::var("NVF_PLAY_TEST_NEAR") else { return NearAid::default() };
         match v.trim().parse::<FormId>() {
             Ok(id) => NearAid { target: Some(id.0), ..default() },
+            Err(_) if !v.trim().is_empty() => NearAid { named: Some(v.trim().to_string()), ..default() },
             Err(e) => {
                 warn!("NVF_PLAY_TEST_NEAR: {e}");
                 NearAid::default()

@@ -1297,16 +1297,25 @@ impl SkyState {
         self.changed = true;
     }
 
-    /// ReleaseWeatherOverride: the weather "resumes normal dynamic operation" [documented:
-    /// GECK wiki ReleaseWeatherOverride]: the script's weather, held or not, ends, and the
-    /// climate's (or region's) pick shows again, fading in. Before, a release left the
-    /// script's weather up until the next roll, which under the Mojave's volatility of 0
-    /// may never come (#6097: Lonesome Road's finale forces NVDLC04WastelandClear, without
-    /// the flag, then releases it; the Mojave stayed dark) [hypothesis: the original
-    /// changes back at once; observer check 6097-weather-release].
+    /// ReleaseWeatherOverride: a weather a script holds (the override flag) ends, and the
+    /// climate's (or region's) pick shows again, fading in [documented: GECK wiki
+    /// ReleaseWeatherOverride, "resume normal dynamic operation"; observed: the original
+    /// changed back within 30 loops, capture o36f_weather2_6097]. A script's weather that
+    /// was never held is left as it is: the original kept NVHooverDamWeather, forced
+    /// without the flag, 2.3 game hours after a release; it gives way at the weather
+    /// system's next roll (a MoveTo into another region ended it) [observed: same capture,
+    /// world.md §6 "Choosing a weather", #6097].
     pub fn release_script_weather(&mut self) {
-        if let Some(sw) = self.script.take() {
-            info!("weather: a script releases its weather{}", if sw.hold { "" } else { " (not held)" });
+        match self.script {
+            Some(sw) if !sw.hold => {
+                info!("weather: a script releases the weather, which is not held: it stays until the next roll");
+                return;
+            }
+            Some(_) => {
+                self.script = None;
+                info!("weather: a script releases its weather");
+            }
+            None => {}
         }
         self.follow_climate(false);
     }
@@ -4087,10 +4096,11 @@ mod tests {
         assert!(same.script.is_some_and(|sw| !sw.hold));
     }
 
-    /// #6097: a release ends a script's weather that was never held, too (the finale's
-    /// ForceWeather has no flag, then ReleaseWeatherOverride), where no roll would come.
+    /// #6097: a release leaves a script's weather that was never held (the original kept
+    /// it 2.3 game hours after the release, capture o36f_weather2_6097); the next roll,
+    /// entering another region, ends it.
     #[test]
-    fn a_release_ends_a_script_weather_not_held() {
+    fn a_release_leaves_a_script_weather_not_held_until_the_next_roll() {
         let mut sky = sky_started_on_held();
         sky.place(Some(None), false);
         assert_eq!(sky.weather.form_id, LISTED);
@@ -4099,8 +4109,11 @@ mod tests {
         sky.follow_game_clock(14.0, 25.0);
         assert_eq!(sky.weather.form_id, HELD, "no volatility: nothing rolls it away");
         sky.release_script_weather();
-        assert!(sky.script.is_none());
-        assert_eq!(sky.weather.form_id, LISTED);
+        assert!(sky.script.is_some_and(|sw| !sw.hold));
+        assert_eq!(sky.weather.form_id, HELD, "the release leaves it");
+        sky.set_live_global(GATE, 1.0);
+        assert!(sky.script.is_none(), "a roll ends it");
+        assert_eq!(sky.weather.form_id, GATED);
     }
 
     /// #6097: a game saved with another climate's forced weather on screen (not held)

@@ -31,6 +31,24 @@ cargo build --release -p fnvtool            # the command-line tool: target/rele
 (cd engine && cargo build --release)        # Bevy viewer and game (first build takes a while)
 ```
 
+Optional, for several worktrees or a cold `target/`: [kache](https://github.com/kunobi-ninja/kache)
+caches compiled crates (and, where eligible, executables) in one store that every checkout
+reuses. It is a machine setup, never in the repository's Cargo config, so builds without it
+are unchanged. Keep the store on the same drive as your checkouts, so restores are hard
+links instead of copies, and keep a `target/` per worktree:
+
+```powershell
+kache config set cache.local_store 'D:\kache'      # same drive as your checkouts: C:\kache, D:\kache, ...
+kache config set cache.cache_executables true      # Windows: executables are opt-in
+kache init --yes                                   # sets Cargo's rustc-wrapper, starts the daemon
+kache doctor                                       # "Link layout" should say hardlink
+kache stats --last-build                           # hits after a build; `kache explain` for misses
+```
+
+A crate is reused only when its sources, toolchain, features and profile match. On the
+owner's machine (2026-12-04) a `cargo clippy -p fnv-phys -p fnv-combat` into an empty
+`target/` took 4.8 s from the store instead of 60 s.
+
 The checks, the commands CI runs in its order (`python tools/smoke plan` lists the ones your
 changed files call for; the cargo deny ones need `cargo install cargo-deny`):
 

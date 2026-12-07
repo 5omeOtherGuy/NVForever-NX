@@ -606,8 +606,7 @@ struct Walk {
     gapped: bool,
     /// Whether a conversation was open when the walk began (`None` until its first frame).
     talking_at_start: Option<bool>,
-    /// A conversation that begins on the way ends the walk: the steps after it deal with
-    /// it. Else it is left by its Goodbye and the walk goes on.
+    /// This step can hand a conversation begun on the way to a later dialogue step.
     keep_talk: bool,
     /// The path goes through a locked door the player cannot open: walked up to it.
     locked_way: bool,
@@ -1657,7 +1656,7 @@ enum WalkDialogue {
 }
 
 /// Decide whether the current conversation ends the walk or pauses it.
-fn dialogue_on_walk(w: &mut Walk, conversation: Option<&fnv_game::dialogue::Conversation>) -> WalkDialogue {
+fn dialogue_on_walk(w: &mut Walk, conversation: Option<&fnv_game::dialogue::Conversation>, answers_talk: impl FnOnce(FormId) -> bool) -> WalkDialogue {
     let already_talking = *w.talking_at_start.get_or_insert(conversation.is_some());
     let Some(c) = conversation else { return WalkDialogue::Continue };
     if w.target == Some(dialogue_at(c)) {
@@ -1668,7 +1667,7 @@ fn dialogue_on_walk(w: &mut Walk, conversation: Option<&fnv_game::dialogue::Conv
         WalkDialogue::Leave
     } else if already_talking {
         WalkDialogue::LeaveExisting
-    } else if w.keep_talk {
+    } else if w.keep_talk && answers_talk(c.actor) {
         WalkDialogue::Keep
     } else {
         WalkDialogue::Leave
@@ -1854,7 +1853,9 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             }
         }
     }
-    let dialogue = h.game(|g| dialogue_on_walk(w, g.dialogue.as_ref())).unwrap_or(WalkDialogue::Continue);
+    let dialogue = h.game(|g| {
+        dialogue_on_walk(w, g.dialogue.as_ref(), |speaker| next_answers_talk(p, g).is_some_and(|handoff| handoff.accepts(speaker)))
+    }).unwrap_or(WalkDialogue::Continue);
     if dialogue == WalkDialogue::Arrived {
         if !w.told_talking {
             info!("pilot: step {}: the walk target is talking to the player: the walk is over", p.i);
@@ -2588,8 +2589,108 @@ fn next_shoots(p: &Pilot, to: &str) -> bool {
     })
 }
 
-fn next_answers_talk(p: &Pilot) -> bool {
-    p.actions.iter().skip(p.i + 1).find(|a| !matches!(a, Action::Note { .. })).is_some_and(|a| matches!(a, Action::WaitTalk { .. } | Action::Choose { .. } | Action::Talk { .. }))
+#[derive(Clone, Copy)]
+enum TalkHandoff {
+    Any,
+    Actor(FormId),
+}
+
+impl TalkHandoff {
+    fn accepts(self, speaker: FormId) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Actor(actor) => actor == speaker,
+        }
+    }
+}
+
+/// The next step that will use a conversation started on this walk. Timed waits can
+/// expire while talking. A move only completes without leaving dialogue when its
+/// destination is the active speaker (see the MovePlayer step).
+fn next_answers_talk(p: &Pilot, g: &Game) -> Option<TalkHandoff> {
+    let mut handoff = TalkHandoff::Any;
+    let mut timed_wait = false;
+    for action in p.actions.iter().skip(p.i + 1) {
+        match action {
+            Action::Note { .. } => {}
+            Action::AdvanceSeconds { .. } | Action::WaitFrames { .. } => timed_wait = true,
+            Action::MovePlayer { to } => {
+                let actor = runner::resolve(g, to).ok()?;
+                if !handoff.accepts(actor) {
+                    return None;
+                }
+                handoff = TalkHandoff::Actor(actor);
+            }
+            Action::Talk { actor, .. } => {
+                if !timed_wait && matches!(handoff, TalkHandoff::Any) {
+                    return Some(handoff);
+                }
+                let actor = runner::resolve(g, actor).ok()?;
+                return handoff.accepts(actor).then_some(TalkHandoff::Actor(actor));
+            }
+            Action::WaitTalk { .. } | Action::Choose { .. } => return Some(handoff),
+            _ => return None,
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod talk_lookahead_tests {
+    use super::*;
+
+    fn handoff(steps: &[Json]) -> Option<TalkHandoff> {
+        let mut p = Pilot::new(Vec::new(), None, true);
+        let trigger = json!({"op": "trigger_enter", "trigger": "0x800"});
+        p.actions = std::iter::once(&trigger).chain(steps)
+            .map(|action| serde_json::from_value(action.clone()).unwrap()).collect();
+        let script = nvf_play::script::fixtures::over_plugins(&[]);
+        next_answers_talk(&p, &script.rt.as_ref().unwrap().game)
+    }
+
+    #[test]
+    fn trigger_greeting_survives_a_short_wait_before_talk() {
+        let handoff = handoff(&[
+            json!({"op": "note", "text": "Let the actor greet."}),
+            json!({"op": "advance_seconds", "seconds": 1.0}),
+            json!({"op": "wait_frames", "frames": 30}),
+            json!({"op": "talk", "actor": "0x801"}),
+        ]).unwrap();
+        assert!(handoff.accepts(FormId(0x801)));
+        assert!(!handoff.accepts(FormId(0x802)));
+    }
+
+    #[test]
+    fn trigger_greeting_survives_a_move_to_its_speaker_before_talk() {
+        let handoff = handoff(&[
+            json!({"op": "advance_seconds", "seconds": 1.0}),
+            json!({"op": "move_player", "to": "0x00000801"}),
+            json!({"op": "talk", "actor": "0x801"}),
+        ]).unwrap();
+        assert!(handoff.accepts(FormId(0x801)));
+        assert!(!handoff.accepts(FormId(0x802)));
+    }
+
+    #[test]
+    fn trigger_without_a_dialogue_consumer_keeps_no_conversation() {
+        assert!(handoff(&[
+            json!({"op": "advance_seconds", "seconds": 1.0}),
+            json!({"op": "move_player", "to": "0x801"}),
+        ]).is_none());
+    }
+
+    #[test]
+    fn trigger_lookahead_stops_at_another_actor_or_an_intervening_menu() {
+        assert!(handoff(&[
+            json!({"op": "move_player", "to": "0x802"}),
+            json!({"op": "talk", "actor": "0x801"}),
+        ]).is_none());
+        assert!(handoff(&[
+            json!({"op": "advance_seconds", "seconds": 1.0}),
+            json!({"op": "menu", "menu": 1001}),
+            json!({"op": "talk", "actor": "0x801"}),
+        ]).is_none());
+    }
 }
 
 fn walk_to(goal: Place, target: Option<FormId>, radius: f32, now: f64, feet: [f32; 3]) -> Walk {
@@ -4999,8 +5100,6 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 }
             }
             if matches!(p.phase, Phase::Begin) {
-                // The steps after the walk deal with a conversation begun on it?
-                let answered = next_answers_talk(p);
                 // A walk to what the next step shoots stops in firing range: the chains
                 // walk to Lonesome Road's camp barrier warhead itself, on top of the
                 // car wrecks it blows up, and the player was caught in the wrecks for
@@ -5009,7 +5108,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 match h.place_of(to) {
                     Ok((r, place)) => {
                         let mut w = walk_to(place, Some(r), radius, p.now, h.feet());
-                        w.keep_talk = answered;
+                        w.keep_talk = true;
                         p.phase = Phase::Walk(w);
                     }
                     Err(e) => return Some(Some(e)),
@@ -5113,7 +5212,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                         // mid-fight, Hidden Valley's self-destruct trigger was counted
                         // entered and never was: VStoryEventBoS stayed 0 and House's
                         // dam battle never opened its doors (round 12 [observed]).
-                        w.keep_talk = next_answers_talk(p);
+                        w.keep_talk = true;
                         p.phase = Phase::Walk(w);
                     }
                     Err(e) => return Some(Some(e)),
@@ -5168,7 +5267,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                             // point was put in the worldspace [observed].
                             let space = r.and_then(|r| h.game(|g| where_is(g, r).and_then(|(cell, _)| cell))).flatten().and_then(|c| crate::nav::space_of_cell(h.world, c.0)).unwrap_or_else(|| space_of(h.location));
                             let mut w = walk_to(Place { space, pos: at }, None, 24.0, p.now, feet);
-                            w.keep_talk = next_answers_talk(p);
+                            w.keep_talk = true;
                             (p.part, p.phase) = (2, Phase::Walk(w));
                             None
                         }
@@ -8247,20 +8346,30 @@ mod tests {
     fn walk_dialogue_through_an_intercom_does_not_reach_the_speaker() {
         let (mut walk, mut conversation) = walk_dialogue_fixture(FormId(2));
         walk.keep_talk = true;
-        assert_eq!(dialogue_on_walk(&mut walk, None), WalkDialogue::Continue);
-        assert_eq!(dialogue_on_walk(&mut walk, Some(&conversation)), WalkDialogue::Leave);
-        assert_eq!(dialogue_on_walk(&mut walk, None), WalkDialogue::Continue);
+        assert_eq!(dialogue_on_walk(&mut walk, None, |_| true), WalkDialogue::Continue);
+        assert_eq!(dialogue_on_walk(&mut walk, Some(&conversation), |_| true), WalkDialogue::Leave);
+        assert_eq!(dialogue_on_walk(&mut walk, None, |_| true), WalkDialogue::Continue);
         assert_eq!(walk.target, Some(conversation.actor));
 
         conversation.through = None;
-        assert_eq!(dialogue_on_walk(&mut walk, Some(&conversation)), WalkDialogue::Arrived);
+        assert_eq!(dialogue_on_walk(&mut walk, Some(&conversation), |_| true), WalkDialogue::Arrived);
     }
 
     #[test]
     fn walk_dialogue_through_the_target_intercom_counts_as_arrival() {
         let (mut walk, conversation) = walk_dialogue_fixture(FormId(3));
-        assert_eq!(dialogue_on_walk(&mut walk, None), WalkDialogue::Continue);
-        assert_eq!(dialogue_on_walk(&mut walk, Some(&conversation)), WalkDialogue::Arrived);
+        assert_eq!(dialogue_on_walk(&mut walk, None, |_| true), WalkDialogue::Continue);
+        assert_eq!(dialogue_on_walk(&mut walk, Some(&conversation), |_| true), WalkDialogue::Arrived);
+    }
+
+    #[test]
+    fn walk_dialogue_only_keeps_when_next_step_answers_the_speaker() {
+        let (mut walk, mut conversation) = walk_dialogue_fixture(FormId(9));
+        walk.keep_talk = true;
+        conversation.through = None;
+        assert_eq!(dialogue_on_walk(&mut walk, None, |_| true), WalkDialogue::Continue);
+        assert_eq!(dialogue_on_walk(&mut walk, Some(&conversation), |speaker| speaker == FormId(2)), WalkDialogue::Keep);
+        assert_eq!(dialogue_on_walk(&mut walk, Some(&conversation), |speaker| speaker == FormId(99)), WalkDialogue::Leave);
     }
 
     #[test]

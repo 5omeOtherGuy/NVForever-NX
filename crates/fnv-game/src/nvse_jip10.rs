@@ -139,6 +139,11 @@ impl Game<'_> {
         self.other.jip10.added_vars.get(&script)?.get(slot).filter(|n| !n.is_empty()).map(String::as_str)
     }
 
+    /// Whether `script` is currently disabled via `SetScriptDisabled`.
+    pub fn is_script_disabled(&self, script: FormId) -> bool {
+        self.other.jip10.disabled_scripts.contains(&script)
+    }
+
     /// Whether a script's blocks are not to run: SetScriptDisabled's script, or the
     /// event's block switched off for the instance's reference or its base
     /// (SetScriptEventDisabled), unless FakeScriptEvent runs it.

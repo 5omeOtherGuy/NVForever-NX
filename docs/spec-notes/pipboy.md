@@ -593,6 +593,27 @@ root's ECS `Visibility` synchronized with `Rig::shown`.
 
 ### 5.1 STATS
 
+NVForever capture (2026-12-03, 1280 × 720, screen mode): on the 255-plugin
+TTW profile with Vanilla UI Plus and Pip-Boy UI Tweaks, the page buttons
+overlapped the Stats figures and the Items carry-weight value.
+
+[documented: Vanilla UI Plus 9.48, `menus/main/stats_menu.xml` and
+`menus/main/inventory_menu.xml` in the versioned archive] The mod supplies
+its own Stats and Items headings. The Stats XML's `stats_hp_info` describes its
+sizing test as “Widest possible value: HP 333/333”. The changelog says it “Resized the heading
+stat cards at the Pip-Boy Stat and Item menus.” The XML and changelog were the
+sources for the mod layout.
+[Version 9.48 archive](https://www.moddb.com/mods/vanilla-ui-plus/downloads/vanilla-ui-plus-nv)
+and [changelog](https://www.moddb.com/mods/vanilla-ui-plus/news/vanilla-ui-plus-changelog).
+
+[design] The NVForever screen shell keeps its page buttons and matching
+hitboxes on the heading rule (`foot = MAIN.min.y + THICK`) for stock Stats,
+Items and Data pages so they look unchanged. Only when visible heading text
+actually intersects those on-the-line boxes (such as modded heading cards or
+long carry-weight values) does it lift the buttons and hitboxes above the
+heading rule with the tab's vertical padding as clearance (`foot = MAIN.min.y -
+TAB_VERBUF`), capping button height to the canvas top margin.
+
 Implementation: `pipboy/stats/mod.rs` (layout, keys, pointer, test aid), `model.rs` (the
 words and rules), `read.rs` (the records and the player's figures). Sources:
 `menus\main\stats_menu.xml` and the prefabs it includes (`list_box.xml`,
@@ -921,6 +942,17 @@ string rule, LEGAL.md: a word NVForever writes, none taken from the original's s
 What the original does with it: not known; capture.
 
 **What the page needs of `screen()`**, the question menu-xml.md §4.2 leaves open for the Pip-Boy.
+[design] Measure Globals text tiles without an authored width through the
+game-font measurement path before menu updates, including when the stock HUD
+defers its writes. Stats XML can use those samples to position signed modifiers.
+For example, [Vanilla UI Plus 9.48](https://www.moddb.com/mods/vanilla-ui-plus/downloads/vanilla-ui-plus-nv)
+copies the `width` of `child(font1)` into `_VUI+FontW_1` in
+`menus/globals.xml:84–99`. The extra-label expression in
+`menus/main/stats_menu.xml:2475–2487` comments that it sets the modifier
+“to the left of the value for better alignment” and subtracts a spacing
+computed from the selected font's sample [documented: the distributed menu XML].
+Only the menu XML was consulted.
+
 Neither `stats_menu.xml` nor any file it includes reads `screen()`; only `globals.xml` does, for
 `_line_thickness`: 2 on a PC, times `resolutionconverter`. The canvas comes from that file's
 `_pipboy_width` and `_pipboy_height` [observed: by fnvtool bsa extract, every include searched].

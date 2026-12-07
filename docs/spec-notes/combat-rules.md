@@ -1531,7 +1531,15 @@ bottles (quest `VCG02`, "Back in the Saddle"), which a shot neither counted nor 
     every shot that lands on a placed object.
   - [hypothesis] OnHit's subject is the attacking actor. That page gives a projectile
     reference for a ranged hit on a non-actor; we have no projectile references.
-  - Melee blows only strike actors so far (§10), so they run no object's blocks.
+  - A melee blow that meets no actor but strikes a placed object within its reach (the
+    ray straight ahead that shows the blow's impact) runs the object's OnHit blocks with
+    the attacker, its OnHitWith blocks with the weapon and the `OnHit` event handlers,
+    then its OnMagicEffectHit blocks for the weapon's object effect, and a destructible
+    object takes the blow's damage with no armour, as a shot's does [documented: GECK
+    wiki OnHit, on an object that is not a weapon the block runs when an actor hits it;
+    design: the shot's path]. Such a blow pushes nothing and does not wear the weapon
+    [design]. Only the player's blows do this; other actors' blows strike actors only
+    (§10). Mods rely on it: Forced Entry damages locks from `SetEventHandler "OnHit"`.
 - **`IsWeaponOut`** [documented: catalogue]: 1 while the actor has a weapon out; the
   value changes when the weapon is attached to the weapon node. The engine reports the
   player's (`WeaponAnim::ready`: drawn and in hand). No one reports other actors yet:
@@ -2221,3 +2229,9 @@ PROBE|w6d6p2_09_ammo_effects_equipped|dmg(std,hp,jhp)=0.00,0.00,0.00|spr(std,hp,
 PROBE|w6d6p2_11_explosion_perks_radius_and_defenses|n=6|b0=0.00|d0=0.00|tgh=75.00|htd=75.00|d100=75.00
 PROBE|w6d6_43_limb_damage_formula_and_small_frame|torso(loc=0,h=16.50,l=0.37,ec=99.6)|sf(h=16.50,l=0.37,ec=99.6)|head(loc=0,h=16.50,l=0.37,pc=100.0)
 ```
+
+
+### Code mod damage hook
+[design] After difficulty, immunity and conversation checks, before health and hit
+processing, `DamageInput { target: u32, attacker: option<u32>, weapon: option<u32>,
+base: f64 }` yields `DamageOutput { damage: f64 }`. Damage is nonnegative health points.

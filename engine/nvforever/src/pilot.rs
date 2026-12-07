@@ -587,6 +587,8 @@ enum Errand {
 
 /// A walk to a place.
 struct Walk {
+    /// Where an off-mesh placement landed back off the navmesh on this walk.
+    rejected_snap: Option<Place>,
     goal: Place,
     /// The reference walked to: a new path when it has moved.
     target: Option<FormId>,
@@ -594,6 +596,7 @@ struct Walk {
     follower: Option<Follower>,
     /// Since when the door at the end of the leg, or the one in the way, is waited for.
     door_since: Option<f64>,
+    opening_door: Option<OpeningDoorWait>,
     /// Where the player stood when it went through the door at the end of the leg: a load
     /// door into the same space (the Strip's gates) shows only as a jump from here.
     door_from: [f32; 3],
@@ -606,8 +609,7 @@ struct Walk {
     gapped: bool,
     /// Whether a conversation was open when the walk began (`None` until its first frame).
     talking_at_start: Option<bool>,
-    /// A conversation that begins on the way ends the walk: the steps after it deal with
-    /// it. Else it is left by its Goodbye and the walk goes on.
+    /// This step can hand a conversation begun on the way to a later dialogue step.
     keep_talk: bool,
     /// The path goes through a locked door the player cannot open: walked up to it.
     locked_way: bool,
@@ -655,9 +657,10 @@ struct Walk {
     /// The wait for script travel, including the door that requested it if known.
     travel_since: Option<TravelWait>,
     /// Seconds stood watching scenes on this walk, and when a scene's line was last seen.
+    scene_last_speaker: Option<FormId>,
     scene_held: f64,
     scene_last: Option<f64>,
-    /// Said that the actor walked to is talking (once a conversation).
+    /// Said that the walk target is talking (once a conversation).
     told_talking: bool,
     /// Stepping aside (to this side, until then) round what the player walked into.
     dodge: Option<(f64, f32)>,
@@ -702,6 +705,8 @@ enum Phase {
     Aim(Aim),
     /// Until `until` (seconds), or sooner by the step's own test.
     Wait { until: f64 },
+    /// A talk activation was handled by a script that may need another attempt.
+    TalkRetry { target: FormId, at: f64, until: f64 },
     /// An actor the player cannot walk to now is waited for: it may come out and start
     /// the conversation itself (the Nellis gate guard behind the locked gate, then Raquel
     /// coming out to take the player to Pearl), or come near enough to walk to. Until
@@ -715,6 +720,9 @@ enum Phase {
 /// A shot the player fires at an object ([`shoot_object`]).
 struct Shoot {
     target: FormId,
+    weapon: FormId,
+    /// The trigger input supplied on the previous firing frame.
+    pressed: bool,
     /// The player's hits on it that ran its scripts when the step began.
     from: u32,
     /// Since when it has been firing.
@@ -725,6 +733,18 @@ struct Shoot {
     spots: u8,
     /// The walk is to one of those spots.
     to_spot: bool,
+}
+
+#[cfg(test)]
+mod dialogue_retry_tests;
+
+struct StashRetry {
+    actor: FormId,
+    through: Option<FormId>,
+    parent: FormId,
+    opening: Option<FormId>,
+    reopening: bool,
+    followed: Vec<FormId>,
 }
 
 #[derive(Resource)]
@@ -772,6 +792,8 @@ struct Pilot {
     /// A `say_info` with no known way to its line: the step and the topics already tried
     /// in that conversation, as a player tries what is on offer.
     explored: (usize, Vec<FormId>),
+    /// The conversation opened by this step's attempt to talk to a silent speaker.
+    say_info_opened: Option<SayInfoConversation>,
     /// A talk target whose own spot no walk reaches: the step's points round it tried so
     /// far (`across_point`), as a player talks to someone across a counter.
     across: Option<(FormId, usize)>,
@@ -868,8 +890,10 @@ struct Pilot {
     stashed: Vec<String>,
     /// Objects no shot of the player's landed on: the next hits on them are headless.
     no_shot: Vec<FormId>,
-    /// The step to go back to once the conversation is left, after storing things.
-    retalk: Option<usize>,
+    /// Dialogue recovery within the current choice after storing things.
+    retalk: Option<StashRetry>,
+    /// The named topic that opened a specific conversation (serial, topic).
+    named_opening: Option<(u32, FormId)>,
     steps: Vec<Json>,
     observations: Vec<Json>,
     divergences: Vec<Json>,
@@ -908,6 +932,7 @@ impl Pilot {
             talk_picks: 0,
             talk_serial: 0,
             explored: (usize::MAX, Vec::new()),
+            say_info_opened: None,
             across: None,
             trigger_rewalks: 0,
             near_since: None,
@@ -963,6 +988,7 @@ impl Pilot {
             stashed: Vec::new(),
             no_shot: Vec::new(),
             retalk: None,
+            named_opening: None,
             steps: Vec::new(),
             observations: Vec::new(),
             divergences: Vec::new(),
@@ -981,6 +1007,7 @@ impl Pilot {
         let Some(c) = self.queue.pop_front() else { return false };
         (self.chain, self.title, self.given, self.actions, self.ops, self.expect) = (c.name, c.title, c.given, c.actions, c.ops, c.expect);
         (self.chain_plugins, self.chain_raw) = (c.plugins, c.raw);
+        self.named_opening = None;
         self.walkthrough_weapon = None;
         self.walkthrough_fallback_at = None;
         (self.i, self.phase, self.part, self.given_applied, self.step_from) = (0, Phase::Begin, 0, false, self.now);
@@ -1043,6 +1070,7 @@ impl Pilot {
         (self.phase, self.part, self.step_from) = (Phase::Begin, 0, self.now);
         (self.waited, self.waiting, self.woke) = (0, None, 0);
         self.across = None;
+        self.retalk = None;
         self.trigger_rewalks = 0;
         self.near_since = None;
     }
@@ -1105,12 +1133,12 @@ fn by_hand(b: &ByHand) -> &'static str {
     match b {
         ByHand::Script => "its script ran",
         ByHand::Default(_) => "its default action",
-        ByHand::Talk => "a conversation",
+        ByHand::Talk(_) => "a conversation",
         ByHand::Greeted => "a greeting",
         ByHand::Choices => "a choice of actions",
         ByHand::Wheel => "the companion wheel",
         ByHand::Refused => "refused",
-        ByHand::Woken => "woken",
+        ByHand::Woken(_) => "woken",
     }
 }
 
@@ -1124,7 +1152,7 @@ fn finish_talk_activation(
         return Ok(by);
     }
     match choose_talk()? {
-        fnv_game::companion_wheel::Outcome::Talk { .. } => Ok(ByHand::Talk),
+        fnv_game::companion_wheel::Outcome::Talk { .. } => Ok(ByHand::Talk(None)),
         outcome => Err(format!("Talk on the companion wheel did not start a conversation ({outcome:?})")),
     }
 }
@@ -1134,6 +1162,55 @@ fn outcome(r: Option<&Result<ByHand, String>>) -> String {
         Some(Ok(b)) => by_hand(b).to_string(),
         Some(Err(e)) => format!("error: {e}"),
         None => "the scripts are not running".to_string(),
+    }
+}
+
+/// Whether activation finished with a world greeting instead of opening dialogue.
+fn talk_activation(by: ByHand, actor: &str) -> Result<bool, String> {
+    match by {
+        ByHand::Greeted => Ok(true),
+        // A script or default action may open the conversation a moment later.
+        ByHand::Talk(_) | ByHand::Choices | ByHand::Script | ByHand::Default(_) => Ok(false),
+        ByHand::Woken(_) => Err("woken".to_string()),
+        ByHand::Wheel => Err("wheel".to_string()),
+        other => Err(format!("activating {actor} did not start a conversation: {}", by_hand(&other))),
+    }
+}
+
+fn finish_talk(p: &mut Pilot, actor: &str, label: Option<&str>, greeted: bool, menu_open: bool) -> Option<Option<String>> {
+    if greeted || menu_open {
+        if let Some(l) = label {
+            p.observe(l, &Map::new(), true);
+        }
+        return Some(None);
+    }
+    match p.phase {
+        Phase::Wait { until } if p.now < until => None,
+        _ => Some(Some(format!("no conversation with {actor} 5 s after talking to it"))),
+    }
+}
+
+#[cfg(test)]
+mod talk_tests {
+    use super::*;
+
+    #[test]
+    fn goodbye_greeting_completes_without_a_menu() {
+        let mut p = Pilot::new(Vec::new(), None, false);
+        let greeted = talk_activation(ByHand::Greeted, "speaker").unwrap();
+        assert_eq!(finish_talk(&mut p, "speaker", Some("greeting"), greeted, false), Some(None));
+        assert_eq!(p.observations[0]["label"], "greeting");
+    }
+
+    #[test]
+    fn normal_talk_completes_when_the_menu_opens() {
+        let mut p = Pilot::new(Vec::new(), None, false);
+        p.phase = Phase::Wait { until: 5.0 };
+        let greeted = talk_activation(ByHand::Talk(None), "speaker").unwrap();
+        assert_eq!(finish_talk(&mut p, "speaker", Some("greeting"), greeted, false), None);
+        assert!(p.observations.is_empty());
+        assert_eq!(finish_talk(&mut p, "speaker", Some("greeting"), greeted, true), Some(None));
+        assert_eq!(p.observations[0]["label"], "greeting");
     }
 }
 
@@ -1439,6 +1516,7 @@ struct Hands<'a, 'w> {
     /// The player's own activations, as the activate key sends them (co-op shares the
     /// doors a guest used from these: without them the host's world shut them again).
     activated: &'a mut MessageWriter<'w, nvf_play::world_sounds::Activated>,
+    combat: Option<&'a nvf_play::combat::Combat>,
     /// The player's shots on objects that ran their hit scripts, by object.
     object_hits: Option<&'a std::collections::BTreeMap<u32, u32>>,
     dt: f32,
@@ -1586,80 +1664,105 @@ enum Walked {
     No(String),
 }
 
+/// The reference the player is talking to in the world.
+fn dialogue_at(c: &fnv_game::dialogue::Conversation) -> FormId {
+    c.through.unwrap_or(c.actor)
+}
+
 #[derive(Debug, PartialEq, Eq)]
-enum DoorAction {
+enum WalkDialogue {
+    Continue,
+    Arrived,
+    Keep,
+    Leave,
+    LeaveExisting,
+}
+
+/// Decide whether the current conversation ends the walk or pauses it.
+fn dialogue_on_walk(w: &mut Walk, conversation: Option<&fnv_game::dialogue::Conversation>, answers_talk: impl FnOnce(FormId) -> bool) -> WalkDialogue {
+    let already_talking = *w.talking_at_start.get_or_insert(conversation.is_some());
+    let Some(c) = conversation else { return WalkDialogue::Continue };
+    if w.target == Some(dialogue_at(c)) {
+        WalkDialogue::Arrived
+    } else if c.through.is_some() && w.target == Some(c.actor) {
+        // The voice can belong to the destination while the player is at an
+        // intercom along the route. Hear it out and keep the destination.
+        WalkDialogue::Leave
+    } else if already_talking {
+        WalkDialogue::LeaveExisting
+    } else if w.keep_talk && answers_talk(c.actor) {
+        WalkDialogue::Keep
+    } else {
+        WalkDialogue::Leave
+    }
+}
+
+/// Even a malformed animation that reports progress cannot hold the walk forever.
+const DOOR_ANIMATION_CAP: f64 = 60.0;
+
+struct OpeningDoorWait {
+    door: u32,
+    started: f64,
+    progressed: f64,
+    time: Option<f32>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum InPlaceDoorAction {
     Pass,
-    WaitForAnimation,
     Activate,
+    Wait,
     CheckAttempt,
-    RecoverAnimation,
+    Recover,
 }
 
-fn in_place_door_action(phase: Option<fnv_collide::anim::DoorPhase>, sim_open: bool, since: &mut Option<f64>, now: f64) -> DoorAction {
+fn in_place_door_action(wait: &mut Option<OpeningDoorWait>, door: u32, motion: Option<fnv_collide::anim::DoorMotion>, sim_open: bool, since: Option<f64>, now: f64) -> InPlaceDoorAction {
     use fnv_collide::anim::DoorPhase;
-    match phase {
-        Some(DoorPhase::Open) => DoorAction::Pass,
-        // Scripts and actors can update the simulation before the animation sees it.
-        _ if phase == Some(DoorPhase::Opening) || sim_open => {
-            let started = *since.get_or_insert(now);
-            if now - started > LOCKED_SECS {
-                DoorAction::RecoverAnimation
-            } else {
-                DoorAction::WaitForAnimation
-            }
-        }
-        _ if since.is_some() => DoorAction::CheckAttempt,
-        _ => DoorAction::Activate,
+
+    if motion.is_some_and(|m| m.is_open()) {
+        *wait = None;
+        return InPlaceDoorAction::Pass;
     }
+    let time = motion.filter(|m| m.phase == DoorPhase::Opening).map(|m| m.time);
+    // The simulation can request opening before an animation is registered or updated.
+    if time.is_none() && !sim_open {
+        *wait = None;
+        return if since.is_some() { InPlaceDoorAction::CheckAttempt } else { InPlaceDoorAction::Activate };
+    }
+    if since.is_none() || wait.as_ref().is_some_and(|w| w.door != door) {
+        *wait = None;
+    }
+    let started = since.unwrap_or(now);
+    let wait = wait.get_or_insert(OpeningDoorWait { door, started, progressed: if time.is_some() { now } else { started }, time });
+    if now - wait.progressed >= LOCKED_SECS || now - wait.started >= DOOR_ANIMATION_CAP {
+        return InPlaceDoorAction::Recover;
+    }
+    if let Some(time) = time.filter(|&time| wait.time.is_none_or(|last| time > last)) {
+        wait.time = Some(time);
+        wait.progressed = now;
+    }
+    InPlaceDoorAction::Wait
 }
 
-#[cfg(test)]
-mod in_place_door_tests {
-    use super::{DoorAction, LOCKED_SECS, in_place_door_action};
-    use fnv_collide::anim::DoorPhase::{Closed, Closing, Open, Opening};
-
-    #[test]
-    fn closed_or_closing_door_is_activated_once() {
-        for phase in [Closed, Closing] {
-            assert_eq!(in_place_door_action(Some(phase), false, &mut None, 0.0), DoorAction::Activate);
-            assert_eq!(in_place_door_action(Some(phase), false, &mut Some(0.0), 0.0), DoorAction::CheckAttempt);
-        }
-    }
-
-    #[test]
-    fn opening_door_waits_for_the_animation() {
-        assert_eq!(in_place_door_action(Some(Opening), true, &mut None, 0.0), DoorAction::WaitForAnimation);
-        assert_eq!(in_place_door_action(Some(Opening), false, &mut Some(0.0), 0.0), DoorAction::WaitForAnimation);
-    }
-
-    #[test]
-    fn simulation_open_request_waits_for_animation_to_catch_up() {
-        assert_eq!(in_place_door_action(Some(Closed), true, &mut None, 0.0), DoorAction::WaitForAnimation);
-    }
-
-    #[test]
-    fn stalled_or_unregistered_animation_reaches_recovery() {
-        for (phase, sim_open) in [(Some(Opening), false), (None, true)] {
-            let mut since = None;
-            for elapsed in [0.0, 1.0, LOCKED_SECS] {
-                assert_eq!(in_place_door_action(phase, sim_open, &mut since, 10.0 + elapsed), DoorAction::WaitForAnimation);
-            }
-            assert_eq!(since, Some(10.0));
-            assert_eq!(in_place_door_action(phase, sim_open, &mut since, 10.25 + LOCKED_SECS), DoorAction::RecoverAnimation);
-        }
-    }
-
-    #[test]
-    fn fully_open_door_can_be_passed() {
-        assert_eq!(in_place_door_action(Some(Open), true, &mut None, 0.0), DoorAction::Pass);
-        assert_eq!(in_place_door_action(Some(Open), false, &mut Some(0.0), 0.0), DoorAction::Pass);
-    }
+/// A recovery switch starts its own wait, even if it was used right beside the door.
+fn restart_in_place_door_attempt(w: &mut Walk, now: f64) {
+    (w.door_since, w.opening_door) = (Some(now), None);
 }
 
 /// One frame of a walk.
 fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
+    walk_with_foe(p, w, h, None)
+}
+
+fn walk_with_foe(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId>) -> Walked {
+    walk_to_arrival(p, w, h, foe, false)
+}
+
+fn walk_to_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId>, switch: bool) -> Walked {
     let feet = h.feet();
     let here = h.here();
+    let hostile_target = w.target.filter(|&target| h.game(|g| scene_foe(g, target)) == Some(true));
+    let excludes = |speaker| foe == Some(speaker) || hostile_target == Some(speaker);
     // A script has moved the player to another space and the travel has not happened yet
     // (Lonesome Road's narrator moves the player from the end slides to the Canyon
     // Wreckage): planned from where the player was, the way was "unreachable". Waited for,
@@ -1707,7 +1810,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
     }
     // To a switch for a locked door first; then the walk goes on with a new path.
     if let Some((switch, door, mut side)) = w.side.take() {
-        match walk(p, &mut side, h) {
+        match walk_to_arrival(p, &mut side, h, foe.or(hostile_target), true) {
             Walked::Going => {
                 w.side = Some((switch, door, side));
                 w.seen = (p.now, feet);
@@ -1715,9 +1818,17 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             }
             Walked::No(why) => info!("pilot: step {}: the switch for door {door:08X} cannot be reached ({why})", p.i),
             Walked::There | Walked::Put => {
-                let name = h.game(|g| g.data.name(switch)).unwrap_or_default();
-                let done = h.activate(switch);
-                info!("pilot: step {}: the player uses {name} for door {door:08X}: {}", p.i, outcome(done.as_ref()));
+                let live = h.game(|g| where_is(g, switch)).flatten();
+                if live.is_some_and(|(cell, pos)| {
+                    cell.and_then(|c| crate::nav::space_of_cell(h.world, c.0)) == Some(h.here().space)
+                        && switch_in_reach(h, switch, pos)
+                }) {
+                    let name = h.game(|g| g.data.name(switch)).unwrap_or_default();
+                    let done = h.activate(switch);
+                    info!("pilot: step {}: the player uses {name} for door {door:08X}: {}", p.i, outcome(done.as_ref()));
+                } else {
+                    info!("pilot: step {}: the switch for door {door:08X} is still out of reach or obstructed", p.i);
+                }
             }
         }
         (w.follower, w.door_since, w.seen) = (None, None, (p.now, feet));
@@ -1727,7 +1838,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
     // player walks up SSHQ01's stairs. Not put: the player's own physics has to take it.
     if let Some(mut st) = w.step.take() {
         match st.since {
-            None => match walk(p, &mut st.walk, h) {
+            None => match walk_with_foe(p, &mut st.walk, h, foe.or(hostile_target)) {
                 Walked::Going => {
                     w.step = Some(st);
                     w.seen = (p.now, feet);
@@ -1765,31 +1876,29 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             }
         }
     }
-    // The actor walked to has come and is talking to the player: the player is with it.
-    let talker = h.game(|g| g.dialogue.as_ref().map(|c| c.actor)).flatten();
-    if talker.is_some() && talker == w.target {
+    let dialogue = h.game(|g| {
+        dialogue_on_walk(w, g.dialogue.as_ref(), |speaker| next_answers_talk(p, g).is_some_and(|handoff| handoff.accepts(speaker)))
+    }).unwrap_or(WalkDialogue::Continue);
+    if dialogue == WalkDialogue::Arrived {
         if !w.told_talking {
-            info!("pilot: step {}: the actor walked to is talking to the player: the walk is over", p.i);
+            info!("pilot: step {}: the walk target is talking to the player: the walk is over", p.i);
         }
         w.told_talking = true;
         return Walked::There;
     }
     w.told_talking = false;
-    // A conversation that begins on the way: the steps after the walk hear it, or
-    // nothing in the chain answers it and it is left as a player leaves it.
-    let began_talking = *w.talking_at_start.get_or_insert(talker.is_some());
-    if talker.is_some() && !began_talking {
-        if w.keep_talk {
-            info!("pilot: step {}: a conversation began on the way: the walk ends here", p.i);
-            return Walked::There;
-        }
+    if dialogue == WalkDialogue::Keep {
+        info!("pilot: step {}: a conversation began on the way: the walk ends here", p.i);
+        return Walked::There;
+    }
+    if dialogue == WalkDialogue::Leave {
         if !w.dodge.is_some_and(|(t, _)| t < 0.0) {
-            info!("pilot: step {}: a conversation began on the way that no step answers: the player goes along with it once, then leaves", p.i);
+            info!("pilot: step {}: a conversation began on the way: the player goes along with it once, then leaves", p.i);
             // (Said once: the marker is a dodge that is over.)
             w.dodge = Some((-1.0, 0.0));
         }
         w.seen = (p.now, feet);
-        if leave_talk(p, h, true) {
+        if leave_talk(p, h, TalkExit::GoAlong) {
             (w.follower, w.door_since, w.dodge) = (None, None, None);
         }
         return Walked::Going;
@@ -1806,29 +1915,27 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             .game(|g| {
                 let here_cell = g.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell);
                 g.speech.iter().find(|sp| {
-                    (sp.say_to || g.in_actor_conversation(sp.speaker)) && !sp.greeting && sp.target != Some(FormId::PLAYER_REF) && !g.chatter_topic(sp.topic)
+                    !excludes(sp.speaker) && (sp.say_to || g.in_actor_conversation(sp.speaker)) && !sp.greeting && sp.target != Some(FormId::PLAYER_REF) && !g.chatter_topic(sp.topic)
                         && fnv_game::functions::base_of(g, sp.speaker).and_then(|b| g.data.sig(b)).is_some_and(|s| [b"NPC_", b"CREA", b"LVLN", b"LVLC"].contains(&&s))
                         && where_is(g, sp.speaker).is_some_and(|(c, at)| c == here_cell && hdist(at, feet) < SCENE_RANGE)
                 }).map(|sp| sp.speaker)
             })
-            .flatten()
-            // Not the one the walk goes to: a player does not stand and watch the man it
-            // is fighting. Joe Cobb's scene with Trudy held the Goodsprings fight's walk to
-            // him while the saloon shot at the player (pilot-goodsprings-fight, the merge's
-            // smoke run 2026-11-23 [observed]).
-            .filter(|who| Some(*who) != w.target);
+            .flatten();
+        if w.scene_last_speaker.is_some_and(excludes) {
+            w.scene_last = None;
+            w.scene_last_speaker = None;
+        }
         if let Some(who) = scene {
+            w.scene_last = Some(p.now);
+            w.scene_last_speaker = Some(who);
             if w.scene_held == 0.0 {
                 let name = h.game(|g| g.data.name(who)).unwrap_or_default();
                 info!("pilot: step {}: a scene plays near the player ({name} speaking): the player stops and watches", p.i);
             }
-            w.scene_last = Some(p.now);
         }
-        // Between its lines a scene goes on (Jean-Baptiste walks to fetch a volunteer
-        // after Gloria's last line): the player keeps watching while a line was said in the
-        // last [`SCENE_GAP`] s.
+        // Keep watching between a qualifying speaker's lines.
         if w.scene_last.is_some_and(|t| p.now - t < SCENE_GAP) {
-            w.scene_held += h.dt as f64;
+            w.scene_held += f64::from(h.dt);
             (h.intent.forward, h.intent.right) = (0.0, 0.0);
             w.seen = (p.now, feet);
             return Walked::Going;
@@ -1837,9 +1944,9 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
     // One already open when the walk began holds the player: it is left first, as a
     // player leaves one to go on (`leave_talk`). (Not gone along with: it is the chain's
     // own, left open by an earlier step.)
-    if talker.is_some() {
+    if dialogue == WalkDialogue::LeaveExisting {
         w.seen = (p.now, feet);
-        if leave_talk(p, h, false) {
+        if leave_talk(p, h, TalkExit::Leave) {
             w.talking_at_start = Some(false);
         }
         return Walked::Going;
@@ -1855,13 +1962,23 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             w.follower = None;
         }
     }
-    if here.space == w.goal.space && hdist(feet, w.goal.pos) <= w.radius && (feet[2] - w.goal.pos[2]).abs() < 160.0 {
+    let arrived = if switch {
+        // The navmesh goal may be snapped. The switch itself must be within reach.
+        w.target.is_some_and(|r| {
+            h.game(|g| where_is(g, r)).flatten()
+                .is_some_and(|(_, pos)| switch_in_reach(h, r, pos))
+        })
+    } else {
+        hdist(feet, w.goal.pos) <= w.radius && (feet[2] - w.goal.pos[2]).abs() < 160.0
+    };
+    if here.space == w.goal.space && arrived {
         return Walked::There;
     }
     let Some(nav) = h.nav else {
         p.finding("unreachable", "no navmesh graph in this run (--no-npc-packages?)".into());
         return Walked::No("no navmesh graph".into());
     };
+    let (mut feet, mut here) = (feet, here);
     if w.follower.is_none() {
         // The keys the player carries and the doors standing open, as an NPC's path has
         // them (fnv_ai `path_params`); the graph knows the locks as scripts left them.
@@ -1889,21 +2006,23 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
         // and every later step failed there.
         if nav.graph.locate(here.space, feet, 96.0).is_none() || nav.graph.nearest(here.space, feet, fnv_nav::path::SNAP_RADIUS).is_none() {
             if let Some((_, on)) = nav.graph.nearest(here.space, feet, 500.0).or_else(|| nav.graph.nearest(here.space, feet, 4096.0)) {
-                // Off by height too: under the navmesh of the Jefferson Memorial's intake
-                // pipe the player stood 92 units below it, 0 units off across [observed].
-                let off = hdist(on, feet).hypot(on[2] - feet[2]);
-                // A few units off is left to the path search, which snaps its start from
-                // up to SNAP_RADIUS: put back from 6 units off every frame, the player never
-                // walked (Broken Steel's Powerworks, beside a triangle an obstacle cuts,
-                // 2026-11-19 [observed]).
-                if off > OFF_MESH_PUT {
-                    info!("pilot: step {}: off the navmesh at ({:.0}, {:.0}, {:.0}): set on its nearest point, {off:.0} units off", p.i, feet[0], feet[1], feet[2]);
-                    if off > 500.0 {
-                        // Not clumsiness: the ground went from under the player (#2846).
-                        p.finding("no_navmesh_under", format!("no usable navmesh within 512 units of ({:.0}, {:.0}, {:.0}) in {:?}: set on the nearest, {off:.0} units off", feet[0], feet[1], feet[2], here.space));
+                // The ray can land back on the ledge it was meant to leave. In that
+                // case the old pose gets a route search instead of another snap.
+                if let Some((landed, snapped)) = try_off_mesh_snap(here, on, &mut w.rejected_snap, |at| {
+                    h.put(at);
+                    h.feet()
+                }) {
+                    if snapped {
+                        let off = hdist(on, feet).hypot(on[2] - feet[2]);
+                        info!("pilot: step {}: off the navmesh at ({:.0}, {:.0}, {:.0}): set on its nearest point, {off:.0} units off", p.i, feet[0], feet[1], feet[2]);
+                        if off > 500.0 {
+                            // Not clumsiness: the ground went from under the player (#2846).
+                            p.finding("no_navmesh_under", format!("no usable navmesh within 512 units of ({:.0}, {:.0}, {:.0}) in {:?}: set on the nearest, {off:.0} units off", feet[0], feet[1], feet[2], here.space));
+                        }
+                        return Walked::Going;
                     }
-                    h.put(Place { space: here.space, pos: on });
-                    return Walked::Going;
+                    info!("pilot: step {}: ground placement stayed off the navmesh at ({:.0}, {:.0}, {:.0}); plans from there", p.i, landed[0], landed[1], landed[2]);
+                    (feet, here.pos) = (landed, landed);
                 }
             }
         }
@@ -1962,7 +2081,8 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                 // script enables it: another way round, as a player finds one. Lonesome Road's
                 // direct door into Ashton silo (0x0100CB7D) stays disabled until the player is
                 // down there; the way in is the lift, whose far door the lift's button enables.
-                let gone = h.game(|g| path.legs.iter().filter_map(|l| l.door).map(|d| d.door).find(|&d| is_disabled(g, d) && !door_switch(g, d, &[], |_, _, _| true).is_some_and(|s| s.4 == WORKS_DOOR))).flatten();
+                let world = h.world;
+                let gone = h.game(|g| path.legs.iter().filter_map(|l| l.door).map(|d| d.door).find(|&d| is_disabled(g, d) && !door_switch(g, world, d, &[], |_, _, _, _| true).is_some_and(|s| s.4 == WORKS_DOOR))).flatten();
                 if let Some(d) = gone {
                     info!("pilot: step {}: door {d:08X} on the way is not in the world and nothing the player can use enables it: another way round", p.i);
                     w.tried.push((d, "not in the world, no switch".into()));
@@ -1973,7 +2093,12 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                 w.locked_way = false;
                 w.snapped = path.end();
                 p.walked_from = Some(here);
-                w.follower = Some(Follower::new(path));
+                let mut follower = Follower::new(path);
+                if switch {
+                    // [design] Close the last gap when the ordinary goal radius leaves it out of reach.
+                    follower.goal_radius = 4.0;
+                }
+                w.follower = Some(follower);
                 w.seen = (p.now, feet);
             }
             Err(e) => {
@@ -2181,7 +2306,11 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
         }
         return Walked::Going;
     }
-    match f.steer(feet) {
+    let steer = f.steer(feet);
+    if !matches!(steer, Steer::OpenDoor { .. }) {
+        w.opening_door = None;
+    }
+    match steer {
         Steer::Arrived => return Walked::There,
         Steer::OffPath => {
             w.follower = None;
@@ -2299,60 +2428,62 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             }
         }
         Steer::OpenDoor { door, .. } => {
-            let phase = h.doors.get(door).map(|d| d.motion.phase);
+            let motion = h.doors.get(door).map(|d| d.motion);
             let sim_open = h.sim.world.peek(FormId(door)).is_some_and(|d| d.open);
-            let action = in_place_door_action(phase, sim_open, &mut w.door_since, p.now);
-            if action == DoorAction::Pass || h.game(|g| is_disabled(g, door)).unwrap_or(false) {
+            let action = in_place_door_action(&mut w.opening_door, door, motion, sim_open, w.door_since, p.now);
+            let attempted = action == InPlaceDoorAction::CheckAttempt;
+            let timed_out = action == InPlaceDoorAction::Recover || (attempted && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS));
+            if action == InPlaceDoorAction::Pass || h.game(|g| is_disabled(g, door)).unwrap_or(false) {
                 f.door_opened();
                 w.door_since = None;
-            } else if action == DoorAction::WaitForAnimation {
-                // The original timestamp also bounds the wait if the animation stalls.
-            } else if action == DoorAction::Activate {
+            } else if action == InPlaceDoorAction::Wait {
+                w.door_since.get_or_insert(p.now);
+            } else if action == InPlaceDoorAction::Activate {
                 w.door_since = Some(p.now);
                 let r = h.activate(FormId(door));
                 info!("pilot: step {}: opens door {door:08X}: {}", p.i, outcome(r.as_ref()));
-            } else if action == DoorAction::CheckAttempt && (h.locks.movement || h.locks.fighting) {
+            } else if attempted && (h.locks.movement || h.locks.fighting) {
                 // A script holds the player's controls (The Pitt's Hole: the arena's script
                 // takes fighting and the Pip-Boy, `DisablePlayerControls 0 1 1 0 0 0 0`, while
                 // the announcer speaks, then opens the player's gate): what it is doing is
                 // waited for, so the door's time counts from when they are back.
                 w.door_since = Some(p.now);
-            } else if action == DoorAction::CheckAttempt && lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > PICK_AFTER_SECS) && pick_lock(p, h, door, false) {
+            } else if attempted && lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > PICK_AFTER_SECS) && pick_lock(p, h, door, false) {
                 // Picked: the next frame opens it, as the menu activates the door it opened.
                 w.door_since = None;
-            } else if lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target, &w.switch_ancestors) {
-                w.door_since = Some(p.now);
+            } else if lock_words(nav, door).is_some() && timed_out && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target, &w.switch_ancestors) {
+                restart_in_place_door_attempt(w, p.now);
                 return Walked::Going;
-            } else if lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && fetch_key(p, &mut w.poked, &mut w.errand, h, nav, door, feet) {
+            } else if lock_words(nav, door).is_some() && timed_out && fetch_key(p, &mut w.poked, &mut w.errand, h, nav, door, feet) {
                 (w.follower, w.door_since) = (None, None);
                 return Walked::Going;
-            } else if let Some(owner) = (lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS)).then(|| owner_opens(p, &mut w.owner_wait, h, door)).flatten() {
+            } else if let Some(owner) = (lock_words(nav, door).is_some() && timed_out).then(|| owner_opens(p, &mut w.owner_wait, h, door)).flatten() {
                 // Its owner, near, may open it (Wernher's escort through his fence gate at
                 // The Pitt): the player keeps by the owner, as a player follows the one who
                 // leads it (an escort waits while the one it leads is more than its radius
                 // away, 750 units for Wernher's, PKE2), and goes through when it is open.
                 w.owner_door = Some(door);
                 keep_by(h, feet, owner);
-            } else if action == DoorAction::CheckAttempt && lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && pick_lock(p, h, door, true) {
+            } else if attempted && lock_words(nav, door).is_some() && timed_out && pick_lock(p, h, door, true) {
                 // A lock past the character's skill, only after a switch beside it, its key
                 // and its owner were tried: picked at once, Hidden Valley's bunker door let the
                 // player in past its intercom, and Ramos's intruder talk took Veronica's
                 // escort another way (sweep 2 [observed]).
                 w.door_since = None;
-            } else if let Some(lock) = lock_words(nav, door).filter(|_| w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS)) {
-                info!("pilot: step {}: door {door:08X} on the way is {lock} and nothing opened it in {LOCKED_SECS:.0} s after the player tried it: another way round", p.i);
+            } else if let Some(lock) = lock_words(nav, door).filter(|_| timed_out) {
+                info!("pilot: step {}: door {door:08X} on the way is {lock} and the opening wait expired: another way round", p.i);
                 w.tried.push((door, lock));
                 (w.follower, w.door_since) = (None, None);
                 return Walked::Going;
-            } else if w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target, &w.switch_ancestors) {
+            } else if timed_out && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target, &w.switch_ancestors) {
                 // Not locked, but opened from elsewhere: the Fort's Securitron Vault hatch
                 // opens from the weather station's console ("Insert the Platinum Chip"),
                 // whose script names the hatch.
-                w.door_since = Some(p.now);
+                restart_in_place_door_attempt(w, p.now);
                 return Walked::Going;
-            } else if w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) {
+            } else if timed_out {
                 let parents = h.game(|g| g.world.placed.get(FormId(door)).map(|r| r.activate_parents.len())).flatten().unwrap_or(0);
-                p.finding("door", format!("door {door:08X} on the way, not locked, did not open in {LOCKED_SECS:.0} s ({parents} activate parents, none taken): walks on as if it had"));
+                p.finding("door", format!("door {door:08X} on the way, not locked, the opening wait expired ({parents} activate parents, none taken): walks on as if it had"));
                 f.door_opened();
                 w.door_since = None;
             }
@@ -2473,6 +2604,31 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
 
 /// The steps after this one (past notes) deal with a conversation: a talk begun on the
 /// way to this step's place is theirs to answer.
+/// Try the ordinary ground placement, and check the actual feet the ray left us on.
+fn try_off_mesh_snap(
+    here: Place,
+    on: [f32; 3],
+    rejected: &mut Option<Place>,
+    put: impl FnOnce(Place) -> [f32; 3],
+) -> Option<([f32; 3], bool)> {
+    // Off by height too: under the navmesh of the Jefferson Memorial's intake
+    // pipe the player stood 92 units below it, 0 units off across [observed].
+    let distance = |a: [f32; 3], b: [f32; 3]| hdist(a, b).hypot(a[2] - b[2]);
+    // A few units off is left to the path search, which snaps its start from
+    // up to SNAP_RADIUS: put back from 6 units off every frame, the player never
+    // walked (Broken Steel's Powerworks, beside a triangle an obstacle cuts,
+    // 2026-11-19 [observed]).
+    if distance(here.pos, on) <= OFF_MESH_PUT
+        || rejected.is_some_and(|last| last.space == here.space && distance(last.pos, here.pos) <= OFF_MESH_PUT)
+    {
+        return None;
+    }
+    let feet = put(Place { space: here.space, pos: on });
+    let snapped = distance(feet, on) <= OFF_MESH_PUT;
+    *rejected = (!snapped).then_some(Place { space: here.space, pos: feet });
+    Some((feet, snapped))
+}
+
 /// What the player walks into: the first collider a knee-high and a chest-high ray
 /// along its heading meet within 100 units, with the reference's base (the stuck spots
 /// on Lonesome Road's road to the camp barrier gave no clue what held the player).
@@ -2503,13 +2659,117 @@ fn next_shoots(p: &Pilot, to: &str) -> bool {
     })
 }
 
-fn next_answers_talk(p: &Pilot) -> bool {
-    p.actions.iter().skip(p.i + 1).find(|a| !matches!(a, Action::Note { .. })).is_some_and(|a| matches!(a, Action::WaitTalk { .. } | Action::Choose { .. } | Action::Talk { .. }))
+#[derive(Clone, Copy)]
+enum TalkHandoff {
+    Any,
+    Actor(FormId),
+}
+
+impl TalkHandoff {
+    fn accepts(self, speaker: FormId) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Actor(actor) => actor == speaker,
+        }
+    }
+}
+
+/// The next step that will use a conversation started on this walk. Timed waits can
+/// expire while talking. A move only completes without leaving dialogue when its
+/// destination is the active speaker (see the MovePlayer step).
+fn next_answers_talk(p: &Pilot, g: &Game) -> Option<TalkHandoff> {
+    let mut handoff = TalkHandoff::Any;
+    let mut timed_wait = false;
+    for action in p.actions.iter().skip(p.i + 1) {
+        match action {
+            Action::Note { .. } => {}
+            Action::AdvanceSeconds { .. } | Action::WaitFrames { .. } => timed_wait = true,
+            Action::MovePlayer { to } => {
+                let actor = runner::resolve(g, to).ok()?;
+                if !handoff.accepts(actor) {
+                    return None;
+                }
+                handoff = TalkHandoff::Actor(actor);
+            }
+            Action::Talk { actor, .. } => {
+                if !timed_wait && matches!(handoff, TalkHandoff::Any) {
+                    return Some(handoff);
+                }
+                let actor = runner::resolve(g, actor).ok()?;
+                return handoff.accepts(actor).then_some(TalkHandoff::Actor(actor));
+            }
+            Action::WaitTalk { .. } | Action::Choose { .. } => return Some(handoff),
+            _ => return None,
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod talk_lookahead_tests {
+    use super::*;
+
+    fn handoff(steps: &[Json]) -> Option<TalkHandoff> {
+        let mut p = Pilot::new(Vec::new(), None, true);
+        let trigger = json!({"op": "trigger_enter", "trigger": "0x800"});
+        p.actions = std::iter::once(&trigger).chain(steps)
+            .map(|action| serde_json::from_value(action.clone()).unwrap()).collect();
+        let script = nvf_play::script::fixtures::over_plugins(&[]);
+        next_answers_talk(&p, &script.rt.as_ref().unwrap().game)
+    }
+
+    #[test]
+    fn trigger_greeting_survives_a_short_wait_before_talk() {
+        let handoff = handoff(&[
+            json!({"op": "note", "text": "Let the actor greet."}),
+            json!({"op": "advance_seconds", "seconds": 1.0}),
+            json!({"op": "wait_frames", "frames": 30}),
+            json!({"op": "talk", "actor": "0x801"}),
+        ]).unwrap();
+        assert!(handoff.accepts(FormId(0x801)));
+        assert!(!handoff.accepts(FormId(0x802)));
+    }
+
+    #[test]
+    fn trigger_greeting_survives_a_move_to_its_speaker_before_talk() {
+        let handoff = handoff(&[
+            json!({"op": "advance_seconds", "seconds": 1.0}),
+            json!({"op": "move_player", "to": "0x00000801"}),
+            json!({"op": "talk", "actor": "0x801"}),
+        ]).unwrap();
+        assert!(handoff.accepts(FormId(0x801)));
+        assert!(!handoff.accepts(FormId(0x802)));
+    }
+
+    #[test]
+    fn trigger_without_a_dialogue_consumer_keeps_no_conversation() {
+        assert!(handoff(&[
+            json!({"op": "advance_seconds", "seconds": 1.0}),
+            json!({"op": "move_player", "to": "0x801"}),
+        ]).is_none());
+    }
+
+    #[test]
+    fn trigger_lookahead_stops_at_another_actor_or_an_intervening_menu() {
+        assert!(handoff(&[
+            json!({"op": "move_player", "to": "0x802"}),
+            json!({"op": "talk", "actor": "0x801"}),
+        ]).is_none());
+        assert!(handoff(&[
+            json!({"op": "advance_seconds", "seconds": 1.0}),
+            json!({"op": "menu", "menu": 1001}),
+            json!({"op": "talk", "actor": "0x801"}),
+        ]).is_none());
+    }
 }
 
 fn walk_to(goal: Place, target: Option<FormId>, radius: f32, now: f64, feet: [f32; 3]) -> Walk {
-    Walk { goal, target, radius, follower: None, door_since: None, door_from: feet, seen: (now, feet), replans: 0, cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, stuck_at: None, poked: Vec::new(), switch_ancestors: Vec::new(), errand: None, side: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, snapped: None, enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
+    Walk { rejected_snap: None, goal, target, radius, follower: None, door_since: None, opening_door: None, door_from: feet, seen: (now, feet), replans: 0, cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, stuck_at: None, poked: Vec::new(), switch_ancestors: Vec::new(), errand: None, side: None, scene_last_speaker: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, snapped: None, enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
 }
+
+#[cfg(test)]
+#[path = "pilot/off_mesh_walk_tests.rs"]
+mod off_mesh_walk_tests;
 
 /// How long after trying a locked door the player picks its lock.
 const PICK_AFTER_SECS: f64 = 1.0;
@@ -2650,11 +2910,16 @@ fn is_disabled(g: &mut Game, r: u32) -> bool {
     runner::reference_field(g, &format!("0x{r:08X}"), "disabled").ok() == Some(json!(true))
 }
 
+/// Test the speaker's live state so quest scripts can enable an authored disabled reference.
+fn say_info_speaker_disabled(g: &mut Game, speaker: &str) -> bool {
+    runner::resolve(g, speaker).is_ok_and(|r| is_disabled(g, r.0))
+}
+
 /// Another door out of the world into the place a refused door leads to, with a switch
 /// whose script enables it: the door and its switch. Lonesome Road's Ashton silo: the direct
 /// door (0x0100CB7D) is disabled; the lift's far door (0x01007877, on a navmesh the ride
 /// enables) leads to the same silo cell, and the lift's button names it.
-fn door_instead(g: &mut Game, gone: u32, eligible: impl Fn(FormId) -> bool) -> Option<(u32, Switch)> {
+fn door_instead(g: &mut Game, index: &crate::world::WorldData, gone: u32, eligible: impl Fn(FormId) -> bool) -> Option<(u32, Switch)> {
     let to = g.world.placed.get(FormId(gone))?.teleport.as_ref()?.door;
     let (cell, _) = where_is(g, to)?;
     let others: Vec<u32> = g.world.placed.by_cell.get(&cell?)?.iter().filter_map(|&r| Some(g.world.placed.get(r)?.teleport.as_ref()?.door.0)).filter(|&d| d != gone).collect();
@@ -2662,7 +2927,7 @@ fn door_instead(g: &mut Game, gone: u32, eligible: impl Fn(FormId) -> bool) -> O
         if !is_disabled(g, d) {
             continue;
         }
-        if let Some(s) = door_switch(g, d, &[], |r, _, what| what == WORKS_DOOR && eligible(r)) {
+        if let Some(s) = door_switch(g, index, d, &[], |r, _, _, what| what == WORKS_DOOR && eligible(r)) {
             return Some((d, s));
         }
     }
@@ -2671,9 +2936,10 @@ fn door_instead(g: &mut Game, gone: u32, eligible: impl Fn(FormId) -> bool) -> O
 
 // Disabled routes try one switch per alternate door, then give that door time to appear.
 fn try_alternate_door(p: &Pilot, w: &mut Walk, h: &mut Hands, feet: [f32; 3]) -> bool {
+    let world = h.world;
     let alternative = h.game(|g| {
         w.tried.iter().filter(|(_, why)| why.starts_with("not in the world")).find_map(|&(gone, _)| {
-            door_instead(g, gone, |r| switch_eligible(r, w.target, &w.switch_ancestors, true))
+            door_instead(g, world, gone, |r| switch_eligible(r, w.target, &w.switch_ancestors, true))
         })
     }).flatten();
     let Some((door, (switch, cell, pos, away, _))) = alternative else { return false };
@@ -2684,9 +2950,11 @@ fn try_alternate_door(p: &Pilot, w: &mut Walk, h: &mut Hands, feet: [f32; 3]) ->
         });
         return false;
     }
+    let Some(space) = cell.and_then(|c| crate::nav::space_of_cell(h.world, c.0)) else {
+        return false;
+    };
     w.poked.push((switch.0, door));
     let name = h.game(|g| g.data.name(switch)).unwrap_or_default();
-    let space = cell.and_then(|c| crate::nav::space_of_cell(h.world, c.0)).unwrap_or(space_of(h.location));
     info!("pilot: step {}: the way there is door {door:08X}, out of the world until {name} is used ({away:.0} units from the door): the player goes to it", p.i);
     w.side = Some((switch, door, switch_walk(Place { space, pos }, switch, p.now, feet, &w.poked, w.target, &w.switch_ancestors)));
     true
@@ -2701,28 +2969,70 @@ fn opens_a_menu(g: &Game, program: &fnv_script::ir::Program) -> bool {
     ["ShowRecipeMenu", "ShowBarterMenu", "ShowRepairMenu", "ShowEnchantment"].iter().filter_map(|n| g.data.table.by_name(n)).any(|op| calls.contains_key(&op))
 }
 
-fn door_switch(g: &Game, door: u32, used: &[(u32, u32)], eligible: impl Fn(FormId, [f32; 3], &'static str) -> bool) -> Option<Switch> {
+#[cfg(test)]
+mod door_control_tests;
+
+const LINKED_DOOR: &str = "its linked reference is the door";
+
+fn exterior_space(g: &Game, cell: Option<FormId>) -> Option<FormId> {
+    g.world.placed.cell_world.get(&cell?).copied()
+}
+
+/// Find the cells around the door's actual position, including when the door is
+/// stored in the worldspace's persistent cell instead of its exterior grid cell.
+fn nearby_door_controls(placed: &fnv_sim::RefTable, cell: Option<FormId>, world: Option<FormId>, at: [f32; 3]) -> impl Iterator<Item = FormId> + '_ {
+    let grid = world.and_then(|w| placed.world_grid.get(&w));
+    let (min_x, min_y) = fnv_world::cell_of(at[0] - SWITCH_RANGE, at[1] - SWITCH_RANGE);
+    let (max_x, max_y) = fnv_world::cell_of(at[0] + SWITCH_RANGE, at[1] + SWITCH_RANGE);
+    let nearby = grid.into_iter().flat_map(move |grid| {
+        (min_x..=max_x).flat_map(move |x| (min_y..=max_y).filter_map(move |y| grid.get(&(x, y)).copied()))
+    });
+    cell.into_iter().chain(nearby.filter(move |&c| Some(c) != cell))
+        .filter_map(|c| placed.by_cell.get(&c)).flatten().copied()
+}
+
+fn door_switch(g: &Game, index: &crate::world::WorldData, door: u32, used: &[(u32, u32)], mut eligible: impl FnMut(FormId, Option<FormId>, [f32; 3], &'static str) -> bool) -> Option<Switch> {
     use fnv_script::unit::RefSlot;
     if used.iter().filter(|(_, d)| *d == door).count() >= SWITCHES {
         return None;
     }
     let (cell, at) = where_is(g, FormId(door))?;
-    let mut found: Vec<(u8, f32, FormId, [f32; 3], &'static str)> = Vec::new();
+    let mut found: Vec<(u8, Switch)> = Vec::new();
     // The door's activate parents (XAPR) set it off: a door that only they open (XAPD,
     // Vault 112's floor hatch Vault112SecretHatchREF under the Tenpenny wall switch
     // [observed]) refuses the player. A parent that is a trigger volume is not a switch.
     let parents: Vec<FormId> = g.world.placed.get(FormId(door)).map(|p| p.activate_parents.iter().map(|a| a.reference).collect()).unwrap_or_default();
     for r in parents {
-        if used.iter().any(|(u, d)| *u == r.0 && *d == door) || g.world.placed.get(r).is_none_or(|p| p.primitive.is_some()) {
+        if used.contains(&(r.0, door)) || g.world.is_enabled(r) != Ok(true) || g.world.placed.get(r).is_none_or(|p| p.primitive.is_some()) {
             continue;
         }
-        let Some((_, pos)) = where_is(g, r) else { continue };
-        found.push((0, hdist(pos, at).hypot(pos[2] - at[2]), r, pos, "the door's activate parent"));
+        let Some((switch_cell, pos)) = where_is(g, r) else { continue };
+        found.push((0, (r, switch_cell, pos, hdist(pos, at).hypot(pos[2] - at[2]), "the door's activate parent")));
     }
     let scripted = |r: FormId| {
         let unit = g.data.scripts.get(&g.ref_script(r)?).map(|u| g.data.unit(*u))?;
         unit.program.blocks.iter().any(|b| b.event == fnv_game::game::event::ON_ACTIVATE).then_some(unit)
     };
+    let world = exterior_space(g, cell);
+    for r in nearby_door_controls(g.world.placed, cell, world, at) {
+        if r.0 == door || used.contains(&(r.0, door)) || g.linked_ref(r) != Some(FormId(door)) {
+            continue;
+        }
+        let Some(placed) = g.world.placed.get(r) else { continue };
+        if placed.primitive.is_some()
+            || !matches!(g.data.sig(placed.base).as_ref(), Some(b"ACTI" | b"TACT"))
+            || g.world.is_enabled(r) != Ok(true)
+            || g.activation_refused(r)
+            || !scripted(r).is_some_and(|u| !opens_a_menu(g, &u.program))
+        {
+            continue;
+        }
+        let Some((switch_cell, pos)) = where_is(g, r) else { continue };
+        let away = hdist(pos, at).hypot(pos[2] - at[2]);
+        if away < SWITCH_RANGE && (switch_cell == cell || world.is_some() && exterior_space(g, switch_cell) == world) {
+            found.push((1, (r, switch_cell, pos, away, LINKED_DOOR)));
+        }
+    }
     // What the scripts that work the door also name (their variables' holders, the
     // switches they watch): a switch whose script names one of these works the door
     // through them. Broken Steel's turret hall: its trigger's script locks and unlocks
@@ -2747,27 +3057,32 @@ fn door_switch(g: &Game, door: u32, used: &[(u32, u32)], eligible: impl Fn(FormI
         // dam's Legion battle triggers, "used" as Oliver's door's switch, set the battle
         // state, Oliver fought and died, and the Lanius scene held the player's controls
         // (dam-panel, rerun 3 [observed]).
-        if r.0 == door || used.iter().any(|(u, d)| *u == r.0 && *d == door) || g.is_dead(r) || g.world.placed.get(r).is_some_and(|p| p.primitive.is_some()) {
+        if r.0 == door || used.iter().any(|(u, d)| *u == r.0 && *d == door) || g.is_dead(r) || g.world.is_enabled(r) != Ok(true) || g.world.placed.get(r).is_some_and(|p| p.primitive.is_some()) {
             continue;
         }
-        let Some((_, pos)) = where_is(g, r) else { continue };
+        let Some((switch_cell, pos)) = where_is(g, r) else { continue };
         let away = hdist(pos, at).hypot(pos[2] - at[2]);
         let unit = scripted(r);
         let names_door = unit.is_some_and(|u| u.unit.refs.iter().any(|s| matches!(s, RefSlot::Form(f) if *f == door)));
         let actor = g.world.placed.get(r).is_some_and(|p| g.data.actors.contains_key(&p.base));
         let works_through = unit.is_some_and(|u| !opens_a_menu(g, &u.program) && u.unit.refs.iter().any(|s| matches!(s, RefSlot::Form(f) if *f != r.0 && through.binary_search(f).is_ok())));
         if names_door && away < SWITCH_RANGE {
-            found.push((0, away, r, pos, WORKS_DOOR));
+            found.push((0, (r, switch_cell, pos, away, WORKS_DOOR)));
         } else if works_through && !actor && away < SWITCH_RANGE {
-            found.push((1, away, r, pos, "its script works the door's own script"));
+            found.push((2, (r, switch_cell, pos, away, "its script works the door's own script")));
         } else if g.is_talking_activator(r) && away < BESIDE_DOOR {
-            found.push((1, away, r, pos, "a talking activator beside the door"));
+            found.push((2, (r, switch_cell, pos, away, "a talking activator beside the door")));
         } else if unit.is_some_and(|u| !opens_a_menu(g, &u.program)) && !actor && away < BESIDE_DOOR {
-            found.push((2, away, r, pos, "a scripted activator beside the door"));
+            found.push((3, (r, switch_cell, pos, away, "a scripted activator beside the door")));
         }
     }
-    found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    found.into_iter().find(|&(_, _, r, pos, what)| eligible(r, pos, what)).map(|(_, away, r, pos, what)| (r, cell, pos, away, what))
+    found.sort_by(|(a_priority, a), (b_priority, b)| a_priority.cmp(b_priority).then(a.3.total_cmp(&b.3)));
+    found.into_iter()
+        .map(|(_, switch)| switch)
+        .find(|&(r, switch_cell, pos, _, what)| {
+            switch_cell.and_then(|c| crate::nav::space_of_cell(index, c.0)).is_some()
+                && eligible(r, switch_cell, pos, what)
+        })
 }
 
 /// A terminal of the door's cell with an entry whose result script names the door: the
@@ -2809,8 +3124,28 @@ fn door_terminal(g: &Game, door: u32, used: &[(u32, u32)]) -> Option<DoorTermina
     found.first().map(|&(_, r, menu, i, pos)| (r, menu, i, cell, pos))
 }
 
-fn switch_in_reach(pos: [f32; 3], feet: [f32; 3]) -> bool {
-    hdist(pos, feet) <= 2.0 * NEAR_TARGET
+/// Use the activation picker's reach and collision layers for an eye-to-switch ray.
+fn switch_in_reach_from(phys: &mut PhysState, eye: [f32; 3], switch: FormId, pos: [f32; 3]) -> bool {
+    use bevy::math::Vec3;
+    use fnv_phys::world::{Filter, Owner};
+
+    let delta = Vec3::from_array(pos) - Vec3::from_array(eye);
+    let distance = delta.length();
+    if !(0.0..=nvf_play::activate::pick::REACH).contains(&distance) {
+        return false;
+    }
+    if distance == 0.0 {
+        return true;
+    }
+    let mut filter = Filter::default();
+    filter.exclude_layers.insert(fnv_phys::layers::TRIGGER);
+    filter.exclude_layers.insert(fnv_phys::layers::INVISIBLE_WALL);
+    phys.ray(eye, (delta / distance).to_array(), distance, filter)
+        .is_none_or(|hit| matches!(hit.owner, Owner::Ref { form_id, .. } | Owner::Actor { form_id, .. } if form_id == switch.0))
+}
+
+fn switch_in_reach(h: &mut Hands, switch: FormId, pos: [f32; 3]) -> bool {
+    switch_in_reach_from(h.phys, h.player.eye(), switch, pos)
 }
 
 fn switch_eligible(switch: FormId, target: Option<FormId>, ancestors: &[FormId], detour: bool) -> bool {
@@ -2830,11 +3165,25 @@ fn switch_walk(goal: Place, switch: FormId, now: f64, feet: [f32; 3], poked: &[(
 /// Whether there was something to use.
 #[allow(clippy::too_many_arguments)]
 fn try_beside(p: &Pilot, poked: &mut Vec<(u32, u32)>, side: &mut Option<(FormId, u32, Box<Walk>)>, errands: &mut Option<(Errand, Place)>, h: &mut Hands, door: u32, feet: [f32; 3], target: Option<FormId>, switch_ancestors: &[FormId]) -> bool {
-    let switch = h.game(|g| door_switch(g, door, poked, |r, pos, _| switch_eligible(r, target, switch_ancestors, !switch_in_reach(pos, feet)))).flatten();
-    // A terminal entry that names the door comes before an activator that only stands
-    // beside it: the Temple of the Union's maintenance terminal unlocks Ulysses' door
+    let world = h.world;
+    let here = space_of(h.location);
+    let eye = h.player.eye();
+    let phys = &mut *h.phys;
+    let switch = h.script.rt.as_mut().and_then(|rt| {
+        with_world(rt, h.sim, |rt| {
+            rt.player_action(|g| {
+                door_switch(g, world, door, poked, |r, cell, pos, _| {
+                    let detour = cell.and_then(|c| crate::nav::space_of_cell(world, c.0)) != Some(here)
+                        || !switch_in_reach_from(phys, eye, r, pos);
+                    switch_eligible(r, target, switch_ancestors, detour)
+                })
+            })
+        })
+    });
+    // A panel that explicitly links or names the door takes precedence. A terminal entry
+    // that names the door comes before a generic nearby activator: the Temple of the Union's maintenance terminal unlocks Ulysses' door
     // (0x010084CF), and the commissary terminal and Auto-Doc beside it were tried for good.
-    let terminal = if switch.as_ref().is_none_or(|s| s.4 != WORKS_DOOR) { h.game(|g| door_terminal(g, door, poked)).flatten() } else { None };
+    let terminal = if switch.as_ref().is_none_or(|s| !matches!(s.4, WORKS_DOOR | LINKED_DOOR)) { h.game(|g| door_terminal(g, door, poked)).flatten() } else { None };
     let Some((r, cell, pos, away, what)) = switch.filter(|_| terminal.is_none()) else {
         // No switch: a terminal with an entry for the door is an errand of its own.
         let Some((terminal, menu, item, cell, pos)) = terminal else { return false };
@@ -2852,10 +3201,12 @@ fn try_beside(p: &Pilot, poked: &mut Vec<(u32, u32)>, side: &mut Option<(FormId,
         *errands = Some((Errand::Terminal { reference: terminal, base: menu, item, door }, Place { space, pos }));
         return true;
     };
+    let Some(space) = cell.and_then(|c| crate::nav::space_of_cell(h.world, c.0)) else {
+        return false;
+    };
     poked.push((r.0, door));
     let name = h.game(|g| g.data.name(r)).unwrap_or_default();
-    if !switch_in_reach(pos, feet) {
-        let space = cell.and_then(|c| crate::nav::space_of_cell(h.world, c.0)).unwrap_or(space_of(h.location));
+    if here != space || !switch_in_reach(h, r, pos) {
         info!("pilot: step {}: door {door:08X} stays locked: the player goes to {name} ({what}, {away:.0} units from the door)", p.i);
         *side = Some((r, door, switch_walk(Place { space, pos }, r, p.now, feet, poked, target, switch_ancestors)));
         return true;
@@ -2900,6 +3251,10 @@ mod switch_detour_tests {
             forms.bases.insert(id, BaseForm { id, sig, edid: None, name: None, script: None, prompt: None, voice_filter: false, data });
         }
         let mut refs = fnv_sim::RefTable::default();
+        // Two load doors lead into the same cell. Only the alternate has an enabling switch.
+        let room = FormId(0x402);
+        let near = FormId(0x400);
+        let far = FormId(0x401);
         for (id, x, parents) in [
             (DOOR, 900.0, vec![SWITCH]),
             (INNER, 1050.0, vec![SWITCH, ALTERNATE]),
@@ -2908,15 +3263,13 @@ mod switch_detour_tests {
             (ALTERNATE, 1300.0, vec![]),
         ] {
             let mut placed = crate::outfits::tests::placed_ref(id.0, *b"REFR");
+            placed.cell = Some(room);
             placed.pos[0] = x;
             placed.base = if parents.is_empty() { switch_base } else { door_base };
             placed.parent_activate_only = !parents.is_empty();
             placed.activate_parents = parents.iter().map(|&reference| ActivateParent { reference, delay: 0.0 }).collect();
             refs.refs.insert(id, placed);
         }
-        // Two load doors lead into the same cell. Only the alternate has an enabling switch.
-        let near = FormId(0x400);
-        let far = FormId(0x401);
         for (id, cell, to) in [(GONE, near, FAR_DIRECT), (ALT_DOOR, near, FAR_ALT), (FAR_DIRECT, far, GONE), (FAR_ALT, far, ALT_DOOR)] {
             let mut placed = crate::outfits::tests::placed_ref(id.0, *b"REFR");
             placed.base = door_base;
@@ -2980,16 +3333,22 @@ mod switch_detour_tests {
             MessageWriter<nvf_play::world_sounds::Activated>,
         )>::new(app.world_mut());
         let (mut wait_open, mut wait_input, mut terminal_input, mut travel, mut activated) = writers.get_mut(app.world_mut()).unwrap();
+        let mut world = crate::outfits::tests::empty_world_data();
+        let mut index = fnv_world::WorldIndex::default();
+        for form_id in [room.0, near.0, far.0] {
+            index.cells.insert(form_id, fnv_world::index::Cell { form_id, world: Some(0), ..Default::default() });
+        }
+        world.index = Box::leak(Box::new(index));
         let mut h = Hands {
             script: &mut script, sim: &mut sim, phys: &mut PhysState::default(),
             player: &mut Player { heading: 0.0, pitch: 0.0, eye_height: 64.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None },
             intent: &mut MoveIntent::default(), control: &mut PlayerControl::default(),
             locks: &ControlLocks::default(), location: &Location { world: 0, interior: None },
-            target: &Target::default(), nav: None, world: &crate::outfits::tests::empty_world_data(),
+            target: &Target::default(), nav: None, world: &world,
             doors: &nvf_play::doors::Doors::default(), in_menu: false,
             wait_menu: &nvf_play::wait::WaitMenu::default(), wait_open: &mut wait_open, wait_input: &mut wait_input,
             terminal: &nvf_play::terminal::TerminalScreen::default(), terminal_input: &mut terminal_input,
-            travel: &mut travel, activated: &mut activated, object_hits: None, dt: 0.0,
+            travel: &mut travel, activated: &mut activated, combat: None, object_hits: None, dt: 0.0,
         };
         test(&mut h);
     }
@@ -3134,6 +3493,10 @@ fn keep_by(h: &mut Hands, feet: [f32; 3], owner: [f32; 3]) {
 /// How long a `talk` step waits while a script holds the player's movement, seconds.
 const TALK_HELD_SECS: f64 = 30.0;
 
+/// Scripted talk activation retry interval and total window, in seconds [design].
+const TALK_RETRY_INTERVAL: f64 = 1.0;
+const TALK_RETRY_SECS: f64 = 10.0;
+
 /// How far from a locked door its owner may be for the walk to wait for it, game units.
 const OWNER_NEAR: f32 = 6000.0;
 /// How long a walk waits at a locked door for its owner to open it, seconds.
@@ -3183,6 +3546,17 @@ fn lock_words(nav: &crate::nav::NavState, door: u32) -> Option<String> {
 
 fn new_walk(goal: Place, target: Option<FormId>, radius: f32, now: f64, feet: [f32; 3]) -> Phase {
     Phase::Walk(walk_to(goal, target, radius, now, feet))
+}
+
+#[cfg(test)]
+mod scene_watch_tests;
+
+/// A target fighting the player or currently willing to attack them is no scene speaker.
+fn scene_foe(g: &mut Game, target: FormId) -> bool {
+    let player = FormId::PLAYER_REF;
+    g.combat_target_of(target) == Some(player)
+        || fnv_game::functions::base_of(g, target).is_some_and(|base| fnv_game::ai::is_actor_base(g.world.forms, base))
+            && g.hostility_reason(target, player).is_some()
 }
 
 /// The nearest living actor in combat whose target is the player or `friend`, within
@@ -3593,7 +3967,7 @@ fn engage(p: &mut Pilot, h: &mut Hands, name: &str, f: &mut Fight, w: &mut Walk)
     if let Some(reach) = melee {
         (w.radius, w.stay, w.hold) = (radius.min(reach * 0.8), false, false);
     }
-    let walked = if in_range(h, reach, rise) { Walked::There } else { walk(p, w, h) };
+    let walked = if in_range(h, reach, rise) { Walked::There } else { walk_with_foe(p, w, h, Some(target)) };
     (w.radius, w.stay, w.hold) = (radius, stay, hold);
     match walked {
         Walked::No(why) => {
@@ -3711,7 +4085,7 @@ fn aim(p: &Pilot, a: &mut Aim, h: &mut Hands) -> Option<bool> {
     }
     // Already talking to it: there is no crosshair in a conversation, and nothing to ask.
     let target = a.target;
-    if h.game(|g| g.dialogue.as_ref().is_some_and(|c| c.actor == target)) == Some(true) {
+    if h.game(|g| g.dialogue.as_ref().is_some_and(|c| dialogue_at(c) == target)) == Some(true) {
         return Some(true);
     }
     if let Some(t) = h.target.0.as_ref() {
@@ -3834,6 +4208,10 @@ mod say_info_completion_tests {
 
     const INFO: FormId = FormId(1);
     const TOPIC: FormId = FormId(2);
+    const DISABLED_SPEAKER: FormId = FormId(8);
+    const INTERCOM: FormId = FormId(9);
+    const INTERCOM_BASE: FormId = FormId(10);
+    const END_MARKER: &str = "pilot line finished";
 
     fn with_line(responses: u8, test: impl FnOnce(&mut Game<'static>)) {
         let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
@@ -3845,20 +4223,28 @@ mod say_info_completion_tests {
         let mut placed = fnv_sim::RefTable::default();
         let other = crate::outfits::tests::placed_ref(4, *b"ACHR");
         placed.refs.insert(other.id, other);
+        let mut speaker = crate::outfits::tests::placed_ref(DISABLED_SPEAKER.0, *b"ACHR");
+        speaker.flags = fnv_sim::refs::FLAG_INITIALLY_DISABLED;
+        placed.refs.insert(speaker.id, speaker);
+        let mut intercom = crate::outfits::tests::placed_ref(INTERCOM.0, *b"REFR");
+        intercom.base = INTERCOM_BASE;
+        placed.refs.insert(intercom.id, intercom);
         let refs: &'static _ = Box::leak(Box::new(placed));
         let mut data = GameData::build(&order, &schema, fnv_script::FunctionTable::load(&functions).unwrap(), &catalogue, refs);
 
         let world = || fnv_sim::World::new(forms, refs, Default::default());
-        let source = "DisablePlayerControls";
+        data.sigs.insert(INTERCOM_BASE, *b"TACT");
+        data.topics.insert(TOPIC, vec![INFO]);
+        let source = format!("DisablePlayerControls\nPrintC \"{END_MARKER}\"");
         let (unit, program) = {
             let g = Game::new(&data, world(), Default::default());
-            let compiled = fnv_script::compile::compile_runtime(source, &data.table, &GameEnv { g: &g });
+            let compiled = fnv_script::compile::compile_runtime(&source, &data.table, &GameEnv { g: &g });
             assert!(compiled.errors().next().is_none(), "{:?}", compiled.diags);
             let decoded = fnv_script::decode(&compiled.bytes, &data.table);
             let unit = ScriptUnit {
                 plugin: "fixture".into(), owner: UnitOwner::Other { sig: "INFO".into(), form: INFO.0, ordinal: 0 },
                 kind: ScriptKind::Object, header: Default::default(), variables: compiled.variables,
-                refs: compiled.refs, has_scda: true, bytes: compiled.bytes, source: Some(source.into()),
+                refs: compiled.refs, has_scda: true, bytes: compiled.bytes, source: Some(source),
             };
             (unit, decoded.program)
         };
@@ -3897,17 +4283,40 @@ mod say_info_completion_tests {
 
     #[test]
     fn leaves_unrelated_dialogue_and_waits_for_world_speech_result() {
+        check_paused_world_speech(false);
+    }
+
+    #[test]
+    fn say_info_begin_resumes_intercom_speech_for_a_disabled_speaker() {
+        check_paused_world_speech(true);
+    }
+
+    fn check_paused_world_speech(through_intercom: bool) {
         with_line(2, |g| {
             let mut dialogue = g.dialogue.take().unwrap();
             dialogue.actor = FormId(4);
             dialogue.line = None;
             dialogue.choices = vec![Choice { topic: FormId(5), info: FormId(6), chars: 0, prompt: false, goodbye: false, darkened: false, challenge: None, dumb: false }];
             g.dialogue = Some(dialogue);
-            let speaker = FormId::PLAYER_REF;
-            let duration = g.line_seconds(speaker, INFO);
-            g.speech.push(serde_json::from_value(json!({
-                "speaker": speaker, "topic": TOPIC, "info": INFO, "remaining": duration
-            })).unwrap());
+            let speaker = if through_intercom {
+                assert!(say_info_speaker_disabled(g, &DISABLED_SPEAKER.to_string()));
+                assert!(g.world.is_enabled(INTERCOM).unwrap());
+                let extra = g.extra.entry(INTERCOM).or_default();
+                extra.talking_actor = Some(DISABLED_SPEAKER);
+                extra.talking_actor_set = true;
+                assert_eq!(g.say(INTERCOM, None, TOPIC, false), Some(INFO));
+                assert_eq!(g.speech[0].speaker, DISABLED_SPEAKER);
+                assert_eq!(g.speech[0].through, Some(INTERCOM));
+                DISABLED_SPEAKER
+            } else {
+                let player = FormId::PLAYER_REF;
+                let duration = g.line_seconds(player, INFO);
+                g.speech.push(serde_json::from_value(json!({
+                    "speaker": player, "topic": TOPIC, "info": INFO, "remaining": duration
+                })).unwrap());
+                player
+            };
+            let duration = g.speech[0].remaining;
             g.cfg.frame_seconds = 0.25;
             g.tick();
             assert_eq!(g.speech[0].remaining, duration);
@@ -3943,13 +4352,18 @@ mod say_info_completion_tests {
                 doors: &nvf_play::doors::Doors::default(), in_menu: false,
                 wait_menu: &nvf_play::wait::WaitMenu::default(), wait_open: &mut wait_open, wait_input: &mut wait_input,
                 terminal: &nvf_play::terminal::TerminalScreen::default(), terminal_input: &mut terminal_input,
-                travel: &mut travel, activated: &mut activated, object_hits: None, dt: 0.25,
+                travel: &mut travel, activated: &mut activated, combat: None, object_hits: None, dt: 0.25,
             };
             let mut pilot = Pilot::new(Vec::new(), None, true);
-            pilot.actions.push(Action::SayInfo { info: "0x00000001".into(), speaker: Some("player".into()), force: false });
-            pilot.phase = Phase::Walk(walk_to(hands.here(), Some(speaker), NEAR_TARGET, 0.0, hands.feet()));
+            pilot.actions.push(Action::SayInfo { info: "0x00000001".into(), speaker: Some(speaker.to_string()), force: false });
+            if !through_intercom {
+                pilot.phase = Phase::Walk(walk_to(hands.here(), Some(speaker), NEAR_TARGET, 0.0, hands.feet()));
+            } else {
+                assert!(matches!(pilot.phase, Phase::Begin));
+            }
             assert_eq!(step(&mut pilot, &mut hands), None);
             assert_eq!(hands.game(|g| g.dialogue.is_none()), Some(true));
+            assert_eq!(hands.game(|g| g.console_out.iter().filter(|line| line.as_str() == END_MARKER).count()), Some(0));
             hands.game(|g| g.tick());
             assert_eq!(hands.game(|g| g.speech[0].remaining), Some(duration - 0.25));
             let mut second_response = false;
@@ -3964,6 +4378,7 @@ mod say_info_completion_tests {
             assert_eq!(hands.game(|g| g.player.controls_disabled[0]), Some(true));
             assert_eq!(step(&mut pilot, &mut hands), Some(None));
             assert!(pilot.headless.is_empty());
+            assert_eq!(hands.game(|g| g.console_out.iter().filter(|line| line.as_str() == END_MARKER).count()), Some(1));
         });
     }
 
@@ -4013,13 +4428,22 @@ fn hear(p: &mut Pilot, h: &mut Hands) -> bool {
 /// whose line the fewest Choices and Add Topics lead to the topic of `wanted`, at most
 /// [`PICKS_DEEP`] picks away. A Goodbye is not a way there.
 fn choice_toward(g: &Game, wanted: FormId) -> Option<(usize, usize)> {
-    use std::collections::{HashMap, HashSet, VecDeque};
     let offered = g.dialogue_choices();
     if let Some(i) = offered.iter().position(|c| c.info == wanted) {
         return Some((i, 0));
     }
     let target = g.data.infos.get(&wanted)?.topic?;
-    if let Some(i) = offered.iter().position(|c| c.topic == target && !c.goodbye) {
+    choice_toward_topic(g, target, |_| true)
+}
+
+fn choice_toward_topic(
+    g: &Game,
+    target: FormId,
+    allowed: impl Fn(&fnv_game::dialogue::Choice) -> bool,
+) -> Option<(usize, usize)> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    let choices = || g.dialogue_choices().iter().enumerate().filter(|(_, c)| !c.goodbye && allowed(c));
+    if let Some((i, _)) = choices().find(|(_, c)| c.topic == target) {
         return Some((i, 0));
     }
     // Topic to the topics its lines offer or add.
@@ -4030,7 +4454,7 @@ fn choice_toward(g: &Game, wanted: FormId) -> Option<(usize, usize)> {
         }
     }
     let mut best: Option<(usize, usize)> = None;
-    for (i, c) in offered.iter().enumerate().filter(|(_, c)| !c.goodbye) {
+    for (i, c) in choices() {
         let Some(line) = g.data.infos.get(&c.info) else { continue };
         let mut seen: HashSet<FormId> = HashSet::new();
         let mut queue: VecDeque<(FormId, usize)> = line.choices.iter().chain(&line.add_topics).map(|t| (*t, 1)).collect();
@@ -4048,6 +4472,256 @@ fn choice_toward(g: &Game, wanted: FormId) -> Option<(usize, usize)> {
         }
     }
     best
+}
+
+#[derive(Clone, Copy)]
+enum SayInfoConversation {
+    Opened(u32),
+    Waking(nvf_play::script::WakeTalkId),
+}
+
+impl SayInfoConversation {
+    fn serial(self, script: &ScriptState) -> Option<u32> {
+        match self {
+            Self::Opened(serial) => Some(serial),
+            Self::Waking(request) => script.rt.as_ref()?.wake_talk_conversation(request),
+        }
+    }
+}
+
+enum SayInfoTalk {
+    Toward(String, usize),
+    Explore(FormId, String),
+    Closed,
+}
+
+fn say_info_dialogue(g: &mut Game, speaker: FormId, wanted: Option<FormId>, tried: &[FormId], opened: Option<u32>) -> Option<SayInfoTalk> {
+    let conversation = g.dialogue.as_ref()?;
+    if conversation.actor != speaker || conversation.line.is_some() || conversation.ending {
+        return None;
+    }
+    if let Some((i, away)) = wanted.and_then(|info| choice_toward(g, info)) {
+        let text = g.choice_text(&g.dialogue_choices()[i]).to_string();
+        return g.choose(i).ok().map(|_| SayInfoTalk::Toward(text, away));
+    }
+    if tried.len() < usize::from(TALK_PICKS) {
+        let offered = g.dialogue_choices();
+        if let Some(i) = offered.iter().position(|c| !c.goodbye && !c.darkened && !tried.contains(&c.topic) && !choice_to_avoid(g, c)) {
+            let (topic, text) = (offered[i].topic, g.choice_text(&offered[i]).to_string());
+            return g.choose(i).ok().map(|_| SayInfoTalk::Explore(topic, text));
+        }
+    }
+    // Resume GameMode without choosing an unrelated Goodbye or repeating a tried topic.
+    if opened == Some(g.dialogue_serial) && g.end_dialogue() {
+        return Some(SayInfoTalk::Closed);
+    }
+    None
+}
+
+#[cfg(test)]
+mod say_info_dialogue_tests {
+    use super::{ByHand, FormId, Game, SayInfoConversation, SayInfoTalk, ScriptState, say_info_dialogue};
+    use fnv_game::{GameData, data::InfoDef, dialogue::{Choice, Conversation, Line}};
+
+    const SPEAKER: FormId = FormId(1);
+    const WANTED: FormId = FormId(2);
+    const OTHER: FormId = FormId(3);
+    const TOPIC: FormId = FormId(4);
+    const TARGET_TOPIC: FormId = FormId(5);
+    const SERIAL: u32 = 9;
+
+    fn with_dialogue(test: impl FnOnce(&mut Game)) {
+        let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = fnv_esm::Schema::load_dir(schemas.join("fnv")).unwrap();
+        let functions = schemas.join("script/functions.json");
+        let catalogue = serde_json::from_slice(&std::fs::read(&functions).unwrap()).unwrap();
+        let order = fnv_esm::LoadOrder::new(&[]).unwrap();
+        let forms = fnv_sim::FormStore::default();
+        let refs = fnv_sim::RefTable::default();
+        let mut data = GameData::build(&order, &schema, fnv_script::FunctionTable::load(&functions).unwrap(), &catalogue, &refs);
+        data.infos.insert(OTHER, InfoDef { topic: Some(TOPIC), add_topics: vec![TARGET_TOPIC], response_chars: vec![12], ..Default::default() });
+        data.infos.insert(WANTED, InfoDef { topic: Some(TARGET_TOPIC), response_chars: vec![12], ..Default::default() });
+        let mut g = Game::new(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
+        g.dialogue_serial = SERIAL;
+        g.dialogue = Some(Conversation {
+            actor: SPEAKER, through: None, line: None, topic_list: true, lines: 1, then: None, ending: false,
+            choices: vec![Choice { topic: TOPIC, info: OTHER, chars: 0, prompt: false, goodbye: true, darkened: false, challenge: None, dumb: false }],
+        });
+        test(&mut g);
+    }
+
+    #[test]
+    fn closes_pilot_owned_goodbye_only_menu() {
+        with_dialogue(|g| {
+            assert!(matches!(say_info_dialogue(g, SPEAKER, Some(WANTED), &[], Some(SERIAL)), Some(SayInfoTalk::Closed)));
+            assert!(g.dialogue.is_none());
+        });
+    }
+
+    #[test]
+    fn follows_a_non_goodbye_topic_toward_the_line() {
+        with_dialogue(|g| {
+            g.dialogue.as_mut().unwrap().choices[0].goodbye = false;
+            assert!(matches!(say_info_dialogue(g, SPEAKER, Some(WANTED), &[], Some(SERIAL)), Some(SayInfoTalk::Toward(_, 1))));
+            assert_eq!(g.dialogue.as_ref().and_then(|c| c.line.as_ref()).map(|l| l.info), Some(OTHER));
+        });
+    }
+
+    fn wake_talk_fixture(scripted_goodbye: bool) -> (ScriptState, FormId) {
+        use fnv_esm::raw::{Group, GroupHeader, Node, Record, RecordHeader, Subrecord, group_type, write_nodes, write_subrecords};
+        use fnv_game::game::FurnitureUse;
+
+        let sub = |sig: &[u8; 4], data: &[u8]| Subrecord { sig: *sig, data: data.to_vec(), extended: false };
+        let record = |sig: &[u8; 4], form_id, subs: &[Subrecord]| Node::Record(Record {
+            header: RecordHeader { sig: *sig, form_id, data_size: 0, flags: 0, vc_info: 0, form_version: 15, vc_info2: 0 },
+            raw: write_subrecords(subs).into(), offset: 0,
+        });
+        let group = |label, group_type, children| Node::Group(Group {
+            header: GroupHeader { label, group_type, size: 0, stamp: 0, unknown1: 0, version: 0, unknown2: 0 },
+            children, offset: 0,
+        });
+        let npc = 0x800;
+        let topic = 0x801u32;
+        let header = [1.34f32.to_le_bytes(), 3u32.to_le_bytes(), 0x1000u32.to_le_bytes()].concat();
+        let mut response = [0; 24];
+        response[12] = 1;
+        let mut bytes = Vec::new();
+        write_nodes(&[
+            record(b"TES4", 0, &[sub(b"HEDR", &header)]),
+            group(*b"NPC_", group_type::TOP, vec![record(b"NPC_", npc, &[sub(b"EDID", b"Sleeper\0"), sub(b"ACBS", &[0; 24])])]),
+            group(*b"DIAL", group_type::TOP, vec![
+                record(b"DIAL", topic, &[sub(b"EDID", b"GREETING\0"), sub(b"DATA", &[0, 0])]),
+                group(topic.to_le_bytes(), group_type::TOPIC_CHILDREN, vec![record(b"INFO", 0x802, &[
+                    sub(b"DATA", &[0; 4]), sub(b"ANAM", &npc.to_le_bytes()), sub(b"TRDT", &response), sub(b"NAM1", b"Hello.\0"),
+                ])]),
+                record(b"DIAL", 0x803, &[sub(b"EDID", b"WakeTopic\0"), sub(b"DATA", &[0, 0])]),
+                group(0x803u32.to_le_bytes(), group_type::TOPIC_CHILDREN, vec![record(b"INFO", 0x804, &[
+                    sub(b"DATA", &[0; 4]), sub(b"ANAM", &npc.to_le_bytes()), sub(b"TRDT", &response), sub(b"NAM1", b"Let's talk.\0"),
+                ])]),
+            ]),
+        ], &mut bytes);
+        let plugin = fnv_esm::Plugin::parse(&bytes, "WakeFixture.esm".into()).unwrap();
+        let plugins = [plugin];
+        let mut script = nvf_play::script::fixtures::over_plugins(&plugins);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        if scripted_goodbye {
+            use fnv_game::{GameData, data::{Compiled, info_flag}, game::GameEnv};
+            use fnv_script::{ScriptKind, ScriptUnit, UnitOwner};
+
+            let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+            let schema = fnv_esm::Schema::load_dir(schemas.join("fnv")).unwrap();
+            let catalogue = serde_json::from_slice(&std::fs::read(schemas.join("script/functions.json")).unwrap()).unwrap();
+            let order = fnv_esm::LoadOrder::new(&plugins).unwrap();
+            let mut data = GameData::build(&order, &schema, game.data.table.clone(), &catalogue, game.world.placed);
+            let source = "StartConversation PlayerRef WakeTopic";
+            let compiled = fnv_script::compile::compile_runtime(source, &data.table, &GameEnv { g: game });
+            assert!(compiled.errors().next().is_none(), "{:?}", compiled.diags);
+            let decoded = fnv_script::decode(&compiled.bytes, &data.table);
+            let unit = ScriptUnit {
+                plugin: "WakeFixture.esm".into(),
+                owner: UnitOwner::Other { sig: "INFO".into(), form: 0x802, ordinal: 0 },
+                kind: ScriptKind::Object, header: Default::default(), variables: compiled.variables,
+                refs: compiled.refs, has_scda: true, bytes: compiled.bytes, source: Some(source.into()),
+            };
+            let begin = data.units.len();
+            data.units.push(Compiled::new(unit, decoded.program, 0));
+            let greeting = data.infos.get_mut(&FormId(0x802)).unwrap();
+            greeting.flags |= info_flag::GOODBYE;
+            greeting.goodbye = true;
+            greeting.begin = Some(begin);
+            game.data = Box::leak(Box::new(data));
+        }
+        game.world.get(FormId::PLAYER_REF).unwrap();
+        let actor = game.world.place(FormId(npc), None, [0.0; 3], [0.0; 3], 1).unwrap();
+        game.set_furniture_use(actor, Some(FurnitureUse { reference: FormId(0x900), marker_id: 1, state: 3 }));
+        (script, actor)
+    }
+
+    #[test]
+    fn a_same_speaker_conversation_during_wake_is_not_pilot_owned() {
+        let (mut script, actor) = wake_talk_fixture(false);
+        let ByHand::Woken(request) = script.rt.as_mut().unwrap().activate_as_player(actor).unwrap() else {
+            panic!("activating the sleeper should queue a wake request");
+        };
+        let opened = SayInfoConversation::Waking(request);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        game.force_greet(actor, None).unwrap();
+        game.dialogue.as_mut().unwrap().line = None;
+
+        nvf_play::script::fixtures::poll_wake_talk(&mut script);
+        let serial_during_wake = opened.serial(&script);
+        assert_eq!(serial_during_wake, None);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        assert!(say_info_dialogue(game, actor, Some(WANTED), &[], serial_during_wake).is_none());
+        assert!(game.dialogue.is_some());
+        assert!(game.end_dialogue());
+        game.set_furniture_use(actor, None);
+
+        // A successful same-speaker interaction fulfills the pending wake on main.
+        nvf_play::script::fixtures::poll_wake_talk(&mut script);
+        assert_eq!(opened.serial(&script), None);
+        assert!(script.rt.as_ref().unwrap().game.dialogue.is_none());
+    }
+
+    #[test]
+    fn a_wake_request_owns_the_conversation_it_opens() {
+        let (mut script, actor) = wake_talk_fixture(false);
+        let rt = script.rt.as_mut().unwrap();
+        let ByHand::Woken(request) = rt.activate_as_player(actor).unwrap() else {
+            panic!("activating the sleeper should queue a wake request");
+        };
+        let opened = SayInfoConversation::Waking(request);
+        rt.game.set_furniture_use(actor, None);
+
+        nvf_play::script::fixtures::poll_wake_talk(&mut script);
+        let serial = opened.serial(&script).expect("the wake request opened its own dialogue");
+        let game = &mut script.rt.as_mut().unwrap().game;
+        assert_eq!(serial, game.dialogue_serial);
+        game.dialogue.as_mut().unwrap().line = None;
+        assert!(matches!(say_info_dialogue(game, actor, Some(WANTED), &[], Some(serial)), Some(SayInfoTalk::Closed)));
+    }
+
+    #[test]
+    fn a_goodbye_begin_script_owns_its_same_speaker_conversation() {
+        for wake in [false, true] {
+            let (mut script, actor) = wake_talk_fixture(true);
+            let rt = script.rt.as_mut().unwrap();
+            let before = rt.game.dialogue_serial;
+            if !wake {
+                rt.game.set_furniture_use(actor, None);
+            }
+            let opened = rt.activate_as_player(actor).unwrap();
+            if wake {
+                let ByHand::Woken(request) = opened else { panic!("expected a wake request") };
+                rt.game.set_furniture_use(actor, None);
+                nvf_play::script::fixtures::poll_wake_talk(&mut script);
+                assert_eq!(SayInfoConversation::Waking(request).serial(&script), None);
+            } else {
+                assert!(matches!(opened, ByHand::Talk(None)));
+            }
+            let game = &mut script.rt.as_mut().unwrap().game;
+            assert_eq!(game.dialogue_serial, before.wrapping_add(1));
+            let dialogue = game.dialogue.as_mut().expect("the Begin Result Script opened dialogue");
+            assert_eq!(dialogue.actor, actor);
+            assert_eq!(dialogue.line.take().unwrap().info, FormId(0x804));
+            assert!(say_info_dialogue(game, actor, Some(WANTED), &[], None).is_none());
+            assert!(game.dialogue.is_some());
+        }
+    }
+
+    #[test]
+    fn leaves_an_active_line_and_a_replacement_menu_alone() {
+        with_dialogue(|g| {
+            g.dialogue.as_mut().unwrap().line = Some(Line { topic: TOPIC, info: OTHER, response: 0, remaining: 1.0 });
+            assert!(say_info_dialogue(g, SPEAKER, Some(WANTED), &[], Some(SERIAL)).is_none());
+            assert!(g.dialogue.as_ref().unwrap().line.is_some());
+
+            g.dialogue.as_mut().unwrap().line = None;
+            g.dialogue_serial += 1;
+            assert!(say_info_dialogue(g, SPEAKER, Some(WANTED), &[], Some(SERIAL)).is_none());
+            assert!(g.dialogue.is_some());
+        });
+    }
 }
 
 /// Unlock's opcode [observed: schemas/script/command_opcodes.json].
@@ -4089,14 +4763,136 @@ fn choice_to_avoid(g: &Game, c: &fnv_game::dialogue::Choice) -> bool {
     fights || g.data.name(c.topic).starts_with("Followers")
 }
 
+/// Prefer a scriptless exit even if the line has been said before.
+fn preferred_goodbye(
+    choices: &[fnv_game::dialogue::Choice],
+    scriptless: impl Fn(&fnv_game::dialogue::Choice) -> bool,
+    allowed: impl Fn(&fnv_game::dialogue::Choice) -> bool,
+) -> Option<usize> {
+    let plain_exit = |c: &fnv_game::dialogue::Choice| c.goodbye && scriptless(c) && allowed(c);
+    choices.iter().position(|c| !c.darkened && plain_exit(c))
+        .or_else(|| choices.iter().position(plain_exit))
+        .or_else(|| choices.iter().position(|c| c.goodbye && allowed(c)))
+}
+
+#[cfg(test)]
+mod goodbye_tests {
+    use super::{FormId, TalkExit, TalkExitWay, preferred_goodbye, talk_exit_way};
+    use fnv_game::dialogue::{Choice, Conversation, Line};
+
+    const SCRIPTLESS: FormId = FormId(1);
+    const SCRIPTED: FormId = FormId(2);
+
+    fn goodbye(info: FormId, darkened: bool) -> Choice {
+        Choice { topic: info, info, chars: 0, prompt: false, goodbye: true, darkened, challenge: None, dumb: false }
+    }
+
+    #[test]
+    fn dimmed_scriptless_goodbye_beats_an_unvisited_scripted_goodbye() {
+        let choices = [goodbye(SCRIPTED, false), goodbye(SCRIPTLESS, true)];
+        assert_eq!(preferred_goodbye(&choices, |c| c.info == SCRIPTLESS, |_| true), Some(1));
+    }
+
+    #[test]
+    fn unvisited_scriptless_goodbye_beats_a_dimmed_scriptless_goodbye() {
+        let choices = [goodbye(SCRIPTLESS, true), goodbye(SCRIPTLESS, false)];
+        assert_eq!(preferred_goodbye(&choices, |c| c.info == SCRIPTLESS, |_| true), Some(1));
+    }
+
+    #[test]
+    fn scripted_only_goodbye_is_used_if_allowed() {
+        let choices = [goodbye(SCRIPTED, false)];
+        assert_eq!(preferred_goodbye(&choices, |c| c.info == SCRIPTLESS, |_| true), Some(0));
+        assert_eq!(preferred_goodbye(&choices, |c| c.info == SCRIPTLESS, |_| false), None);
+    }
+
+    #[test]
+    fn end_talk_waits_for_a_playing_line_before_choices() {
+        let conversation = Conversation {
+            actor: FormId(3),
+            through: None,
+            line: Some(Line { topic: SCRIPTED, info: SCRIPTED, response: 0, remaining: 1.0 }),
+            choices: Vec::new(),
+            topic_list: false,
+            lines: 1,
+            then: None,
+            ending: false,
+        };
+        for mode in [TalkExit::GoodbyeOnly, TalkExit::Leave, TalkExit::GoAlong] {
+            assert_eq!(talk_exit_way(&conversation, mode, |_| true, |_| true, |_| false, |_| true), TalkExitWay::NotYet);
+        }
+    }
+
+    #[test]
+    fn end_talk_closes_when_only_non_goodbye_topics_exist() {
+        let mut conversation = Conversation {
+            actor: FormId(3),
+            through: None,
+            line: None,
+            choices: vec![Choice { goodbye: false, ..goodbye(SCRIPTLESS, false) }],
+            topic_list: false,
+            lines: 1,
+            then: None,
+            ending: false,
+        };
+        assert_eq!(talk_exit_way(&conversation, TalkExit::Leave, |_| true, |_| true, |_| false, |_| true), TalkExitWay::Ending(0));
+        for topic_list in [false, true] {
+            conversation.topic_list = topic_list;
+            assert_eq!(talk_exit_way(&conversation, TalkExit::GoodbyeOnly, |_| true, |_| true, |_| false, |_| true), TalkExitWay::Close);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TalkExit {
+    GoodbyeOnly,
+    Leave,
+    GoAlong,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TalkExitWay {
+    Goodbye(usize),
+    Close,
+    /// A line that ends the conversation without offering choices of its own.
+    Ending(usize),
+    None,
+    NotYet,
+}
+
+fn talk_exit_way(
+    c: &fnv_game::dialogue::Conversation,
+    mode: TalkExit,
+    scriptless: impl Fn(&fnv_game::dialogue::Choice) -> bool,
+    allowed: impl Fn(&fnv_game::dialogue::Choice) -> bool,
+    kills: impl Fn(&fnv_game::dialogue::Choice) -> bool,
+    ending: impl Fn(&fnv_game::dialogue::Choice) -> bool,
+) -> TalkExitWay {
+    use TalkExitWay as Way;
+    if c.choices.is_empty() {
+        return Way::NotYet;
+    }
+    if let Some(i) = preferred_goodbye(&c.choices, scriptless, allowed) {
+        return Way::Goodbye(i);
+    }
+    if mode == TalkExit::GoodbyeOnly || c.topic_list {
+        return Way::Close;
+    }
+    if let Some(i) = c.choices.iter().position(|x| x.goodbye && !kills(x)) {
+        return Way::Goodbye(i);
+    }
+    c.choices.iter().position(ending).map_or(Way::None, Way::Ending)
+}
+
 /// One frame of leaving the open conversation as a player can (module notes). Whether no
 /// conversation is open any more.
-/// With `go_along`, a conversation in the player's way is first gone along with once (its
+/// With `TalkExit::GoAlong`, a conversation in the player's way is first gone along with once (its
 /// first choice that is no Goodbye and not shaded): a player on the way somewhere does
 /// what stands in the way asks. Simon at the Silver Rush's door asks to search the player
 /// ("Okay, search away" / "That's not going to happen", the Goodbye); leaving by the
 /// Goodbye was refused at the door again and again. A chain's own `end_talk` does not.
-fn leave_talk(p: &mut Pilot, h: &mut Hands, go_along: bool) -> bool {
+fn leave_talk(p: &mut Pilot, h: &mut Hands, mode: TalkExit) -> bool {
+    use TalkExitWay as Way;
     if h.game(|g| g.dialogue.is_none()) != Some(false) {
         (p.stuck_talk, p.talk_picks) = (None, 0);
         return true;
@@ -4112,7 +4908,7 @@ fn leave_talk(p: &mut Pilot, h: &mut Hands, go_along: bool) -> bool {
     if p.talk_serial != serial {
         (p.talk_serial, p.stuck_talk, p.talk_picks) = (serial, None, 0);
     }
-    if go_along && p.went_along != Some(serial) {
+    if mode == TalkExit::GoAlong && p.went_along != Some(serial) {
         // When every choice is a Goodbye, the one whose line runs a script is the one that
         // does what stands in the way: The Fort's gate starts Lucullus's conversation, and
         // "I'm ready to return to Cottonwood Cove." (a Goodbye with a result script) is the
@@ -4137,43 +4933,20 @@ fn leave_talk(p: &mut Pilot, h: &mut Hands, go_along: bool) -> bool {
             return false;
         }
     }
-    enum Way {
-        Goodbye(usize),
-        TopicList,
-        /// A choice whose line has no choices of its own and links nowhere: the
-        /// conversation ends after it (the Ultra-Luxe's White Glove greeter offers only
-        /// such answers, no Goodbye).
-        Ending(usize),
-        None,
-        NotYet,
-    }
     let way = h
-        .game(|g| match g.dialogue.as_ref() {
-            Some(c) if c.choices.is_empty() => Way::NotYet,
-            // A Goodbye whose answer runs no script first (leaving changes nothing: the
-            // Gomorrah guard's "Here you go. <Hand over all weapons>" is a Goodbye too, and
-            // taken to leave it handed the weapons over outside and set iInGomorrah, so on
-            // the way in the guard never greeted and the door's DisablePlayerControls was
-            // never undone; "Nevermind, I'll be back." is the one that leaves), then one
-            // that starts no fight and gives no companion an order, then (no topic list to
-            // leave by Tab) any. Boone's only Goodbye is "Wait here.": taken to leave, he
-            // waited for the rest of Forgot to Remember; Red's "Come on. Follow me." set
-            // her following and Shorty's rescue line changed (round 12 [observed]).
-            Some(c) => match c
-                .choices
-                .iter()
-                .position(|x| x.goodbye && !x.darkened && !choice_to_avoid(g, x) && g.data.infos.get(&x.info).is_some_and(|d| d.begin.is_none() && d.end.is_none()))
-                .or_else(|| c.choices.iter().position(|x| x.goodbye && !choice_to_avoid(g, x)))
-                .or_else(|| if c.topic_list { None } else { c.choices.iter().position(|x| x.goodbye && !kills(g, x)) })
-            {
-                Some(i) => Way::Goodbye(i),
-                None if c.topic_list => Way::TopicList,
-                None => match c.choices.iter().position(|x| g.data.infos.get(&x.info).is_some_and(|d| d.choices.is_empty() && d.follow_ups.is_empty() && d.add_topics.is_empty())) {
-                    Some(i) => Way::Ending(i),
-                    None => Way::None,
-                },
-            },
-            None => Way::NotYet,
+        .game(|g| {
+            let Some(c) = g.dialogue.as_ref() else { return Way::NotYet };
+            // Prefer a Goodbye without a result script, then a scripted one that does not
+            // start a fight or give a companion an order. Incidental dialogue with no
+            // topic list can also try a nonlethal Goodbye or a line that ends on its own.
+            talk_exit_way(
+                c,
+                mode,
+                |x| g.data.infos.get(&x.info).is_some_and(|d| d.begin.is_none() && d.end.is_none()),
+                |x| !choice_to_avoid(g, x),
+                |x| kills(g, x),
+                |x| g.data.infos.get(&x.info).is_some_and(|d| d.choices.is_empty() && d.follow_ups.is_empty() && d.add_topics.is_empty()),
+            )
         })
         .unwrap_or(Way::NotYet);
     match way {
@@ -4191,9 +4964,9 @@ fn leave_talk(p: &mut Pilot, h: &mut Hands, go_along: bool) -> bool {
             info!("pilot: step {}: no Goodbye: leaves by {text:?}, a line that ends the conversation", p.i);
             p.stuck_talk = None;
         }
-        Way::TopicList => {
+        Way::Close => {
             h.game(|g| g.end_dialogue());
-            info!("pilot: step {}: leaves the topic list, which offers no Goodbye (as Tab does)", p.i);
+            info!("pilot: step {}: closes the conversation without choosing a response", p.i);
         }
         Way::NotYet => {}
         Way::None if p.talk_picks < TALK_PICKS => {
@@ -4263,7 +5036,7 @@ fn approach(p: &mut Pilot, h: &mut Hands, name: &str, what: &str) -> Result<Opti
             let world = h.world;
             let (talking, near) = h
                 .game(|g| {
-                    let talking = g.dialogue.as_ref().is_some_and(|c| c.actor == target);
+                    let talking = g.dialogue.as_ref().is_some_and(|c| dialogue_at(c) == target);
                     let near = where_is(g, target).zip(where_is(g, FormId::PLAYER_REF)).is_some_and(|((ca, a), (cp, _))| same_space(world, ca, cp) && hdist(a, feet) < 1500.0);
                     (talking, near)
                 })
@@ -4353,6 +5126,70 @@ fn across_point(p: &mut Pilot, h: &mut Hands, target: FormId) -> Option<Place> {
     None
 }
 
+/// The reference the player is talking to in the world.
+fn talk_reference(c: &fnv_game::dialogue::Conversation) -> FormId {
+    c.through.unwrap_or(c.actor)
+}
+
+fn talk_is_with(g: &Game, target: FormId) -> bool {
+    g.dialogue.as_ref().is_some_and(|c| talk_reference(c) == target)
+}
+
+fn observe_talk(p: &mut Pilot, label: &Option<String>) -> Option<Option<String>> {
+    if let Some(label) = label {
+        p.observe(label, &Map::new(), true);
+    }
+    Some(None)
+}
+
+fn retry_talk(p: &mut Pilot, h: &mut Hands, actor: &str, label: &Option<String>) -> Option<Option<String>> {
+    let Phase::TalkRetry { target, at, until } = p.phase else { unreachable!() };
+    let (with_target, in_scene) = h.game(|g| {
+        let speaker = g.talker(target).0;
+        let in_scene = g.speech.iter().any(|sp| {
+            (sp.say_to || g.in_actor_conversation(sp.speaker))
+                && (sp.speaker == speaker || sp.target == Some(speaker))
+                && sp.target != Some(FormId::PLAYER_REF)
+        });
+        (talk_is_with(g, target), in_scene)
+    }).unwrap_or_default();
+    if with_target {
+        return observe_talk(p, label);
+    }
+    if p.now >= until {
+        return Some(Some(format!("no conversation with {actor} after {TALK_RETRY_SECS:.0} s of scripted activation retries")));
+    }
+    if p.now < at || in_scene || h.locks.movement {
+        return None;
+    }
+    // A greeting by someone else cannot consume this attempt or become the answer.
+    h.game(|g| g.end_dialogue());
+    let opened = h.activate(target);
+    if matches!(opened, Some(Ok(ByHand::Wheel))) {
+        h.game(|g| g.wheel_command(fnv_game::companion_wheel::Command::Talk));
+    }
+    if h.game(|g| talk_is_with(g, target)) == Some(true) || matches!(opened, Some(Ok(ByHand::Greeted))) {
+        return observe_talk(p, label);
+    }
+    match opened {
+        Some(Ok(_)) => p.phase = Phase::TalkRetry { target, at: p.now + TALK_RETRY_INTERVAL, until },
+        Some(Err(e)) => return Some(Some(e)),
+        None => return Some(Some("the scripts are not running".into())),
+    }
+    None
+}
+
+#[cfg(test)]
+#[path = "pilot/talk_retry_tests.rs"]
+mod talk_retry_tests;
+
+fn read_reference(game: &mut Game<'_>, name: &str, fields: Option<&[String]>) -> Result<Map<String, Json>, String> {
+    match fields {
+        Some(fields) => fields.iter().map(|f| runner::reference_field(game, name, f).map(|value| (f.clone(), value))).collect(),
+        None => runner::reference_summary(game, name),
+    }
+}
+
 fn trigger_npc(g: &Game, actor: Option<&str>) -> Result<Option<FormId>, String> {
     let actor = actor.map(|name| runner::resolve(g, name)).transpose()?;
     Ok(actor.filter(|&id| id != FormId::PLAYER_REF))
@@ -4378,6 +5215,46 @@ fn npc_trigger_reached(leave: bool, seen_inside: &mut bool, inside: Option<bool>
         was_inside && !inside
     } else {
         inside
+    }
+}
+
+#[cfg(test)]
+mod reference_reads_tests {
+    use super::*;
+
+    const NAME: &str = "0x00000401";
+
+    fn fixture() -> Game<'static> {
+        let mut refs = fnv_sim::RefTable::default();
+        let mut actor = crate::outfits::tests::placed_ref(0x401, *b"ACHR");
+        actor.cell = Some(FormId(0x402));
+        actor.pos = [10.0, -20.5, 30.0];
+        actor.flags = fnv_sim::refs::FLAG_INITIALLY_DISABLED;
+        refs.refs.insert(actor.id, actor);
+        let world = fnv_sim::World::new(Box::leak(Box::default()), Box::leak(Box::new(refs)), Default::default());
+        let mut game = crate::outfits::tests::game(world);
+        game.extra.entry(FormId(0x401)).or_default().dead = true;
+        game
+    }
+
+    #[test]
+    fn fieldless_reference_reads_the_headless_summary_shape() {
+        let out = read_reference(&mut fixture(), NAME, None).unwrap();
+        assert_eq!(Json::Object(out), json!({
+            "disabled": true,
+            "cell": "0x00000402",
+            "pos": [10.0, -20.5, 30.0],
+            "dead": true,
+            "destroyed": false
+        }));
+    }
+
+    #[test]
+    fn explicit_fields_keep_their_existing_path() {
+        let mut game = fixture();
+        let fields = ["destroyed".into(), "locked".into()];
+        let out = read_reference(&mut game, NAME, Some(&fields)).unwrap();
+        assert_eq!(Json::Object(out), json!({"destroyed": false, "locked": false}));
     }
 }
 
@@ -4465,15 +5342,13 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             // it (Sunny comes to Ringo's with her own package and line; leaving that
             // conversation to walk to her lost her Say Once greeting and the fight).
             if matches!(p.phase, Phase::Begin) {
-                let with_it = h.game(|g| runner::resolve(g, to).is_ok_and(|r| g.dialogue.as_ref().is_some_and(|c| c.actor == r)));
+                let with_it = h.game(|g| runner::resolve(g, to).is_ok_and(|r| g.dialogue.as_ref().is_some_and(|c| dialogue_at(c) == r)));
                 if with_it == Some(true) {
                     info!("pilot: step {}: {to} is talking to the player: no walk", p.i);
                     return Some(None);
                 }
             }
             if matches!(p.phase, Phase::Begin) {
-                // The steps after the walk deal with a conversation begun on it?
-                let answered = next_answers_talk(p);
                 // A walk to what the next step shoots stops in firing range: the chains
                 // walk to Lonesome Road's camp barrier warhead itself, on top of the
                 // car wrecks it blows up, and the player was caught in the wrecks for
@@ -4482,7 +5357,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 match h.place_of(to) {
                     Ok((r, place)) => {
                         let mut w = walk_to(place, Some(r), radius, p.now, h.feet());
-                        w.keep_talk = answered;
+                        w.keep_talk = true;
                         p.phase = Phase::Walk(w);
                     }
                     Err(e) => return Some(Some(e)),
@@ -4586,7 +5461,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                         // mid-fight, Hidden Valley's self-destruct trigger was counted
                         // entered and never was: VStoryEventBoS stayed 0 and House's
                         // dam battle never opened its doors (round 12 [observed]).
-                        w.keep_talk = next_answers_talk(p);
+                        w.keep_talk = true;
                         p.phase = Phase::Walk(w);
                     }
                     Err(e) => return Some(Some(e)),
@@ -4641,7 +5516,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                             // point was put in the worldspace [observed].
                             let space = r.and_then(|r| h.game(|g| where_is(g, r).and_then(|(cell, _)| cell))).flatten().and_then(|c| crate::nav::space_of_cell(h.world, c.0)).unwrap_or_else(|| space_of(h.location));
                             let mut w = walk_to(Place { space, pos: at }, None, 24.0, p.now, feet);
-                            w.keep_talk = next_answers_talk(p);
+                            w.keep_talk = true;
                             (p.part, p.phase) = (2, Phase::Walk(w));
                             None
                         }
@@ -4652,6 +5527,11 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             }
         }
         Action::Talk { actor, topic, label } => {
+            let dialogue_at = talk_reference;
+            if matches!(p.phase, Phase::TalkRetry { .. }) {
+                return retry_talk(p, h, actor, label);
+            }
+            let mut greeted = false;
             if p.part == 0 && matches!(p.phase, Phase::Wait { until } if p.now < until) {
                 return None;
             }
@@ -4661,7 +5541,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             // Talking already (it came and greeted while waited for): the conversation.
             // The actor came and spoke first (a force greet): that is the conversation.
             if p.part == 0 && matches!(p.phase, Phase::Begin) {
-                let with_it = h.game(|g| runner::resolve(g, actor).is_ok_and(|r| g.dialogue.as_ref().is_some_and(|c| c.actor == r)));
+                let with_it = h.game(|g| runner::resolve(g, actor).is_ok_and(|r| g.dialogue.as_ref().is_some_and(|c| dialogue_at(c) == r)));
                 if with_it == Some(true) {
                     info!("pilot: step {}: {actor} is already talking to the player", p.i);
                     p.part = 2;
@@ -4685,18 +5565,25 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                     Err(e) => return Some(Some(e)),
                     Ok(None) => return None,
                     Ok(Some(target)) => {
+                        if h.game(|g| talk_is_with(g, target)) == Some(true) {
+                            return observe_talk(p, label);
+                        }
+                        // The intended reference needs the dialogue slot for either opening.
+                        h.game(|g| g.end_dialogue());
                         let topic = topic.clone();
+                        let mut scripted = false;
                         let started = match topic {
                             // A named topic is the headless run's own opening: said as it says it.
-                            Some(t) => h.game(|g| runner::resolve(g, &t).and_then(|t| g.start_dialogue(target, Some(t))).map(|_| ())),
+                            Some(t) => h.game(|g| {
+                                let t = runner::resolve(g, &t)?;
+                                g.start_dialogue(target, Some(t))?;
+                                p.named_opening = g.dialogue.as_ref().map(|_| (g.dialogue_serial, t));
+                                Ok(g.dialogue.is_none())
+                            }),
                             None => {
                                 let activated = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(target)));
-                                h.finish_talk(activated).map(|result| result.and_then(|by| match by {
-                                    // A script or the default action may open the conversation later.
-                                    ByHand::Talk | ByHand::Greeted | ByHand::Choices | ByHand::Script | ByHand::Default(_) => Ok(()),
-                                    ByHand::Woken => Err("woken".to_string()),
-                                    other => Err(format!("activating {actor} did not start a conversation: {}", by_hand(&other))),
-                                }))
+                                scripted = matches!(activated, Some(Ok(ByHand::Script)));
+                                h.finish_talk(activated).map(|result| result.and_then(|by| talk_activation(by, actor)))
                             }
                         };
                         if let Some(Err(e)) = &started {
@@ -4708,20 +5595,23 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                             }
                             return Some(Some(if e == "woken" { format!("{actor} woke but would not talk") } else { e.clone() }));
                         }
-                        (p.part, p.phase) = (2, Phase::Wait { until: p.now + 5.0 });
+                        greeted = started == Some(Ok(true));
+                        if !greeted {
+                            p.part = 2;
+                            p.phase = if scripted {
+                                Phase::TalkRetry { target, at: p.now + TALK_RETRY_INTERVAL, until: p.now + TALK_RETRY_SECS }
+                            } else {
+                                Phase::Wait { until: p.now + 5.0 }
+                            };
+                        }
                     }
                 }
             }
-            if h.game(|g| g.dialogue.is_some()) == Some(true) {
-                if let Some(l) = label {
-                    p.observe(l, &Map::new(), true);
-                }
-                return Some(None);
+            let menu_open = h.game(|g| runner::resolve(g, actor).is_ok_and(|target| talk_is_with(g, target))) == Some(true);
+            if !greeted && !menu_open && matches!(p.phase, Phase::TalkRetry { .. }) {
+                return None;
             }
-            match p.phase {
-                Phase::Wait { until } if p.now < until => None,
-                _ => Some(Some(format!("no conversation with {actor} 5 s after talking to it"))),
-            }
+            finish_talk(p, actor, label.as_deref(), greeted, menu_open)
         }
         Action::PlayerActivate { target, .. } => match approach(p, h, target, "activate") {
             Err(e) => Some(Some(e)),
@@ -4755,13 +5645,30 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             (p.now - p.step_from > limit).then(|| Some("the line did not end".to_string()))
         }
         Action::Choose { topic, prompt, index, max_frames, label } => {
-            // Things stored for a line's weight limit: the conversation is left by its
-            // Goodbye, then the chain's talk with the actor is begun again.
-            if let Some(back) = p.retalk {
-                if leave_talk(p, h, false) {
-                    p.retalk = None;
-                    p.i = back;
-                    (p.phase, p.part, p.step_from) = (Phase::Begin, 0, p.now);
+            if p.retalk.as_ref().is_some_and(|retry| retry.reopening) {
+                if leave_talk(p, h, TalkExit::Leave) {
+                    let retry = p.retalk.as_mut().expect("checked");
+                    let target = retry.through.unwrap_or(retry.actor);
+                    let opened = match retry.opening {
+                        Some(topic) => h.game(|g| {
+                            g.start_dialogue(target, Some(topic))
+                                .map(|_| ByHand::Talk(g.dialogue.as_ref().map(|_| g.dialogue_serial)))
+                        }),
+                        None => h.activate(target),
+                    };
+                    match opened {
+                        Some(Ok(ByHand::Wheel)) => {
+                            if let Some(Err(e)) = h.game(|g| g.wheel_command(fnv_game::companion_wheel::Command::Talk)) {
+                                return Some(Some(e));
+                            }
+                        }
+                        Some(Ok(_)) => {}
+                        Some(Err(e)) => return Some(Some(e)),
+                        None => return Some(Some("the scripts are not running".into())),
+                    }
+                    retry.reopening = false;
+                    p.heard = None;
+                    p.step_from = p.now;
                 }
                 return None;
             }
@@ -4769,16 +5676,46 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             if hear(p, h) {
                 return (p.now - p.step_from > limit).then(|| Some("the line before the choice did not end".to_string()));
             }
+            let mut followed = None;
             let picked = h.game(|g| {
-                if g.dialogue.is_none() {
-                    return Err("no conversation: nothing to choose".to_string());
-                }
+                let Some(conversation) = &g.dialogue else {
+                    return if p.retalk.is_some() && p.now - p.step_from < 5.0 {
+                        Ok(None)
+                    } else {
+                        Err("no conversation: nothing to choose".to_string())
+                    };
+                };
                 if g.dialogue_choices().is_empty() {
                     return Ok(None);
                 }
-                let i = runner::choice_index(g, topic, prompt, index)?;
-                g.choose(i).map(Some)
+                let requested = runner::choice_index(g, topic, prompt, index);
+                if let Some(retry) = p.retalk.as_ref() {
+                    if (conversation.actor, conversation.through) != (retry.actor, retry.through) {
+                        return Err("dialogue reopened with a different speaker or activator after stashing".to_string());
+                    }
+                    let current = p.heard.and_then(|line| g.data.infos.get(&line)?.topic);
+                    let direct = index.is_none() && (topic.is_some() || prompt.is_some()) && requested.is_ok();
+                    if !direct && current != Some(retry.parent) {
+                        if retry.followed.len() > PICKS_DEEP {
+                            return Err("too many choices to restore the conversation after stashing".into());
+                        }
+                        let Some((i, _)) = choice_toward_topic(g, retry.parent, |c| {
+                            !retry.followed.contains(&c.info) && !choice_to_avoid(g, c)
+                        }) else {
+                            return Err(format!("no offered choice leads to the previous topic {} after stashing", retry.parent));
+                        };
+                        let info = g.dialogue_choices()[i].info;
+                        g.choose(i)?;
+                        followed = Some(info);
+                        return Ok(None);
+                    }
+                }
+                g.choose(requested?).map(Some)
             });
+            if let Some(info) = followed {
+                p.retalk.as_mut().expect("recovering").followed.push(info);
+                return None;
+            }
             match picked {
                 Some(Ok(Some(_))) => {
                     if let Some(l) = label {
@@ -4787,30 +5724,27 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                     Some(None)
                 }
                 Some(Ok(None)) => (p.now - p.step_from > limit).then(|| Some("no choices were offered".to_string())),
-                // The line said instead asks the player to carry less (Jed's weight limit):
-                // the player stores things in the container beside it, as the line says
-                // to, and talks to the actor again from the chain's last `talk` with it.
-                // Once a chain.
+                // Store things once per chain, then reopen only the blocked choice's topic.
                 Some(Err(e)) if !p.stashed.contains(&p.chain) => {
-                    let heard = p.heard;
-                    let limit = heard.and_then(|i| h.game(|g| weight_limit(g, i)).flatten());
-                    let back = p.actions[..p.i].iter().rposition(|a| matches!(a, Action::Talk { .. }));
-                    match (limit, back) {
-                        (Some(below), Some(back)) => {
-                            p.stashed.push(p.chain.clone());
-                            let done = h.game(|g| stash_weight(g, below)).flatten();
-                            match done {
-                                Some((chest, away, moved, now)) => {
-                                    let name = h.game(|g| g.data.name(chest)).unwrap_or_default();
-                                    info!("pilot: step {}: {e}; the line heard asks the player to carry less than {below:.0} lb: {moved} stack(s) put into {name} {chest:08X} ({away:.0} units away), {now:.0} lb carried; the talk is begun again from step {back}", p.i, chest = chest.0);
-                                    p.headless("stash (a line's carry-weight limit)");
-                                    p.retalk = Some(back);
-                                    None
-                                }
-                                None => Some(Some(format!("{e}; the line heard asks for less than {below:.0} lb carried and no container is in the cell"))),
-                            }
+                    let recovery = h.game(|g| {
+                        let heard = p.heard?;
+                        let conversation = g.dialogue.as_ref()?;
+                        let parent = g.data.infos.get(&heard)?.topic?;
+                        let opening = p.named_opening.filter(|(serial, _)| *serial == g.dialogue_serial).map(|(_, topic)| topic);
+                        Some((conversation.actor, conversation.through, parent, opening, weight_limit(g, heard)?))
+                    }).flatten();
+                    let Some((actor, through, parent, opening, below)) = recovery else { return Some(Some(e)) };
+                    p.stashed.push(p.chain.clone());
+                    match h.game(|g| stash_weight(g, below)).flatten() {
+                        Some((chest, away, moved, now)) if now < below => {
+                            let name = h.game(|g| g.data.name(chest)).unwrap_or_default();
+                            info!("pilot: step {}: {e}; {moved} stack(s) put into {name} {chest:08X} ({away:.0} units away), {now:.0} lb carried; reopens topic {parent} for this choice", p.i, chest = chest.0);
+                            p.headless("stash (a line's carry-weight limit)");
+                            p.retalk = Some(StashRetry { actor, through, parent, opening, reopening: true, followed: Vec::new() });
+                            None
                         }
-                        _ => Some(Some(e)),
+                        Some(_) => Some(Some(format!("{e}; stashing did not bring carried weight below {below:.0} lb"))),
+                        None => Some(Some(format!("{e}; the line heard asks for less than {below:.0} lb carried and no container is in the cell"))),
                     }
                 }
                 Some(Err(e)) => Some(Some(e)),
@@ -4856,7 +5790,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
         }
         Action::Terminal { target, item, menu, label } => terminal_step(p, h, target, *item, menu.as_deref(), label.as_deref()),
         Action::EndTalk { .. } => {
-            if leave_talk(p, h, false) {
+            if leave_talk(p, h, TalkExit::GoodbyeOnly) {
                 return Some(None);
             }
             (p.now - p.step_from > 60.0).then(|| Some("the conversation could not be left in 60 s".to_string()))
@@ -4889,9 +5823,11 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 }
             }
         }
-        Action::GetRef { fields: Some(fields), of, reference, label } => {
-            let Some(name) = reference.as_ref().or(of.as_ref()) else { return Some(Some("get_ref needs 'ref'".into())) };
-            let read = h.game(|g| fields.iter().map(|f| runner::reference_field(g, name, f).map(|v| (f.clone(), v))).collect::<Result<Map<String, Json>, String>>());
+        Action::GetRef { fields, of, reference, label } => {
+            let Some(name) = reference.as_ref().or(of.as_ref()) else {
+                return Some(Some(if fields.is_some() { "get_ref needs 'ref'" } else { "get_ref needs 'of'" }.into()));
+            };
+            let read = h.game(|g| read_reference(g, name, fields.as_deref()));
             match read {
                 None => Some(Some("the scripts are not running".into())),
                 Some(Err(e)) => Some(Some(e)),
@@ -4938,20 +5874,6 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
         Action::SayInfo { info, speaker: Some(speaker), .. } if p.campaign => {
             // Lines said during earlier steps of the chain count, including Sunny's lines
             // at the wells during the fights. Multi-response lines count at completion.
-            if matches!(p.phase, Phase::Begin) {
-                let (r, place) = match h.place_of(speaker) {
-                    Ok(x) => x,
-                    Err(e) => return Some(Some(e)),
-                };
-                p.still = (p.now, place.pos);
-                p.part = 0;
-                // A conversation with the speaker ends the walk (the walk's target is
-                // talking); one with anyone else is left as a player leaves it: the
-                // Fort weather station guard's talk ended the walk to House's monitor
-                // 6219 times and the step stalled (legion, round 12 [observed]).
-                let w = walk_to(place, Some(r), NEAR_TARGET, p.now, h.feet());
-                p.phase = Phase::Walk(w);
-            }
             let status = h.game(|g| runner::resolve(g, info).ok().map(|wanted| say_info_status(g, wanted, p.mark, p.completed_mark))).flatten();
             match status {
                 Some(SayInfoStatus::Complete) => {
@@ -4965,6 +5887,31 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 }
                 Some(SayInfoStatus::WorldSpeech { paused: false }) => return None,
                 _ => {}
+            }
+            let paused_speech = status == Some(SayInfoStatus::WorldSpeech { paused: true });
+            // A queued line can still be heard through an enabled talking activator.
+            if matches!(p.phase, Phase::Begin) && !paused_speech {
+                if h.game(|g| say_info_speaker_disabled(g, speaker)) == Some(true) {
+                    p.finding("line_not_said", format!("{speaker} is disabled. The headless fallback supplies {info}."));
+                    p.headless("say_info (speaker disabled)");
+                    let mut applier = std::mem::take(&mut p.applier);
+                    let result = h.game(|g| runner::apply_now(g, &mut applier, &a));
+                    p.applier = applier;
+                    return Some(result.and_then(|r| r.err()));
+                }
+                let (r, place) = match h.place_of(speaker) {
+                    Ok(x) => x,
+                    Err(e) => return Some(Some(e)),
+                };
+                p.still = (p.now, place.pos);
+                p.part = 0;
+                p.say_info_opened = None;
+                // A conversation with the speaker ends the walk (the walk's target is
+                // talking); one with anyone else is left as a player leaves it: the
+                // Fort weather station guard's talk ended the walk to House's monitor
+                // 6219 times and the step stalled (legion, round 12 [observed]).
+                let w = walk_to(place, Some(r), NEAR_TARGET, p.now, h.feet());
+                p.phase = Phase::Walk(w);
             }
             // The wait for the line counts from when the player stood beside the speaker,
             // not from the step's start: a long walk, a fight or a stuck stretch on the way
@@ -4990,8 +5937,8 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             }
             // A conversation can hold a world line even at its choice list. Leave it
             // as a player does, with the usual say_info fallback still in force.
-            if status == Some(SayInfoStatus::WorldSpeech { paused: true }) {
-                leave_talk(p, h, false);
+            if paused_speech {
+                leave_talk(p, h, TalkExit::Leave);
                 return None;
             }
             // Its other lines are heard out (and skipped) on the way.
@@ -4999,41 +5946,30 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             let talking = saying || h.game(|g| g.dialogue.is_some()) == Some(true);
             // In a conversation with it, choosing: the pick that brings the line.
             if talking && !saying {
-                let picked = h.game(|g| {
-                    let wanted = runner::resolve(g, info).ok()?;
-                    let with_it = runner::resolve(g, speaker).is_ok_and(|r| g.dialogue.as_ref().is_some_and(|c| c.actor == r));
-                    if !with_it || g.dialogue_choices().is_empty() {
-                        return None;
-                    }
-                    let (i, away) = choice_toward(g, wanted)?;
-                    let text = g.choice_text(&g.dialogue_choices()[i]).to_string();
-                    g.choose(i).ok().map(|_| (text, away))
-                });
-                if let Some(Some((text, away))) = picked {
-                    info!("pilot: step {}: picks {text:?} for the line {info} ({})", p.i, if away == 0 { "its own choice".to_string() } else { format!("{away} pick(s) from its topic") });
-                    return None;
-                }
-                // No known way to the line (a result script's AddTopic, a way longer than
-                // the search): what is on offer is tried, one topic at a time, as a player
-                // asks around. Jessup's bribe line was never reached in 120 s otherwise.
                 if p.explored.0 != p.i {
                     p.explored = (p.i, Vec::new());
                 }
-                let tried = p.explored.1.clone();
-                let explore = h.game(|g| {
-                    let with_it = runner::resolve(g, speaker).is_ok_and(|r| g.dialogue.as_ref().is_some_and(|c| c.actor == r));
-                    if !with_it || tried.len() >= usize::from(TALK_PICKS) {
+                let opened = p.say_info_opened.and_then(|conversation| conversation.serial(h.script));
+                let result = h.game(|g| {
+                    let speaker = runner::resolve(g, speaker).ok()?;
+                    let wanted = runner::resolve(g, info).ok();
+                    say_info_dialogue(g, speaker, wanted, &p.explored.1, opened)
+                }).flatten();
+                match result {
+                    Some(SayInfoTalk::Toward(text, away)) => {
+                        info!("pilot: step {}: picks {text:?} for the line {info} ({})", p.i, if away == 0 { "its own choice".to_string() } else { format!("{away} pick(s) from its topic") });
                         return None;
                     }
-                    let offered = g.dialogue_choices();
-                    let i = offered.iter().position(|c| !c.goodbye && !c.darkened && !tried.contains(&c.topic) && !choice_to_avoid(g, c))?;
-                    let (topic, text) = (offered[i].topic, g.choice_text(&offered[i]).to_string());
-                    g.choose(i).ok().map(|_| (topic, text))
-                });
-                if let Some(Some((topic, text))) = explore {
-                    p.explored.1.push(topic);
-                    info!("pilot: step {}: no known way to the line {info}: tries {text:?} ({} of {TALK_PICKS})", p.i, p.explored.1.len());
-                    return None;
+                    Some(SayInfoTalk::Explore(topic, text)) => {
+                        p.explored.1.push(topic);
+                        info!("pilot: step {}: no known way to the line {info}: tries {text:?} ({} of {TALK_PICKS})", p.i, p.explored.1.len());
+                        return None;
+                    }
+                    Some(SayInfoTalk::Closed) => {
+                        info!("pilot: step {}: no topic left for the line {info}: leaves the conversation and waits for the speaker", p.i);
+                        return None;
+                    }
+                    None => {}
                 }
             }
             let mut phase = std::mem::replace(&mut p.phase, Phase::Begin);
@@ -5051,6 +5987,11 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                     let target = w.target.expect("walks to the speaker");
                     let activated = h.activate(target);
                     let r = h.finish_talk(activated);
+                    p.say_info_opened = match r.as_ref() {
+                        Some(Ok(ByHand::Woken(request))) => Some(SayInfoConversation::Waking(*request)),
+                        Some(Ok(ByHand::Talk(Some(serial)))) => Some(SayInfoConversation::Opened(*serial)),
+                        _ => None,
+                    };
                     info!("pilot: step {}: {speaker} stands silent: the player talks to it for the line {info}: {}", p.i, outcome(r.as_ref()));
                 }
                 // A walk that ended is begun again: the speaker may go on.
@@ -5994,7 +6935,7 @@ mod fight_dialogue_tests {
                 doors: &nvf_play::doors::Doors::default(), in_menu: false,
                 wait_menu: &WaitMenu::default(), wait_open: &mut messages.wait_open, wait_input: &mut messages.wait_input,
                 terminal: &TerminalScreen::default(), terminal_input: &mut messages.terminal_input,
-                travel: &mut messages.travel, activated: &mut messages.activated, object_hits: None, dt: 0.125,
+                travel: &mut messages.travel, activated: &mut messages.activated, combat: None, object_hits: None, dt: 0.125,
             };
             let target = FormId(0x100);
             let w = walk_to(h.here(), Some(target), FIGHT_RANGE, 0.0, h.feet());
@@ -6255,8 +7196,14 @@ fn sees_object(phys: &mut PhysState, eye: [f32; 3], aim: [f32; 3], target: FormI
     }
 }
 
+/// An automatic keeps firing while held. A semi-automatic needs a release
+/// between pulls and a ready attack cycle for the next one.
+fn object_trigger(automatic: bool, ready: bool, pressed: bool) -> bool {
+    automatic || (ready && !pressed)
+}
+
 /// A `hit` step the player makes (module notes): the step's weapon in hand, within
-/// [`SHOOT_OBJECT_FROM`] of the object, aimed at it, the trigger held until one of its
+/// [`SHOOT_OBJECT_FROM`] of the object, aimed and fired until one of its
 /// shots runs the object's OnHit / OnHitWith blocks. A weapon the player does not carry,
 /// or a shot that does not land in [`SHOOT_OBJECT_SECS`], is the headless hit.
 fn shoot_object(p: &mut Pilot, h: &mut Hands, name: &str, weapon: &str, a: &Action) -> Option<Option<String>> {
@@ -6294,7 +7241,7 @@ fn shoot_object(p: &mut Pilot, h: &mut Hands, name: &str, weapon: &str, a: &Acti
         let from = h.object_hits.and_then(|m| m.get(&r.0)).copied().unwrap_or(0);
         let mut w = walk_to(place, Some(r), SHOOT_OBJECT_FROM, p.now, h.feet());
         w.stay = true;
-        p.phase = Phase::Shoot(Shoot { target: r, from, firing: None, backing: false, spots: 0, to_spot: false }, w);
+        p.phase = Phase::Shoot(Shoot { target: r, weapon: id, pressed: false, from, firing: None, backing: false, spots: 0, to_spot: false }, w);
     }
     let Phase::Shoot(mut s, mut w) = std::mem::replace(&mut p.phase, Phase::Begin) else { return Some(None) };
     let hits = h.object_hits.and_then(|m| m.get(&s.target.0)).copied().unwrap_or(0);
@@ -6381,8 +7328,12 @@ fn shoot_object(p: &mut Pilot, h: &mut Hands, name: &str, weapon: &str, a: &Acti
         info!("pilot: step {}: fires {weapon} at {name} from {:.0} units (aimed at ({:.0}, {:.0}, {:.0}))", p.i, hdist(eye, pos), aim[0], aim[1], aim[2]);
         p.now
     });
-    // A moment to turn onto it, then the trigger held (an automatic weapon fires on).
-    h.control.trigger = p.now - since > 0.3;
+    // Let the aim settle and wait for combat to see the weapon selected for this shot.
+    let equipped = h.combat.is_none_or(|combat| combat.player_weapon() == Some(s.weapon));
+    let automatic = h.combat.and_then(|combat| combat.forms.weapons.get(&s.weapon)).is_some_and(|weapon| weapon.automatic);
+    let ready = h.combat.is_none_or(|combat| combat.player_attack_ready());
+    s.pressed = p.now - since > 0.3 && equipped && object_trigger(automatic, ready, s.pressed);
+    h.control.trigger = s.pressed;
     p.phase = Phase::Shoot(s, w);
     None
 }
@@ -6421,6 +7372,111 @@ fn find_item_none(found: &Option<(FormId, Option<FormId>, [f32; 3], bool)>) -> b
 
 fn wait_for(p: &mut Pilot, seconds: f64) -> Option<Option<String>> {
     (p.now - p.step_from >= seconds).then_some(None)
+}
+
+fn waits_for_ui(action: &Action) -> bool {
+    matches!(action, Action::PressButton { .. } | Action::DismissMessageBoxes { .. } | Action::WaitMenu { .. } | Action::GetMenus { .. } | Action::CloseMenus { .. })
+}
+
+const MENU_LOOKAHEAD: usize = 24;
+/// Menu reads and closes use the same windows as other menus. Only reserve a box
+/// for a button or dismissal when the intervening steps leave the UI alone.
+fn awaits_message_box(actions: &[Action]) -> bool {
+    menu_coming(actions, fnv_game::game::menus::MESSAGE)
+        || actions
+            .iter()
+            .take(MENU_LOOKAHEAD)
+            .find(|a| !matches!(a, Action::AdvanceSeconds { .. } | Action::WaitFrames { .. } | Action::Note { .. } | Action::GetQuest { .. } | Action::GetRef { .. }))
+            .is_some_and(|a| matches!(a, Action::PressButton { .. } | Action::DismissMessageBoxes { .. }))
+}
+
+fn unwaited_box_due(actions: &[Action], boxed: bool, now: f64, since: &mut Option<f64>, picked: &mut bool) -> bool {
+    match (boxed && !awaits_message_box(actions), *since) {
+        (true, None) => *since = Some(now),
+        (true, Some(t)) if !*picked && now - t > BOX_SECS => return true,
+        // Still up long after the answer (another box in its place): looked at afresh.
+        (true, Some(t)) if *picked && now - t > BOX_SECS + 2.0 => (*since, *picked) = (None, false),
+        (false, _) => (*since, *picked) = (None, false),
+        _ => {}
+    }
+    false
+}
+
+#[cfg(test)]
+mod unwaited_box_timing_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_a_box_for_the_button_step_after_advancing_time() {
+        let actions = [
+            Action::AdvanceSeconds { seconds: 4.0 },
+            Action::AdvanceSeconds { seconds: 2.0 },
+            Action::Note { text: String::new() },
+            Action::PressButton { button: 1 },
+        ];
+        let (mut since, mut picked) = (Some(0.0), false);
+        assert!(!unwaited_box_due(&actions, true, BOX_SECS + 0.1, &mut since, &mut picked));
+        assert_eq!(since, None);
+        assert!(!unwaited_box_due(&actions[1..], true, 4.0, &mut since, &mut picked));
+        assert!(!unwaited_box_due(&actions[3..], true, 6.0, &mut since, &mut picked));
+    }
+
+    #[test]
+    fn dismisses_an_unwaited_box_after_the_grace_period() {
+        let actions = [
+            Action::AdvanceSeconds { seconds: 4.0 },
+            Action::Enable { target: "test reference".into() },
+            Action::PressButton { button: 1 },
+        ];
+        let (mut since, mut picked) = (None, false);
+        assert!(!unwaited_box_due(&actions, true, 0.0, &mut since, &mut picked));
+        assert!(!unwaited_box_due(&actions, true, BOX_SECS, &mut since, &mut picked));
+        assert!(unwaited_box_due(&actions, true, BOX_SECS + 0.1, &mut since, &mut picked));
+    }
+    #[test]
+    fn menu_steps_use_the_existing_six_and_twenty_four_step_windows() {
+        use fnv_game::game::menus::MESSAGE;
+
+        for (limit, consumer) in [
+            (6, Action::CloseMenus {}),
+            (24, Action::GetMenus { menus: vec![MESSAGE], label: String::new() }),
+            (24, Action::WaitMenu { menu: MESSAGE, max_frames: 120, label: String::new(), stopwatch: false }),
+        ] {
+            // Menu observations and close steps are relevant even across an interaction.
+            let mut actions = vec![Action::Enable { target: "reference".into() }; limit - 1];
+            actions.push(consumer);
+            assert!(awaits_message_box(&actions), "action {limit} is inside the window");
+            actions.insert(0, Action::AdvanceSeconds { seconds: 1.0 });
+            assert!(!awaits_message_box(&actions), "action {} is outside the window", limit + 1);
+        }
+    }
+
+    #[test]
+    fn dismissal_lookahead_stops_at_an_unrelated_action() {
+        let actions = [
+            Action::AdvanceSeconds { seconds: 4.0 },
+            Action::Enable { target: "reference".into() },
+            Action::DismissMessageBoxes { max: 1, wait_frames: 10, label: None },
+        ];
+        assert!(!awaits_message_box(&actions));
+        assert!(awaits_message_box(&actions[2..]));
+    }
+
+    #[test]
+    fn unrelated_wait_menu_keeps_the_message_box_dismissal_timer() {
+        use fnv_game::game::menus::INVENTORY;
+
+        let actions = [
+            Action::AdvanceSeconds { seconds: 0.5 },
+            Action::WaitMenu { menu: INVENTORY, max_frames: 300, label: String::new(), stopwatch: false },
+        ];
+        let (mut since, mut picked) = (None, false);
+        assert!(!unwaited_box_due(&actions, true, 0.0, &mut since, &mut picked));
+        assert!(!unwaited_box_due(&actions[1..], true, 0.5, &mut since, &mut picked));
+        assert_eq!(since, Some(0.0));
+        assert!(!unwaited_box_due(&actions[1..], true, BOX_SECS, &mut since, &mut picked));
+        assert!(unwaited_box_due(&actions[1..], true, BOX_SECS + 0.1, &mut since, &mut picked));
+    }
 }
 
 fn advance_seconds(p: &mut Pilot, seconds: f64) -> Option<Option<String>> {
@@ -6733,7 +7789,8 @@ fn drive(
     (mut script, mut sim, mut phys): (ResMut<ScriptState>, ResMut<SimState>, ResMut<PhysState>),
     (mut player, mut intent, mut control, locks): (ResMut<Player>, ResMut<MoveIntent>, ResMut<PlayerControl>, Res<ControlLocks>),
     (location, target, nav, world, doors): Places,
-    (watch, combat): (Option<Res<nvf_play::softlock::SoftlockWatch>>, Option<Res<nvf_play::combat::CombatStats>>),
+    (watch, stats): (Option<Res<nvf_play::softlock::SoftlockWatch>>, Option<Res<nvf_play::combat::CombatStats>>),
+    combat: Option<Res<nvf_play::combat::Combat>>,
     hud: Res<nvf_play::script_hud::ScriptHud>,
     (mut travel, mut save): (MessageWriter<TravelRequest>, MessageWriter<nvf_play::save::SaveRequest>),
     (terminal, mut terminal_input): (Res<nvf_play::terminal::TerminalScreen>, MessageWriter<nvf_play::terminal::TerminalInput>),
@@ -6773,7 +7830,8 @@ fn drive(
         terminal_input: &mut terminal_input,
         travel: &mut travel,
         activated: &mut activated,
-        object_hits: combat.as_deref().map(|c| &c.player_object_hits),
+        combat: combat.as_deref(),
+        object_hits: stats.as_deref().map(|c| &c.player_object_hits),
         dt,
     };
     // A dead player plays no more of the chain: a player would load a save here. Played
@@ -6840,31 +7898,24 @@ fn drive(
         return;
     }
     // A message box no step waits for: closed as a player presses OK.
-    let waited_for = matches!(p.actions.get(p.i), Some(Action::PressButton { .. } | Action::DismissMessageBoxes { .. } | Action::WaitMenu { .. } | Action::GetMenus { .. } | Action::CloseMenus { .. }));
+    let waited_for = p.actions.get(p.i).is_some_and(waits_for_ui);
     let boxed = h.game(|g| g.menu == Some(fnv_game::game::menus::MESSAGE)) == Some(true);
-    match (boxed && !waited_for, p.box_since) {
-        (true, None) => p.box_since = Some(p.now),
+    if unwaited_box_due(p.actions.get(p.i..).unwrap_or_default(), boxed, p.now, &mut p.box_since, &mut p.box_picked) {
         // Answered as a player's click answers it (`ScriptState::answer`): the box closes
         // after the frame's scripts and the player is back in the world before the box's
         // script reads the button. Closing the box from here instead had its script ask for
         // the pump station's terminal while the game was still in the menu (#2459).
-        (true, Some(t)) if !p.box_picked && p.now - t > BOX_SECS => {
-            let choice = answer_unwaited_box(h.script, &hud);
-            let answered = choice.is_some();
-            match choice {
-                Some(Some(b)) => info!("pilot: step {}: an unattended message box has several buttons: picks button {b}", p.i),
-                Some(None) => info!("pilot: step {}: closes a message box no step waits for", p.i),
-                None => {}
-            }
-            p.box_picked = answered;
-            if !answered {
-                p.box_since = None;
-            }
+        let choice = answer_unwaited_box(h.script, &hud);
+        let answered = choice.is_some();
+        match choice {
+            Some(Some(b)) => info!("pilot: step {}: an unattended message box has several buttons: picks button {b}", p.i),
+            Some(None) => info!("pilot: step {}: closes a message box no step waits for", p.i),
+            None => {}
         }
-        // Still up long after the answer (another box in its place): looked at afresh.
-        (true, Some(t)) if p.box_picked && p.now - t > BOX_SECS + 2.0 => (p.box_since, p.box_picked) = (None, false),
-        (false, _) => (p.box_since, p.box_picked) = (None, false),
-        _ => {}
+        p.box_picked = answered;
+        if !answered {
+            p.box_since = None;
+        }
     }
     // Another menu the scripts opened that no step waits for: the level-up menu is
     // answered as a player answers it, anything else closed after a while.
@@ -7136,7 +8187,7 @@ fn drive(
     // The save after the chain is asked for once nothing holds the game, then waited for.
     if p.campaign && !p.saved {
         if *state.get() != PlayState::Playing {
-            leave_talk(p, &mut h, false);
+            leave_talk(p, &mut h, TalkExit::Leave);
             return;
         }
         let name = format!("pilot-after-{}", p.chain);
@@ -7314,7 +8365,7 @@ fn follow_frame(p: &mut Pilot, f: &mut Follow, h: &mut Hands, host: Option<(nvf_
     // A conversation that opened on the guest is left: the host's pilot talks the quests
     // through, and the guest's own picks would be a second player's choices.
     if talking {
-        leave_talk(p, h, false);
+        leave_talk(p, h, TalkExit::Leave);
         return false;
     }
     if follow_fight(p, f, h, foes, me) {
@@ -7547,6 +8598,47 @@ mod tests {
     }
 
     #[test]
+    fn say_info_uses_live_enabled_state_of_authored_speakers() {
+        use fnv_esm::raw::{write_subrecords, Subrecord};
+        use fnv_sim::refs::FLAG_INITIALLY_DISABLED;
+
+        fn record(sig: &[u8; 4], id: u32, flags: u32, subs: &[Subrecord]) -> Vec<u8> {
+            let body = write_subrecords(subs);
+            [&sig[..], &(body.len() as u32).to_le_bytes(), &flags.to_le_bytes(), &id.to_le_bytes(),
+                &[0; 4], &15u16.to_le_bytes(), &[0; 2], &body].concat()
+        }
+        fn group(label: [u8; 4], kind: i32, body: &[u8]) -> Vec<u8> {
+            [&b"GRUP"[..], &((24 + body.len()) as u32).to_le_bytes(), &label, &kind.to_le_bytes(), &[0; 8], body].concat()
+        }
+        let sub = |sig, data| Subrecord { sig, data, extended: false };
+        let cell = 0x810u32;
+        let actor = 0x820u32;
+        let disabled = 0x821;
+        let enabled = 0x822;
+        let placed = |id, flags| record(b"ACHR", id, flags, &[sub(*b"NAME", actor.to_le_bytes().to_vec()), sub(*b"DATA", vec![0; 24])]);
+        let refs = [placed(disabled, FLAG_INITIALLY_DISABLED), placed(enabled, 0)].concat();
+        let cell_records = [
+            record(b"CELL", cell, 0, &[sub(*b"DATA", vec![1])]),
+            group(cell.to_le_bytes(), 6, &group(cell.to_le_bytes(), 8, &refs)),
+        ].concat();
+        let bytes = [
+            record(b"TES4", 0, 0, &[sub(*b"HEDR", [1.34f32.to_le_bytes(), 0u32.to_le_bytes(), 0x800u32.to_le_bytes()].concat())]),
+            group(*b"NPC_", 0, &record(b"NPC_", actor, 0, &[])),
+            group(*b"CELL", 0, &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cell_records))),
+        ].concat();
+        let plugin = fnv_esm::Plugin::parse(&bytes, "PilotSpeakers.esm".into()).unwrap();
+        let mut script = nvf_play::script::ScriptState::over_plugins(&[plugin]);
+        let game = &mut script.rt.as_mut().unwrap().game;
+
+        assert!(say_info_speaker_disabled(game, "0x821"));
+        assert!(!say_info_speaker_disabled(game, "0x822"));
+        game.world.set_enabled(FormId(disabled), true).unwrap();
+        game.world.set_enabled(FormId(enabled), false).unwrap();
+        assert!(!say_info_speaker_disabled(game, "0x821"));
+        assert!(say_info_speaker_disabled(game, "0x822"));
+    }
+
+    #[test]
     fn chain_formids_move_to_the_runs_load_order() {
         // FalloutNV 00, HonestHearts 01 in the chain; 00 and 02 in the run.
         let map = [Some(0), Some(2)];
@@ -7557,6 +8649,46 @@ mod tests {
         assert_eq!(remap_ids("0x0300F898", &map), "0x0300F898", "an index the chain does not name stays");
     }
 
+    fn walk_dialogue_fixture(target: FormId) -> (Walk, fnv_game::dialogue::Conversation) {
+        let place = Place { space: Space::Interior(1), pos: [1000.0, 0.0, 0.0] };
+        let walk = walk_to(place, Some(target), NEAR_TARGET, 0.0, [0.0; 3]);
+        let conversation = fnv_game::dialogue::Conversation {
+            actor: FormId(2), through: Some(FormId(3)), line: None, choices: vec![],
+            topic_list: false, lines: 1, then: None, ending: false,
+        };
+        (walk, conversation)
+    }
+
+    #[test]
+    fn walk_dialogue_through_an_intercom_does_not_reach_the_speaker() {
+        let (mut walk, mut conversation) = walk_dialogue_fixture(FormId(2));
+        walk.keep_talk = true;
+        assert_eq!(dialogue_on_walk(&mut walk, None, |_| true), WalkDialogue::Continue);
+        assert_eq!(dialogue_on_walk(&mut walk, Some(&conversation), |_| true), WalkDialogue::Leave);
+        assert_eq!(dialogue_on_walk(&mut walk, None, |_| true), WalkDialogue::Continue);
+        assert_eq!(walk.target, Some(conversation.actor));
+
+        conversation.through = None;
+        assert_eq!(dialogue_on_walk(&mut walk, Some(&conversation), |_| true), WalkDialogue::Arrived);
+    }
+
+    #[test]
+    fn walk_dialogue_through_the_target_intercom_counts_as_arrival() {
+        let (mut walk, conversation) = walk_dialogue_fixture(FormId(3));
+        assert_eq!(dialogue_on_walk(&mut walk, None, |_| true), WalkDialogue::Continue);
+        assert_eq!(dialogue_on_walk(&mut walk, Some(&conversation), |_| true), WalkDialogue::Arrived);
+    }
+
+    #[test]
+    fn walk_dialogue_only_keeps_when_next_step_answers_the_speaker() {
+        let (mut walk, mut conversation) = walk_dialogue_fixture(FormId(9));
+        walk.keep_talk = true;
+        conversation.through = None;
+        assert_eq!(dialogue_on_walk(&mut walk, None, |_| true), WalkDialogue::Continue);
+        assert_eq!(dialogue_on_walk(&mut walk, Some(&conversation), |speaker| speaker == FormId(2)), WalkDialogue::Keep);
+        assert_eq!(dialogue_on_walk(&mut walk, Some(&conversation), |speaker| speaker == FormId(99)), WalkDialogue::Leave);
+    }
+
     #[test]
     fn the_tail_point_is_that_far_before_the_end() {
         let pts = [[0.0, 0.0, 0.0], [100.0, 0.0, 10.0], [100.0, 50.0, 10.0]];
@@ -7564,6 +8696,42 @@ mod tests {
         let p = tail_point(&pts, 100.0);
         assert!((p[0] - 50.0).abs() < 1e-3 && p[1] == 0.0 && (p[2] - 5.0).abs() < 1e-3, "{p:?}");
         assert_eq!(tail_point(&pts, 1000.0), [0.0, 0.0, 0.0], "a short path starts at its start");
+    }
+
+    fn object_trigger_trace(automatic: bool) -> (Vec<bool>, usize) {
+        use fnv_combat::attack::{Cycle, Event, Input, Phase, Timing};
+        let weapon = fnv_combat::data::WeaponStats { automatic, ..Default::default() };
+        let timing = Timing {
+            interval: 0.4, fire_delay: if automatic { 0.0 } else { 0.15 }, reload: 1.0,
+            spin_up: if automatic { 0.2 } else { 0.0 }, rounds: None, attach: None,
+        };
+        let mut cycle = Cycle::new(&weapon, timing, true, 0);
+        let tuning = fnv_combat::CombatTuning::default();
+        let mut pressed = false;
+        let mut shots = 0;
+        let mut triggers = Vec::new();
+        for _ in 0..20 {
+            pressed = object_trigger(automatic, matches!(cycle.phase, Phase::Ready), pressed);
+            triggers.push(pressed);
+            shots += cycle.step(&tuning, Input { trigger: pressed, dt: 0.05, reload: false, carried: 0 })
+                .iter().filter(|event| matches!(event, Event::Fired { .. })).count();
+        }
+        (triggers, shots)
+    }
+
+    #[test]
+    fn object_trigger_releases_and_presses_again_for_a_semi_automatic_camera() {
+        let (trigger, shots) = object_trigger_trace(false);
+        assert_eq!(trigger[..3], [true, false, false]);
+        assert!(shots >= 2, "the miss window allows a second physical shot");
+        assert!(trigger.windows(2).all(|frames| !(frames[0] && frames[1])));
+    }
+
+    #[test]
+    fn object_trigger_holds_an_automatic_through_spin_up_and_recovery() {
+        let (trigger, shots) = object_trigger_trace(true);
+        assert!(trigger.into_iter().all(|pressed| pressed));
+        assert!(shots >= 2, "the held trigger sustains automatic fire");
     }
 
     fn prompt_speaker_fixture(teammate: bool) -> (ScriptState, FormId) {
@@ -7616,7 +8784,7 @@ mod tests {
         assert_eq!(rt.game.wheel_companion(), Some(speaker));
         assert!(rt.game.dialogue.is_none());
         let result = finish_talk_activation(activated, || rt.game.wheel_command(Command::Talk)).unwrap();
-        assert!(matches!(result, ByHand::Talk));
+        assert!(matches!(result, ByHand::Talk(_)));
         assert_eq!(rt.game.wheel_companion(), None);
         assert_eq!(rt.game.dialogue.as_ref().map(|c| c.actor), Some(speaker));
     }
@@ -7626,10 +8794,10 @@ mod tests {
         let (mut script, speaker) = prompt_speaker_fixture(false);
         let rt = script.rt.as_mut().unwrap();
         let activated = rt.activate_as_player(speaker);
-        assert!(matches!(activated, Ok(ByHand::Talk)));
+        assert!(matches!(activated, Ok(ByHand::Talk(_))));
         let serial = rt.game.dialogue_serial;
         let result = finish_talk_activation(activated, || panic!("direct conversation needs no wheel action")).unwrap();
-        assert!(matches!(result, ByHand::Talk));
+        assert!(matches!(result, ByHand::Talk(_)));
         assert_eq!(rt.game.dialogue_serial, serial);
         assert_eq!(rt.game.dialogue.as_ref().map(|c| c.actor), Some(speaker));
     }
@@ -7640,6 +8808,78 @@ mod tests {
         assert!(!same(&json!(10), &json!(20)));
         assert!(same(&json!(true), &json!(true)));
         assert!(!same(&json!("a"), &json!("b")));
+    }
+}
+
+#[cfg(test)]
+mod in_place_door_progress_tests {
+    use super::{DOOR_ANIMATION_CAP, InPlaceDoorAction, LOCKED_SECS, Place, Space, in_place_door_action, restart_in_place_door_attempt, walk_to};
+    use fnv_collide::anim::DoorMotion;
+
+    #[test]
+    fn slow_opening_outlasts_the_lock_timeout_and_passes_when_open() {
+        let mut motion = DoorMotion::new(false, 13.5, 0.1);
+        assert!(motion.set_open(true));
+        let mut wait = None;
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, None, 0.0), InPlaceDoorAction::Wait);
+        for second in 1..=13 {
+            let _ = motion.update(1.0);
+            assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), f64::from(second)), InPlaceDoorAction::Wait);
+        }
+        let _ = motion.update(1.0);
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), 14.0), InPlaceDoorAction::Pass);
+    }
+
+    #[test]
+    fn stalled_registered_opening_reaches_recovery() {
+        let mut motion = DoorMotion::new(false, 20.0, 0.1);
+        assert!(motion.set_open(true));
+        let mut wait = None;
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, None, 0.0), InPlaceDoorAction::Wait);
+        let _ = motion.update(1.0);
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), 1.0), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), LOCKED_SECS + 0.75), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), LOCKED_SECS + 1.0), InPlaceDoorAction::Recover);
+    }
+
+    #[test]
+    fn pending_unregistered_opening_reaches_recovery_without_activation() {
+        let mut wait = None;
+        assert_eq!(in_place_door_action(&mut wait, 1, None, true, None, 0.0), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut wait, 1, None, true, Some(0.0), LOCKED_SECS - 0.25), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut wait, 1, None, true, Some(0.0), LOCKED_SECS), InPlaceDoorAction::Recover);
+        assert_eq!(in_place_door_action(&mut wait, 2, None, false, None, LOCKED_SECS), InPlaceDoorAction::Activate);
+    }
+
+    #[test]
+    fn a_nearby_switch_gets_a_fresh_wait_before_its_door_starts_opening() {
+        let mut walk = walk_to(Place { space: Space::Interior(1), pos: [0.0; 3] }, None, 64.0, 0.0, [0.0; 3]);
+        walk.door_since = Some(0.0);
+        let mut motion = DoorMotion::new(false, 12.0, 0.1);
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, 0.0), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, LOCKED_SECS), InPlaceDoorAction::Recover);
+
+        // try_beside uses a nearby switch inline. The new request is still pending
+        // on the next tick, before the registered animation sees it.
+        restart_in_place_door_attempt(&mut walk, LOCKED_SECS);
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, LOCKED_SECS + 0.25), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, LOCKED_SECS + 2.0), InPlaceDoorAction::Wait);
+        assert!(motion.set_open(true));
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, LOCKED_SECS + 3.0), InPlaceDoorAction::Wait);
+        let _ = motion.update(12.0);
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, LOCKED_SECS + 15.0), InPlaceDoorAction::Pass);
+    }
+
+    #[test]
+    fn continuous_progress_has_an_absolute_cap() {
+        let mut motion = DoorMotion::new(false, 100.0, 0.1);
+        assert!(motion.set_open(true));
+        let mut wait = None;
+        for second in 0..DOOR_ANIMATION_CAP as u32 {
+            let _ = motion.update(1.0);
+            assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), f64::from(second)), InPlaceDoorAction::Wait);
+        }
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), DOOR_ANIMATION_CAP), InPlaceDoorAction::Recover);
     }
 }
 

@@ -1248,7 +1248,9 @@ fDyingTimer read 2.
   order (3.7 s) until both were disabled (23 s). The wiki's StartCombat page says it does
   not work between allies [documented: StartCombat]; NVForever's StartCombat puts the
   target on the actor's list as detected whatever their factions [design:
-  `Game::start_combat`, `crates/fnv-game/src/awareness.rs:1073`].
+  `Game::start_combat`, `crates/fnv-game/src/awareness.rs:1073`]. (Since #5554, the
+  `StartCombat` script function ignores Ally and Friend targets unless either actor is
+  Frenzied: `awareness::start_combat`, `crates/fnv-game/src/awareness.rs`.)
 - **On an unseen target.** A LvlFiendGun created 1,500 units behind the hidden player was
   told to StartCombat the player. IsInCombat 1 and procedure 13 came in the same sample,
   the player as target in the next, and it ran to the player's spot; ours starts combat at
@@ -1268,7 +1270,11 @@ SetActorRefEssential and set on the player by StartCombat.
   knockout. NVForever keeps both: the knockout clears neither the actor's own fight nor
   its limbs, and getting up restores only Fatigue and Health [design:
   `crates/fnv-game/src/unconscious.rs:221-256`, `:375-427`; `Game::settle_awareness`,
-  `crates/fnv-game/src/awareness.rs:829-859`, drops only dead or absent actors]. The fight here came from a script's
+  `crates/fnv-game/src/awareness.rs:829-859`, drops only dead or absent actors]. (Since
+  #5555, an essential knockout restores damaged limb conditions and clears the actor's
+  active combat state and scripted `StartCombat` orders immediately: `Game::knock` in
+  `crates/fnv-game/src/unconscious.rs` and `Game::clear_essential_knockout_combat` in
+  `crates/fnv-game/src/awareness.rs`.) The fight here came from a script's
   StartCombat, not an assault by the player.
 
 ### 16.6 Assistance 0 and a follower (`assist_follow`)
@@ -1296,7 +1302,10 @@ Three GoodspringsFaction settlers. SetAV Aggression 3 on one at 4.8 s: it was in
 at 4.9 s, with one fellow as target at 5.1 s and the other at 8.0 s; both fought back.
 The original's Frenzied actor attacked its own faction. NVForever's does not start combat
 against these kin (a shared faction, with the exceptions alert.md §3 lists) [design:
-alert.md §3].
+alert.md §3]. (Since #5553, `Aggression >= 3` bypasses `kin_in_round`, drops Ally/Friend
+protections in `hostility` and `reaction_to`, and excludes the actor from combat groups,
+ally alarms, escort assistance, and bark-cooldown groups: `crates/fnv-game/src/awareness.rs`,
+`provocation.rs`, `combat_group.rs`.)
 
 ### 16.8 CastImmediateOnSelf (`cios_duration0`)
 
@@ -1348,3 +1357,129 @@ alert.md §3].
   first `no_combat_alert`) had hooks that did not compile at run time. Each of them, and
   only those, declared a reference variable named `rS`, `rN` or `rK`; hooks of the same
   shape with other names compiled [observed]. Why is not known.
+
+## 17. Parity round 3 (2026-12-03) [observed]
+
+Campaigns `npc_s4_2026_12_03` and `npc_s4b_2026_12_03`, set up as §15–§16 (save `hudtest`,
+xNVSE 6.4.9 with `jip_nvse` and the capture plugin, TimeScale 30, so the original with JIP
+LN's fixes; private captures, never committed). Each session ran in its own game start
+after a god-mode session (`tgm`). One scene each, one actor per role, one run unless a line
+says otherwise. Times are real seconds from the session's first sample (game seconds /
+TimeScale). Placed actors were told apart by a number written to their `Variable05` actor
+value. The readings of the original are [observed]; lines on NVForever cite the code or
+design note they come from, and wiki lines carry their own tag.
+
+### 17.1 Combat pursuit through a load door (`combat_load_door`, #5580)
+
+Goodsprings exterior at `ProspectorSaloonDoor` (`0x0010636F`) → `GSProspectorSaloonInterior`
+(`0x00106185`), hour 12:00, player visible in god mode. A `LvlFiendGun` (`0x000F1C7B`) armed
+with a machete (`0x000CE569`) was spawned near `ProspectorSaloonDoor` and ordered
+`StartCombat player` at 3 s.
+
+- **Door-search settings.** The running game reported `fCombatSearchCheckDoorDistance` 1536,
+  `fCombatSearchCheckDoorMovingDistance` 1024, `fCombatSearchCheckDoorMovingTime` 5 and
+  `iCombatSearchMaxSearchDoorFailure` 5 [observed].
+- **Outdoors.** By 7.4 s the Fiend was actively fighting the player in `WastelandNV`
+  (`cell = 0x000DAEB9`, `IsInCombat 1`, combat target the player, `GetDetected 1`), landing
+  an `OnHit` on the player at 10.1 s.
+- **Load door crossed.** At **12.1 s** (`n=83`), `ProspectorSaloonDoor.Activate player`
+  moved the player into `GSProspectorSaloonInterior` (`0x00106185`).
+- **Indoors.** At **13.8 s** (**1.7 s** after the player crossed), the Fiend entered
+  `GSProspectorSaloonInterior` still in combat targeting the player (`IsInCombat 1`,
+  procedure 13 COMBAT), continued chasing inside, and landed three more melee hits (`OnHit`
+  at 15.8 s, 17.1 s and 17.7 s) until Sunny, Cheyenne and Easy Pete killed it at 21.2 s.
+- **So.** An actively pursuing hostile followed the player through a load door and kept
+  fighting inside. NVForever restricts combat pursuit and Alert/Lost searches to the actor's
+  current `Space` (`crates/fnv-ai/src/alert.rs:487-490`, `:689-705`, `:723-746`;
+  `engine/nvforever/src/npc_combat.rs:1756-1774`), so combat pursuers never plan a load-door
+  crossing when their target changes space [design: `alert.rs`].
+
+### 17.2 Never-detected Alert quick-drop (`alert_quick_drop_10`, `alert_quick_drop_3`, #5581)
+
+Searchlight Airport runway (`cow WastelandNV 9 -29`), hour 10:00, lone `LvlFiendGun`
+700 units away facing the player. The player began hidden (`ForceActorDetectionValue -100`),
+was moved into the noticed / Alert band (`ForceActorDetectionValue -10`, never `> 0`) at
+2.7 s (`n=33`), raising Caution/Alert at 2.86 s / 2.85 s (`GetPCDetectionState 1`,
+`IsInCombat 1`, `GetDetected 0`), and hid again (`ForceActorDetectionValue -100`) at
+6.64 s / 6.63 s (`n=61`). All other combat timers stayed at their built-in values
+(`fCombatDetectionLostTime` 15, `fCombatTargetLostRemoveTime` 30,
+`fCombatSearchTargetHiddenMaxTime` 20).
+
+| `fCombatSearchTargetHiddenRemoveTime` | Hide time | Alert cleared (`GetPCDetectionState 0`, `player_in_combat 0`) | Elapsed after hide | `OnCombatEnd` |
+|---|---|---|---|---|
+| **10.0** (built-in default) | 6.64 s | 17.00 s (`n=135`) | **10.36 s** | 17.42 s |
+| **3.0** | 6.63 s | 10.83 s (`n=91`) | **4.20 s** | 15.03 s (after bark) |
+
+- **So.** Lowering only `fCombatSearchTargetHiddenRemoveTime` from 10.0 to 3.0 cut the
+  time from hide to Alert clearing by 6.16 s (10.36 s → 4.20 s). Paired with §16.1 (where
+  raising `fCombatSearchTargetHiddenRemoveTime` to 40 had no effect on a previously
+  *detected* target), this isolates the two rules: `fCombatDetectionLostTime` governs a
+  detected → Lost search (§16.1), while `fCombatSearchTargetHiddenRemoveTime` (within the
+  first `fCombatSearchTargetHiddenMaxTime` seconds of Alert) governs early drop for a
+  never-detected target [documented: GECK wiki Combat Search].
+- **Against our runtime.** `crates/fnv-game/src/awareness.rs:192-238` reads
+  `fCombatDetectionLostTime` and `fCombatTargetLostRemoveTime`, but hardcodes `Timers::alarm`
+  to 20.0 s and does not read `fCombatSearchTargetHiddenRemoveTime` or
+  `fCombatSearchTargetHiddenMaxTime` [design: `awareness.rs:220-237`].
+
+### 17.3 Sandbox sleep and bed ownership (`owned_bed_sandbox`, `owned_bed_control`, #5582)
+
+Controlled A/B pair in `GSDocMitchellHouse` at hour 23:00 with Doc Mitchell (`0x00104C0F`)
+disabled and `fSandboxSleepStartMin` 22, `fSandboxSleepStartMax` 22,
+`fSandboxSleepDurationMin` 8 and `fSandboxSleepDurationMax` 8 read back from the running
+game. A `GSSettlerAAM` (`0x00104F02`) was spawned beside `NVbedqueen01` (`0x00103E3A`,
+`XOWN` `DocMitchell`) on `DefaultSandboxCurrentLocation1024` (`0x00028D96`, all behaviours
+allowed); the second bed (`NVbedtwin01`, `0x00103E5B`) is also owned by `DocMitchell`.
+
+- **A — Beds owned by `DocMitchell` (`owned_bed_sandbox`, 85.1 s).** The settler never
+  targeted or slept in either bed. At 1.4 s it targeted loose `Cram` (`0x001062CB`), walked
+  across the house, sat in `SubChairDirtyF` (`0x00103E34`) at 22.2 s, ran procedure 10
+  (`EAT`) from 22.3 s to 26.4 s, then moved to `SubDiningChairDirtyR` (`0x00103E47`) at
+  27.9 s and sat there (`procedure 48`, 39.5 s to 85.1 s).
+- **B — Same setup with `SetOwnership GSSettlerAAM` on both beds beforehand and loose
+  `Cram` disabled (`owned_bed_control`, 59.9 s).** At 1.4 s (0.1 s after `EvaluatePackage`),
+  the settler immediately targeted `0x00103E3A` (`GetFurnitureMarkerID 2`), entered
+  procedure 8 (`SLEEP`, `GetSleeping 2`) at 2.1 s, and reached `GetSleeping 3` (asleep) by
+  5.4 s, staying asleep for the rest of the capture.
+- **So.** The sandboxing NPC refused both beds owned by another NPC for the entire 85.1 s
+  window, yet used the exact same bed within 1.4 s once ownership matched [observed;
+  documented: GECK wiki Sandbox Package / Reference ownership]. Casual sitting on chairs
+  inside `DocMitchell`'s cell was not blocked in run A.
+- **Against our runtime.** `Game::ownership` and `Game::counts_as_owner` already exist
+  (`crates/fnv-game/src/crime.rs:497-522`, used for locked doors at
+  `crates/fnv-ai/src/carry.rs:2867`), but neither `Sandbox::objects` / `Sandbox::next`
+  (`crates/fnv-ai/src/sandbox.rs:398-412`, `:475-479`) nor `goal::package_furniture`
+  (`crates/fnv-ai/src/goal.rs:916-935`) filters `furniture::SLEEP` by ownership [design].
+
+### 17.4 Assistance 0 with Aggression 1 against a faction enemy (`assist_agg1`)
+
+Searchlight Airport runway, hour 10:00, player hidden. Three `GoodspringsFaction` settlers
+with `Aggression 1`: L (`GSSettlerAAM`, `Assistance 2`), C (`GSSettlerCF`, `Assistance 0`),
+and D (`GSSettlerCM`, `Assistance 2` control); plus a fist-only `LvlFiendGun` (`FiendFaction`,
+enemy of `GoodspringsFaction`) 600 units away from L.
+
+- Before the scripted `StartCombat` at 12 s, the Fiend engaged L on sight at 9.2–9.4 s; D
+  targeted the Fiend at 9.4 s, and C (`Assistance 0`, `Aggression 1`) entered combat at
+  9.5 s and targeted the Fiend at 9.7 s, fighting until the Fiend fell at 14.5 s.
+- **So.** `Assistance 0` did not stop an `Aggression 1` actor from fighting a faction enemy,
+  consistent with NVForever's rule `keeps_out = assistance == 0 && aggression == 0`
+  (`crates/fnv-game/src/combat_group.rs:636`, #5018). Whether `Assistance 0` suppresses a
+  kin-alarm response at `Aggression 1` against an attacker whose faction is *neutral* to the
+  bystander remains untested.
+
+### 17.5 Inconclusive sessions
+
+- **Cover reload (`cover_reload`).** `LvlFiendGun` with a 9mm pistol (13-round clip) in
+  `GSDocMitchellHouse`, `fCoverWaitReloadClipPercent` 1.0 and `fCoverFiringReloadClipPercent`
+  1.0, player visible in god mode. All 10 reloads ran after a full clip (refilling to 13
+  rounds between 9.9 s and 66.9 s) while keeping `GetLOS player 1`; no mid-clip reload
+  occurred. Testing mid-clip cover reloads requires breaking LOS while partially spent.
+- **Eat package without food (`eat_no_food`).** `FortEatLunch12x1` (`0x00137AF5`) has
+  `target = None (count 0)` and `Skip Fallout Behavior`, so the settler stayed in procedure
+  10 (`EAT`) with or without `Cram` in inventory; testing a food-seeking `Eat` package
+  requires a package with an explicit food target. (Run A of §17.3 did observe Sandbox
+  acquiring loose `Cram` and running procedure 10 `EAT` on a chair.)
+- **Linear repeatable patrol (`linear_patrol`).** The `SetRestrained 1` actor markers used
+  for the linked chain were collision-pushed ~890 units along the runway, confounding
+  ping-pong vs restart ordering. Testing linear patrol wrap-around requires static placed
+  references as waypoints.

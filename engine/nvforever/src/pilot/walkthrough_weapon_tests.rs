@@ -179,6 +179,7 @@ fn with_fight(test: impl FnOnce(&mut Pilot, &mut Hands<'_, '_>)) {
         terminal_input: &mut terminal_input,
         travel: &mut travel,
         activated: &mut activated,
+        combat: None,
         object_hits: None,
         dt: 1.0 / 60.0,
     };

@@ -122,6 +122,13 @@ pub struct CoopProgress {
     /// `None` until chosen. Sent to the host once with the character's ID.
     pub joint_on: Option<bool>,
     pub joint_sent: bool,
+    /// A guest: the host's proven key as hex (nvforever `coop` sets it), whose sync choice is
+    /// remembered with the character; `None` when it joined by address.
+    pub host_key: Option<String>,
+    /// A guest: the corner line saying whether quest sync is on was shown this join.
+    pub joint_told: bool,
+    /// A guest: this join's choice came from what was remembered for the host.
+    pub joint_restored: bool,
     /// A guest: the join question is up, for the screen that asks it; and the answer it
     /// gave ([`joint_question`] takes it). Until a screen asks, [`JOINT_ENV`] or the
     /// lobby's Quest Sync toggle answer it, and nothing is claimed unanswered.
@@ -148,6 +155,9 @@ pub struct CoopProgress {
     pub joint_env_taken: bool,
     /// The host: each other player's actor in this world, by id (nvforever `coop`).
     pub peer_actors: std::collections::BTreeMap<u8, FormId>,
+    /// The host: where each other player is by the pose heard of it (space, feet; nvforever
+    /// `coop`). A stand-in actor's place is stale while its player is away from this world.
+    pub peer_spots: std::collections::BTreeMap<u8, (u32, [f32; 3])>,
     /// The other players in the session now, connected or not, and those heard from
     /// now (not lost), by id (nvforever `coop`).
     pub present: std::collections::BTreeSet<u8>,
@@ -477,7 +487,7 @@ impl Plugin for CoopProgressPlugin {
     fn build(&self, app: &mut App) {
         let mut p = CoopProgress::default();
         p.saves.last = std::env::var_os(SHARED_ENV).map(PathBuf::from).filter(|p| p.exists());
-        app.insert_resource(p).add_systems(Update, (quest_sync_asks, take_inbox, joint_question, rewards, announce_saves, story_wait_notice, all_down, alone_down, quest_sync_view).chain().in_set(crate::PlaySet::Ui)).add_systems(Update, follow_saves.after(crate::PlaySet::Ui));
+        app.insert_resource(p).add_systems(Update, (quest_sync_asks, take_inbox, joint_question, joint_notice, rewards, announce_saves, story_wait_notice, all_down, alone_down, quest_sync_view).chain().in_set(crate::PlaySet::Ui)).add_systems(Update, follow_saves.after(crate::PlaySet::Ui));
     }
 }
 
@@ -815,15 +825,32 @@ pub const JOINT_ENV: &str = "NVF_COOP_JOINT";
 /// with the character (`QuestSync::on`): a character that answered is not asked again, and
 /// the lobby's toggle ([`quest_sync_asks`]) changes it at any time. A host or a solo game
 /// forgets this run's answer.
-fn joint_question(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>) {
+fn joint_question(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, lobby: Option<Res<crate::lobby_settings::LobbySettings>>, mut commands: Commands) {
     let mut script = script;
-    let rt = script.as_deref_mut().and_then(|s| s.rt.as_mut());
+    let mut rt = script.as_deref_mut().and_then(|s| s.rt.as_mut());
     if p.role != Role::Guest {
         p.joint_on = None;
         p.joint_env_taken = false;
         p.joint_ask = false;
         p.joint_answer = None;
+        p.joint_told = false;
+        p.joint_restored = false;
         return;
+    }
+    // Nothing is settled before the host has let this guest in: the host's key is known by then.
+    if p.my_id.is_none() {
+        return;
+    }
+    // Joining a host this character chose for before, with the host's proven key: its choice
+    // stands without asking, and the lobby's toggle can still change it [design].
+    if p.joint_on.is_none() && p.joint_answer.is_none() {
+        if let (Some(key), Some(rt)) = (p.host_key.clone(), rt.as_deref_mut()) {
+            if let Some(on) = rt.game.player.quest_sync.host_choice(&key) {
+                info!("co-op: share quest progress: {} (remembered for this host)", if on { "yes" } else { "no" });
+                rt.game.player.quest_sync.on = Some(on);
+                p.joint_restored = true;
+            }
+        }
     }
     // The test aid answers the question once a join, as a pressed answer would; the
     // lobby's toggle changes the choice after that.
@@ -836,7 +863,9 @@ fn joint_question(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState
     }
     if let Some(yes) = p.joint_answer.take() {
         info!("co-op: share quest progress: {}", if yes { "yes" } else { "no" });
+        remember_answer(&mut commands, yes);
         p.joint_on = Some(yes);
+        p.joint_restored = false;
         p.joint_ask = false;
         match rt {
             Some(rt) => rt.game.player.quest_sync.on = Some(yes),
@@ -856,16 +885,62 @@ fn joint_question(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState
     if p.joint_on.is_some() {
         return;
     }
+    // The answer given before (the Lobby menu's "Share quest progress with the host") is
+    // this character's answer to the question, so it is not asked again.
+    if !p.syncing && p.my_id.is_some() && rt.is_some() {
+        if let Some(on) = lobby.as_deref().filter(|l| l.is_set("quest-sync")).map(|l| l.own_on("quest-sync")) {
+            info!("co-op: share quest progress: {} (the lobby settings)", if on { "yes" } else { "no" });
+            p.joint_ask = false;
+            p.joint_answer = Some(on);
+            return;
+        }
+    }
     if !p.joint_ask && !p.syncing && p.my_id.is_some() {
         info!("co-op: asking whether to share quest progress this session");
         p.joint_ask = true;
     }
 }
 
+/// Keep a guest's answer for its next lobby (`crate::lobby_settings`, `quest-sync`).
+fn remember_answer(commands: &mut Commands, yes: bool) {
+    commands.queue(move |world: &mut World| {
+        crate::lobby_settings::set_text(world, "quest-sync", if yes { "1" } else { "0" });
+    });
+}
+
+/// A guest, once its choice is known: say once whether quest sync is on with this host, and
+/// keep the choice (the question's answer, or the lobby's toggle) for this host's key, so
+/// joining it again keeps it [design: coop-quest-sync.md §1].
+fn joint_notice(mut p: ResMut<CoopProgress>, script: Option<ResMut<ScriptState>>, mut corner: Option<ResMut<crate::corner_messages::CornerMessages>>) {
+    if p.role != Role::Guest {
+        return;
+    }
+    let Some(on) = p.joint_on else { return };
+    if p.my_id.is_none() {
+        return;
+    }
+    if !p.joint_told {
+        p.joint_told = true;
+        let line = match (on, p.joint_restored) {
+            (true, false) => tr("Quest sync is on with this host"),
+            (false, false) => tr("Quest sync is off with this host"),
+            (true, true) => tr("Quest sync is on: kept from your last visit to this host"),
+            (false, true) => tr("Quest sync is off: kept from your last visit to this host"),
+        };
+        say(&mut corner, line.into());
+    }
+    let mut script = script;
+    if let (Some(key), Some(rt)) = (p.host_key.as_deref(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) {
+        if rt.game.player.quest_sync.remember_host(key, on) {
+            info!("co-op: quest progression sync {} kept for this host", if on { "on" } else { "off" });
+        }
+    }
+}
+
 /// The lobby's Quest Sync toggle and Questlines menu (`crate::lobby`): kept on this
 /// guest's character (docs/design/coop-quest-sync.md §1), from where [`joint_question`] and
 /// [`rewards`] take them.
-fn quest_sync_asks(mut asks: MessageReader<crate::lobby::LobbyRequest>, p: Res<CoopProgress>, script: Option<ResMut<ScriptState>>) {
+fn quest_sync_asks(mut asks: MessageReader<crate::lobby::LobbyRequest>, p: Res<CoopProgress>, script: Option<ResMut<ScriptState>>, mut commands: Commands) {
     let mut script = script;
     for ask in asks.read() {
         let (on, line) = match ask {
@@ -884,6 +959,7 @@ fn quest_sync_asks(mut asks: MessageReader<crate::lobby::LobbyRequest>, p: Res<C
         if let Some(on) = on {
             info!("co-op: quest progression sync {} (the lobby)", if on { "on" } else { "off" });
             sync.on = Some(on);
+            remember_answer(&mut commands, on);
         }
         if let Some((i, out)) = line {
             sync.set_sat_out(i, out);

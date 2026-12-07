@@ -149,7 +149,8 @@
 //!   again: it fights again or flees on; after fCombatFleeWaitTime there it checks again
 //!   without a boost [hypothesis: what the wait time is for].
 //!   A child (its race's Child flag, `Game::never_fights`) flees at once, unhurt, and
-//!   never turns to fight again [owner decision 2026-11-13, #2438].
+//!   never turns to fight again [owner decision 2026-11-13, #2438], unless a script's
+//!   StartCombat set it on the target it fights [owner decision 2026-12-05, #6084].
 //! - **Hiding at the flee spot** (docs/design/combat-ai.md §12.2.1): a person that has
 //!   reached its flee spot is crouched there by the rules (`Game::sneaks`,
 //!   `Game::at_flee_spot`: the crouched set, and the original's cower idle over it,
@@ -1611,7 +1612,7 @@ pub(crate) fn fight(
 ) {
     let dt = time.delta_secs();
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-    if rt.game.menu.is_some() || rt.game.dialogue.is_some() {
+    if rt.game.time_held() {
         return;
     }
     // Blows blocked since last frame (docs/design/combat-ai.md §14.3).

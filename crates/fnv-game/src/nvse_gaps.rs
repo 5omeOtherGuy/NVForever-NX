@@ -1052,25 +1052,18 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             XVal::Num(if a == FormId::PLAYER_REF || g.package_actors().contains(&a) { 0.0 } else { 3.0 })
         }
         // `persistent:0/1`: sets or clears the persistent record flag (0x400) on the
-        // calling reference (including `FormId::PLAYER_REF`) for the session
-        // [documented: GECK wiki SetPersistent; observed: gaps6 returns 0; Fallout: New
-        // Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-11-24, `GSDocMitchellHouse`
+        // calling reference (including `FormId::PLAYER_REF`)
+        // [documented: GECK wiki SetPersistent]. The zero return is a [hypothesis]
+        // retained from legacy pre-catalog gaps6 (tools/capture/jip_probes.py,
+        // persistent.doc); no committed catalog print probe verifies that return.
+        // [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-11-24, `GSDocMitchellHouse`
         // (`0x00103DF9`), 10 official base masters, `w4d_06_player_setpersistent_0`
         // (`tools/capture/nvse/catalogs/wave4d_extenders.json`, #3679):
         // `PROBE|w4d_06_player_setpersistent_0|p0=1,after0=0,after1=1`; no DLL or source
-        // consulted; hypothesis: session-only lifetime across save/load].
+        // consulted]. The explicit override belongs to the save [design, #3705].
         "setpersistent" => {
             if let Some(r) = subject {
-                let on = num(args, 0, 0.0) != 0.0;
-                let cur = crate::nvse_other::record_flags_of(g, r)
-                    | if g.persistent(r) { fnv_sim::refs::FLAG_PERSISTENT } else { 0 };
-                let next = if on {
-                    cur | fnv_sim::refs::FLAG_PERSISTENT
-                } else {
-                    cur & !fnv_sim::refs::FLAG_PERSISTENT
-                };
-                g.other.flags.insert(r, next);
-                g.other.persistent_overrides.insert(r, on);
+                g.set_record_flag_bits(r, fnv_sim::refs::FLAG_PERSISTENT, num(args, 0, 0.0) != 0.0);
             }
             zero
         }
@@ -1262,9 +1255,16 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // True for any active combat target of `a`, not only its primary target
         // [observed: 2026-11-25, FNV 1.4.0.525 + JIP LN 57.30,
         // w6d8p2_19_combat_multi_target_active: wB=1 wC=1 priB=1 priC=0 tgtSz=2].
+        // For `PLAYER_REF`, require actual combat rather than out-of-combat aiming or
+        // recent-hit reticle state [hypothesis: mirrors `player_in_combat()` for `t`].
         "isincombatwith" => yes(subject.zip(form(args, 0)).is_some_and(|(a, t)| {
-            g.combat_target_of(a) == Some(t)
-                || g.awareness.get(a).is_some_and(|x| x.state.in_combat() && x.targets.contains_key(&t))
+            if a == FormId::PLAYER_REF {
+                g.awareness.get(t).is_some_and(|x| x.hunts(FormId::PLAYER_REF))
+                    && g.present_in_loaded_space(t, g.space_of(FormId::PLAYER_REF))
+            } else {
+                g.combat_target_of(a) == Some(t)
+                    || g.awareness.get(a).is_some_and(|x| x.state.in_combat() && x.targets.contains_key(&t))
+            }
         })),
         "setactorgravitymult" => {
             if let Some(r) = subject {
@@ -1593,10 +1593,27 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // `typeCode [modIndex]`: the loaded forms of the type in the game's order
         // (`GameData::forms_of_type`), of one plugin when given [observed: gaps1, weapons
         // 496 in all, 265 of FalloutNV.esm; aid 226 and 189].
+        // Any type code GetType gives (`data::loaded_type_code`); a mod index of -1 is
+        // every plugin [observed: Securitrons On Alert passes `GetLoadedTypeArray 43 -1` and
+        // `60 -1` to reach every Securitron; hypothesis: -1 means no filter]. Placed
+        // references (58 REFR … 64 PFLA) are those of the loaded cells and the persistent
+        // ones, as GetFormRefs counts them, in form order [hypothesis].
         "getloadedtypearray" => {
             let code = num(args, 0, -1.0) as i32;
-            let plugin = args.get(1).map(|_| num(args, 1, 0.0) as u32);
-            let forms: Vec<FormId> = g.data.forms_of_type(code).into_iter().filter(|f| plugin.is_none_or(|p| f.0 >> 24 == p)).collect();
+            let plugin = args.get(1).map(|_| num(args, 1, 0.0)).filter(|&p| p >= 0.0).map(|p| p as u32);
+            let mut forms = match ref_sig_of_code(code) {
+                Some(sig) => loaded_refs_of(g, sig),
+                None => g.data.forms_of_type(code),
+            };
+            // Cells (57): the interiors and the exterior cells loaded now, not every
+            // exterior cell of every worldspace [documented: GetLoadedType, cells only
+            // interiors; hypothesis: the original holds an exterior cell only while it is
+            // loaded. Interior Fog Void Fix walks `GLTA 57` erasing from the front: with
+            // every exterior cell listed it took 15 s at each start].
+            if code == 57 {
+                forms.retain(|c| g.world.placed.world_of(*c).is_none() || g.loaded_cells.contains(c));
+            }
+            let forms: Vec<FormId> = forms.into_iter().filter(|f| plugin.is_none_or(|p| f.0 >> 24 == p)).collect();
             let forms = forms.into_iter().map(|f| XVal::Ref(f.0)).collect();
             list(g, forms)
         }
@@ -1958,7 +1975,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let thief = subject.unwrap_or(FormId::PLAYER_REF);
             if let (Some(r), true, false) = (form(args, 0), thief == FormId::PLAYER_REF, num(args, 1, 0.0) != 0.0) {
                 let item = base(g, r);
-                g.player_stole(Some(r), None, item, 1);
+                g.send_stealing_alarm(r, item);
             }
             zero
         }
@@ -2009,8 +2026,15 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // no such limit, so it answers 1 [design, owner 2026-11-08: TTW's start-up check
         // `GetIsLAA == 0` showed "4GB patch missing" (TTW4GBMissingMessage)].
         "getislaa" => XVal::Num(1.0),
-        // The open menu's code, 0 in game mode [observed: gaps3, 0].
-        "getactivemenumode" => XVal::Num(g.menu.or_else(|| g.menu_open(crate::game::menus::START).then_some(crate::game::menus::START)).map_or(0.0, f64::from)),
+        // The open menu's code, 0 in game mode [observed: gaps3, 0]. Includes open
+        // Dialogue (1009) and the closing menu during OnMenuClose dispatch [design].
+        "getactivemenumode" => XVal::Num(
+            g.menu
+                .or_else(|| g.dialogue.as_ref().map(|_| crate::game::menus::DIALOGUE))
+                .or(g.closing_menu)
+                .or_else(|| g.menu_open(crate::game::menus::START).then_some(crate::game::menus::START))
+                .map_or(0.0, f64::from),
+        ),
         // [observed: gaps3, 1]
         "getglobaltimemultiplier" => XVal::Num(g.ui.time_multiplier.unwrap_or(1.0)),
         // Activation-range object water, through the same effective ACTI/WNAM
@@ -2037,6 +2061,39 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
 /// whose current cell is in `loaded_cells` (including actors moved or walked into a loaded cell)
 /// and live created actors in `loaded_cells`, in FormID order. Unlike `Game::package_actors`,
 /// this excludes actors in unloaded cells that previously chose a package.
+/// The record type of GetLoadedTypeArray's reference codes: 58 REFR … 64 PFLA
+/// [documented: Form Type IDs, docs/spec-notes/ext-forms.md appendix].
+fn ref_sig_of_code(code: i32) -> Option<[u8; 4]> {
+    const REFS: [&[u8; 4]; 7] = [b"REFR", b"ACHR", b"ACRE", b"PMIS", b"PGRE", b"PBEA", b"PFLA"];
+    REFS.into_iter().find(|s| fnv_script::vm::form_type_code(s).is_some_and(|c| i32::from(c) == code)).copied()
+}
+
+/// The record type of a reference: its placed record's, else by its base for one made
+/// in play (an actor base ACHR or ACRE, anything else REFR) [hypothesis].
+fn ref_sig(g: &Game, r: FormId) -> Option<[u8; 4]> {
+    if let Some(p) = g.world.placed.get(r) {
+        return Some(p.sig);
+    }
+    let b = crate::functions::base_of(g, r)?;
+    Some(match g.data.sig(b)? {
+        s if &s == b"NPC_" => *b"ACHR",
+        s if &s == b"CREA" => *b"ACRE",
+        _ => *b"REFR",
+    })
+}
+
+/// The loaded references of record type `sig` for GetLoadedTypeArray: those in the loaded
+/// cells and the persistent ones anywhere, in form order, none deleted [hypothesis: as
+/// GetFormRefs counts them].
+fn loaded_refs_of(g: &Game, sig: [u8; 4]) -> Vec<FormId> {
+    let mut refs: Vec<FormId> = g.loaded_cells.iter().flat_map(|&c| g.refs_in_cell(c, false)).collect();
+    refs.extend(g.world.placed.refs.iter().filter(|&(&r, p)| p.sig == sig && g.persistent(r) && !g.world.peek(r).is_some_and(|s| s.deleted())).map(|(&r, _)| r));
+    refs.sort();
+    refs.dedup();
+    refs.retain(|&r| ref_sig(g, r) == Some(sig));
+    refs
+}
+
 fn loaded_processing_actors(g: &Game) -> std::collections::BTreeSet<FormId> {
     let mut out = std::collections::BTreeSet::new();
     if g.loaded_cells.is_empty() {

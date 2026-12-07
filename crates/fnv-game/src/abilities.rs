@@ -48,6 +48,28 @@ pub(crate) struct PlacedEffectActors<'a> {
     dispelled_actors: BTreeSet<FormId>,
 }
 
+impl PlacedEffectActors<'_> {
+    fn update_actor_cells(&mut self, world: &mut fnv_sim::World<'_>) {
+        for actor in world.take_touched_refs() {
+            self.actor_cells.set(actor, world.peek(actor).and_then(|state| actor_bucket_cell(world, actor, state)));
+        }
+    }
+
+    fn bucket_actors_in<'a>(&'a self, cells: &'a BTreeSet<FormId>) -> impl Iterator<Item = FormId> + 'a {
+        cells.iter().filter_map(|cell| self.actor_cells.by_cell.get(cell)).flatten().copied()
+    }
+}
+
+fn actor_bucket_cell(world: &fnv_sim::World<'_>, actor: FormId, state: &fnv_sim::world::RefState) -> Option<FormId> {
+    let cell = state.cell.filter(|_| !state.deleted())?;
+    let indexed = if actor >= FormId::FIRST_DYNAMIC {
+        crate::ai::is_actor_base(world.forms, state.base)
+    } else {
+        world.placed.get(actor).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE") && p.cell != Some(cell))
+    };
+    indexed.then_some(cell)
+}
+
 #[derive(Default)]
 struct ActorCellBuckets {
     cell_of: FormMap<FormId>,
@@ -118,6 +140,142 @@ impl Game<'_> {
         spells.iter().copied().filter(|&s| self.spell_type(s) == Some(SPELL_ABILITY))
     }
 
+    /// Resolve the non-player actor base that supplies `r`'s actor-effect list (`SPLO`,
+    /// following the `ACBS` "Actor Effect List" template flag), whether `r` is a placed
+    /// reference or an actor base form itself. Returns `None` for the player (unique,
+    /// kept per-reference [design]) and non-actor forms (including cloned non-actors).
+    pub(crate) fn resolve_spells_source(&self, r: FormId) -> Option<FormId> {
+        if r == FormId::PLAYER_REF || r == FormId::PLAYER_BASE {
+            return None;
+        }
+        if let Some(b) = crate::functions::base_of(self, r) {
+            let src = if self.data.actors.contains_key(&b) {
+                self.data.base_template_source(b, |d| d.template_spells)
+            } else {
+                self.template_source(b, r, |d| d.template_spells).map_or(b, |(id, _)| id)
+            };
+            return (src != FormId::PLAYER_BASE && crate::functions::actor::is_actor_base(self, src)).then_some(src);
+        }
+        crate::functions::actor::is_actor_base(self, r)
+            .then(|| self.data.base_template_source(r, |d| d.template_spells))
+            .filter(|&src| src != FormId::PLAYER_BASE)
+    }
+
+    /// Persist `spell` (`SPEL`) into `FormChanges::base_spells[src]` (deduplicated) and
+    /// keep any cached session SPLO lists (`other.jip8.actor_effects`, `other.generic[(6, ..)]`)
+    /// resolving to `src` synchronized in the same session.
+    pub(crate) fn record_base_spell(&mut self, src: FormId, spell: FormId) {
+        let list = self.forms.base_spells.entry(src).or_default();
+        if !list.contains(&spell) {
+            list.push(spell);
+        }
+        let matching_jip8: Vec<FormId> = self
+            .other
+            .jip8
+            .actor_effects
+            .keys()
+            .copied()
+            .filter(|&k| k == src || self.data.base_template_source(self.unclone(k), |d| d.template_spells) == src)
+            .collect();
+        for k in matching_jip8 {
+            if let Some(cached) = self.other.jip8.actor_effects.get_mut(&k) {
+                if !cached.contains(&spell) {
+                    cached.push(spell);
+                }
+            }
+        }
+        let matching_generic: Vec<FormId> = self
+            .other
+            .generic
+            .keys()
+            .filter_map(|&(code, k)| (code == 6).then_some(k))
+            .filter(|&k| k == src || self.data.base_template_source(self.unclone(k), |d| d.template_spells) == src)
+            .collect();
+        for k in matching_generic {
+            if let Some(cached) = self.other.generic.get_mut(&(6, k)) {
+                if !cached.contains(&spell) {
+                    cached.push(spell);
+                }
+            }
+        }
+    }
+
+    /// If `spell` is in `FormChanges::base_spells` for `r`'s source (non-player ref),
+    /// record it in `RefExtra::removed_spells` so `sync_base_spells` does not re-add it.
+    pub(crate) fn note_removed_base_spell(&mut self, r: FormId, spell: FormId) {
+        if self.forms.base_spells.is_empty() || r == FormId::PLAYER_REF {
+            return;
+        }
+        if crate::functions::base_of(self, r).is_none() {
+            return;
+        }
+        let from_base = self
+            .resolve_spells_source(r)
+            .and_then(|src| self.forms.base_spells.get(&src))
+            .is_some_and(|list| list.contains(&spell));
+        if from_base {
+            let e = self.extra.entry(r).or_default();
+            if !e.removed_spells.contains(&spell) {
+                e.removed_spells.push(spell);
+            }
+        }
+    }
+
+    /// Effective base actor-effect list (`SPLO`) for `base` (following `template_spells`),
+    /// merging authored record `SPLO` entries with saved `AddSpell` base additions
+    /// (`FormChanges::base_spells`) without duplicates.
+    pub(crate) fn base_spell_list(&self, base: FormId) -> Vec<FormId> {
+        let src = self.data.base_template_source(base, |d| d.template_spells);
+        let mut out = self.data.actors.get(&src).map(|d| d.spells.clone()).unwrap_or_default();
+        if let Some(added) = self.forms.base_spells.get(&src) {
+            for &s in added {
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+        }
+        out
+    }
+
+    /// Propagate any saved `AddSpell` base additions (`FormChanges::base_spells`) onto
+    /// placed/created actor reference `r`, skipping spells explicitly removed from `r`
+    /// via `RemoveSpell`. Abilities activate via `sync_abilities`; non-ability spells
+    /// apply immediately if not already active.
+    pub(crate) fn sync_base_spells(&mut self, r: FormId) {
+        if self.forms.base_spells.is_empty() || r == FormId::PLAYER_REF {
+            return;
+        }
+        if crate::functions::base_of(self, r).is_none() {
+            return;
+        }
+        let Some(src) = self.resolve_spells_source(r) else { return };
+        let Some(added) = self.forms.base_spells.get(&src) else { return };
+        let missing: Vec<FormId> = {
+            let ex = self.extra.get(&r);
+            added
+                .iter()
+                .copied()
+                .filter(|s| {
+                    !ex.is_some_and(|e| e.spells.contains(s) || e.removed_spells.contains(s))
+                })
+                .collect()
+        };
+        if missing.is_empty() {
+            return;
+        }
+        let e = self.extra.entry(r).or_default();
+        for &spell in &missing {
+            e.spells.push(spell);
+        }
+        for spell in missing {
+            if self.spell_type(spell) != Some(SPELL_ABILITY)
+                && !self.effects.iter().any(|ef| ef.target == r && ef.source == spell && ef.permanent && ef.worn.is_none())
+            {
+                self.apply_magic_item(r, spell, None, true);
+            }
+        }
+    }
+
     /// The abilities of the actor's record: the SPLO list of the record that supplies
     /// its actor effects (template flag "Actor Effect List") [documented: schema ACBS
     /// template flags; observed: GSVictorRef's base Victor sets the flag and its
@@ -153,9 +311,11 @@ impl Game<'_> {
                     .get(&r)
                     .is_some_and(|e| e.abilities_given && e.ability_race_matches_base)
             {
+                self.sync_base_spells(r);
                 return;
             }
             if self.def_following(r, |d| d.template_spells).is_none() {
+                self.sync_base_spells(r);
                 return;
             }
         }
@@ -167,6 +327,7 @@ impl Game<'_> {
                     e.ability_race_matches_base = true;
                 }
             }
+            self.sync_base_spells(r);
             return;
         }
         let own = self.record_abilities(r);
@@ -190,6 +351,7 @@ impl Game<'_> {
         for spell in gone {
             self.dispel(r, None, |e| e.source == spell && e.worn.is_none());
         }
+        self.sync_base_spells(r);
     }
 
     /// What `r`'s active abilities add to actor value `code`, together.
@@ -535,6 +697,15 @@ impl Game<'_> {
         self.effects_actors_inner(Some((active_abilities, active_worn)))
     }
 
+    /// Relocated and created actors in loaded cells. The frame's effects sync has
+    /// already initialized the buckets. Pick up any moves made by effects since then.
+    pub(crate) fn relocated_and_created_actors_in_loaded_cells(&mut self) -> impl Iterator<Item = FormId> + '_ {
+        if let Some(cache) = self.placed_effect_actors.as_mut() {
+            cache.update_actor_cells(&mut self.world);
+        }
+        self.placed_effect_actors.iter().flat_map(|cache| cache.bucket_actors_in(&self.loaded_cells))
+    }
+
     fn effects_actors_inner(
         &mut self,
         indexed: Option<IndexedEffects<'_>>,
@@ -544,27 +715,15 @@ impl Game<'_> {
         // whose `RefState.cell` differs from their placement, moved/created actors, active
         // effect targets, and actors with dispelled abilities.
         let placed = self.world.placed;
-        let forms = self.world.forms;
         let world_id = self.world.instance_id();
         let is_actor = |r: &FormId| placed.get(*r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
-        let actor_cell = |r: FormId, s: &fnv_sim::world::RefState| {
-            let cell = s.cell.filter(|_| !s.deleted())?;
-            let indexed = if r >= FormId::FIRST_DYNAMIC {
-                crate::ai::is_actor_base(forms, s.base)
-            } else {
-                placed.get(r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE") && p.cell != Some(cell))
-            };
-            indexed.then_some(cell)
-        };
         let mut cache = match self.placed_effect_actors.take() {
             Some(mut saved) if std::ptr::eq(saved.placed, placed) && saved.world_id == world_id => {
                 if saved.cells != self.loaded_cells {
                     saved.cells = self.loaded_cells.clone();
                     saved.actors = self.loaded_cells.iter().filter_map(|c| placed.by_cell.get(c)).flatten().copied().filter(is_actor).collect();
                 }
-                for r in self.world.take_touched_refs() {
-                    saved.actor_cells.set(r, self.world.peek(r).and_then(|s| actor_cell(r, s)));
-                }
+                saved.update_actor_cells(&mut self.world);
                 saved
             }
             _ => {
@@ -572,7 +731,7 @@ impl Game<'_> {
                 let actors = self.loaded_cells.iter().filter_map(|c| placed.by_cell.get(c)).flatten().copied().filter(is_actor).collect();
                 let mut actor_cells = ActorCellBuckets::default();
                 for (r, s) in self.world.changed() {
-                    actor_cells.set(r, actor_cell(r, s));
+                    actor_cells.set(r, actor_bucket_cell(&self.world, r, s));
                 }
                 let dispelled_actors = self.extra.iter().filter(|(_, x)| !x.dispelled.is_empty()).map(|(&r, _)| r).collect();
                 PlacedEffectActors { placed, world_id, cells: self.loaded_cells.clone(), actors, actor_cells, dispelled_actors }
@@ -580,8 +739,7 @@ impl Game<'_> {
         };
         let mut actors = cache.actors.clone();
         actors.extend(self.moved.iter().filter(|r| is_actor(r)));
-        let loaded_bucket_actors = self.loaded_cells.iter().filter_map(|cell| cache.actor_cells.by_cell.get(cell)).flatten();
-        actors.extend(loaded_bucket_actors.copied().filter(|&r| {
+        actors.extend(cache.bucket_actors_in(&self.loaded_cells).filter(|&r| {
             r >= FormId::FIRST_DYNAMIC || self.extra.get(&r).is_some_and(|e| e.current_package.is_some())
         }));
         actors.retain(|r| self.effects_loaded(*r));
@@ -629,9 +787,17 @@ impl Game<'_> {
     pub(crate) fn activate_effect(&mut self, id: u32) {
         let Some(e) = self.effects.iter_mut().find(|e| e.id == id) else { return };
         e.inactive = false;
-        self.start_change(id);
-        self.effect_archetype_start(id);
-        self.effect_started(id);
+        let (target, source, index, caster) = (e.target, e.source, e.index, e.caster);
+        let start = |g: &mut Self| {
+            g.start_change(id);
+            g.effect_archetype_start(id);
+            g.effect_started(id);
+        };
+        if self.data.sig(self.unclone(source)) == Some(*b"ALCH") {
+            start(self);
+        } else {
+            self.with_itr_effect_application(target, source, index, caster, start);
+        }
     }
 
     pub(crate) fn deactivate_effect(&mut self, id: u32) {
@@ -639,6 +805,10 @@ impl Game<'_> {
         self.end_change(id);
         if let Some(e) = self.effects.iter_mut().find(|e| e.id == id) {
             e.inactive = true;
+            let (target, source, index, caster) = (e.target, e.source, e.index, e.caster);
+            if (e.permanent || e.duration > 0.0) && self.data.sig(self.unclone(source)) != Some(*b"ALCH") {
+                self.itr_effect_event(false, target, source, index, caster);
+            }
         }
     }
 }

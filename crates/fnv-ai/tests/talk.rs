@@ -900,6 +900,56 @@ fn an_actor_talked_to_turns_to_the_player_and_keeps_facing_the_player() {
     assert_eq!(s.agent(R_GREET).walker.heading, heading);
 }
 
+#[test]
+fn a_held_actor_can_face_the_player_in_one_update_and_keep_the_new_heading() {
+    let f = fixture();
+    let mut s = sim(&f, R_GREET, CORNER);
+    s.run(0.5);
+    let actor = FormId(R_GREET);
+    let before = s.agent(R_GREET).walker.heading;
+    let want = fnv_nav::follow::heading_of([CORNER[0] - GREETER[0], CORNER[1] - GREETER[1]]);
+    assert!(fnv_nav::follow::heading_delta(before, want).abs() > 1.0);
+    s.game.start_dialogue(actor, None).unwrap();
+
+    s.ai.update_held(&mut s.game, 0.0);
+    assert_eq!(s.agent(R_GREET).walker.heading, before);
+
+    s.ai.update_held_instant(&mut s.game);
+    assert_eq!(s.agent(R_GREET).walker.heading, want);
+    assert_eq!(s.agent(R_GREET).walker.feet, GREETER);
+    assert_eq!(s.game.world.peek(actor).unwrap().rot[2], want);
+    assert!(s.game.end_dialogue());
+    s.ai.update_held(&mut s.game, 0.25);
+    assert_eq!(s.agent(R_GREET).walker.heading, want);
+    assert_eq!(s.game.world.peek(actor).unwrap().rot[2], want);
+}
+
+#[test]
+fn an_instant_held_turn_still_respects_dialogue_turn_guards() {
+    let actor = FormId(R_GREET);
+    let guard_setup: [fn(&mut Sim<'_>); 4] = [
+        |s| s.ai.agents.get_mut(&FormId(R_GREET)).unwrap().talk = Some(Talking::Speaking),
+        |s| s.ai.root(&s.game, FormId(R_GREET)),
+        |s| s.ai.agents.get_mut(&FormId(R_GREET)).unwrap().using = Some(FormId(R_STOOL)),
+        |s| s.game.extra.entry(FormId(R_GREET)).or_default().dead = true,
+    ];
+    for (index, setup) in guard_setup.into_iter().enumerate() {
+        let mut f = fixture();
+        if index == 0 {
+            f.data.package_defs.get_mut(&FormId(P_GREET)).unwrap().dialogue.as_mut().unwrap().no_headtracking = true;
+        }
+        let mut s = sim(&f, R_GREET, CORNER);
+        s.run(0.5);
+        s.game.start_dialogue(actor, None).unwrap();
+        setup(&mut s);
+        let heading = s.agent(R_GREET).walker.heading;
+        let rotation = s.game.world.peek(actor).map(|r| r.rot);
+        s.ai.update_held_instant(&mut s.game);
+        assert_eq!(s.agent(R_GREET).walker.heading, heading, "guard {index}");
+        assert_eq!(s.game.world.peek(actor).map(|r| r.rot), rotation, "guard {index}");
+    }
+}
+
 /// A rooted actor (an Immobile creature such as Mr. House's screen, `Ai::root`) talked
 /// to does not turn: its heading stays as placed for the whole conversation (issue
 /// #1543).

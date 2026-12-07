@@ -276,9 +276,8 @@ fn temp_ref_is_bounded_strictly_below_bullet_snap_sound_base() {
 
     let (forms, refs, data) = fixture();
     let mut g = Game::new(&data, World::new(&forms, &refs, Default::default()), Default::default());
-    let max = (BULLET_SNAP_SOUND_BASE - TEMP_REF_BASE) as usize;
-    // Pre-fill up to one slot below BULLET_SNAP_SOUND_BASE so the boundary is exercised directly.
-    g.temp_refs.resize(max - 1, (FormId(0), FormId(0)));
+    // Seed the last occupied slot directly to exercise the boundary.
+    g.temp_refs.push((FormId(BULLET_SNAP_SOUND_BASE - 2), (FormId(0), FormId(0))));
     let container = FormId(0x14);
     let item = FormId(0x0001_0001);
     let last_valid = g.temp_ref(container, item);
@@ -303,8 +302,7 @@ fn temp_ref_is_bounded_strictly_below_bullet_snap_sound_base() {
 fn temp_ref_refuses_allocation_into_bullet_snap_sound_range() {
     let (forms, refs, data) = fixture();
     let mut g = Game::new(&data, World::new(&forms, &refs, Default::default()), Default::default());
-    let max = (BULLET_SNAP_SOUND_BASE - TEMP_REF_BASE) as usize;
-    g.temp_refs.resize(max, (FormId(0), FormId(0)));
+    g.temp_refs.push((FormId(BULLET_SNAP_SOUND_BASE - 1), (FormId(0), FormId(0))));
     let _ = g.temp_ref(FormId(0x14), FormId(0x0001_0002));
 }
 

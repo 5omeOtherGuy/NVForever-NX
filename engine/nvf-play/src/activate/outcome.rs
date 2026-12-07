@@ -241,9 +241,24 @@ pub fn effects(a: &Activation, target: u32, name: &str, index: &WorldIndex, name
     out
 }
 
+/// The effects of a drink from a water source: the drink is what the activation did
+/// (`fnv_game::Game::drink_from`), so no "nothing happens" line follows it (#5896).
+pub fn drank(effects: &mut Vec<Effect>) {
+    effects.retain(|e| !matches!(e, Effect::Message(m) if m.ends_with(": nothing happens")));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drink_says_nothing_happens_no_more() {
+        let a = Activation { outcome: Outcome::Activated, unlocked_with: None, script: None };
+        let mut e = effects(&a, 1, "Water Fountain", &index(), |_| String::new());
+        assert_eq!(e.len(), 1, "an activator with no script: {e:?}");
+        drank(&mut e);
+        assert!(e.is_empty(), "{e:?}");
+    }
     use fnv_world::Cell;
 
     const WORLD: u32 = 0xDA726; // any FormID: the synthetic worldspace

@@ -216,7 +216,7 @@ mod wake_talk {
     }
 
     fn begin_exit(rt: &mut Runtime) {
-        assert!(matches!(rt.activate_as_player(NPC).unwrap(), ByHand::Woken));
+        assert!(matches!(rt.activate_as_player(NPC).unwrap(), ByHand::Woken(_)));
         assert!(rt.game.woken(NPC));
         rt.game.set_furniture_use(NPC, Some(FurnitureUse { reference: BED, marker_id: 1, state: 4 }));
         rt.talk_when_awake();
@@ -242,7 +242,7 @@ mod wake_talk {
     fn second_activation_during_bed_exit_talks_only_once() {
         let mut rt = sleeper();
         begin_exit(&mut rt);
-        assert!(matches!(rt.activate_as_player(NPC).unwrap(), ByHand::Talk));
+        assert!(matches!(rt.activate_as_player(NPC).unwrap(), ByHand::Talk(_)));
         say_goodbye(&mut rt);
         rt.game.set_furniture_use(NPC, None);
         assert_no_repeat(&mut rt);

@@ -30,6 +30,7 @@ enum Page {
     Home,
     Settings,
     Mods,
+    CodeMods,
     Game,
     /// Co-op: what it is and Play Co-Op (the game's main menu, where co-op is turned on).
     Coop,
@@ -186,6 +187,7 @@ struct NewestSave {
 
 pub struct App {
     page: Page,
+    code_mods: crate::codemods::view::Browser,
     home: Option<EngineHome>,
     ini_text: String,
     message: Option<(String, bool)>,
@@ -357,6 +359,9 @@ pub struct App {
     // Starting the game.
     newest: Option<NewestSave>,
     exe: Option<PathBuf>,
+    /// The INI's `[Launcher] Exe` is inside the game folder and so not used
+    /// ([`launch::find_game`]).
+    exe_in_game_folder: bool,
     child: Option<Child>,
     // The Benchmark page (#5085, src/bench.rs).
     /// A press of Run while its runs go; `None` when no benchmark runs.
@@ -548,6 +553,7 @@ impl App {
         let backup_max = read_backup_max(home.as_ref());
         let mut app = App {
             page: Page::Home,
+            code_mods: crate::codemods::view::Browser::default(),
             home,
             ini_text: String::new(),
             message: None,
@@ -651,6 +657,7 @@ impl App {
             upd_auto: auto_update(std::env::var("NVF_LAUNCHER_UPDATE").ok().as_deref(), update::test_aids(), std::env::args().skip(1)),
             newest: None,
             exe: None,
+            exe_in_game_folder: false,
             child: None,
             bench: None,
             bench_mine: false,
@@ -668,6 +675,7 @@ impl App {
             Ok("mods") => Page::Mods,
             // The Mods page's work-in-progress notice, open over the page.
             Ok("mods-notice") => Page::Mods,
+            Ok("codemods") if code_mods_tab_enabled() => Page::CodeMods,
             Ok("game") => Page::Game,
             Ok("coop") => Page::Coop,
             Ok("benchmark") => Page::Benchmark,
@@ -732,8 +740,8 @@ impl App {
             }
         }
         // Started by the updater (update::restart): say what changed.
-        for a in std::env::args().skip(1) {
-            match a.as_str() {
+        for a in std::env::args_os().skip(1) {
+            match a.to_str().unwrap_or_default() {
                 "--updated" | "--rolled-back" => {
                     // The version the swap wrote (an archive without a launcher leaves this one).
                     let installed = install_dir(app.game().as_ref()).ok().and_then(|d| update::read_manifest(&d)).map_or_else(|| version().to_string(), |m| m.version);
@@ -768,6 +776,12 @@ impl App {
             Ok("mods-notice") => app.mods_notice = Some(true),
             _ => {}
         }
+        if code_mods_tab_enabled() {
+            if let Some(source) = crate::codemods::cli_source(std::env::args_os().skip(1)) {
+                app.code_mods = crate::codemods::view::Browser::from_cli(source);
+                app.page = Page::CodeMods;
+            }
+        }
         app
     }
 
@@ -800,7 +814,9 @@ impl App {
             }
         }
         let configured = ini_get(&self.ini_text, LAUNCHER, "Exe").filter(|s| !s.is_empty()).map(PathBuf::from);
-        self.exe = launch::find_game(configured.as_deref());
+        let game = self.game();
+        self.exe_in_game_folder = configured.as_deref().is_some_and(|p| launch::in_game_folder(p, game.as_ref()));
+        self.exe = launch::find_game(configured.as_deref(), game.as_ref());
         // The game folder may have changed: the Benchmark page looks for its quality presets again.
         self.bench_tiers = None;
         // The DLSS folder is beside the game this INI starts (crate::dlss::folder_for).
@@ -820,20 +836,9 @@ impl App {
         launch::folder_known(self.game().is_some(), fnv_install::mo2::usvfs_loaded(), std::env::var_os("NVFOREVER_DATA").as_deref())
     }
 
-    /// Read the latest file first, keeping every other line.
     fn write_ini(&self, edit: impl FnOnce(String) -> String) -> Result<(), String> {
-        let path = self.ini_path().ok_or("no home folder (Documents) found")?;
-        let now = std::fs::read_to_string(&path).unwrap_or_default();
-        let text = edit(now.clone());
-        if text == now {
-            return Ok(());
-        }
-        if path.is_file() {
-            let bak = path.with_file_name("NVForever.ini.bak");
-            guard_write(&bak, self.game().as_ref()).map_err(|e| e.to_string())?;
-            std::fs::copy(&path, &bak).map_err(|e| format!("{}: {e}", bak.display()))?;
-        }
-        launch::write_ini(&path, |_| text)
+        let home = self.home.as_ref().ok_or("no home folder (Documents) found")?;
+        launch::write_ini(home, true, edit)
     }
 
     fn set_launcher_key(&mut self, key: &str, value: &str) {
@@ -1389,6 +1394,7 @@ impl eframe::App for App {
             Page::Home => self.home_page(ui),
             Page::Settings => self.settings_page(ui),
             Page::Mods => self.mods_page(ui),
+            Page::CodeMods => self.code_mods.page(ui, self.home.as_ref(), &self.ini_text),
             Page::Game => {
                 let w = ui.available_width();
                 egui::ScrollArea::vertical().id_salt("game-page").auto_shrink([false, false]).show(ui, |ui| {
@@ -1560,12 +1566,15 @@ impl App {
         egui::Panel::left("nav").exact_size(210.0).resizable(false).frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::same(12))).show(root, |ui| {
             egui::ScrollArea::vertical().id_salt("nav").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
-            for (page, name) in [(Page::Home, "HOME"), (Page::Settings, "SETTINGS"), (Page::Mods, "MODS"), (Page::Game, "GAME FOLDER"), (Page::Coop, "CO-OP"), (Page::Benchmark, "BENCHMARK")] {
+            for (page, name) in nav_pages(code_mods_tab_enabled()) {
                 if nav_button(ui, name, self.page == page).clicked() {
                     self.page = page;
                     self.message = None;
                     if page == Page::Mods {
                         self.enter_mods();
+                    }
+                    if page == Page::CodeMods {
+                        self.code_mods.open();
                     }
                     if page == Page::Benchmark {
                         // Read the results again: a run from the command line adds one too.
@@ -2204,6 +2213,9 @@ impl App {
                 }
             }
         });
+        if self.exe_in_game_folder {
+            ui.label(RichText::new("This program is inside the game folder: it is the original game's, which Steam refuses to start this way. The program beside the launcher starts instead; empty the box and Save.").small().color(BAD));
+        }
     }
 
     /// The Game folder page's NVForever.ini card: the new game's start (#4313), the `[Launcher]`
@@ -7194,4 +7206,56 @@ fn backup_stamp() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     if m <= 2 { y += 1; }
     format!("{y:04}-{m:02}-{d:02}-{h:02}{min:02}{sec:02}")
+}
+
+/// Opt-in gate for the Code Mods launcher tab until M2 enables code-mod execution (#5957).
+const CODEMODS_UI_ENV: &str = "NVF_LAUNCHER_CODEMODS_UI";
+
+fn code_mods_tab_enabled_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(str::trim),
+        Some(v) if v == "1" || v.eq_ignore_ascii_case("true")
+    )
+}
+
+fn code_mods_tab_enabled() -> bool {
+    code_mods_tab_enabled_from(std::env::var(CODEMODS_UI_ENV).ok().as_deref())
+}
+
+fn nav_pages(show_code_mods: bool) -> Vec<(Page, &'static str)> {
+    let mut pages = vec![
+        (Page::Home, "HOME"),
+        (Page::Settings, "SETTINGS"),
+        (Page::Mods, "MODS"),
+    ];
+    if show_code_mods {
+        pages.push((Page::CodeMods, "CODE MODS"));
+    }
+    pages.extend([
+        (Page::Game, "GAME FOLDER"),
+        (Page::Coop, "CO-OP"),
+        (Page::Benchmark, "BENCHMARK"),
+    ]);
+    pages
+}
+
+#[cfg(test)]
+mod codemods_gate_tests {
+    use super::*;
+
+    #[test]
+    fn code_mods_tab_is_hidden_by_default_and_opt_in_gated() {
+        for off in [None, Some(""), Some("0"), Some("false"), Some("no")] {
+            assert!(!code_mods_tab_enabled_from(off), "expected off for {off:?}");
+        }
+        for on in [Some("1"), Some(" 1 "), Some("true"), Some("TRUE")] {
+            assert!(code_mods_tab_enabled_from(on), "expected on for {on:?}");
+        }
+        let default_nav = nav_pages(false);
+        assert!(!default_nav.iter().any(|(page, _)| *page == Page::CodeMods));
+        assert!(!default_nav.iter().any(|(_, label)| *label == "CODE MODS"));
+
+        let gated_nav = nav_pages(true);
+        assert!(gated_nav.contains(&(Page::CodeMods, "CODE MODS")));
+    }
 }

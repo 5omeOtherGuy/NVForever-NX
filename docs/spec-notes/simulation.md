@@ -903,6 +903,11 @@ average either way, but 60–140 in the original. A container's CNTO count is ta
   28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 (GameMonth 9 = October); day 31 of month 11
   rolls to day 1, month 0 of the next year; **February 2280 has 28 days** — no leap days,
   although 2280 is a Gregorian leap year.
+- **Starting a play session** [design]: New Game keeps the calendar from the
+  load order and opening scripts. After the opening quest's initial scripts,
+  an explicit `--hour` or `--day` replaces its own value. The script startup
+  applies those values with or without NPC packages. A direct start uses the
+  launch clock, and a restored save keeps its calendar.
   While the player is in menus the clock keeps running at TimeScale (a first capture read
   GameHour 14.136 for 14), so fractional time is not compared
   (docs/spec-notes/xnvse-capture.md §5).

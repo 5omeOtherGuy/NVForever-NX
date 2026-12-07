@@ -852,7 +852,7 @@ fn register_counter_rows(app: &mut App) {
         row(
             "fps-counter-gpu",
             "Counter: GPU use",
-            "GPU use, read once a second: on Windows the busiest engine across programs; on Linux the whole device's, or the game's own where the driver tells.",
+            "GPU use, read once a second: on Windows the busiest engine across programs; on Linux the whole device's, or the game's own where the driver tells; on macOS the whole GPU's.",
             |w| w.resource::<FpsCounter>().rows.gpu,
             |w, on| w.resource_mut::<FpsCounter>().rows.gpu = on,
         ),
@@ -866,7 +866,7 @@ fn register_counter_rows(app: &mut App) {
         row(
             "fps-counter-ram",
             "Counter: RAM",
-            "The game's RAM and the machine's RAM in use. Marked ! while under a tenth is free and the game keeps fewer unused assets. Windows only.",
+            "The game's RAM and the machine's RAM in use. Marked ! while under a tenth is free and the game keeps fewer unused assets. Windows, Linux and macOS.",
             |w| w.resource::<FpsCounter>().rows.ram,
             |w, on| w.resource_mut::<FpsCounter>().rows.ram = on,
         ),
@@ -1113,6 +1113,7 @@ fn set_fov(world: &mut World, v: f32) {
     world.resource_mut::<Args>().fov = deg;
     if let Some(rt) = world.get_resource_mut::<nvf_play::script::ScriptState>().and_then(|s| s.into_inner().rt.as_mut()) {
         rt.game.ui.camera.fov_set.0 = None;
+        rt.game.ui.camera.ini_fov.0 = None;
     }
     let mut cams = world.query_filtered::<&mut Projection, With<FlyCam>>();
     for mut p in cams.iter_mut(world) {
@@ -1135,6 +1136,13 @@ fn viewmodel_fov_part(deg: f32) -> f32 {
 /// A new viewmodel field of view: kept in `Args`, where `player_body` reads it each frame.
 fn set_viewmodel_fov(world: &mut World, v: f32) {
     world.resource_mut::<Args>().viewmodel_fov = viewmodel_fov_degrees(v);
+    if let Some(rt) = world.get_resource_mut::<nvf_play::script::ScriptState>().and_then(|s| s.into_inner().rt.as_mut()) {
+        rt.game.ui.camera.fov_set.1 = None;
+        rt.game.ui.camera.ini_fov.1 = None;
+    }
+    if let Some(mut first) = world.get_resource_mut::<nvf_play::free_cam::FirstPersonFov>() {
+        first.0 = None;
+    }
 }
 
 /// The two fields of view as the player set them (`--fov`, `--viewmodel-fov` and their

@@ -210,6 +210,32 @@ screen's height):
 - The container menu's note shows for a container whose record has the Respawns flag
   [hypothesis: every such container]; a refused trade's words show in the same place
   [design].
+- [documented, #5920] The deployed Stewie Tweaks `nvse_stewie_tweaks.ini` under
+  `[Tweaks]` reads `; add a warning in the subtitles bar if the opened container is set to respawn`
+  and `bContainerRespawnsMessage = 1`. Under `[Container Respawn Warning]` it reads
+  `sWarningText = Storing items here seems unsafe.`. The deployed Stewie Tweaks readme
+  describes the same subtitle and lists `sWarningText` and `bHideOnNPCs`.
+  The deployed text does not identify its release version. Only the INI and readme
+  were consulted for this behavior, with no DLL or third-party implementation
+  source inspection. [Stewie Tweaks documentation](https://www.nexusmods.com/newvegas/mods/66347?tab=docs)
+- [design, #5920] At open, the ordinary ContainerMenu uses
+  `World::container_respawns` for the container base, so the session's
+  `SetContainerRespawns` override takes precedence over the authored flag.
+  For a respawning container, an off toggle suppresses the warning. An on toggle
+  uses the non-empty `sWarningText` or the existing note. The shared Stewie INI
+  parser trims the value and removes inline `;` comments outside double quotes.
+  Both `"Safe warning." ; comment` and `Safe warning. ; comment` yield
+  `Safe warning.`. A semicolon inside a quoted span stays in the text, including
+  after an unmatched opening quote (`"unclosed ; comment`). The warning removes
+  double quotes only when one matching pair encloses the whole value and the
+  interior contains no double quotes. A lone `"`, unmatched quotes and multiple
+  quoted spans such as `"foo" "bar"` stay literal. The unwrapped text is trimmed,
+  so `""` and `"   "` use the existing note. An absent or invalid toggle (such as
+  `maybe`) also uses the existing note. The mod-owned lookup merges the base INI
+  beneath modular INIs as in [Stewie modular INIs](stewie-modular-inis.md).
+  Tiled `CM_Subtitle/string` and the hand-built menu share the open-time result.
+  The actor-container `bHideOnNPCs` behavior and refreshes of the flag while a
+  container stays open are outside this behavior.
 - The world behind is darkened by a third [observed] with the background picture's soft
   edges; its blur is not built (the message box note has the same gap).
 - `ShowBarterMenu` (fnv-game) opens the menu for scripts (MenuMode 1053) and asks the
@@ -256,7 +282,9 @@ menus from their files: §8.
   `NVF_PLAY_TEST_SHOT=<path.png>` it saves `<stem>-barter.png` and
   `<stem>-barter-trade.png`. With `*` it waits for a script to open one.
   `NVF_PLAY_TEST_BARTER_DELAY` gives it a delay of its own (else `NVF_PLAY_TEST_DELAY`),
-  so that it can run beside the container check. Its sounds: audio.md §12.
+  so that it can run beside the container check. `NVF_PLAY_TEST_BARTER_BUY=<item>` buys
+  the merchant's row of that item instead of its first (an owned loose item, #5913).
+  Its sounds: audio.md §12.
 - The dialogue path, Chet in the Goodsprings General Store:
   `NVF_PLAY_TEST_TALK="10:GSChetRef=for sale|leave" NVF_PLAY_TEST_BARTER="*"
   NVF_PLAY_TEST_SCRIPT_MENUS=0.3 nvforever --data <Data> --cell GSGeneralStore --play
@@ -406,6 +434,34 @@ with JIP on a footlocker; interface units; parts a to g, with their shots in the
   setting `sInventoryWeight`'s word there and in the heading ("Weight   52/200" without a
   plugin's text), and `sInventoryCaps`'s for the caps [design, #4495].
 
+### Vanilla UI Plus equipped marker (#5931)
+
+- [documented] Vanilla UI Plus (New Vegas) 9.48 uses a rect wrapper for the equipped marker.
+  The local Vortex deployment manifest attributes the menu XML and square prefab to
+  `Vanilla_UI_Plus_New_Vegas_948.1`, matching the ModDB release archive name.
+  `Data/menus/globals.xml` also declares `<_VUI+> 948 </_VUI+>`. The excerpt below is from
+  `Data/menus/container_menu.xml`. Only deployment metadata and loose XML were consulted
+  for the marker. No DLL or third-party implementation source was inspected.
+  [Vanilla UI Plus (New Vegas) 9.48 on ModDB](https://www.moddb.com/mods/vanilla-ui-plus/downloads/vanilla-ui-plus-nv)
+
+  ~~~xml
+  <rect name="CM_list_template_ItemMarker">
+      <include src="VUI+\square.xml" />
+      <visible> 0 </visible> <!-- Set in code -->
+  </rect>
+  ~~~
+
+  `Data/menus/prefabs/VUI+/square.xml` defines `_SquarePadding` and starts the nested image with
+  `<image name="square">` and `<_filename_0> square_filled.dds </_filename_0>`.
+  `ListItemText/x` adds `<add src="sibling(CM_list_template_ItemMarker)" trait="_SquarePadding" />`.
+- [design] The tiled ContainerMenu requires the first direct live tile child named
+  `CM_list_template_ItemMarker` to be an `image` or `rect`, and the first direct live tile
+  child named `ListItemText` to be `text`. This matches the writer's case-insensitive lookup.
+  Non-tile elements such as nested templates are skipped. The existing
+  writer sets the marker's `visible` trait for equipped items and loaded ammo. A rect's
+  nested image follows that visibility and the row text uses the authored padding. BarterMenu
+  requires an `image` because it sets the marker's `filename` directly.
+
 What the tile path does with these, and where it differs:
 
 - **Follows the file and the capture**: places, rows, counts, scroll, highlight and its fill,
@@ -479,6 +535,34 @@ What the tile path does with these, and where it differs:
     condition's part, arrows x 140.5 or 114.33, y 15, 16 x 20) and are not yet compared by eye:
     `tiles-container`'s `card_*` shots hold them (a weapon, armour, an aid item).
 
+
+### Optional ContainerMenu filter arrows (#5938)
+
+[documented] The Nexus release page describes Barter Categories Icons 0.1.8 as
+“Replaces vanilla text barter and container categories with icons.”
+[Barter Categories Icons 0.1.8](https://www.nexusmods.com/newvegas/mods/87508)
+
+[documented] The deployed plain-text NVSE startup script `gr_BarterCategories.txt` reports
+version 0.1.8. Its menu-open handler calls `BarterCategories/UnloadDefaultComponents.txt`,
+the deployed plain-text NVSE script containing the following verbatim ContainerMenu calls
+in script order.
+
+~~~text
+UnloadUIComponent "ContainerMenu/NOGLOW_BRANCH/CM_ItemsRect/CM_Items_LeftFilterArrow"
+UnloadUIComponent "ContainerMenu/NOGLOW_BRANCH/CM_ItemsRect/CM_Items_RightFilterArrow"
+UnloadUIComponent "ContainerMenu/NOGLOW_BRANCH/CM_ContainerRect/CM_Container_LeftFilterArrow"
+UnloadUIComponent "ContainerMenu/NOGLOW_BRANCH/CM_ContainerRect/CM_Container_RightFilterArrow"
+~~~
+
+The handler then calls `BarterCategories/InjectCategories.txt` to inject a
+category icon strip under each pane. The implementation details come from the deployed
+loose scripts and XML. No DLL or third-party C++ implementation source was consulted.
+
+[design] Tiled ContainerMenu treats these four filter arrows as optional. An
+arrow present in the tree keeps its existing click, hover and wheel behavior.
+The normal required paths and row template still control fallback. This
+change applies to ContainerMenu, while BarterMenu retains its own required
+filter arrows.
 
 ## 9. The barter menu from its file (issue #1468)
 
@@ -833,3 +917,12 @@ unchanged, and physical-phone acceptance remains open.
 ## Wave 6D-9 `SetMerchantContainer` non-persistent handling
 
 - **`SetMerchantContainer` non-persistent refusal is non-aborting** [observed: 2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated clean-room staging (read-only PrintToConsole; zero writes to game install or Saves), committed catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`, `w6d9_35_merchant_container_get_set_persistent_vs_temp`: `PROBE|w6d9_35_merchant_container_get_set_persistent_vs_temp|chet=1,trudy=1,doc=1|npc(0=0,pers=1)|tmp(st=2,keepD=1,nowT=0)`; no DLL, PDB, or third-party source consulted]: passing a dynamically spawned non-persistent container completes the calling script (`st=2`) and leaves the prior persistent merchant container intact (`keepD=1, nowT=0`).
+
+### Synchronous item-menu filter updates on script clicks
+
+**[design, #6422]** When a script invokes `ClickMenuButton` or `ClickMenuTile` on an open `ContainerMenu` (1008) or `BarterMenu` (1053) category heading or filter arrow (`CM_ItemsTitle`, `CM_ContainerTitle`, `BM_ItemsTitle`, `BM_ContainerTitle`, or the corresponding `*FilterArrow` tiles), `fnv-game` synchronously advances that menu's JIP item filter state (honoring `bSynchronizeContainerCategories`), queues one pending model category delta, and records the already-applied script clicks so `tiles::input::follow_item_menu` does not double-advance when `ui_pointer` drains on the next frame. `MenuPlugin` forwards those pending deltas into `MenuInput` on the same frame and publishes `ItemMenuView` / `BarterView` after `apply_input`, so an immediate `GetMenuItemFilter` call in the same click handler and subsequent polls read the updated category filter without lag.
+
+### Code mod barter price hook
+[design] The crate-level barter quote uses `BarterPriceInput { vendor: u32,
+item: u32, buying: bool, base: f64 }`, returning
+`BarterPriceOutput { caps: f64 }` in the inclusive range 0–u32::MAX.

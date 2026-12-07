@@ -268,11 +268,12 @@ an unprefixed entity is not a known numeric or menu-class constant (`sym_number`
 NVForever checks `Source::game_string` (load-order GMSTs first, then `BUILT_IN`, without
 case) for both lone entities and compound text; when found, it expands to that text and
 records the read in `game_strings_read` (and `built_in_label` for lone built-in labels).
-When not found, it stays a named constant `Value::Sym` (or literal `&name;` in compound
-text) without recording a missing game-string read [hypothesis: whether the original reads
-an unknown unprefixed `&sName;` as empty or literal text has not been observed; keeping
-unmatched unprefixed entities as symbols preserves unknown UI constants such as `&center;`
-and `&scale;`].
+When no setting matches, stock constants and numeric symbols keep their `Value::Sym`
+type. In an XML `<string>`, an unknown entity remains literal text with its original case,
+including when it is the entire value or a `copy` operand [design]. Non-string traits
+continue to interpret lone entities as symbols. Unknown unprefixed entities do not record
+a missing game-string read [hypothesis: whether the original reads
+an unknown unprefixed `&sName;` as empty or literal text has not been observed].
 
 The names with no record in the vanilla masters, by spelling:
 
@@ -735,7 +736,15 @@ Shiftclicked, Ref, Input, Hotrect, Wheelmoved pages and "Tutorial: Understanding
   [documented: the menus' key hints, e.g. lockpicking.md §2 "E is Exit"]; LStewieAl's
   Tweaks "extends vanilla XML keybindings" to digits, F1-F12, Caps, Tab and Alt
   [documented], so the unmodded game reads letters. [hypothesis] The tile is the first of
-  that name in the menu, and it must be shown and a target.
+  that name in the menu, and it must be shown and a target — or a `<hotrect>` that omits
+  `<target>` entirely [observed: The Weapon Mod Menu 1.2 (Nexus mod 44515),
+  `menus/prefabs/WMM/WMMTrigger.xml` binds `<_PCButton_E> WMMCancel </_PCButton_E>` and
+  `<_PCButton_X> WMMTrigger </_PCButton_X>` to `<hotrect name="WMMTrigger">` and
+  `<hotrect name="WMMCancel">` which omit `<target>` entirely]. [hypothesis; design]
+  Limiting the omitted-`<target>` fallback to `<hotrect>` reflects that `<hotrect>` tiles
+  exist solely as clickable hit regions (as in `WMMTrigger.xml`), while non-`<hotrect>`
+  (`<image>`/`<text>`) tiles without `<target>` stay rejected pending an original-game
+  probe, and explicit `<target>0</target>` or hidden tiles remain ignored.
 - [documented: Input] The controller's traits `xbuttona` `xbuttonb` `xbuttonx`
   `xbuttony` `xbuttonlt` `xbuttonrt` `xbuttonlb` `xbuttonrb` `xbuttonstart`, and `xup`
   `xdown` `xleft` `xright`, which the arrow keys press too; the stick buttons are
@@ -819,6 +828,20 @@ marked]:
 
 A trait that is not there reads 0 [hypothesis].
 
+When `sibling(name)` names the tile's own case-insensitive name, NVForever searches only
+preceding siblings in reverse child order (so the first tile of that name resolves to
+`None` / `0`, and each later tile resolves to the nearest preceding sibling of the same
+name rather than forming a cycle with the next tile) [hypothesis]. Real mod case:
+`Modern Help Menu 1.0.6` (Nexus mod 94135),
+`Menus/Prefabs/Stentorious/ModernHelpMenu/StartMenu/Main.xml`
+(`HelpMenuCategoryTemplate` and `HelpMenuEntryTemplate`, dynamically instantiated as
+sibling tiles named `Entry` under `WindowEntry/ListBox`, computing `y` and
+`_total_height` from `sibling(Entry)` — without preceding-only resolution, `Entry[0]` and
+`Entry[1]` resolve to each other in a cycle). Vanilla count: `0` vanilla uses across all
+`121` menu XML files in `Fallout - Misc.bsa` (the only vanilla BSA containing `.xml`
+files, verified with `fnvtool bsa list` and `fnvtool bsa extract`), so unmodded vanilla
+XML menus are unaffected.
+
 [design] Named expression sources keep their existing precedence: the first
 descendant in file order, then a menu of that name, then a bare built-in source
 such as `parent` or `me`. `Ui::find_named` indexes the first descendant of each
@@ -886,6 +909,36 @@ pages]
 - With `*`, the first child that leads to a full match is taken [hypothesis].
 - GetUIFloat returns -999 when the trait is not found [documented: GetUIFloat];
   SetUIFloatAlt, ModUIFloat return 1 on a change and 0 otherwise [documented].
+- [design] An XML `<string>` can use player character codes from
+  [ext-format.md §6](ext-format.md). The text follows the current player,
+  including through a `copy` expression, and a script setter can still replace
+  the expression and write literal text.
+- [design] A script's numeric read of an omitted `visible` trait defaults to `1`
+  on a single complete tile match in an eligible menu, including template clones,
+  and a single script setter can materialize that slot. The lifetime check
+  requires a closable menu to be logically open even when its tiles stay
+  resident (such as Pip-Boy tabs), while `HUDMainMenu` remains eligible
+  throughout the run. Authored `visible` traits take precedence, including for
+  existing-slot reads and writes during a close callback. Bulk setters operate
+  only on existing slots, and template declarations and the three pseudo-tiles
+  have no default.
+- [documented: deployed plain text, [Barter Categories Icons 0.1.8](https://www.nexusmods.com/newvegas/mods/87508)]
+  `BarterCategories/SetVariables.txt` calls `SetUIFloatAlt "ContainerMenu/_BC_CategoryIconSize" iconSize`
+  and `SetUIFloatAlt "ContainerMenu/_ActiveCategoryID" defaultCategory`.
+  In `menus/prefabs/BarterCategories/category_icon.xml`, both dimensions use
+  `<copy src="io" trait="_BC_CategoryIconSize" />`. No DLL or C++ source was consulted.
+- [design: #5951] NVForever's SetUIFloat and SetUIFloatAlt initialize a missing
+  underscore-prefixed user trait when exactly one tile matches the full path, including
+  wildcard paths. A recognized menu must be open or persistent. A closed menu may still
+  have tiles during its close callback. Those tiles accept existing-trait writes only.
+  Explicit child indices retain each setter's counting rules. The new trait uses the
+  ordinary tree write path so expressions that read it can reevaluate. The
+  original-game single-setter creation rule remains open (item 4 below).
+- [design: #6345] `Ui` caches resolved trait paths in `crates/fnv-ui/src/tree.rs` with
+  scoped invalidation. The `Fixed` first-match path-cache guard relies on new tiles
+  being appended and leaf slot plus `traits_shape` catching removals, so any future tile
+  rename, reparent, or sibling reorder MUST call `bump_topology` to invalidate cached
+  paths.
 
 ## 6. Updates
 
@@ -1050,6 +1103,13 @@ this change.
    following a valid entry, and unobserved 3rd-line tokens (such as `false`) still
    emit `malformed include/target` warnings [design].
 
+   - `[design]` **Omitted line-2 condition default:** A 1-line `<prefab>::<target>`
+     public entry with no condition line (at EOF or immediately followed by another
+     valid `<prefab>::<target>` entry) defaults its omitted condition to
+     `Condition::True` (unconditionally enabled) while retaining any following entry.
+     Malformed condition lines (including non-entry lines containing `:`) still emit a
+     warning and skip the entry.
+
    [design] `fnv_ui::uio::{Lists, Condition, Report}` parses forgivingly, records
    malformed lines with list/line locations, and evaluates against a `Source` plus
    an active-plugin predicate. `Source::list(dir)` defaults empty; `MemSource`, the
@@ -1061,7 +1121,11 @@ this change.
 
    [design] `Ui::configure_uio` runs before loading menus. Menu entries apply after
    the file's ordinary includes; prefab entries modify the fragment before expansion,
-   including template bodies. Named targets use the first matching tile in file order
+   including template bodies. When a named menu entry does not match a live tile in the
+   menu, NVForever falls back to the first matching tile inside the menu's `<template>`
+   bodies in tree pre-order (expanding includes before splicing so later template
+   instantiations inherit the injection, matching prefab template patching). Named
+   targets use the first matching tile in file order
    [hypothesis: duplicate-name selection is unmeasured]. An untargeted entry appends
    to the menu root or prefab fragment; a named one appends within that tile
    [hypothesis: UIO's insertion position is unmeasured; appending preserves existing
@@ -1547,6 +1611,19 @@ power of two (`256`, `512`, `1024`, `2048`) [design], driving both the render-ta
 `Image` extent and the size published to `RuntimeImages`. When the INI is absent, omits
 `textureSize`, or specifies a non-finite / `< 1` / invalid value, NVForever defaults to
 `1024` so unmodded vanilla behavior is unchanged [design].
+
+[hypothesis] Realtime Pip-Boy Map's UIO override may change the Modern Minimap HUD
+tile's visibility and move it off-screen for a rendering path that depends on
+`Depth Resolve`. The third-party XML interaction is unverified in the original game.
+
+[design] While `Depth Resolve` is absent from NVForever's `PLUGINS` registry, startup
+temporarily disables only an enabled UIO entry that matches all three identifiers:
+`stentorious\realtimepipboymap\modernminimap.xml` as the include,
+`menus\prefabs\stentorious\modernminimap\main.xml` as a prefab target, and
+`modernminimap` as the tile. The HUD prefab retains its layout and other injections
+still apply. This temporary compatibility exception is NVForever behavior, separate
+from original-game behavior. No mod DLL or source code was consulted. The loader
+tests use synthetic XML and trait values.
 
 [hypothesis] The plugin's camera is orthographic with north up. This has not been observed
 in the original game. Open: the plugin's exact look (classic mode's shading, interiors

@@ -5,6 +5,9 @@
 
 use crate::common;
 
+#[path = "nvse_stubs_batch2/setpersistent_save.rs"]
+mod setpersistent_save;
+
 use common::*;
 use fnv_esm::raw::Subrecord;
 use fnv_esm::{LoadOrder, Plugin, Schema};
@@ -240,7 +243,11 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     let plugins = vec![Plugin::parse(&plugin_bytes(), "NvseStubsBatch2.esm".into()).unwrap()];
-    let lo = LoadOrder::new(&plugins).unwrap();
+    fixture_from_plugins(&plugins)
+}
+
+fn fixture_from_plugins(plugins: &[Plugin]) -> Fixture {
+    let lo = LoadOrder::new(plugins).unwrap();
     let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
     let j: Json = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
@@ -295,7 +302,7 @@ fn set_persistent_toggles_flag_and_reaches_all_consumers() {
 
     // Set another flag bit first to ensure SetPersistent preserves unrelated record flags.
     q(&mut g, "TempCrateRef.SetReferenceFlag 64 1");
-    assert_eq!(num(&mut g, "TempCrateRef.SetPersistent 1"), 0.0, "SetPersistent returns 0 [observed: gaps6]");
+    assert_eq!(num(&mut g, "TempCrateRef.SetPersistent 1"), 0.0, "NVForever keeps the legacy zero return");
     assert_eq!(num(&mut g, "TempCrateRef.IsPersistent"), 1.0);
     assert_eq!(num(&mut g, "TempCrateRef.GetReferenceFlag 1024"), 1.0);
     assert_eq!(num(&mut g, "TempCrateRef.GetReferenceFlag 64"), 1.0, "unrelated flag bit preserved");
@@ -390,8 +397,6 @@ fn set_persistent_ignores_unrelated_flag_writes_on_persistent_group_ref() {
 
 #[test]
 fn player_set_persistent_zero_preserves_all_consumers() {
-    use fnv_game::functions::console::{persistent_ref_count, ConsoleCtx};
-
     let f = fixture();
     let mut g = game(&f);
 
@@ -399,7 +404,7 @@ fn player_set_persistent_zero_preserves_all_consumers() {
     assert_eq!(num(&mut g, "player.IsPersistent"), 1.0);
     assert_eq!(num(&mut g, "player.GetPermanent"), 1.0);
     assert_eq!(num(&mut g, "GetPermanent player"), 1.0);
-    let prc_before = persistent_ref_count(&mut g, &ConsoleCtx::default(), &[]).unwrap();
+    let prc_before = prc(&mut g);
     let walk_before = num(&mut g, "GetNumRefsInCell TestCell 200");
     let form_refs_before = num(&mut g, "Ar_Size (GetFormRefs TestCrate)");
 
@@ -412,10 +417,9 @@ fn player_set_persistent_zero_preserves_all_consumers() {
     assert_eq!(num(&mut g, "GetPermanent player"), 0.0);
     assert_eq!(num(&mut g, "GetNumRefsInCell TestCell 200"), walk_before, "ref walk already excludes player");
     assert_eq!(num(&mut g, "Ar_Size (GetFormRefs TestCrate)"), form_refs_before, "GetFormRefs unaffected");
-    let prc_after = persistent_ref_count(&mut g, &ConsoleCtx::default(), &[]).unwrap();
-    assert_eq!(prc_after, prc_before, "PersistentRefCount stays valid");
+    assert_eq!(prc(&mut g), prc_before - 1, "the nonpersistent player is excluded");
 
-    // Snapshot + restore resets session-only SetPersistent override back to default 1 (see docs/spec-notes/nvse-stubs-persistent-fall-spread-unique.md).
+    // An explicit clear of the player's default persistence is saved.
     let snap = g.snapshot();
     let mut restored = Game::restore(
         &f.data,
@@ -424,7 +428,9 @@ fn player_set_persistent_zero_preserves_all_consumers() {
         &snap,
     )
     .unwrap();
-    assert_eq!(num(&mut restored, "player.IsPersistent"), 1.0, "session-only override resets on load");
+    assert_eq!(num(&mut restored, "player.IsPersistent"), 0.0);
+    assert_eq!(num(&mut restored, "player.GetReferenceFlag 1024"), 0.0);
+    assert_eq!(prc(&mut restored), prc_before - 1);
 
     // Restore player persistence in the live session.
     assert_eq!(num(&mut g, "player.SetPersistent 1"), 0.0);

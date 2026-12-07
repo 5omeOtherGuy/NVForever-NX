@@ -4,6 +4,9 @@
 
 use crate::common;
 
+#[path = "radiation/threshold_reeval.rs"]
+mod threshold_reeval;
+
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::functions::{actor_value, set_actor_value_current, Ctx};
@@ -16,11 +19,15 @@ use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
 use serde_json::Value as Json;
 
 const CELL: u32 = 0x200;
+const UNLOADED_CELL: u32 = 0x201;
 const MARKER_BASE: u32 = 0x300;
 const MARKER: u32 = 0x301;
 const PLAIN_REF: u32 = 0x302;
 const BYSTANDER: u32 = 0x310;
 const BYSTANDER_REF: u32 = 0x311;
+const BYSTANDER_LIST: u32 = 0x312;
+const LEVELED_BYSTANDER_REF: u32 = 0x313;
+const RELOCATED_BYSTANDER_REF: u32 = 0x314;
 const DAMAGE_RADS: u32 = 0x400;
 const DIRTY: u32 = 0x401;
 const WATER: u32 = 0x402;
@@ -68,18 +75,31 @@ fn plugin_bytes() -> Vec<u8> {
     let bystander = record(b"NPC_", 0, BYSTANDER, &[sub(b"EDID", z("Bystander")), sub(b"DATA", [100i32.to_le_bytes().to_vec(), vec![5; 7]].concat())]);
     let npcs = [player, bystander].concat();
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("TestCell"))]);
-    let refs = [marker, plain, bystander_ref].concat();
+    let lvlo = [1u32.to_le_bytes(), BYSTANDER.to_le_bytes(), 1u32.to_le_bytes()].concat();
+    let bystander_list = record(b"LVLN", 0, BYSTANDER_LIST, &[sub(b"LVLO", lvlo)]);
+    let leveled_bystander_ref = record(
+        b"ACHR", 0, LEVELED_BYSTANDER_REF,
+        &[sub(b"NAME", BYSTANDER_LIST.to_le_bytes().to_vec()), sub(b"DATA", pos_at(1800.0))],
+    );
+    let unloaded_cell = record(b"CELL", 0, UNLOADED_CELL, &[sub(b"EDID", z("UnloadedCell"))]);
+    let relocated_bystander = record(
+        b"ACHR", 0, RELOCATED_BYSTANDER_REF,
+        &[sub(b"NAME", BYSTANDER.to_le_bytes().to_vec()), sub(b"DATA", pos_at(1700.0))],
+    );
+    let unloaded_children = group(UNLOADED_CELL.to_le_bytes(), 6, &group(UNLOADED_CELL.to_le_bytes(), 9, &relocated_bystander));
+    let refs = [marker, plain, bystander_ref, leveled_bystander_ref].concat();
     let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &refs));
     [
         tes4(),
         top(b"GMST", &settings),
         top(b"NPC_", &npcs),
+        top(b"LVLN", &bystander_list),
         top(b"MGEF", &mgef),
         top(b"SPEL", &spels),
         top(b"RADS", &stage),
         top(b"WATR", &watr),
         top(b"STAT", &stat),
-        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
+        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children, unloaded_cell, unloaded_children].concat()))),
     ]
     .concat()
 }

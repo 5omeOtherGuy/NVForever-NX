@@ -223,8 +223,11 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         "equipme" | "unequipme" => {
             let Some((c, item)) = subject.and_then(|r| g.temp_item(r)) else { return Some(Ok(XVal::Num(0.0))) };
+            // Both take no parameters, so they set no NoUnequip / NoEquip lock
+            // [documented: GECK wiki EquipMe, UnequipMe; `schemas/script/functions.json`].
+            // Passing EquipItem's flag here locked a mod's holstered weapon on for good (#6184).
             let f = if name == "equipme" { "EquipItem" } else { "UnequipItem" };
-            if let Err(e) = crate::functions::console::call_words(g, Some(c), f, &[format!("{:08X}", item.0), "1".into()], "EquipMe") {
+            if let Err(e) = crate::functions::console::call_words(g, Some(c), f, &[format!("{:08X}", item.0)], "EquipMe") {
                 return Some(Err(e));
             }
             XVal::Num(0.0)

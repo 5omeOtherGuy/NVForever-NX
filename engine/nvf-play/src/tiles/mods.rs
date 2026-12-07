@@ -43,6 +43,8 @@ use std::collections::HashSet;
 
 /// The start menu's name [documented: start_menu.xml].
 pub const START_MENU: &str = "StartMenu";
+const MCM_QUEST: &str = "MCM";
+const MCM_INSTALLED: &str = "MCMInstalled";
 
 /// The Mods page's stacking level: over the pause menu's (110 to 113, `crate::pause`)
 /// [design].
@@ -92,8 +94,22 @@ pub const WAIT_FOR: u64 = 180;
 /// MCM's list of the mods registered with it [observed: The Mod Configuration Menu.esp].
 pub const MCM_MODS: &str = "MCMMods";
 
+/// StartMenu mod search-focus trait: `0` inactive, `1` typing into the search bar, `2` submitted
+/// after Enter [observed: MCM Extender 1.6.3 (Nexus mod 93642):
+/// Menus\Prefabs\MCMExtender\StartMenu.xml declares <_MCMExt+Search> 0 </_MCMExt+Search>;
+/// NVSE\user_defined_functions\MCMExtender\OnMenuClick.gek sets StartMenu\_MCMExt+Search to 1 on
+/// search-box click; MenuSearchInput.gek guards typing on == 1 and sets 2 on Enter;
+/// MenuRefresh.gek resets it to 0].
+pub const MCM_SEARCH_ACTIVE: &str = "StartMenu/_MCMExt+Search";
+
+/// Whether a StartMenu mod currently holds keyboard focus for text entry (`MCM_SEARCH_ACTIVE == 1`,
+/// used to suppress Pause Backspace and tile hotkeys while typing [design, #6376]).
+pub fn text_input_active(ui: &Ui) -> bool {
+    ui.get_float(MCM_SEARCH_ACTIVE) == Some(1.0)
+}
+
 /// The Mods page's state over its frames (`crate::script` keeps it; `crate::pause` reads
-/// [`ModsPage::closed`]).
+/// [`ModsPage::closed`] and [`ModsPage::text_input`]).
 #[derive(bevy::prelude::Resource, Default, Debug, Clone, PartialEq, Eq)]
 pub struct ModsPage {
     /// Frames of the page so far (0 before its first).
@@ -106,6 +122,9 @@ pub struct ModsPage {
     pub clicking: bool,
     /// The page's frame the trigger was clicked on (one click a page).
     pub clicked_at: Option<u64>,
+    /// True while a mod on the Mods page is capturing keyboard text input, so Backspace edits
+    /// text instead of closing the Mods page [design, #6376].
+    pub text_input: bool,
 }
 
 /// Whether the page clicks MCM's trigger on this frame: its first frames done, MCM's
@@ -163,6 +182,67 @@ fn set_trigger_click(ui: &mut Ui, pressed: bool) {
     }
 }
 
+fn format_script_value(value: fnv_script::vm::Value) -> String {
+    match value {
+        fnv_script::vm::Value::Num(v) => v.to_string(),
+        fnv_script::vm::Value::Ref(r) => format!("{r:#010x}"),
+    }
+}
+
+fn quest_var(
+    game: &fnv_game::Game<'_>,
+    quest: fnv_sim::FormId,
+    script: Option<fnv_sim::FormId>,
+    name: &str,
+) -> Option<String> {
+    let script = script?;
+    let idx = game.data.script(script)?.var_index(name)?;
+    Some(format_script_value(game.var(fnv_game::game::InstKey::Quest { quest }, idx)))
+}
+
+/// [design] Format diagnostic context when MCM's window fails to open on the Mods page:
+/// UI visibility/childcount plus `MCM` quest running state, `MCMInstalled` (global or
+/// quest variable), `MCM` quest script variables `iInstallCheck` / `iMenu`, and whether
+/// the `MCM` quest script is disabled (`SetScriptDisabled` or uncompiled/SCHR-disabled).
+pub(crate) fn mcm_open_failure_details(game: &fnv_game::Game<'_>) -> String {
+    let ui = &game.ui_tree;
+    let read = |p: &str| ui.get_float(p).map_or_else(|| "none".to_string(), |v| v.to_string());
+    let quest = game.data.by_edid(MCM_QUEST).filter(|q| game.data.quests.contains_key(q));
+    let script = quest.and_then(|q| game.data.quests.get(&q)?.script);
+
+    let running = match quest {
+        Some(q) => game.quest_state(q).running.to_string(),
+        None => "missing".to_string(),
+    };
+    let mcm_installed = game
+        .world
+        .forms
+        .global_by_edid(MCM_INSTALLED)
+        .and_then(|(id, _)| game.world.global(id).ok())
+        .map(|v| v.to_string())
+        .or_else(|| quest.and_then(|q| quest_var(game, q, script, MCM_INSTALLED)))
+        .unwrap_or_else(|| "none".to_string());
+    let install_check = quest
+        .and_then(|q| quest_var(game, q, script, "iInstallCheck"))
+        .unwrap_or_else(|| "none".to_string());
+    let i_menu = quest
+        .and_then(|q| quest_var(game, q, script, "iMenu"))
+        .unwrap_or_else(|| "none".to_string());
+    let script_disabled = match script {
+        Some(s) => (game.is_script_disabled(s) || game.data.script(s).is_none()).to_string(),
+        None => "missing".to_string(),
+    };
+
+    format!(
+        "tiles: MCM's window did not open: MCM visible {}, its trigger visible {}, {COLUMN} childcount {}; \
+         MCM quest running={running}, {MCM_INSTALLED}={mcm_installed}, iInstallCheck={install_check}, \
+         iMenu={i_menu}, script_disabled={script_disabled}",
+        read(&format!("{MCM}/visible")),
+        read(&format!("{MCM_TRIGGER}/visible")),
+        read(&format!("{COLUMN}/childcount")),
+    )
+}
+
 /// One frame of the start menu's scripts under the Mods page: the column made ready
 /// ([`prepare_column`]), MCM's trigger clicked at [`CLICK_AT`] if its window is not open,
 /// then only the `MenuMode 1013` blocks run (`Game::page_tick`; no GameMode block, no game
@@ -202,15 +282,9 @@ pub fn tick(game: &mut fnv_game::Game<'_>, page: &mut ModsPage) {
         }
     } else if page.clicking && (open(ui) || page.clicked_at.is_some_and(|at| page.frames >= at + CLICK_FOR)) {
         if !open(ui) {
-            let read = |p: &str| ui.get_float(p).map_or("none".to_string(), |v| v.to_string());
-            bevy::prelude::warn!(
-                "tiles: MCM's window did not open: MCM visible {}, its trigger visible {}, {COLUMN} childcount {}",
-                read(&format!("{MCM}/visible")),
-                read(&format!("{MCM_TRIGGER}/visible")),
-                read(&format!("{COLUMN}/childcount"))
-            );
+            bevy::prelude::warn!("{}", mcm_open_failure_details(game));
         }
-        set_trigger_click(ui, false);
+        set_trigger_click(&mut game.ui_tree, false);
         page.clicking = false;
     } else if page.clicking {
         set_trigger_click(ui, true);
@@ -232,6 +306,7 @@ pub fn tick(game: &mut fnv_game::Game<'_>, page: &mut ModsPage) {
         page.closed = true;
         info!("tiles: MCM's window closed: the Mods page closes");
     }
+    page.text_input = text_input_active(&game.ui_tree);
     page.frames += 1;
 }
 
@@ -312,7 +387,7 @@ mod tests {
         )
         .unwrap();
 
-        let mut page = ModsPage { frames: 5, mcm_open: true, closed: false, clicking: true, clicked_at: Some(3) };
+        let mut page = ModsPage { frames: 5, mcm_open: true, closed: false, clicking: true, clicked_at: Some(3), text_input: true };
         close(game, &mut page);
 
         assert!(game.ui_tree.menu(START_MENU).is_none(), "StartMenu must be unloaded on close");
@@ -322,5 +397,155 @@ mod tests {
             Some(-999.0),
             "OnMenuClose 1013 handler must observe StartMenu already unloaded"
         );
+    }
+
+    #[test]
+    fn text_input_tracks_search_focus_and_extended_dik_keys_resolve() {
+        let mut state = crate::script::ScriptState::over_no_plugins();
+        let game = &mut state.rt.as_mut().unwrap().game;
+        let src = MemSource::default().with(
+            r"menus\options\start_menu.xml",
+            r#"<menu name="StartMenu"><class>&StartMenu;</class><_MCMExt+Search>0</_MCMExt+Search></menu>"#,
+        );
+        game.ui_tree.load_menu(&src, r"menus\options\start_menu.xml").unwrap();
+        game.ui_tree.update();
+
+        let mut page = ModsPage::default();
+        tick(game, &mut page);
+        assert!(!page.text_input, "search inactive when trait is 0");
+
+        let root = game.ui_tree.menu(START_MENU).unwrap();
+        game.ui_tree.set_trait(root, "_MCMExt+Search", fnv_ui::value::Value::Num(1.0));
+        game.ui_tree.update();
+        tick(game, &mut page);
+        assert!(page.text_input, "search active when StartMenu/_MCMExt+Search == 1");
+
+        game.ui_tree.set_trait(root, "_MCMExt+Search", fnv_ui::value::Value::Num(2.0));
+        game.ui_tree.update();
+        tick(game, &mut page);
+        assert!(!page.text_input, "search inactive again after Enter sets trait to 2");
+
+        // Navigation, editing, and numpad DirectInput scancodes must resolve.
+        use bevy::prelude::KeyCode;
+        for (dik, expected) in [
+            (0x47, KeyCode::Numpad7),
+            (0x48, KeyCode::Numpad8),
+            (0x49, KeyCode::Numpad9),
+            (0x4A, KeyCode::NumpadSubtract),
+            (0x4B, KeyCode::Numpad4),
+            (0x4C, KeyCode::Numpad5),
+            (0x4D, KeyCode::Numpad6),
+            (0x4E, KeyCode::NumpadAdd),
+            (0x4F, KeyCode::Numpad1),
+            (0x50, KeyCode::Numpad2),
+            (0x51, KeyCode::Numpad3),
+            (0x52, KeyCode::Numpad0),
+            (0x53, KeyCode::NumpadDecimal),
+            (0x9C, KeyCode::NumpadEnter),
+            (0xB5, KeyCode::NumpadDivide),
+            (0xC7, KeyCode::Home),
+            (0xCF, KeyCode::End),
+            (0xD2, KeyCode::Insert),
+            (0xD3, KeyCode::Delete),
+        ] {
+            assert_eq!(crate::bindings::dik_key(dik), Some(expected), "DIK 0x{dik:02X}");
+        }
+    }
+
+    fn mcm_test_state() -> crate::script::ScriptState {
+        use fnv_game::data::Compiled;
+        use fnv_game::quest::QuestDef;
+        use fnv_script::ir::Program;
+        use fnv_script::unit::{Header, ScriptKind, ScriptUnit, UnitOwner, VarDecl, VarType};
+        use fnv_sim::FormId;
+
+        const QUEST_ID: FormId = FormId(0x0100_0800);
+        const SCRIPT_ID: FormId = FormId(0x0100_0801);
+
+        crate::script::ScriptState::over_plugins_with(&[], |d| {
+            let unit = ScriptUnit {
+                plugin: "TestMCM.esp".into(),
+                owner: UnitOwner::Script { form: SCRIPT_ID.0 },
+                kind: ScriptKind::Quest,
+                header: Header { flags: 1, variable_count: 3, ..Default::default() },
+                variables: vec![
+                    VarDecl { index: 1, name: "iInstallCheck".into(), ty: VarType::Int },
+                    VarDecl { index: 2, name: "iMenu".into(), ty: VarType::Int },
+                    VarDecl { index: 3, name: "MCMInstalled".into(), ty: VarType::Int },
+                ],
+                refs: Vec::new(),
+                has_scda: true,
+                bytes: Vec::new(),
+                source: None,
+            };
+            let idx = d.units.len();
+            d.units.push(Compiled::new(unit, Program::default(), 0));
+            d.scripts.insert(SCRIPT_ID, idx);
+            d.edids.insert("mcm".into(), QUEST_ID);
+            d.quests.insert(
+                QUEST_ID,
+                QuestDef {
+                    form: QUEST_ID,
+                    edid: Some("MCM".into()),
+                    script: Some(SCRIPT_ID),
+                    ..Default::default()
+                },
+            );
+        })
+    }
+
+    #[test]
+    fn mcm_open_failure_details_reports_missing_stopped_running_and_disabled_states() {
+        use fnv_game::game::InstKey;
+        use fnv_script::vm::Value;
+        use fnv_sim::FormId;
+
+        // (a) Missing MCM quest.
+        let missing_state = crate::script::ScriptState::over_no_plugins();
+        let missing_msg = mcm_open_failure_details(&missing_state.rt.as_ref().unwrap().game);
+        assert!(missing_msg.contains("MCM quest running=missing"), "{missing_msg}");
+        assert!(missing_msg.contains("MCMInstalled=none"), "{missing_msg}");
+        assert!(missing_msg.contains("iInstallCheck=none"), "{missing_msg}");
+        assert!(missing_msg.contains("iMenu=none"), "{missing_msg}");
+        assert!(missing_msg.contains("script_disabled=missing"), "{missing_msg}");
+
+        // (b) Stopped MCM quest with default vars (0).
+        let mut state = mcm_test_state();
+        let quest_id = FormId(0x0100_0800);
+        let script_id = FormId(0x0100_0801);
+        let game = &mut state.rt.as_mut().unwrap().game;
+        let stopped_msg = mcm_open_failure_details(game);
+        assert!(stopped_msg.contains("MCM quest running=false"), "{stopped_msg}");
+        assert!(stopped_msg.contains("MCMInstalled=0"), "{stopped_msg}");
+        assert!(stopped_msg.contains("iInstallCheck=0"), "{stopped_msg}");
+        assert!(stopped_msg.contains("iMenu=0"), "{stopped_msg}");
+        assert!(stopped_msg.contains("script_disabled=false"), "{stopped_msg}");
+
+        // (c) Running MCM quest with populated vars and SetScriptDisabled toggled.
+        assert!(game.start_quest(quest_id));
+        let key = InstKey::Quest { quest: quest_id };
+        game.store(key, Some(script_id), 1, Value::Num(2.0), "test", true);
+        game.store(key, Some(script_id), 2, Value::Num(1.0), "test", true);
+        game.store(key, Some(script_id), 3, Value::Num(1.0), "test", true);
+        let running_msg = mcm_open_failure_details(game);
+        assert!(running_msg.contains("MCM quest running=true"), "{running_msg}");
+        assert!(running_msg.contains("MCMInstalled=1"), "{running_msg}");
+        assert!(running_msg.contains("iInstallCheck=2"), "{running_msg}");
+        assert!(running_msg.contains("iMenu=1"), "{running_msg}");
+        assert!(running_msg.contains("script_disabled=false"), "{running_msg}");
+
+        // Disabling the MCM quest script via SetScriptDisabled flips script_disabled=true.
+        fnv_game::nvse::call(
+            game,
+            &Default::default(),
+            "setscriptdisabled",
+            None,
+            &[fnv_script::vm::XVal::Ref(script_id.0), fnv_script::vm::XVal::Num(1.0)],
+        )
+        .unwrap()
+        .unwrap();
+        let disabled_msg = mcm_open_failure_details(game);
+        assert!(disabled_msg.contains("MCM quest running=true"), "{disabled_msg}");
+        assert!(disabled_msg.contains("script_disabled=true"), "{disabled_msg}");
     }
 }

@@ -837,6 +837,56 @@ pub fn gloss_roughness(gloss: f32) -> f32 {
     (2.0 / (gloss.max(0.0) + 2.0)).sqrt().sqrt()
 }
 
+/// Physical-lighting roughness calibration for un-authored vanilla NIF surfaces [design].
+/// Display-value lighting continues to call [`gloss_roughness`] directly and is untouched.
+/// Under Physical lighting, Fallout: New Vegas's legacy Blinn-Phong `glossiness = 10` maps to
+/// `gloss_roughness(10) = 0.639`, making dry Mojave asphalt, concrete, rock, adobe, and weathered
+/// wood catch wet-looking grazing sun glints. Authored PBR sets overwrite this in
+/// `crate::authored::apply`; eyes, skin, hair, outfits, env-mapped metals, glass, water, and
+/// unlit/refracting shapes are excluded.
+pub(crate) fn physical_unauthored_roughness(
+    props: &Props,
+    diffuse: Option<&str>,
+    alpha_mode: AlphaMode,
+    has_env: bool,
+    gloss: f32,
+) -> f32 {
+    let base = gloss_roughness(gloss);
+    if has_env
+        || props.unlit
+        || props.refraction.is_some()
+        || !matches!(alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_))
+        || classify_outfit_shape(props, diffuse, alpha_mode, false, has_env) != OUTFIT_NONE
+    {
+        return base;
+    }
+    if let Some(path) = diffuse {
+        let lower = path.to_ascii_lowercase();
+        let is_shiny = [
+            "metal", "steel", "iron", "chrome", "brass", "copper", "gold", "silver",
+            "glass", "window", "water", "ice", "neon", "lamp", "light", "glow",
+        ]
+        .iter()
+        .any(|k| lower.contains(k));
+        if !is_shiny {
+            let is_dry_mineral = [
+                "landscape", "rock", "cliff", "stone", "canyon", "dirt", "sand", "mud",
+                "gravel", "road", "asphalt", "concrete", "brick", "plaster", "stucco",
+                "adobe", "wood", "plank", "bark", "ruin", "rubble", "debris", "desert",
+            ]
+            .iter()
+            .any(|k| lower.contains(k));
+            if is_dry_mineral {
+                return base.max(0.84);
+            }
+        }
+    }
+    if gloss <= 15.0 {
+        return base.max(0.76);
+    }
+    base
+}
+
 /// Clean a shape's vertex colours: non-finite values become 1 and the rest are clamped
 /// to 0..1, and the alpha is 1 unless the shader property sets the vertex-alpha flag
 /// [hypothesis, docs/spec-notes/nif.md §6 "Vertex colours": of 3,032 visible shapes with
@@ -1660,6 +1710,8 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         gloss_roughness(gloss).clamp(HAIR_ROUGHNESS.0, HAIR_ROUGHNESS.1)
     } else if physical && !props.specular && !props.hair {
         gloss_roughness(gloss).max(0.86)
+    } else if physical {
+        physical_unauthored_roughness(props, diffuse.map(String::as_str), alpha_mode, env.is_some(), gloss)
     } else {
         gloss_roughness(gloss)
     };
@@ -3335,12 +3387,12 @@ mod tests {
                     driven = driven.or(Driven::of(target));
                 }
             }
-            pose_actor_material(&mut material, &look, driven, driven, |path| sink.texture(path, true));
+            pose_actor_material(&mut material, &look, shape.stored_look().0.mult, driven, driven, |path| sink.texture(path, true));
             if shape.name.as_deref() == Some("Lamp") {
                 assert!(!material.base.unlit);
                 assert_eq!(sink.glow_requests, ["lamp_g.dds"]);
                 assert_eq!(material.extension.actor_clip_glow_image, Some(mask.id()));
-                pose_actor_material(&mut material, &look, driven, driven, |_| panic!("reload on a lit frame"));
+                pose_actor_material(&mut material, &look, shape.stored_look().0.mult, driven, driven, |_| panic!("reload on a lit frame"));
                 assert_eq!(material.base.emissive_texture.as_ref(), Some(&mask));
                 let gpu: StandardMaterialUniform = material.base.as_bind_group_shader_type(&default());
                 assert_ne!(gpu.flags & StandardMaterialFlags::EMISSIVE_TEXTURE.bits(), 0);
@@ -3350,7 +3402,7 @@ mod tests {
                 let emission = |offset| gpu.emissive.truncate() * (f32::from(pixels[offset]) / 255.0);
                 assert_eq!(emission(0), Vec3::ZERO);
                 assert_eq!(emission(4), Vec3::new(0.75, 0.5, 0.25));
-                pose_actor_material(&mut material, &shape.stored_look().0, driven, Driven::default(), |_| panic!("load while restoring"));
+                pose_actor_material(&mut material, &shape.stored_look().0, shape.stored_look().0.mult, driven, Driven::default(), |_| panic!("load while restoring"));
             }
             assert_eq!(material.base.emissive, LinearRgba::BLACK);
             assert!(material.base.emissive_texture.is_none());
@@ -3987,15 +4039,16 @@ mod bc5_material_tests {
         assert_eq!(material.base.reflectance, UNMASKED_SPECULAR);
         let base = material.base.base_color_texture.as_ref().unwrap();
         assert_eq!(images.get(base).unwrap().texture_descriptor.format, TextureFormat::Bc3RgbaUnormSrgb);
-        // The same ordinary DXT5 retains its mask, native bytes and normal convention.
-        let old = Props { textures: vec!["old.dds".into(), "old.dds".into()], specular: true, ..Default::default() };
+        // An ordinary DXT5 with a painted mask retains it, its native bytes and its normal
+        // convention (old.dds's all-255 alpha is no mask: `texture::FULL_MASK_MEAN`).
+        let old = Props { textures: vec!["old.dds".into(), "painted.dds".into()], specular: true, ..Default::default() };
         let (old_material, missing) = shape_material(&old, &mut triangle(), &mut cache, &owned.data, &mut images, None);
         assert!(missing.is_none());
         let old_normal = old_material.base.normal_map_texture.as_ref().unwrap();
         assert_eq!(old_material.base.specular_texture.as_ref(), Some(old_normal));
         assert_eq!(old_material.base.reflectance, 2.0);
         assert_eq!(images.get(old_normal).unwrap().texture_descriptor.format, TextureFormat::Bc3RgbaUnorm);
-        assert_eq!(images.get(old_normal).unwrap().data.as_deref(), Some([255; 16].as_slice()));
+        assert_eq!(images.get(old_normal).unwrap().data.as_deref(), Some(crate::texture::bc5_tests::PAINTED.as_slice()));
         // Tangent/UV admission remains in force even though decoding succeeded.
         let mut no_uv = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::MAIN_WORLD);
         no_uv.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);
@@ -4096,5 +4149,46 @@ mod bc5_material_tests {
         assert!(!is_body_skin_shape(&Props { skin: true, ..Default::default() }, Some(r"textures\characters\male\headhuman.dds")));
         assert!(!is_body_skin_shape(&Props { skin: true, ..Default::default() }, Some(r"textures\characters\head\earshuman.dds")));
         assert!(!is_body_skin_shape(&Props::default(), Some(r"textures\characters\female\upperbodyfemale.dds")));
+    }
+
+    #[test]
+    fn physical_unauthored_roughness_calibrates_dry_desert_surfaces_and_spares_shiny() {
+        let base = Props { specular: true, ..Default::default() };
+        // Dry desert mineral/road/rock/wood surfaces floor at 0.84 even with legacy gloss=10.
+        assert_eq!(
+            physical_unauthored_roughness(&base, Some(r"textures\landscape\roads\asphalt01.dds"), AlphaMode::Opaque, false, 10.0),
+            0.84
+        );
+        assert_eq!(
+            physical_unauthored_roughness(&base, Some(r"textures\landscape\rocks\canyonrock02.dds"), AlphaMode::Opaque, false, 20.0),
+            0.84
+        );
+        assert_eq!(
+            physical_unauthored_roughness(&base, Some(r"textures\architecture\goodsprings\wood01.dds"), AlphaMode::Opaque, false, 10.0),
+            0.84
+        );
+        // General low-gloss opaque props floor at 0.76.
+        assert_eq!(
+            physical_unauthored_roughness(&base, Some(r"textures\clutter\crate01.dds"), AlphaMode::Opaque, false, 10.0),
+            0.76
+        );
+        // High-gloss metal, glass, env-mapped, blended, and unlit surfaces keep gloss_roughness.
+        let raw_30 = gloss_roughness(30.0);
+        assert_eq!(
+            physical_unauthored_roughness(&base, Some(r"textures\architecture\strip\metaltrim.dds"), AlphaMode::Opaque, false, 30.0),
+            raw_30
+        );
+        assert_eq!(
+            physical_unauthored_roughness(&base, Some(r"textures\landscape\roads\asphalt01.dds"), AlphaMode::Opaque, true, 10.0),
+            gloss_roughness(10.0)
+        );
+        assert_eq!(
+            physical_unauthored_roughness(&base, Some(r"textures\architecture\windowglass.dds"), AlphaMode::Blend, false, 10.0),
+            gloss_roughness(10.0)
+        );
+        assert_eq!(
+            physical_unauthored_roughness(&Props { unlit: true, ..base }, Some(r"textures\landscape\rocks\canyonrock02.dds"), AlphaMode::Opaque, false, 10.0),
+            gloss_roughness(10.0)
+        );
     }
 }

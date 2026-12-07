@@ -257,6 +257,8 @@ pub(super) fn progress(
     };
     p.role = role;
     p.my_id = coop.link.as_ref().and_then(Link::id);
+    // The host's proven key (a join by online code), whose sync choice this guest keeps.
+    p.host_key = if role == Role::Guest { coop.control.as_ref().and_then(|c| c.host_key()).map(|k| k.iter().map(|b| format!("{b:02x}")).collect()) } else { None };
     // Who is here, who is heard from now, and their names (the host's catch-up for a
     // player that drops and comes back, `nvf_play::coop_progress::Returns`).
     p.present = coop.peers.keys().copied().collect();
@@ -265,6 +267,7 @@ pub(super) fn progress(
     // credits are addressed by. Without it every guest credit is dropped (no kill XP for a
     // guest) and no stage offer reaches a guest.
     p.peer_actors = stand_ins(role == Role::Host, coop.peers.iter().map(|(&id, q)| (id, q.actor)));
+    p.peer_spots = if role == Role::Host { coop.peers.iter().filter_map(|(&id, q)| q.newest().map(|s| (id, (space_of(s.place), s.feet)))).collect() } else { Default::default() };
     // Kept after a player leaves: its drop is told by its name, not "Player 2".
     let names: Vec<(u8, String)> = coop.peers.iter().map(|(id, q)| (*id, label(*id, &q.name))).collect();
     p.peer_names.extend(names);

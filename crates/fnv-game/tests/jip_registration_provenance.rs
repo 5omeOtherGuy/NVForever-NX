@@ -17,6 +17,9 @@ use std::{collections::BTreeMap, sync::{Arc, Mutex, OnceLock}};
 use tracing::{field::{Field, Visit}, Event, Subscriber};
 use tracing_subscriber::{layer::{Context, Layer}, prelude::*};
 
+#[path = "jip_registration_provenance/main_loop_session.rs"]
+mod main_loop_session;
+
 const REGISTRAR: u32 = 0x900;
 const CALLBACK: u32 = 0x901;
 const OUTER: u32 = 0x902;

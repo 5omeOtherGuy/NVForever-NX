@@ -122,11 +122,14 @@ jobs:
       # cores busy until the runner's agent starves [hypothesis]. At a lower priority the
       # agent keeps its share of the CPU, and the step's limit turns such a hang into a
       # failure whose log names the test ("has been running for over 60 seconds").
+      # By 2026-12-06 green runs of this step had grown to 35-43 minutes and one passing
+      # run was cut off at 45 (#6245), so the limit is 55: room over the slowest green
+      # run, still short of the 57-65-minute runner losses above.
       - name: Engine tests
         run: cargo test --release --locked
         working-directory: engine
         shell: nice -n 10 bash -e {0}
-        timeout-minutes: 45
+        timeout-minutes: 55
       - name: Disk left
         if: always()
         run: df -h /

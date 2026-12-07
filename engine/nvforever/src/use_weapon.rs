@@ -462,7 +462,7 @@ pub(crate) fn shoot(
     let dt = time.delta_secs();
     let clock = time.elapsed_secs();
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-    if rt.game.menu.is_some() || rt.game.dialogue.is_some() {
+    if rt.game.time_held() {
         return;
     }
     let c = &*combat;

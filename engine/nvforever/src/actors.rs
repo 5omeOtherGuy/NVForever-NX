@@ -183,18 +183,22 @@ impl ActorWorld {
     /// [`Self::resolve_wearing`] with a chosen look (the player's, from the character
     /// creator) in place of the record's.
     pub fn resolve_as(&self, base: u32, reference: u32, wearing: Option<&[FormId]>, look: Option<&fnv_actor::Look>) -> Result<Appearance, String> {
+        self.resolve_as_with_biped_models(base, reference, wearing, look, &Default::default())
+    }
+
+    pub(crate) fn resolve_as_with_biped_models(&self, base: u32, reference: u32, wearing: Option<&[FormId]>, look: Option<&fnv_actor::Look>, biped_models: &fnv_actor::resolve::BipedModels) -> Result<Appearance, String> {
         let change = self.change(reference);
         let kept = if look.is_none() { self.looks.lock().ok().and_then(|l| l.get(&reference).cloned()) } else { None };
         let look = look.or(kept.as_ref());
         let resolver = Resolver { actors: &self.actors, forms: &self.forms };
         let (seed, level) = (self.seed(reference), self.level(reference));
-        let mut app = resolver.resolve_changed_at(FormId(base), seed, wearing, look, change, level).map_err(|e| e.to_string())?;
+        let mut app = resolver.resolve_with_biped_models(FormId(base), seed, wearing, look, (change, level), biped_models).map_err(|e| e.to_string())?;
         // BaseCopyFaceGenFrom: the source NPC's look (race, sex, face, skin, hair, eyes,
         // head parts) wearing this actor's own clothes, as this actor [documented:
         // CopyFaceGenFrom; hypothesis: height and outfit stay the actor's own].
         let source = self.face_bases.lock().ok().and_then(|m| m.get(&base).copied());
         if let (Some(src), None) = (source, look) {
-            match resolver.resolve_changed_at(FormId(src), seed, Some(wearing.unwrap_or(&app.worn)), None, change, level) {
+            match resolver.resolve_with_biped_models(FormId(src), seed, Some(wearing.unwrap_or(&app.worn)), None, (change, level), biped_models) {
                 Ok(mut copy) => {
                     copy.npc = app.npc;
                     copy.edid = app.edid.take();

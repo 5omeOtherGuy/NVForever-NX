@@ -1,7 +1,7 @@
 //! HUD places, visibility and texts beside the current drawing [design: ui-tile-tree.md §6.2].
 
 use crate::game::Game;
-use fnv_ui::{Ui, Value};
+use fnv_ui::{TileId, TraitWriteSerial, Ui, Value};
 
 mod copies;
 mod timelines;
@@ -232,17 +232,69 @@ pub fn defer(game: &mut Game, shown: Shown, texts: Texts, widths: Option<Measure
     game.ui_hud_pending = Some(Box::new(Pending { shown, texts, widths }));
 }
 
+/// Write the ordinary HUD immediately, replacing any deferred frame.
+pub fn write_game(game: &mut Game, shown: Shown, texts: &Texts) {
+    game.ui_hud_pending = None;
+    write(&mut game.ui_tree, shown, texts);
+    // A prompt takes ownership of both strings by writing them. With no
+    // prompt, roll back only the strings that still belong to the preview.
+    std::mem::take(&mut game.ui_hud_item_preview).restore(&mut game.ui_tree);
+}
+
 /// Makes the writes [`defer`] kept, before a UI function reads or changes the HUD, in a
 /// frame's order (the strings, then the widths measured from them), so a script reads
 /// this frame's values as it would had they been written [design].
 pub fn flush(game: &mut Game) {
     if let Some(pending) = game.ui_hud_pending.take() {
         let Pending { shown, texts, widths } = *pending;
-        write(&mut game.ui_tree, shown, &texts);
+        write_game(game, shown, &texts);
         if let Some(measure) = widths {
             write_text_widths(&mut game.ui_tree, &*measure);
         }
     }
+}
+
+struct ItemString {
+    tile: TileId,
+    retained: Option<Value>,
+    published: TraitWriteSerial,
+}
+
+#[derive(Default)]
+pub(crate) struct ItemPreview([Option<ItemString>; 2]);
+
+impl ItemPreview {
+    fn restore(self, ui: &mut Ui) {
+        for ItemString { tile, retained, published } in self.0.into_iter().flatten() {
+            // A script can explicitly write the same text we just published.
+            // Honour that write too, and never restore into a rebuilt tile.
+            if ui.trait_write_serial(tile, "string") == Some(published) {
+                if let Some(value) = retained {
+                    ui.set_trait(tile, "string", value);
+                } else {
+                    ui.remove_trait(tile, "string");
+                }
+            }
+        }
+    }
+}
+
+/// Apply the earlier HUD snapshot before previewing only the new item's caption strings.
+pub(crate) fn publish_item_figures(game: &mut Game, value: &str, weight: &str) {
+    flush(game);
+    let ui = &mut game.ui_tree;
+    std::mem::take(&mut game.ui_hud_item_preview).restore(ui);
+    let Some(info) = ui.find_tile("HUDMainMenu/Info") else { return };
+    game.ui_hud_item_preview = ItemPreview([
+        ("justify_right_text:0", value),
+        ("justify_right_text:1", weight),
+    ].map(|(path, text)| {
+        let tile = copies::find_under(ui, info, path)?;
+        let retained = ui.tile(tile).get("string").cloned();
+        ui.set_trait_str(tile, "string", text);
+        let published = ui.trait_write_serial(tile, "string")?;
+        Some(ItemString { tile, retained, published })
+    }));
 }
 
 /// The HUD's file text tiles whose `width` the original's code sets to the drawn text's

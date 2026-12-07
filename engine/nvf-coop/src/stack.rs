@@ -140,6 +140,9 @@ struct Shared {
     /// The key of the peer at each address (as the session knows it), once its session is
     /// made.
     keys: HashMap<SocketAddr, [u8; 32]>,
+    /// A guest: the host's key, once its session is made and the service's key for the host
+    /// was the one it answered with (a joined-by-address game has none).
+    host_key: Option<[u8; 32]>,
     banned: Vec<[u8; 32]>,
     events: Vec<OnlineEvent>,
     asks: Vec<Ask>,
@@ -175,6 +178,12 @@ impl Control {
     /// The key of the player at `addr`, once its session is made.
     pub fn key_at(&self, addr: SocketAddr) -> Option<[u8; 32]> {
         lock(&self.0).keys.get(&addr).copied()
+    }
+
+    /// A guest: the host's key as the matchmaking service gave it and the host proved it
+    /// (`None` before the session is made, and for a join by address).
+    pub fn host_key(&self) -> Option<[u8; 32]> {
+        lock(&self.0).host_key
     }
 
     /// Whether `key` is banned in this lobby.
@@ -539,6 +548,9 @@ impl Inner {
                         self.secure.forget(at);
                         self.event(OnlineEvent::Note(format!("{at} answered with key {}, not the host's: ignored", crate::noise::fingerprint(&key))));
                         return;
+                    }
+                    if pinned.is_some() {
+                        lock(&self.shared).host_key = Some(key);
                     }
                     self.host_path = Some(at);
                     self.host_heard = Some(now);

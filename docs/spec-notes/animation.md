@@ -105,6 +105,14 @@ list; §5).
 - Siblings (same parent) chain through `previous`: in 357 of 364 sibling groups the links
   form exactly one chain from a first sibling (previous null or outside the group)
   through all of them. `Idles::children` returns siblings in that chain order.
+  Where a group under a parent has several chain starts, the starts of a later plugin
+  (by their FormID's load-order byte) come first, each followed by its chain, then the
+  rest by FormID [hypothesis, #5796: an add-on's group added beside a master's chain,
+  such as The Pitt's DLCPittFurnitureMarkers beside WallLean under Sitting, narrows the
+  master's conditions and is reachable only before it]. Roots stay by FormID: an
+  add-on's own root is a tree for its own creatures (Mothership Zeta's
+  AliensFurnitureIdles asks only GetSitting or GetSleeping and names the aliens' clips),
+  so the master's trees go first.
 - Conditions sit on both levels: 331 of 363 inner nodes and 830 of 1,379 leaves have some.
 - 452 roots name a `.kf` and have no children; 244 of their Editor IDs start with `Loose`.
 
@@ -1097,7 +1105,8 @@ Sources: `fnvtool nif stats` over every mesh archive of the base game and the ad
   `1gtequip.kf` too). The interpolator lists links, each a name and two NiQuatTransforms,
   and refers to an NiFloatData [documented: nif.xml, schemas/nif/anim.json]. In the
   first-person `1hmidle.kf` [observed: fnvtool nif decode, Fallout - Meshes.bsa]: 36
-  links `##ripperTooth01`–`36` (nodes of `weaponshandmeleeipper.nif`), each link's
+  links `##ripperTooth01`–`36` (nodes of `weaponshandmelee
+ipper.nif`), each link's
   second transform the first of the link two on (tooth 01's second is tooth 03's first),
   and the float 0 → 1, linear, over the Idle's 0.333 s, which loops (cycle type 0).
   NVForever moves each link from its first transform to its second as the float goes

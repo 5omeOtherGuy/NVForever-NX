@@ -343,7 +343,7 @@ impl Ai {
     /// update that moved the actors; nothing happens while a menu, a loading screen or a
     /// conversation with the player holds the game.
     pub fn social(&mut self, game: &mut Game, nav: &NavGraph, dt: f32) {
-        if game.menu.is_some() || game.loading || game.dialogue.is_some() {
+        if game.time_held() || game.loading {
             return;
         }
         self.chats_on(game, nav);
@@ -356,7 +356,7 @@ impl Ai {
             let Some(def) = a.package.and_then(|p| game.package_def(&p)) else { continue };
             let busy = a.activity == Activity::Travelling || a.talk.is_some() || a.chat.is_some() || a.search.is_some() || def.ty == PackageType::Sleep || asleep(game, actor, a);
             // Only actors in the loaded area talk (`crate::process`).
-            if busy || !self.is_high(actor) || !here(game, actor) || game.is_talking(actor) || game.in_actor_conversation(actor) {
+            if busy || !self.is_high(actor) || !here(game, actor) || game.is_talking(actor) || game.talks_with_player(actor) || game.in_actor_conversation(actor) {
                 continue;
             }
             free.push(Free { actor, at: Place { space: a.walker.space, pos: a.walker.feet }, def, seated: a.using.is_some() });
@@ -374,7 +374,7 @@ impl Ai {
                 if away > HELLO_DISTANCE * HELLO_REARM {
                     self.social.greeted.remove(&f.actor);
                 }
-                if away > HELLO_DISTANCE || self.social.greeted.contains(&f.actor) || !allows(f.def, fallout::HELLOS_TO_PLAYER) || game.is_talking(f.actor) {
+                if game.in_menu() || away > HELLO_DISTANCE || self.social.greeted.contains(&f.actor) || !allows(f.def, fallout::HELLOS_TO_PLAYER) || game.is_talking(f.actor) {
                     continue;
                 }
                 // Behind a wall or a closed door: it greets once the player is in the open.

@@ -2408,14 +2408,17 @@ fn settings_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, l
     root.spawn((SwitchNote, Text::new(note.clone()), Node { display: Display::None, ..default() }));
     let shown = (entries.len() - first.min(entries.len())).min(lines) as f32;
     let note_top = top + shown * OPTION_ROW + NOTE_GAP;
-    let appearance_row = selected.and_then(|id| match id { RowId::Setting(i) => list.get(i), _ => None })
-        .is_some_and(|s| crate::dialogue_touch::appearance::is_row(s.key));
+    let selected_key = selected.and_then(|id| match id { RowId::Setting(i) => list.get(i), _ => None }).map(|s| s.key);
+    let appearance_row = selected_key.is_some_and(crate::dialogue_touch::appearance::is_row);
+    // The crosshair's rows show their preview the same way (`crate::reticle::look`, #6663).
+    let crosshair_row = selected_key.is_some_and(crate::reticle::look::is_row);
+    let min_preview = if appearance_row { crate::dialogue_touch::appearance::MIN_PREVIEW_UNITS } else { crate::reticle::look::MIN_PREVIEW_UNITS };
     let preview_height = (note_bottom() - note_top).clamp(0.0, NOTE_STEP * NOTE_LINES as f32);
     // Keep the actual note, rail, scrollbar and all action rows available. This
     // passive sample lives only beside the note, above Report/Back/version.
     let preview_width = 200.0;
     let preview_note = ListBox{width:lb.width-preview_width-20.0,..lb};
-    let fits_note = appearance_row && lb.width >= 520.0 && preview_height >= crate::dialogue_touch::appearance::MIN_PREVIEW_UNITS && {
+    let fits_note = (appearance_row || crosshair_row) && lb.width >= 520.0 && preview_height >= min_preview && {
         let width=note_width(preview_note);
         // Test original glyph advances before note_wrapped can add CUT_MARK.
         let lines=f.small.font.lines(&note,Some(width));
@@ -2424,7 +2427,11 @@ fn settings_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, l
     if fits_note {
         note_lines(root, f, &note, preview_note, note_top);
         let node=from_middle(lb.left+lb.width-preview_width,note_top,preview_width,preview_height);
-        crate::dialogue_touch::appearance::preview(root,Node{flex_direction:FlexDirection::Column,padding:UiRect::all(u(6.)),border:UiRect::all(u(1.)),overflow:Overflow::clip(),..node});
+        if appearance_row {
+            crate::dialogue_touch::appearance::preview(root,Node{flex_direction:FlexDirection::Column,padding:UiRect::all(u(6.)),border:UiRect::all(u(1.)),overflow:Overflow::clip(),..node});
+        } else {
+            crate::reticle::look::preview(root,Node{border:UiRect::all(u(1.)),overflow:Overflow::clip(),..node});
+        }
     } else {
         note_lines(root, f, &note, lb, note_top);
     }

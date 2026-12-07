@@ -14366,6 +14366,48 @@ forbid = [
 ]
 
 [[scenario]]
+name = "crosshair-style-dot"
+source = "owner 2026-12-07, #6663: crosshair customisation: a Dot style, the look rows, an opacity of its own, what shows down the sights, and a preview beside the rows' note on the settings page (engine/nvf-play/src/reticle/look.rs, docs/spec-notes/reticle.md §8)"
+note = "The settings page picks Dot at 6 s (its row chosen, so the preview shows), then Cyan, the outline, Own opacity at 55% and a dot down the sights, before the 10mm Pistol (which has a sighting node) is drawn; at the hip the dot takes the arrows' place, and down the true iron sights a dot stays where the crosshair used to go"
+areas = ["hud", "settings"]
+paths = ["engine/nvf-play/src/reticle.rs", "engine/nvf-play/src/reticle/look.rs", "engine/nvf-play/src/pause.rs", "crates/nvf-settings-layout/src/lib.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_PAUSE = "5:9", NVF_PLAY_TEST_SETTINGS = "6:crosshair-style=Dot,6.4:crosshair-colour=Cyan,6.8:crosshair-outline,7.2:crosshair-own-opacity,7.6:crosshair-opacity=55%,8:crosshair-aim-first-person=Dot", NVF_PLAY_TEST_EQUIP = "0000434F", NVF_PLAY_TEST_GIVE = "00004241:50", NVF_PLAY_TEST_CONTROL = "10:weapon,12.00:fire,12.40:fire,14:aim" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-69850,5700,8650", "--hour", "12", "--size", "1280x720"]
+run_seconds = 18
+order = [[
+  "reticle: crosshair style Cross",
+  { re = 'settings: crosshair preview Dot: size Medium, thickness Medium, gap Normal, colour HUD colour, opacity HUD, outline off', label = "the preview shows the Dot once it is picked" },
+  { re = 'settings: crosshair preview Dot: .*colour Cyan, opacity 55%, outline on', label = "the preview follows the colour, the opacity and the outline" },
+  "reticle: crosshair style Dot",
+  "reticle: gun dot",
+  { text = "reticle: dot", label = "down the true iron sights the dot stays" },
+]]
+forbid = [
+  { text = "reticle: gun cross (four bars)", label = "no gun cross with the Dot style" },
+  { text = "crosshair: hidden down the true iron sights", label = "the aiming row keeps a dot down the sights" },
+]
+
+[[scenario]]
+name = "crosshair-shotgun-circle"
+source = "owner 2026-12-07, #6663: a split-circle crosshair style, \"be good for shotguns\": Shotgun style gives a shotgun the Circle while other guns keep the cross (engine/nvf-play/src/reticle/look.rs, docs/spec-notes/reticle.md §8)"
+note = "The settings page picks Circle for shotguns at 6 s; the shotgun of sights-shotgun (001735E3) is drawn and fired, so its crosshair is the circle, parting with the spread, never the cross"
+areas = ["hud", "settings"]
+paths = ["engine/nvf-play/src/reticle.rs", "engine/nvf-play/src/reticle/look.rs", "engine/nvf-play/src/combat.rs", "crates/fnv-combat/src/spread.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_PAUSE = "5:7", NVF_PLAY_TEST_SETTINGS = "6:crosshair-shotgun-style=Circle", NVF_PLAY_TEST_EQUIP = "001735E3", NVF_PLAY_TEST_GIVE = "0015367E:20", NVF_PLAY_TEST_CONTROL = "8:weapon,11.00:fire,12.20:fire" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-69850,5700,8650", "--hour", "12", "--size", "1280x720"]
+run_seconds = 15
+expect = [
+  { re = 'reticle: plain spread [1-9]\d*\.\d \(cone [0-9.]+ deg\)', label = "the circle opens with the spread" },
+]
+order = [[
+  "reticle: crosshair style Cross",
+  "reticle: gun circle (four arcs)",
+]]
+forbid = [
+  { text = "reticle: gun cross (four bars)", label = "no cross with the shotgun drawn" },
+]
+
+[[scenario]]
 name = "compass-reticle"
 source = "owner's playtest list 5, items 15, 57 and 58 (docs/spec-notes/hud.md §11, reticle.md §6): at the bighorner pen with the varmint rifle drawn the crosshair's arrows open with the spread; the bighorners are ticks on the compass, red once shot; the crosshair is red over one that turned on the player"
 areas = ["hud", "combat"]
@@ -15339,7 +15381,7 @@ expect = [
   "settings layout: resolution -> Display > Screen",
   "settings layout: hud-colour -> Display > Colours",
   "settings layout: hud-red -> Display > Colours",
-  "settings layout: crosshair-style -> Display > Interface",
+  "settings layout: crosshair-style -> Display > Crosshair",
   "settings layout: language -> Display > Interface",
   "settings layout: fps-counter -> Display > Performance Overlay",
   "settings layout: music -> Audio > Sound",

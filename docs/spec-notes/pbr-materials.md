@@ -645,10 +645,15 @@ it acts only with Authored materials on, and changes no picture without a pack.
   component goes on once the first fill is on the GPU. The water mirror, the scope, the
   minigame views and the terminal have none. Under Physical lighting the run's state itself
   is on only where the mount has such a set (`engine/nvforever/src/reflection_sky.rs`
-  `run_switch`), since there the cube takes the world camera's environment map from the
-  sky's image-based light: every surface, authored or not, then takes the flat ambient and
-  authored materials alone the cube's reflection; without a pack the sky's light reaches
-  every surface (`docs/design/graphics-enhanced.md` §3.25, #5131).
+  `run_switch`), since there the cube takes the specular slot of the world camera's
+  environment map from the sky's image-based light, whose diffuse cube stays [design,
+  #5367]: every surface, authored or not, keeps the sky's diffuse light; authored materials
+  alone read the cube's reflection; every other surface (terrain and NIF materials that are
+  not authored, whose weight is 0 as above) takes the sky's linear diffuse cube along its
+  reflection as a blurred stand-in for the sky's specular light, never the cube's (the
+  physical light loop's pairing, `engine/nvforever/src/lights/reflection_gate.rs`
+  `PHYSICAL_PAIR_EDITS`). Without a pack the sky's light, diffuse and specular, reaches every
+  surface (`docs/design/graphics-enhanced.md` §3.25, #5131, #5367).
 - **Metallic.** [design] With the setting on, authored materials are built with metallic 1, so the
   ORM's blue acts, but the NIF fragment holds it at 0 in any view without a cube of its own
   on the GPU: the shader def `ENVIRONMENT_MAP` that Bevy sets from the view, and the view's

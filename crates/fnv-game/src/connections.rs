@@ -89,7 +89,7 @@ pub fn opcode_status(table: &FunctionTable, opcode: u16) -> (Status, Option<&'st
         Some(Kind::Impl(_)) => (Status::Registered, None),
         Some(Kind::NoOp(why)) => (Status::NoOp, Some(why)),
         Some(Kind::Stub(why)) => (Status::Stub, Some(why)),
-        None => (Status::Unhandled, None),
+        Some(Kind::CodeMod { .. }) | None => (Status::Unhandled, None),
     }
 }
 

@@ -807,6 +807,15 @@ pub fn get_pc_is_sex(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String
     yes(is_female(g, FormId::PLAYER_REF) == (a.code(0)? == 1))
 }
 
+/// `GetPCInFaction faction`: 1 if the player is a member of the faction, else 0
+/// [documented: GECK wiki GetPCInFaction; `schemas/script/functions.json`, condition 132].
+/// The player's side of GetInFaction, whatever the calling reference, so a condition
+/// on any subject can ask about the player's factions; membership as GetInFaction
+/// reads it (a negative rank is no member) [hypothesis: the same check].
+pub fn get_pc_in_faction(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    yes(faction_rank(g, FormId::PLAYER_REF, a.form(0)?) >= 0)
+}
+
 /// `SexChange [sex] [resetAppearance]`: without a calling reference it changes the
 /// player; without a sex it flips [documented: catalogue summary]; any actor
 /// (`crate::appearance`).
@@ -1456,6 +1465,7 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
     // still runs changes nothing, so a script adding it every frame does not restart it.
     if e.current_package == Some(p) && e.package_goal_met {
         e.package_goal_met = false;
+        e.package_reached = false;
         e.ai_reset = true;
     }
     e.script_package = Some(p);
@@ -1473,7 +1483,9 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
 pub fn remove_script_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     if let Some(e) = g.extra.get_mut(&r) {
-        e.script_package = None;
+        if let Some(p) = e.script_package.take() {
+            g.package_idle_stops.push((r, p));
+        }
         if !g.runs_packages() {
             g.extra.entry(r).or_default().current_package = None;
         } else {

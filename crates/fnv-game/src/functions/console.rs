@@ -798,8 +798,11 @@ pub fn clear_screen_blood(g: &mut Game, _ctx: &ConsoleCtx, _a: &[String]) -> Res
     Ok(vec!["Screen blood cleared".into()])
 }
 
-/// `CloseAllMenus` (`cam`): every open menu closes, the console too.
+/// `CloseAllMenus` (`cam`): every open menu closes, the console too. A menu a script
+/// asked for that the engine has not drawn yet never opens ([`Game::drop_undrawn_menus`],
+/// #6144).
 pub fn close_all_menus(g: &mut Game, _ctx: &ConsoleCtx, _a: &[String]) -> Result<Vec<String>, String> {
+    g.drop_undrawn_menus();
     g.console_requests.push(ConsoleRequest::CloseMenus);
     Ok(Vec::new())
 }
@@ -1101,7 +1104,7 @@ unhandled other vanilla functions: {other:?}");
             .into_iter()
             .filter(|name| super::super::lookup_name(name).is_some())
             .count();
-        assert_eq!((console.len(), other.len()), (33, 75 - implemented), "docs/design/console.md, What the console does not handle, sorts them");
+        assert_eq!((console.len(), other.len()), (33, 74 - implemented), "docs/design/console.md, What the console does not handle, sorts them");
         // `killall` reaches KillAllActors by its alias.
         assert_eq!(lookup_word(&t, "killall").map(|r| r.0).as_deref(), Some("KillAllActors"));
         assert_eq!(lookup_word(&t, "cam").map(|r| r.0).as_deref(), Some("CloseAllMenus"));

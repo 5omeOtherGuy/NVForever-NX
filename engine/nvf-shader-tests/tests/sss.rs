@@ -262,3 +262,29 @@ fn eye_shader_compiles_with_iris_depth_and_clear_coat() {
     }
 }
 
+/// #6075: grass under Physical lighting with subsurface scattering on takes the foliage
+/// transmission in the light loop (grass.rs `GrassSway::specialize` pushes `NVF_FOLIAGE_SSS`
+/// on the main pass), in place of grass.wesl's own backlit-scrub fallback; the variant
+/// composes with the image-based light and the ambient occlusion on and off.
+#[test]
+fn grass_composes_with_foliage_sss_under_physical_lighting() {
+    let mut compiler = Compiler::with_sss(true);
+    for env_map in [false, true] {
+        for ao in [false, true] {
+            let mut defs = vec!["NVF_PHYSICAL_PBR", "NVF_CANOPY", "NVF_FOLIAGE_SSS", "DISTANCE_FOG"];
+            if env_map {
+                defs.push("ENVIRONMENT_MAP");
+            }
+            if ao {
+                defs.push("NVF_AMBIENT_OCCLUSION");
+            }
+            let compiled = compiler.compile("nvforever/grass.wesl", &defs);
+            assert!(has_fn(&compiled, "nvf_sss_directional_foliage"), "{defs:?}: the foliage transmission in the light loop");
+            assert!(!has_fn(&compiled, "nvf_preintegrated_skin"), "{defs:?}: no skin SSS");
+            assert!(
+                compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
+                "{defs:?}: fragment entry point"
+            );
+        }
+    }
+}

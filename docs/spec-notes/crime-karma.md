@@ -330,6 +330,51 @@ turn.
   faction's flag is up is a new crime (the wiki's BOS example) or self-defence (§3.4, as
   NVForever has it) is open too.
 
+### 3.8 Drinking from water someone else owns (#5911)
+
+The Kings' water valve in Freeside (VFSWaterPumpREF 0x00123C83, ACTI WNAM) is owned by
+KingsFaction (0x00111484), which has Track Crime and not Evil, and whose reputation is
+RepNVFreeside [observed: `fnvtool esm decode`, FalloutNV.esm, 2026-12-05]. Its script
+gives the valve back to the Kings after a paid drink; Tapper's pay line takes 10 caps,
+sets `iPaid` and calls `SetOwnership 0x0001B2A4` (PlayerFaction) on the valve
+[observed: `fnvtool script decompile`, same file]. The original, by hand (observer
+check 5911-owned-water-valve, 2026-12-05, 1.4.0.525, no mods, no xNVSE) [observed]:
+
+- an unpaid drink, seen: the prompt red, Freeside infamy, Tapper shot at the player,
+  karma 0.00; again unpaid, the same;
+- an unpaid drink, hidden (Sneak 100): no infamy, no detection, no shooting, karma 0.00;
+- a paid drink: the prompt yellow, no infamy, no shooting, karma 0.00; red again after
+  that one drink.
+
+NVForever (`Game::player_drinks_owned_water`, judged before the activator's script runs,
+as the script gives the valve back afterwards): a drink from a water activator whose
+**own** owner (XOWN or `SetOwnership`, never its cell's) is someone other than the player
+is a theft from that owner without karma: the owner's people who see it turn on the
+player and the victim's reputations gain the theft's infamy (§3.1, §3.6); the player's
+own faction counts as the owner, so a paid drink is no crime [design, after the
+observations]. Open [hypothesis]: that the original counts the crime as a theft and not
+another kind; that an unseen drink is counted against the owner as an unseen minor crime
+is (the hidden run shows nothing either way); the infamy amount (the theft's); the
+number of witnesses that shoot; and that the same holds for other owned water, or for a
+cell-owned one (left out).
+
+One crime per hold [hypothesis: the original's count for a held drink was not measured;
+chosen after review of #6022]. Activate held on the water drinks again every sip (#5896,
+activators.md §9), and every sip would be a separate theft. The crime is counted once per
+hold of Activate: the first sip that is a crime counts, the later sips of the same hold do
+not, and Activate coming up or a new press starts a new hold (`Game::end_drink_hold`, called
+by `activate.rs`). A sip that is no crime (paid for) does not use the hold's crime up, so a
+hold that starts with a paid sip and goes on into unpaid ones counts its first unpaid sip.
+
+The prompt (`activate::owned_by_other`): a water source to drink from (`Action::Drink`)
+shows in the crime colour when its own owner is someone other than the player. That is
+the case seen in the original (the valve) and the one the engine judges as a crime. Not
+marked: any other activator (Activate, talk, doors that travel or open, furniture,
+terminals, bodies) and anything a cell's owner owns, since the engine treats using them
+as no crime and a red prompt would claim a theft that does not happen [hypothesis that
+the original marks them or not; to be checked in the original, observer check
+5911-owned-water-valve, "Still open"].
+
 ## 4. Karma
 
 - Every change: the corner message with the game's string and icon, minor or major by
@@ -406,7 +451,8 @@ highway patrol station; "should be good"). AI observer campaigns `functions_roun
 - Theft: an item reference that leaves the world as the player picks it up, and items
   taken in the container menu; the lock hook; trespass checked four times a second.
 - The crosshair and its prompt are drawn in the crime colour over an owned item,
-  container or lock (a terminal still to hack among them), and an owned item's action
+  container or lock (a terminal still to hack among them) and, by the reference's own
+  owner (§3.8), an owned activator, and an owned item's action
   reads **Steal** [documented: IsCrimeOrEnemy,
   "red color of the crosshair or the activation prompt"; HudBarSetSystemColor, the
   "Crime" system colour of the prompt; hypothesis: the colour is the HUD's alternative

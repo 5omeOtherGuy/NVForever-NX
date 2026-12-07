@@ -445,7 +445,12 @@ impl WeaponStats {
     /// "Scope from Mod" weapon an Increase Zoom mod on it [documented: GECK wiki
     /// "Weapons", docs/spec-notes/weapon-scopes.md §2].
     pub fn scope_model(&self) -> Option<&str> {
-        let there = self.has_flag("Has Scope") && (!self.has_flag("Scope from Mod") || self.zoom_mod_on);
+        self.scope_model_with_has_scope(self.has_flag("Has Scope"))
+    }
+
+    /// Apply the scope mod and MOD3 gates to the caller's effective Has Scope bit.
+    pub fn scope_model_with_has_scope(&self, has_scope: bool) -> Option<&str> {
+        let there = has_scope && (!self.has_flag("Scope from Mod") || self.zoom_mod_on);
         self.scope_nif.as_deref().filter(|m| there && !m.is_empty())
     }
 

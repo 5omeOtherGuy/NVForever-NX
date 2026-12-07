@@ -46,6 +46,7 @@ pub(crate) fn objective_teleport_links(g: &mut Game, flat: bool) -> XVal {
 /// "changes are NOT savebaked" [documented]; the rest [hypothesis]).
 #[derive(Debug, Default)]
 pub struct OtherState {
+    pub drivables: crate::drivables::DrivablesState,
     /// Bounded SetMaxAniso request; last call wins until the renderer consumes it. Not saved.
     pub(crate) texture_filter_level: Option<u16>,
     /// The immutable placed-door graph, built lazily; run-time lock state is read

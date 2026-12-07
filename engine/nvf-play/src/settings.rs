@@ -1164,7 +1164,7 @@ pub fn setup_rows_only(app: &mut App, file: SettingsFile) {
     app.add_systems(PostStartup, apply_stored);
     app.add_systems(PostStartup, fix_smooth_terrain.after(apply_stored));
     app.add_systems(PostStartup, check_notes.after(apply_stored));
-    app.add_systems(PostStartup, let_go_of_file.after(apply_stored).after(fix_smooth_terrain).after(check_notes));
+    app.add_systems(PostStartup, let_go_of_file.after(apply_stored).after(fix_smooth_terrain).after(check_notes).after(crate::lobby_settings::load));
 }
 
 /// After [`setup_rows_only`]'s read: no INI for the rest of the run.

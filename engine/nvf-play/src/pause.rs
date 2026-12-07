@@ -943,10 +943,10 @@ enum Entry {
     /// [design].
     Photo,
     /// Co-op: the Co-op screen, `crate::lobby` (its switch and the lobby) [design].
-    Lobby,
-    /// Co-op: the Lobby page, `crate::lobby::Mode::Options` (emotes, progression and the
-    /// session's rules), between Co-op and Photo Mode [design, 2026-11-30].
-    LobbyPage,
+    Coop,
+    /// Co-op, while the switch is on: the Lobby settings (Gameplay, Progression, Social),
+    /// `crate::lobby`; Back closes them to this menu [design].
+    LobbySettings,
     Settings,
     /// Where the original has Help, under the player's Replace Help With Console tweak: the
     /// game goes on and the console opens [design: docs/design/tweaks.md].
@@ -962,8 +962,8 @@ enum Entry {
 fn entries(mods: bool, console: bool, coop: bool) -> Vec<Entry> {
     let mut v = vec![Entry::Continue, Entry::Save, Entry::Load];
     if coop {
-        v.push(Entry::Lobby);
-        v.push(Entry::LobbyPage);
+        v.push(Entry::Coop);
+        v.push(Entry::LobbySettings);
     }
     v.push(Entry::Photo);
     v.push(Entry::Settings);
@@ -984,8 +984,8 @@ impl Entry {
             Entry::Save => "Save",
             Entry::Load => "Load",
             Entry::Photo => "Photo Mode",
-            Entry::Lobby => "Co-op",
-            Entry::LobbyPage => "Lobby",
+            Entry::Coop => "Co-op",
+            Entry::LobbySettings => "Lobby",
             Entry::Settings => "Settings",
             Entry::Console => CONSOLE_LABEL,
             Entry::Mods => MODS_LABEL,
@@ -4994,11 +4994,11 @@ fn choose(
                 take = Some(Entry::Photo);
             } else if act("mods") && mods {
                 take = Some(Entry::Mods);
-            } else if act("lobby-page") && entries.contains(&Entry::LobbyPage) {
-                take = Some(Entry::LobbyPage);
-            } else if (act("lobby") || act("coop")) && entries.contains(&Entry::Lobby) {
+            } else if act("coop") && entries.contains(&Entry::Coop) {
                 // Only while the Co-op switch is on (the entry is not in the column otherwise).
-                take = Some(Entry::Lobby);
+                take = Some(Entry::Coop);
+            } else if (act("lobby") || act("lobby-settings")) && entries.contains(&Entry::LobbySettings) {
+                take = Some(Entry::LobbySettings);
             } else if keys.just_pressed(KeyCode::Escape) {
                 take = Some(Entry::Continue);
             }
@@ -5045,12 +5045,12 @@ fn choose(
                     }
                     *page = Page::Mods;
                 }
-                Some(Entry::Lobby) => match lobby.as_mut() {
+                Some(Entry::Coop) => match lobby.as_mut() {
                     Some(l) => l.open(crate::lobby::Mode::Host),
                     None => warn!("pause menu: co-op is not in this build"),
                 },
-                Some(Entry::LobbyPage) => match lobby.as_mut() {
-                    Some(l) => l.open(crate::lobby::Mode::Options),
+                Some(Entry::LobbySettings) => match lobby.as_mut() {
+                    Some(l) => l.open_lobby_settings(),
                     None => warn!("pause menu: co-op is not in this build"),
                 },
                 Some(Entry::Console) => {
@@ -5369,11 +5369,14 @@ fn choose(
             *page = if leave { Page::Main } else { Page::Settings { selected: sel } };
         }
         // The mod's page takes the pointer and the keys through its tiles
-        // (`crate::tiles::input`); Esc, Backspace or Back go back to the column.
-        // MCM's window closing itself (its Back) closes the page too (`crate::tiles::mods`).
+        // (`crate::tiles::input`); Esc, Backspace (when not typing in a mod search box) or
+        // Back go back to the column [design, #6376]. MCM's window closing itself (its Back)
+        // closes the page too (`crate::tiles::mods`).
         Page::Mods => {
             let by_mod = mods_page.as_deref().is_some_and(|m| m.closed);
-            if by_mod || keys.any_just_pressed([KeyCode::Escape, KeyCode::Backspace]) || clicked == Some(PauseButton::Back) || act("back") {
+            let typing = mods_page.as_deref().is_some_and(|m| m.text_input);
+            let leave_key = keys.just_pressed(KeyCode::Escape) || (!typing && keys.just_pressed(KeyCode::Backspace));
+            if by_mod || leave_key || clicked == Some(PauseButton::Back) || act("back") {
                 info!("pause menu: mods page closed");
                 *page = Page::Main;
             }
@@ -7309,6 +7312,17 @@ mod tests {
         app.update();
         let view = app.world().resource::<PauseView>();
         assert_eq!((view.rail_hover, view.scope), (None, SettingsScope::Tab("Gameplay")));
+    }
+
+    /// The Lobby entry stands between Co-op and Photo Mode, only while the Co-op switch is on.
+    #[test]
+    fn the_lobby_entry_stands_between_co_op_and_photo_mode_only_while_co_op_is_on() {
+        let on = entries(false, false, true);
+        let at = |e| on.iter().position(|x| *x == e).unwrap();
+        assert_eq!(at(Entry::LobbySettings), at(Entry::Coop) + 1);
+        assert_eq!(at(Entry::Photo), at(Entry::LobbySettings) + 1);
+        assert_eq!(Entry::LobbySettings.label(), "Lobby");
+        assert!(!entries(false, false, false).contains(&Entry::LobbySettings));
     }
 
     #[test]

@@ -1441,13 +1441,13 @@ fn unprefixed_game_string_entities_resolve_without_breaking_constants() {
     assert_eq!(ui.get_string("Popup/Buttons/Copied/string").as_deref(), Some("Cancel"));
     assert_eq!(ui.get_string("Popup/Buttons/Override/string").as_deref(), Some("Plugin Back"));
     assert_eq!(ui.get_string("Popup/Buttons/MissingPrefixed/string").as_deref(), Some(""));
-    // Constants and unknown unprefixed entities stay Value::Sym and do not pollute game_strings_read.
+    // Stock symbols keep their type. Unknown strings retain spelling without recording a GMST miss.
     assert_eq!(ui.get("Popup/class"), Some(&Value::Sym("startmenu".into())));
     assert_eq!(ui.get("Popup/Buttons/Ok/justify"), Some(&Value::Sym("center".into())));
     assert_eq!(ui.get("Popup/Buttons/Ok/visible"), Some(&Value::Sym("true".into())));
     assert_eq!(ui.get("Popup/Buttons/Cancel/visible"), Some(&Value::Sym("false".into())));
     assert_eq!(ui.get("Popup/Buttons/Icon/zoom"), Some(&Value::Sym("scale".into())));
-    assert_eq!(ui.get("Popup/Buttons/Unknown/string"), Some(&Value::Sym("snvfunknownplain".into())));
+    assert_eq!(ui.get("Popup/Buttons/Unknown/string"), Some(&Value::Str("&sNvfUnknownPlain;".into())));
     // Built-in label tracking distinguishes built-in labels from load-order overrides and compound text.
     let ok = ui.find_tile("Popup/Buttons/Ok").unwrap();
     let ov = ui.find_tile("Popup/Buttons/Override").unwrap();

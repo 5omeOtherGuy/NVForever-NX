@@ -56,11 +56,16 @@ pub fn get_group_target_count(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Valu
 /// `actor.IsCombatTarget target`: 1 when `target` is one of the actor's combat targets
 /// [documented: catalogue summary]: on its target list while it is in a combat state
 /// (`crate::awareness::Awareness::targets`) [hypothesis: a target it lost and searches
-/// for still counts, the list keeping it].
+/// for still counts, the list keeping it], or matching `Game::combat_target_of(r)`
+/// [hypothesis: unverified in the original whether `player.IsCombatTarget` mirrors
+/// `player.GetCombatTarget`'s aimed/hit target or ITR's `ForceCombatTarget`].
 pub fn is_combat_target(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let target = a.form(0)?;
-    yes(g.awareness.get(r).is_some_and(|x| x.state.in_combat() && x.targets.contains_key(&target)))
+    yes(
+        g.combat_target_of(r) == Some(target)
+            || g.awareness.get(r).is_some_and(|x| x.state.in_combat() && x.targets.contains_key(&target)),
+    )
 }
 
 /// `actor.GetShouldAttack target`: 1 when the actor would attack `target` on detecting
@@ -105,6 +110,11 @@ pub fn force_flee(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
         .unwrap_or(FormId::PLAYER_REF);
     let at = position(g, from).unwrap_or_default();
     g.start_flight(r, from, at);
+    // Marked as a function's flight, so `RemoveScriptPackage` can end it (and only it)
+    // [documented: schemas/script/notes.json, RemoveScriptPackage].
+    if let Some(f) = g.awareness.tactics.flights.get_mut(&r) {
+        f.forced = true;
+    }
     if let Some(spot) = a.opt_form(1).and_then(|d| position(g, d)) {
         if let Some(f) = g.awareness.tactics.flights.get_mut(&r) {
             f.spot = Some((spot, crate::combat_group::FleeBy::Away));

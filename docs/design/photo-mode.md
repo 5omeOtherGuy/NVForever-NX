@@ -32,8 +32,10 @@ description. This page is the summary.
 - **The panel** (right side, in the HUD font and colour over a soft dark backdrop as dark as the game's menus over the world, 0.93) has
   three tabs with the options photo modes commonly have [design]:
   - **Camera**: Camera (Free or Orbit), Zoom (field of view, 10-120 degrees), Roll (-45 to
-    45 degrees), and the depth of field: Focus (Auto, which focuses on what is under the
-    screen's centre, or a distance up to 8000 units on a curve), Blur (Off to 100%).
+    45 degrees), and the depth of field: Aperture (Off, then f/1.4 to f/16: a wide opening blurs
+    more and keeps a thinner slice sharp, and a longer lens, a narrower Zoom, blurs more
+    at the same f-number [design: thin lens]) and Focus (Auto, which focuses on the player
+    when the player is in the frame and otherwise on what is under the screen's centre, or a distance up to 8000 units on a curve).
   - **Look**: Brightness, Contrast, Saturation, Warmth (-100 cool to +100 warm), Vignette,
     Film Grain.
   - **Frame**: Letterbox (Off, 2.39:1, 1.85:1, 16:9, 4:3, 1:1; the bars are in the photo),
@@ -45,13 +47,19 @@ description. This page is the summary.
   grain and the letterbox are a pass at the end of the grade shader. The depth of field
   is a lens blur of its own, bokeh [design; `engine/nvforever/src/bokeh.rs`]:
   each point is drawn as a disc as large as its circle of confusion through a thin lens
-  focused at Focus and opened to Blur, near-white points spread as round bright discs,
+  focused at Focus and opened to Aperture, near-white points spread as round bright discs,
   and a blurred background never spreads over a sharp subject in front of it. A blurred
   foreground spreads soft over what is behind it, as a layer laid over by how much of
   each point its discs cover, and in front of the focus a disc grows up to three times
   the largest one behind it, so a wall by the lens melts wide. It runs only while photo mode is open with
-  Blur above Off; gameplay's depth of field (VATS, conversations, the modifiers) is the
+  Aperture above Off; gameplay's depth of field (VATS, conversations, the modifiers) is the
   game's Gaussian one as before. Motion blur is off while photo mode is open.
+  **Camera hands** [design: asked for in #5207]: Alt (the left stick's click on a controller) is the
+  fine-tune modifier: the fly speed and the look slow to a fifth, for small adjustments (Shift
+  still flies three times as fast). L (the right stick's click) locks the camera: it stays
+  exactly where it is whatever the mouse and the movement keys do, so the sliders can be
+  worked without nudging the shot; the panel's subtitle says so. The look eases toward the
+  mouse over a tenth of a second or so, so a bumped mouse turns the view smoothly.
   The panel can be hidden for a clean view. Every option resets when photo mode closes.
   Focus distances show in metres at 1.428 cm a unit [hypothesis: the Creation Kit wiki's
   figure for Bethesda's games of this engine family].

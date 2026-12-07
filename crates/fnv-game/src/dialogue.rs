@@ -1100,8 +1100,8 @@ impl<'a> Game<'a> {
     /// line it was saying has finished (its end script ran, its Add Topics joined, nothing is
     /// rolled back) and the conversation closes now, so that the actor can fight; the next
     /// talk starts from the quest's stage as usual. Returns whether it closed
-    /// [design: the owner's rule for co-op, where the world does not stop behind a
-    /// conversation]. Single player is as before.
+    /// [design: in co-op the world does not stop behind a conversation, and the line
+    /// keeps its end script]. Single player is as before.
     fn break_off_for_combat(&mut self, actor: FormId) -> bool {
         if !self.coop_game {
             return false;

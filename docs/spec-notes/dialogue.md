@@ -719,7 +719,7 @@ All of it is in `GameSnapshot`.
   (its end result runs, its Add Topics join; nothing is rolled back) and the conversation
   closes (`ended::COMBAT`, logged as `co-op: dialogue interrupted after <INFO> by combat`);
   between lines it closes at once. The actor then fights, and the next talk starts from
-  the stage reached [design: the owner's rule]. Single player is unchanged. A chain of
+  the stage reached [design: in co-op the world does not stop behind a conversation; the line keeps its end script]. Single player is unchanged. A chain of
   lines that never reaches a Goodbye keeps the conversation open as before [design: not special-cased;
   hypothesis: no stuck chain exists, none was seen in the NVForever playtest or the tests].
 - **A line.** The begin result script runs when the line starts, the end result script

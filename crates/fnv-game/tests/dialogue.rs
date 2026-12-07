@@ -1191,6 +1191,28 @@ fn removing_a_script_package_waits_and_a_later_line_reads_the_asked_package() {
     assert_eq!(is_current(&mut g, P_STAY), 1.0);
 }
 
+/// Co-op: a later choice that lands on the package the speaker already has drops what an
+/// earlier line asked for, so a condition reads the current package again.
+#[test]
+fn choosing_the_current_package_again_drops_the_package_held_back() {
+    let f = leaving_speaker_fixture();
+    let mut g = game(&f);
+    g.coop_game = true;
+    g.evaluate_package(actor());
+    assert_eq!(current_package(&g), Some(FormId(P_STAY)));
+    g.start_dialogue(actor(), None).unwrap();
+    g.world_runs_in_menu = true;
+    g.extra.entry(actor()).or_default().script_package = Some(FormId(P_LEAVE));
+    g.evaluate_package(actor());
+    assert_eq!(g.asked_package(actor()), Some(FormId(P_LEAVE)), "asked for, held back");
+    g.extra.entry(actor()).or_default().script_package = None;
+    g.evaluate_package(actor());
+    assert_eq!(g.asked_package(actor()), Some(FormId(P_STAY)), "the later choice is the current package again");
+    g.end_dialogue();
+    g.frames(2);
+    assert_eq!(current_package(&g), Some(FormId(P_STAY)));
+}
+
 /// Co-op: the package held back is chosen as the conversation closes, by the release step
 /// (`Game::release_conversation_packages`), not by the next periodic choice: with the
 /// periodic interval far off, the first package chosen after the close is still the one asked

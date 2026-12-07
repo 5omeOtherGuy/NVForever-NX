@@ -278,6 +278,10 @@ impl<'a> Game<'a> {
         let e = self.extra.entry(actor).or_default();
         let old = e.current_package;
         if old == package {
+            // Chosen again: what an earlier choice of the conversation asked for is no longer asked
+            // ([`Game::asked_package`] reads the current package again).
+            self.conversation_held.remove(&actor);
+            let e = self.extra.entry(actor).or_default();
             if e.package_invalidated && package.is_some_and(|p| self.package_conditions_pass(actor, p)) {
                 if let Some(e) = self.extra.get_mut(&actor).filter(|e| e.current_package == package && e.package_invalidated) {
                     e.package_invalidated = false;

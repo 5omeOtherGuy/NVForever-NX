@@ -1084,7 +1084,9 @@ fn pass(p: &mut ItemsPage<'_, '_>, late: bool) -> Option<Result<TileId, String>>
         let game = &script.rt.as_ref()?.game;
         let enter = labels != crate::pad::Labels::Keys && selected.is_some_and(|row| model::enter_acts(&sim.world, row));
         let words = (hints_of(game, selected, enter, labels), fnv_game::ui_loading::game_string(game, CONDITION_TITLE));
-        Some(Shown::of(m, card, tab, device, figures, repair, words, panel))
+        let mut shown = Shown::of(m, card, tab, device, figures, repair, words, panel);
+        apply_modify_lit(&mut shown, tab, tab == 0 && crate::pipboy::item_mod::current(active, sim, combat).is_some());
+        Some(shown)
     });
     let rt = script.rt.as_mut()?;
     let ui = &mut rt.game.ui_tree;
@@ -1098,6 +1100,14 @@ fn pass(p: &mut ItemsPage<'_, '_>, late: bool) -> Option<Result<TileId, String>>
         }
     }
     Some(result)
+}
+
+/// Gate `Shown::modify_lit` on the Weapons tab (`tab == 0`) by whether an active item-mod
+/// offer exists for the selected weapon; non-Weapons tabs preserve `Shown::of`'s value.
+fn apply_modify_lit(shown: &mut Shown, tab: usize, has_mod_offer: bool) {
+    if tab == 0 {
+        shown.modify_lit = has_mod_offer;
+    }
 }
 
 /// The trait writes so far, while `NVF_PLAY_TEST_TILE_COUNTS` asks for them.
@@ -2911,5 +2921,38 @@ mod tests {
         assert_eq!(check(Some(Folder::Cards), 3), (0.0, 1.0, 1.0));
         // Tab root: Repair shown, Cancel/_KeyringOpen hidden.
         assert_eq!(check(None, 0), (1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn modify_lit_gates_weapons_tab_on_active_item_mod_and_preserves_other_tabs() {
+        let (mut ui, mut t) = (tree(), InventoryTiles::default());
+        let mod_button = button_path("IM_ModButton");
+
+        // Weapons tab (tab == 0): lit only when an active item-mod offer exists.
+        let mut moddable = shown(2, 0);
+        moddable.modify = true;
+        apply_modify_lit(&mut moddable, 0, true);
+        assert!(moddable.modify_lit);
+        run(&mut ui, Some(moddable), &mut t).unwrap();
+        assert_eq!(at(&ui, &mod_button, "target"), 1.0);
+
+        let mut unmoddable = shown(2, 0);
+        unmoddable.modify = true;
+        assert!(unmoddable.modify_lit, "precondition: selected row starts lit before gating");
+        apply_modify_lit(&mut unmoddable, 0, false);
+        assert!(!unmoddable.modify_lit);
+        run(&mut ui, Some(unmoddable), &mut t).unwrap();
+        assert_eq!(at(&ui, &mod_button, "target"), 0.0);
+
+        // Non-Weapons tabs preserve Shown::of's existing modify_lit value.
+        let mut apparel_selected = shown(2, 0);
+        apparel_selected.modify_lit = true;
+        apply_modify_lit(&mut apparel_selected, 1, false);
+        assert!(apparel_selected.modify_lit);
+
+        let mut aid_empty = shown(0, 0);
+        aid_empty.modify_lit = false;
+        apply_modify_lit(&mut aid_empty, 2, true);
+        assert!(!aid_empty.modify_lit);
     }
 }

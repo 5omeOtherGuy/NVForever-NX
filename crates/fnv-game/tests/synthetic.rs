@@ -4949,6 +4949,33 @@ fn console_functions_run_their_commands() {
     assert_eq!(num(&mut g), Ok(XVal::Num(75.0)), "the files' value again");
 }
 
+/// #6144: a script that shows a menu and closes every menu in the same frame (the Pip-Boy
+/// 2500 mod's `ShowRepairMenu`, `EquipItem`, `con_CloseAllMenus`) leaves no menu for the
+/// engine to draw.
+#[test]
+fn a_menu_shown_and_closed_in_the_same_script_is_never_drawn() {
+    use fnv_game::functions::console::ConsoleRequest;
+    let f = fixture();
+    let mut g = game(&f);
+    let run = |g: &mut fnv_game::Game, body: &str| g.run_query(&format!("Begin Function {{ }}
+{body}
+End
+"), Default::default());
+    run(&mut g, "player.ShowRepairMenu
+con_CloseAllMenus").unwrap();
+    assert!(g.repair_requests.is_empty(), "no repair menu left to draw");
+    assert_eq!(g.menu, None, "MenuMode 0");
+    assert_eq!(g.console_requests, [ConsoleRequest::CloseMenus]);
+    // Shown alone, the request waits for the engine as before.
+    run(&mut g, "player.ShowRepairMenu").unwrap();
+    assert_eq!(g.repair_requests.len(), 1);
+    assert_eq!(g.menu, Some(fnv_game::repair::REPAIR_SERVICES_MENU));
+    // JIP's CloseActiveMenu closes it the same way.
+    run(&mut g, "CloseActiveMenu").unwrap();
+    assert!(g.repair_requests.is_empty());
+    assert_eq!(g.menu, None);
+}
+
 #[test]
 fn script_console_assignments_update_quest_variables_instead_of_calling_their_names() {
     use fnv_script::vm::XVal;

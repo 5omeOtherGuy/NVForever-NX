@@ -18,7 +18,7 @@ pub fn read_bounded_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
         .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
 }
 
-pub(crate) fn read_bounded_handle(file: File, meta: Metadata, limit: usize) -> io::Result<Vec<u8>> {
+pub fn read_bounded_handle(file: File, meta: Metadata, limit: usize) -> io::Result<Vec<u8>> {
     if !meta.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

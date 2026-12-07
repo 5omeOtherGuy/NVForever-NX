@@ -1157,6 +1157,13 @@ pub(crate) fn feed(
     let pad_menu = crate::pad::MenuAt { code: tutorial.map(|_| fnv_game::game::menus::TUTORIAL).or(inputs.container.menu.map(|_| crate::script::MENU_CONTAINER)).or(inputs.barter.as_ref().and_then(|b| b.menu()).map(|_| crate::script::MENU_BARTER)).or(inputs.recipe.as_ref().and_then(|r| r.menu).map(|_| fnv_game::crafting::RECIPE_MENU)).or(inputs.traits.as_ref().and_then(|t| t.takes()).map(|_| fnv_game::game::menus::TRAITS)).or(inputs.tags.as_ref().and_then(|t| t.takes()).map(|_| fnv_game::game::menus::TAG_SKILLS)).or(inventory.as_ref().and_then(|i| i.ready).map(|_| fnv_game::game::menus::INVENTORY)), tab: 0 };
     let pad_menu = crate::pad::MenuAt { code: pad_menu.code.or(inputs.repair_services.as_ref().and_then(|r| r.menu).map(|_| fnv_game::repair::REPAIR_SERVICES_MENU)), ..pad_menu };
     let physical = frame_keys(&mut input, &devices, &mut rt.game, pad_menu);
+    // While a StartMenu mod search box is capturing text input, do not route keyboard
+    // letters/arrows into tile `_PCButton_*` / `xleft`/`xright` bindings (script key-down
+    // handlers still receive every physical scancode via `script_input`) [design, #6376].
+    if mods_page && super::mods::text_input_active(&rt.game.ui_tree) {
+        input.keys.clear();
+        input.pads.retain(|p| !matches!(p.as_str(), "xup" | "xdown" | "xleft" | "xright"));
+    }
     // The dialogue menu's pointer decides on what was drawn (`super::dialog_menu`).
     if let (Some(_), [_], Some(d)) = (dialog_menu, taking.as_slice(), inputs.dialog.as_ref()) {
         input.resolved = Some(d.hits().to_vec());

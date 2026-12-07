@@ -5,7 +5,7 @@
 //!   [`refusal`]) and puts up the
 //!   question box ([`Popup`]): "Travel to …?" with Yes and No, or the
 //!   refusal's text with OK. The DATA page draws the box over the map and takes its keys
-//!   and clicks (`super::take_input`); Yes is a [`FastTravelGo`].
+//!   and clicks (`super::take_input`); Yes is a [`FastTravelConfirmed`].
 //! - [`go`] puts the Pip-Boy away and keeps the trip; once the game runs again
 //!   ([`depart`]) the trip goes out as a door's does (`crate::loading::TravelRequest`),
 //!   the clock moves on by the travel time ([`travel_hours`]; none in a co-op game,
@@ -32,7 +32,11 @@ use fnv_sim::FormId;
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
 pub struct FastTravelAsk(pub u32);
 
-/// The player answered Yes: travel to this marker.
+/// The player answered Yes to the world map's travel question.
+#[derive(Message, Clone, Copy, Debug, PartialEq)]
+pub struct FastTravelConfirmed(pub u32);
+
+/// A confirmed trip cleared the pre-travel callbacks and may now start.
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
 pub struct FastTravelGo(pub u32);
 
@@ -375,7 +379,57 @@ struct Trip {
     hours: f64,
 }
 
-/// Yes: work out where the player arrives and how long it takes; put the Pip-Boy away.
+pub(in crate::pipboy) fn systems() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
+    (answer, approve_confirmed, go, depart).chain()
+}
+
+/// Resolve the linked arrival before offering the confirmed trip to ITR.
+fn approve_confirmed(
+    mut confirmed: MessageReader<FastTravelConfirmed>,
+    state: Option<Res<DataState>>,
+    mut sim: ResMut<SimState>,
+    phys: Res<PhysState>,
+    location: Res<Location>,
+    mut script: Option<ResMut<ScriptState>>,
+    mut approved: MessageWriter<FastTravelGo>,
+) {
+    let Some(&FastTravelConfirmed(marker)) = confirmed.read().last() else { return };
+    let Some(st) = state.as_deref() else { return };
+    if !st.markers.iter().flatten().any(|m| m.form == marker) {
+        return;
+    }
+    let Some(dest) = destination(&sim, marker) else {
+        warn!("fast travel: {} has no placed reference", FormId(marker));
+        return;
+    };
+    if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
+        let world = dest.cell.and_then(|c| sim.refs.world_of(c));
+        let distance = distance_to(st, &phys, &location, world.map(|w| w.0), dest.pos);
+        if !crate::script::with_world(rt, &mut sim, |rt| rt.game.itr_pre_fast_travel_allows(FormId(marker), world, distance)) {
+            return;
+        }
+    }
+    approved.write(FastTravelGo(marker));
+}
+
+fn destination(sim: &SimState, marker: u32) -> Option<&'static fnv_sim::refs::PlacedRef> {
+    let placed = sim.refs.get(FormId(marker))?;
+    // The marker's linked reference is where the player arrives [documented: GECK wiki
+    // SetOnFastTravelEventHandler], else the marker [hypothesis].
+    Some(placed.linked.and_then(|l| sim.refs.get(l)).unwrap_or(placed))
+}
+
+fn distance_to(state: &DataState, phys: &PhysState, location: &Location, world: Option<u32>, pos: [f32; 3]) -> f32 {
+    // Outdoors start at the player's feet. Indoors use their last outdoor position
+    // in the destination worldspace [design].
+    let from = match location.interior {
+        None => phys.player.as_ref().map(|c| c.feet),
+        Some(_) => state.outdoors.filter(|o| Some(o.0) == world).map(|o| o.1),
+    };
+    from.map_or(0.0, |f| (pos[0] - f[0]).hypot(pos[1] - f[1]))
+}
+
+/// Work out where the player arrives and how long it takes, then put the Pip-Boy away.
 #[allow(clippy::too_many_arguments)]
 pub fn go(
     mut goes: MessageReader<FastTravelGo>,
@@ -388,25 +442,12 @@ pub fn go(
     (tweaks, coop): (Option<Res<crate::tweaks::TweakSettings>>, Option<Res<crate::coop_progress::CoopProgress>>),
 ) {
     let Some(&FastTravelGo(marker)) = goes.read().last() else { return };
-    let Some(m) = state.as_ref().and_then(|st| st.markers.iter().flatten().find(|m| m.form == marker).cloned()) else { return };
-    let placed = sim.refs.refs.get(&FormId(marker));
-    // The marker's linked reference is where the player arrives [documented: GECK wiki
-    // SetOnFastTravelEventHandler], else the marker [hypothesis].
-    let dest = placed.and_then(|r| r.linked).and_then(|l| sim.refs.refs.get(&l)).or(placed);
-    let Some(dest) = dest else {
-        warn!("fast travel: {} has no placed reference", FormId(marker));
-        return;
-    };
-    let world = dest.cell.and_then(|c| sim.refs.cell_world.get(&c)).map(|w| w.0);
+    let Some(st) = state.as_deref() else { return };
+    let Some(m) = st.markers.iter().flatten().find(|m| m.form == marker) else { return };
+    let Some(dest) = destination(&sim, marker) else { return };
+    let world = dest.cell.and_then(|c| sim.refs.world_of(c)).map(|w| w.0);
     let interior = if world.is_some() { None } else { dest.cell.map(|c| c.0) };
-    // Where the walk starts: the player's feet outdoors, indoors where they were last
-    // outdoors in the destination's worldspace [design]; across worldspaces the places
-    // are compared as they stand [design].
-    let from = match location.interior {
-        None => phys.player.as_ref().map(|c| c.feet),
-        Some(_) => state.as_ref().and_then(|st| st.outdoors).filter(|o| Some(o.0) == world).map(|o| o.1),
-    };
-    let distance = from.map_or(0.0, |f| (dest.pos[0] - f[0]).hypot(dest.pos[1] - f[1]));
+    let distance = distance_to(st, &phys, &location, world, dest.pos);
     let scale = sim.world.time_scale().unwrap_or(OWN_TIME_SCALE);
     // The player's tweak: no time passes on the trip (and so no needs) [design: docs/design/tweaks.md].
     // In a co-op game no time passes either: the clock is every player's (host or guest).
@@ -431,6 +472,9 @@ pub fn go(
     pending.0 = Some(Trip { travel, distance, to: dest.id.0, cell: dest.cell.map(|c| c.0), rot: dest.rot, hours });
     menu.write(MenuInput(Command::Close));
 }
+
+#[cfg(test)]
+mod itr_pre_fast_travel_tests;
 
 /// Once the game runs again: the trip goes out behind the loading screen, the clock moves
 /// on and the teammates come along.

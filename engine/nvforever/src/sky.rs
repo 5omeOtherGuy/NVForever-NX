@@ -2423,7 +2423,7 @@ pub fn sun_casters_over_slice(
                 list.entities.retain(|e| {
                     let Ok((aabb, at, is_grass)) = casters.get(*e) else { return true };
                     // Grass casts shadows only into near-field Cascade 0 (bounded shadow cost,
-                    // crisp foreground tuft grounding under Physical lighting).
+                    // crisp foreground tuft grounding under Physical lighting) [design, #6075].
                     if is_grass && cascade_idx > 0 {
                         return false;
                     }

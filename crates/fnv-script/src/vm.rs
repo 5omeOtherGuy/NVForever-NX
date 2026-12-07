@@ -236,11 +236,6 @@ pub trait Host {
     /// GetModIndex, by the function's lower-case name) and read `answer`: for a host
     /// that keeps what the load order's scripts look for.
     fn plugin_asked(&mut self, _function: &str, _name: &str, _answer: f64) {}
-    /// Dynamic plugin version override for plugins gated on installed mod data,
-    /// leaving unmodded vanilla sessions unchanged [design].
-    fn dynamic_plugin_version(&self, _name: &str) -> Option<f64> {
-        None
-    }
     /// A script error worth the console's attention: a call that crashes the original
     /// game answers its default value here and says so [decision: the owner, 2026-10-26,
     /// "scripts should never crash the game; log it on the console as a script error"].
@@ -3496,7 +3491,7 @@ impl Vm<'_, '_> {
             // (`jip::PLUGINS`): reported installed at the version their functions follow.
             "isplugininstalled" | "getpluginversion" => {
                 let p = text(val(self, 0)?).unwrap_or_default();
-                let found = plugin_version(&p).or_else(|| self.host.dynamic_plugin_version(&p));
+                let found = plugin_version(&p);
                 let answer = match (n, found) {
                     ("isplugininstalled", f) => f64::from(u8::from(f.is_some())),
                     (_, Some(v)) => v,

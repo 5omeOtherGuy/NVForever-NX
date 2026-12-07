@@ -19,63 +19,12 @@ const VFS_PREFIX: &str = "nvse\\plugins\\soundextender\\";
 /// Data-relative directory name passed to [`crate::mod_files`].
 const MOD_FILES_DIR: &str = "nvse\\plugins\\soundextender";
 
-/// Registered xNVSE plugin name for Sound Extender (Nexus Mods mod 78637, v1.0, by
-/// lStewieAl) (`docs/spec-notes/sound-extender.md`).
-pub const PLUGIN_NAME: &str = "SoundExtender";
-
-/// Reported `GetPluginVersion "SoundExtender"` when SoundExtender configs or `*INTERIOR`
-/// weapon sound pairs are installed (`v1.0 * 100`, matching the `version * 100`
-/// `GetPluginVersion` convention in `docs/spec-notes/ext-version.md` §2; native
-/// `GetPluginVersion` return pending original-game capture) `[design]`.
-pub const PLUGIN_VERSION: f64 = 100.0;
-
 /// Suffix appended to weapon `SOUN` EditorIDs for Sound Extender's dedicated interior
-/// weapon firing sound switching (`[hypothesis: docs/spec-notes/sound-extender.md §4]`).
+/// weapon firing sound switching (`[observed: docs/spec-notes/sound-extender.md §4]`).
 const INTERIOR_SUFFIX: &str = "interior";
 
 /// ESM record header flag for a deleted record [documented: xEdit record header flags].
 const RECORD_FLAG_DELETED: u32 = 0x0000_0020;
-
-/// Returns `true` when `Data\NVSE\Plugins\SoundExtender\` contains at least one `.json`
-/// or `.txt` config file in the active [`crate::mod_files`] roots (ignoring unrelated
-/// extensions, mod-manager markers, and subdirectories) `[design]`.
-pub fn has_deployed_configs() -> bool {
-    crate::mod_files::files_in(MOD_FILES_DIR)
-        .iter()
-        .any(|name| is_config_filename(name))
-}
-
-/// Returns `true` when `data` contains at least one live (non-deleted) `<base>INTERIOR`
-/// `SOUN` pair (case-insensitive), matching Sound Extender's dedicated interior weapon
-/// sound naming convention (`[hypothesis: docs/spec-notes/sound-extender.md §4]`).
-/// Unmodded vanilla `FalloutNV.esm` and official DLC/TTW base masters have zero such
-/// pairs (`false`).
-pub fn has_interior_sound_pairs(data: &crate::data::GameData) -> bool {
-    let is_live_soun = |id: &FormId| {
-        data.sigs.get(id) == Some(b"SOUN")
-            && data.form_flags.get(id).copied().unwrap_or(0) & RECORD_FLAG_DELETED == 0
-    };
-    data.edids.iter().any(|(edid, &fid)| {
-        edid.strip_suffix(INTERIOR_SUFFIX)
-            .filter(|base| !base.is_empty())
-            .is_some_and(|base| {
-                is_live_soun(&fid) && data.edids.get(base).is_some_and(is_live_soun)
-            })
-    })
-}
-
-impl crate::game::Game<'_> {
-    /// Whether Sound Extender data is present in the active session: either at least one
-    /// `.json`/`.txt` config file in `Data\NVSE\Plugins\SoundExtender\` or at least one
-    /// live `<base>INTERIOR` `SOUN` pair in the active `LoadOrder`. Returns `false` in
-    /// unmodded vanilla installs (`[design]`).
-    pub fn sound_extender_installed(&self) -> bool {
-        has_deployed_configs()
-            || *self
-                .sound_extender_interior
-                .get_or_init(|| has_interior_sound_pairs(self.data))
-    }
-}
 
 /// Load statistics returned by [`SoundExtenderTable::report`] for concise startup logging
 /// and tests.
@@ -436,8 +385,8 @@ impl<'a> Resolver<'a> {
     }
 
     /// Build `base_soun -> interior_soun` pairs for Sound Extender's dedicated interior
-    /// weapon firing sounds (`<base_edid>INTERIOR`, case-insensitive) `[hypothesis:
-    /// docs/spec-notes/sound-extender.md §4]`.
+    /// weapon firing sounds (`<base_edid>INTERIOR`, paired via case-insensitive suffix
+    /// matching `[design]`, `<edid>INTERIOR` naming `[observed: docs/spec-notes/sound-extender.md §4]`).
     ///
     /// When no live `SOUN` EditorID ends with `INTERIOR` (e.g. unmodded vanilla
     /// `FalloutNV.esm` and official DLCs), returns an empty map without building or

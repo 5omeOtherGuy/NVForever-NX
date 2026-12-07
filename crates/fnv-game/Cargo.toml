@@ -160,8 +160,3 @@ path = "tests/jg8_texture_format.rs"
 [[test]]
 name = "jg8_file_hashes"
 path = "tests/jg8_file_hashes.rs"
-
-# SoundExtender dynamic plugin gate fixtures own and restore process-wide Data read roots.
-[[test]]
-name = "sound_extender"
-path = "tests/sound_extender.rs"

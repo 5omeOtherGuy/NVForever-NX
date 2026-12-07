@@ -64,6 +64,8 @@ use crate::{space, PlayData, PlaySet, PlayState, PlayWorld, PlayerCamera, Travel
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
+use bevy::text::{TextBackgroundColor, TextLayoutInfo};
+use bevy::ui::{ComputedNode, UiGlobalTransform};
 use crate::ui_pointer::PointerState;
 use bevy::window::PrimaryWindow;
 use fnv_game::functions::console::{ConsoleCtx, ConsoleRequest};
@@ -108,6 +110,188 @@ pub struct ConsoleReply {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ConsoleSet;
 
+/// Click streak window (seconds) for double-click (word) and triple-click (line) selection [design].
+const MULTI_CLICK_SECS: f64 = 0.4;
+/// Maximum pointer travel (logical pixels) between clicks in a multi-click streak [design].
+const MULTI_CLICK_PX: f32 = 6.0;
+/// Selection highlight background and text color [design].
+const SEL_BG: Color = Color::srgba(0.22, 0.52, 0.92, 0.72);
+const SEL_FG: Color = Color::WHITE;
+const INPUT_FONT_PX: f32 = 16.0;
+const SCROLL_FONT_PX: f32 = 14.0;
+const PROMPT_TEXT: &str = "> ";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CharClass {
+    Space,
+    Word,
+    Punct,
+}
+
+fn char_class(c: char) -> CharClass {
+    if c.is_whitespace() {
+        CharClass::Space
+    } else if c.is_alphanumeric() || c == '_' {
+        CharClass::Word
+    } else {
+        CharClass::Punct
+    }
+}
+
+/// Clamp `idx` to a valid UTF-8 character boundary in `0..=s.len()`.
+fn clamp_char_boundary(s: &str, idx: usize) -> usize {
+    let mut i = idx.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// Previous UTF-8 character boundary strictly before `idx` (or `0` at start).
+fn prev_char_boundary(s: &str, idx: usize) -> usize {
+    let cur = clamp_char_boundary(s, idx);
+    s[..cur].char_indices().next_back().map_or(0, |(i, _)| i)
+}
+
+/// Next UTF-8 character boundary strictly after `idx` (or `s.len()` at end).
+fn next_char_boundary(s: &str, idx: usize) -> usize {
+    let cur = clamp_char_boundary(s, idx);
+    let mut chars = s[cur..].chars();
+    match chars.next() {
+        Some(ch) => cur + ch.len_utf8(),
+        None => s.len(),
+    }
+}
+
+/// Start of the previous word/punctuation run before `idx` (skipping intervening whitespace).
+fn prev_word_boundary(s: &str, idx: usize) -> usize {
+    let mut cur = clamp_char_boundary(s, idx);
+    let mut iter = s[..cur].char_indices().rev().peekable();
+    while let Some(&(_, ch)) = iter.peek() {
+        if char_class(ch) != CharClass::Space {
+            break;
+        }
+        cur = iter.next().unwrap().0;
+    }
+    let Some(&(_, ch)) = iter.peek() else {
+        return cur;
+    };
+    let cls = char_class(ch);
+    while let Some(&(i, c)) = iter.peek() {
+        if char_class(c) != cls {
+            break;
+        }
+        cur = i;
+        iter.next();
+    }
+    cur
+}
+
+/// End of the next word/punctuation run after `idx` (skipping leading whitespace).
+fn next_word_boundary(s: &str, idx: usize) -> usize {
+    let mut cur = clamp_char_boundary(s, idx);
+    let mut iter = s[cur..].char_indices().peekable();
+    while let Some(&(_, ch)) = iter.peek() {
+        if char_class(ch) != CharClass::Space {
+            break;
+        }
+        cur += ch.len_utf8();
+        iter.next();
+    }
+    let Some(&(_, ch)) = iter.peek() else {
+        return cur;
+    };
+    let cls = char_class(ch);
+    for (_, c) in iter {
+        if char_class(c) != cls {
+            break;
+        }
+        cur += c.len_utf8();
+    }
+    cur
+}
+
+/// Byte range `(lo, hi)` of the word/punctuation/space run under `idx` (for double-click).
+fn word_bounds_at(s: &str, idx: usize) -> (usize, usize) {
+    if s.is_empty() {
+        return (0, 0);
+    }
+    let cur = clamp_char_boundary(s, idx);
+    let pivot = if cur < s.len() { cur } else { prev_char_boundary(s, cur) };
+    let Some(ch) = s[pivot..].chars().next() else {
+        return (0, 0);
+    };
+    let cls = char_class(ch);
+    let mut lo = pivot;
+    for (i, c) in s[..pivot].char_indices().rev() {
+        if char_class(c) != cls {
+            break;
+        }
+        lo = i;
+    }
+    let mut hi = pivot + ch.len_utf8();
+    for (rel, c) in s[hi..].char_indices() {
+        if char_class(c) != cls {
+            break;
+        }
+        hi = pivot + ch.len_utf8() + rel + c.len_utf8();
+    }
+    (lo, hi)
+}
+
+/// Byte index in `s` corresponding to the `col`-th Unicode scalar value (clamped to `s.len()`).
+fn byte_index_for_char_col(s: &str, col: usize) -> usize {
+    s.char_indices().nth(col).map_or(s.len(), |(i, _)| i)
+}
+
+/// Position inside `Console::lines` for scrollback text selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct OutputPos {
+    line: usize,
+    col: usize,
+}
+
+/// Active selection in `Console::lines`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OutputSelection {
+    anchor: OutputPos,
+    head: OutputPos,
+}
+
+impl OutputSelection {
+    fn ordered(self) -> (OutputPos, OutputPos) {
+        if self.anchor <= self.head {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        }
+    }
+}
+
+/// Active mouse drag inside the console panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragTarget {
+    Input,
+    Output,
+}
+
+trait ClipboardIo {
+    fn read(&mut self) -> Option<String>;
+    fn write(&mut self, text: &str) -> bool;
+}
+
+struct SystemClipboard;
+
+impl ClipboardIo for SystemClipboard {
+    fn read(&mut self) -> Option<String> {
+        crate::clipboard::read_text()
+    }
+
+    fn write(&mut self, text: &str) -> bool {
+        crate::clipboard::write_text(text)
+    }
+}
+
 /// The console's state.
 #[derive(Resource, Default)]
 pub struct Console {
@@ -116,6 +300,20 @@ pub struct Console {
     /// tweak): it opens as soon as the world is played again.
     pub open_asked: bool,
     input: String,
+    /// Byte offset of the editing caret in `input` (`None` resolves to `input.len()`) [design].
+    cursor: Option<usize>,
+    /// Byte offset of the active selection anchor in `input` [design].
+    anchor: Option<usize>,
+    /// Active selection in `lines` (scrollback output) [design].
+    output_sel: Option<OutputSelection>,
+    /// Whether the last console click focused the scrollback area [design].
+    output_focused: bool,
+    /// Active drag state inside the console panel [design].
+    drag: Option<DragTarget>,
+    /// Multi-click tracking (single / double / triple click) [design].
+    last_click_secs: f64,
+    last_click_pos: Vec2,
+    click_streak: u8,
     history: Vec<String>,
     /// The history line being shown (Up/Down), counted from the newest.
     recall: Option<usize>,
@@ -157,6 +355,471 @@ impl Console {
     /// text stays in the hash; no command or output is attached to a report.
     pub fn progress(&self) -> Option<impl std::fmt::Debug + '_> {
         self.open.then_some((&self.input, self.recall, self.scroll, self.selected, &self.lines))
+    }
+
+    fn cursor_pos(&self) -> usize {
+        self.cursor.map_or(self.input.len(), |c| clamp_char_boundary(&self.input, c))
+    }
+
+    fn set_cursor(&mut self, pos: usize) {
+        self.cursor = Some(clamp_char_boundary(&self.input, pos));
+    }
+
+    fn input_selection(&self) -> Option<(usize, usize)> {
+        let a = clamp_char_boundary(&self.input, self.anchor?);
+        let c = self.cursor_pos();
+        (a != c).then(|| (a.min(c), a.max(c)))
+    }
+
+    fn selected_input_text(&self) -> Option<&str> {
+        let (lo, hi) = self.input_selection()?;
+        Some(&self.input[lo..hi])
+    }
+
+    fn delete_input_selection(&mut self) -> bool {
+        let Some((lo, hi)) = self.input_selection() else {
+            return false;
+        };
+        self.input.replace_range(lo..hi, "");
+        self.cursor = Some(lo);
+        self.anchor = None;
+        self.recall = None;
+        true
+    }
+
+    fn move_cursor(&mut self, to: usize, extend: bool) {
+        let cur = self.cursor_pos();
+        let target = clamp_char_boundary(&self.input, to);
+        self.output_sel = None;
+        self.output_focused = false;
+        if extend {
+            if self.anchor.is_none() {
+                self.anchor = Some(cur);
+            }
+            self.cursor = Some(target);
+            if self.anchor == self.cursor {
+                self.anchor = None;
+            }
+        } else {
+            self.anchor = None;
+            self.cursor = Some(target);
+        }
+    }
+
+    fn visible_range(&self) -> std::ops::Range<usize> {
+        let end = self.lines.len().saturating_sub(self.scroll);
+        let start = end.saturating_sub(SHOWN);
+        start..end
+    }
+
+    fn selected_output_text(&self) -> Option<String> {
+        let sel = self.output_sel?;
+        if self.lines.is_empty() {
+            return None;
+        }
+        let (mut start, mut end) = sel.ordered();
+        let max_line = self.lines.len() - 1;
+        if start.line > max_line {
+            return None;
+        }
+        end.line = end.line.min(max_line);
+        start.col = clamp_char_boundary(&self.lines[start.line], start.col);
+        end.col = clamp_char_boundary(&self.lines[end.line], end.col);
+        if start >= end {
+            return None;
+        }
+        if start.line == end.line {
+            return Some(self.lines[start.line][start.col..end.col].to_string());
+        }
+        let mut out = String::from(&self.lines[start.line][start.col..]);
+        for line in &self.lines[start.line + 1..end.line] {
+            out.push('\n');
+            out.push_str(line);
+        }
+        out.push('\n');
+        out.push_str(&self.lines[end.line][..end.col]);
+        Some(out)
+    }
+
+    fn input_display_parts(&self) -> (&str, &str, &str, bool) {
+        if let Some((lo, hi)) = self.input_selection() {
+            (&self.input[..lo], &self.input[lo..hi], &self.input[hi..], false)
+        } else {
+            let cur = self.cursor_pos();
+            (&self.input[..cur], "", &self.input[cur..], true)
+        }
+    }
+
+    fn scroll_display_parts(&self) -> (String, String, String) {
+        let range = self.visible_range();
+        if range.is_empty() {
+            return (String::new(), String::new(), String::new());
+        }
+        let Some(sel) = self.output_sel else {
+            return (self.lines[range].join("\n"), String::new(), String::new());
+        };
+        let (s0, e0) = sel.ordered();
+        if s0 == e0 || e0.line < range.start || s0.line >= range.end {
+            return (self.lines[range].join("\n"), String::new(), String::new());
+        }
+        let (mut before, mut selected, mut after) = (String::new(), String::new(), String::new());
+        let mut cur_bucket = 0u8; // 0 = before, 1 = selected, 2 = after
+        for idx in range.clone() {
+            let line = &self.lines[idx];
+            if idx > range.start {
+                match cur_bucket {
+                    0 => before.push('\n'),
+                    1 => selected.push('\n'),
+                    _ => after.push('\n'),
+                }
+            }
+            if idx < s0.line {
+                before.push_str(line);
+            } else if idx > e0.line {
+                cur_bucket = 2;
+                after.push_str(line);
+            } else {
+                let lo = if idx == s0.line { clamp_char_boundary(line, s0.col) } else { 0 };
+                let hi = if idx == e0.line { clamp_char_boundary(line, e0.col) } else { line.len() };
+                if idx == s0.line {
+                    before.push_str(&line[..lo]);
+                }
+                selected.push_str(&line[lo..hi]);
+                if idx == e0.line {
+                    after.push_str(&line[hi..]);
+                    cur_bucket = 2;
+                } else {
+                    cur_bucket = 1;
+                }
+            }
+        }
+        (before, selected, after)
+    }
+
+    fn select_input_click(&mut self, byte_offset: usize, streak: u8, shift: bool) {
+        let offset = clamp_char_boundary(&self.input, byte_offset);
+        self.output_sel = None;
+        self.output_focused = false;
+        match streak {
+            2 => {
+                let (lo, hi) = word_bounds_at(&self.input, offset);
+                self.anchor = (lo != hi).then_some(lo);
+                self.cursor = Some(hi);
+                self.drag = None;
+            }
+            3.. => {
+                self.anchor = (!self.input.is_empty()).then_some(0);
+                self.cursor = Some(self.input.len());
+                self.drag = None;
+            }
+            _ => {
+                if shift {
+                    if self.anchor.is_none() {
+                        self.anchor = Some(self.cursor_pos());
+                    }
+                    self.cursor = Some(offset);
+                } else {
+                    self.anchor = Some(offset);
+                    self.cursor = Some(offset);
+                }
+                self.drag = Some(DragTarget::Input);
+            }
+        }
+    }
+
+    fn drag_input_to(&mut self, byte_offset: usize) {
+        let offset = clamp_char_boundary(&self.input, byte_offset);
+        if self.anchor.is_none() {
+            self.anchor = Some(self.cursor_pos());
+        }
+        self.cursor = Some(offset);
+    }
+
+    fn select_output_click(&mut self, pos: OutputPos, streak: u8, shift: bool) {
+        if pos.line >= self.lines.len() {
+            return;
+        }
+        let col = clamp_char_boundary(&self.lines[pos.line], pos.col);
+        let clamped = OutputPos { line: pos.line, col };
+        self.anchor = None;
+        self.output_focused = true;
+        match streak {
+            2 => {
+                let (lo, hi) = word_bounds_at(&self.lines[clamped.line], clamped.col);
+                self.output_sel = (lo != hi).then_some(OutputSelection {
+                    anchor: OutputPos { line: clamped.line, col: lo },
+                    head: OutputPos { line: clamped.line, col: hi },
+                });
+                self.drag = None;
+            }
+            3.. => {
+                let len = self.lines[clamped.line].len();
+                self.output_sel = (len > 0).then_some(OutputSelection {
+                    anchor: OutputPos { line: clamped.line, col: 0 },
+                    head: OutputPos { line: clamped.line, col: len },
+                });
+                self.drag = None;
+            }
+            _ => {
+                if shift {
+                    let anchor = self.output_sel.map_or(clamped, |s| s.anchor);
+                    self.output_sel = Some(OutputSelection { anchor, head: clamped });
+                } else {
+                    self.output_sel = Some(OutputSelection { anchor: clamped, head: clamped });
+                }
+                self.drag = Some(DragTarget::Output);
+            }
+        }
+    }
+
+    fn drag_output_to(&mut self, pos: OutputPos) {
+        if pos.line >= self.lines.len() {
+            return;
+        }
+        let col = clamp_char_boundary(&self.lines[pos.line], pos.col);
+        let head = OutputPos { line: pos.line, col };
+        let anchor = self.output_sel.map_or(head, |s| s.anchor);
+        self.output_sel = Some(OutputSelection { anchor, head });
+    }
+
+    fn end_drag(&mut self) {
+        self.drag = None;
+        if self.anchor == Some(self.cursor_pos()) {
+            self.anchor = None;
+        }
+        if let Some(sel) = self.output_sel {
+            if sel.anchor == sel.head {
+                self.output_sel = None;
+            }
+        }
+    }
+
+    fn type_keys(
+        &mut self,
+        events: &[KeyboardInput],
+        keys: &ButtonInput<KeyCode>,
+        submit: &mut Vec<String>,
+    ) {
+        self.type_keys_with_clipboard(events, keys, submit, &mut SystemClipboard);
+    }
+
+    fn type_keys_with_clipboard(
+        &mut self,
+        events: &[KeyboardInput],
+        keys: &ButtonInput<KeyCode>,
+        submit: &mut Vec<String>,
+        clipboard: &mut dyn ClipboardIo,
+    ) {
+        use KeyCode::*;
+        let ctrl_l = keys.pressed(ControlLeft);
+        let ctrl_r = keys.pressed(ControlRight);
+        let alt_l = keys.pressed(AltLeft);
+        let alt_r = keys.pressed(AltRight);
+        let super_l = keys.pressed(SuperLeft);
+        let super_r = keys.pressed(SuperRight);
+        let shift_l = keys.pressed(ShiftLeft);
+        let shift_r = keys.pressed(ShiftRight);
+        let ctrl = ctrl_l || ctrl_r;
+        let shift = shift_l || shift_r;
+        let alt_or_super = alt_l || alt_r || super_l || super_r;
+        // Windows AltGr reports ControlLeft + AltRight alongside printable text (e.g. `[`, `]`, `{`, `}`).
+        let alt_gr = ctrl_l && alt_r && !ctrl_r && !alt_l && !super_l && !super_r;
+
+        for event in events {
+            if !event.state.is_pressed() || event.key_code == Backquote {
+                continue;
+            }
+            if ctrl && !alt_or_super {
+                match event.key_code {
+                    KeyA => {
+                        if !self.input.is_empty() || !self.output_focused {
+                            self.output_sel = None;
+                            self.output_focused = false;
+                            self.anchor = (!self.input.is_empty()).then_some(0);
+                            self.cursor = Some(self.input.len());
+                        } else {
+                            let vis = self.visible_range();
+                            if !vis.is_empty() {
+                                let last = vis.end - 1;
+                                self.output_sel = Some(OutputSelection {
+                                    anchor: OutputPos { line: vis.start, col: 0 },
+                                    head: OutputPos { line: last, col: self.lines[last].len() },
+                                });
+                            }
+                        }
+                        continue;
+                    }
+                    KeyC => {
+                        if let Some(sel) = self.selected_input_text().map(str::to_owned).or_else(|| self.selected_output_text()) {
+                            clipboard.write(&sel);
+                        }
+                        continue;
+                    }
+                    KeyX => {
+                        if let Some(sel) = self.selected_input_text().map(str::to_owned) {
+                            clipboard.write(&sel);
+                            self.delete_input_selection();
+                        }
+                        continue;
+                    }
+                    KeyV => {
+                        if let Some(clip) = clipboard.read() {
+                            let mut cur = self.cursor_pos();
+                            if crate::clipboard::paste_at(&mut self.input, &mut cur, &mut self.anchor, &clip) {
+                                self.cursor = Some(cur);
+                                self.recall = None;
+                                self.output_sel = None;
+                                self.output_focused = false;
+                            }
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            submit.extend(self.edit_key_with_mods(
+                &event.logical_key,
+                event.text.as_deref(),
+                ctrl && !alt_gr,
+                shift,
+                alt_or_super && !alt_gr,
+            ));
+        }
+    }
+
+    fn edit_key_with_mods(
+        &mut self,
+        key: &Key,
+        text: Option<&str>,
+        ctrl: bool,
+        shift: bool,
+        alt_or_super: bool,
+    ) -> Option<String> {
+        match key {
+            Key::Enter => {
+                self.anchor = None;
+                self.cursor = Some(0);
+                self.output_sel = None;
+                self.output_focused = false;
+                return Some(std::mem::take(&mut self.input));
+            }
+            Key::ArrowLeft => {
+                let cur = self.cursor_pos();
+                if shift {
+                    let target = if ctrl {
+                        prev_word_boundary(&self.input, cur)
+                    } else {
+                        prev_char_boundary(&self.input, cur)
+                    };
+                    self.move_cursor(target, true);
+                } else if ctrl {
+                    let target = prev_word_boundary(&self.input, cur);
+                    self.move_cursor(target, false);
+                } else if let Some((lo, _)) = self.input_selection() {
+                    self.move_cursor(lo, false);
+                } else {
+                    let target = prev_char_boundary(&self.input, cur);
+                    self.move_cursor(target, false);
+                }
+            }
+            Key::ArrowRight => {
+                let cur = self.cursor_pos();
+                if shift {
+                    let target = if ctrl {
+                        next_word_boundary(&self.input, cur)
+                    } else {
+                        next_char_boundary(&self.input, cur)
+                    };
+                    self.move_cursor(target, true);
+                } else if ctrl {
+                    let target = next_word_boundary(&self.input, cur);
+                    self.move_cursor(target, false);
+                } else if let Some((_, hi)) = self.input_selection() {
+                    self.move_cursor(hi, false);
+                } else {
+                    let target = next_char_boundary(&self.input, cur);
+                    self.move_cursor(target, false);
+                }
+            }
+            Key::Home => {
+                self.move_cursor(0, shift);
+            }
+            Key::End => {
+                let end = self.input.len();
+                self.move_cursor(end, shift);
+            }
+            Key::Backspace => {
+                self.recall = None;
+                self.output_sel = None;
+                self.output_focused = false;
+                if !self.delete_input_selection() {
+                    let cur = self.cursor_pos();
+                    let target = if ctrl {
+                        prev_word_boundary(&self.input, cur)
+                    } else {
+                        prev_char_boundary(&self.input, cur)
+                    };
+                    if target < cur {
+                        self.input.replace_range(target..cur, "");
+                        self.set_cursor(target);
+                    }
+                }
+            }
+            Key::Delete => {
+                self.recall = None;
+                self.output_sel = None;
+                self.output_focused = false;
+                if !self.delete_input_selection() {
+                    let cur = self.cursor_pos();
+                    let target = if ctrl {
+                        next_word_boundary(&self.input, cur)
+                    } else {
+                        next_char_boundary(&self.input, cur)
+                    };
+                    if target > cur {
+                        self.input.replace_range(cur..target, "");
+                        self.set_cursor(cur);
+                    }
+                }
+            }
+            Key::ArrowUp | Key::ArrowDown => {
+                self.anchor = None;
+                self.output_sel = None;
+                self.output_focused = false;
+                let n = self.history.len();
+                if n == 0 {
+                    return None;
+                }
+                self.recall = match (self.recall, *key == Key::ArrowUp) {
+                    (None, true) => Some(0),
+                    (None, false) => None,
+                    (Some(i), true) => Some((i + 1).min(n - 1)),
+                    (Some(0), false) => None,
+                    (Some(i), false) => Some(i - 1),
+                };
+                self.input = self.recall.map(|i| self.history[n - 1 - i].clone()).unwrap_or_default();
+                self.cursor = Some(self.input.len());
+            }
+            Key::PageUp => self.scroll = (self.scroll + SHOWN / 2).min(self.lines.len().saturating_sub(SHOWN)),
+            Key::PageDown => self.scroll = self.scroll.saturating_sub(SHOWN / 2),
+            _ if !ctrl && !alt_or_super => {
+                if let Some(t) = text.filter(|t| !t.is_empty() && t.chars().all(|ch| !ch.is_control() && ch != '`') && fnv_util::text::encodable(t)) {
+                    self.recall = None;
+                    self.output_sel = None;
+                    self.output_focused = false;
+                    self.delete_input_selection();
+                    let room = crate::clipboard::INPUT_MAX.saturating_sub(self.input.chars().count());
+                    let add: String = t.chars().take(room).collect();
+                    if !add.is_empty() {
+                        let cur = self.cursor_pos();
+                        self.input.insert_str(cur, &add);
+                        self.cursor = Some(cur + add.len());
+                    }
+                }
+            }
+            _ => {}
+        }
+        None
     }
 }
 
@@ -267,6 +930,14 @@ impl Console {
         if self.lines.len() > SCROLLBACK {
             let extra = self.lines.len() - SCROLLBACK;
             self.lines.drain(..extra);
+            if let Some(sel) = &mut self.output_sel {
+                if sel.anchor.line < extra || sel.head.line < extra {
+                    self.output_sel = None;
+                } else {
+                    sel.anchor.line -= extra;
+                    sel.head.line -= extra;
+                }
+            }
         }
         self.scroll = 0;
     }
@@ -433,6 +1104,22 @@ enum Part {
     Selected,
 }
 
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum InputSpan {
+    Prompt,
+    Before,
+    Selected,
+    Caret,
+    After,
+}
+
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum ScrollSpan {
+    Before,
+    Selected,
+    After,
+}
+
 pub struct ConsolePlugin;
 
 impl Plugin for ConsolePlugin {
@@ -449,7 +1136,7 @@ impl Plugin for ConsolePlugin {
             .init_resource::<SearchIndex>()
             .init_resource::<RenderToggles>()
             .init_resource::<ShowFirstPerson>()
-            .add_systems(Update, (toggle, typing, search_ready, replies, script_lines, click, draw, outline).chain().in_set(PlaySet::Ui).in_set(ConsoleSet))
+            .add_systems(Update, (toggle, typing, search_ready, replies, script_lines, panel_pointer, click, draw, outline).chain().in_set(PlaySet::Ui).in_set(ConsoleSet))
             .add_systems(OnExit(PlayState::Menu), close_on_exit);
     }
 }
@@ -507,6 +1194,12 @@ fn toggle(
 fn close(c: &mut Console, next: &mut NextState<PlayState>, commands: &mut Commands, roots: &Query<Entity, With<ConsoleRoot>>) {
     c.open = false;
     c.input.clear();
+    c.cursor = None;
+    c.anchor = None;
+    c.output_sel = None;
+    c.output_focused = false;
+    c.drag = None;
+    c.click_streak = 0;
     c.recall = None;
     next.set(PlayState::Playing);
     for e in roots {
@@ -528,6 +1221,11 @@ fn script_lines(mut c: ResMut<Console>, mut script: Option<ResMut<crate::script:
 fn close_on_exit(mut c: ResMut<Console>, mut commands: Commands, roots: Query<Entity, With<ConsoleRoot>>) {
     if c.open {
         c.open = false;
+        c.anchor = None;
+        c.output_sel = None;
+        c.output_focused = false;
+        c.drag = None;
+        c.click_streak = 0;
         info!("console: closed by a change of state");
     }
     for e in &roots {
@@ -580,48 +1278,7 @@ fn typing(
         }
         submit.push(line);
     }
-    for k in typed.iter().filter(|k| k.state.is_pressed()) {
-        // The key that opens and closes the console types nothing.
-        if k.key_code == KeyCode::Backquote {
-            continue;
-        }
-        // Ctrl+V pastes the clipboard's text, one edit (clipboard.rs).
-        if k.key_code == KeyCode::KeyV && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
-            if let Some(clip) = crate::clipboard::read_text() {
-                c.recall = None;
-                crate::clipboard::paste_into(&mut c.input, &clip);
-            }
-            continue;
-        }
-        match &k.logical_key {
-            Key::Enter => submit.push(std::mem::take(&mut c.input)),
-            Key::Backspace => {
-                c.input.pop();
-            }
-            Key::ArrowUp | Key::ArrowDown => {
-                let n = c.history.len();
-                if n == 0 {
-                    continue;
-                }
-                let up = k.logical_key == Key::ArrowUp;
-                c.recall = match (c.recall, up) {
-                    (None, true) => Some(0),
-                    (None, false) => None,
-                    (Some(i), true) => Some((i + 1).min(n - 1)),
-                    (Some(0), false) => None,
-                    (Some(i), false) => Some(i - 1),
-                };
-                c.input = c.recall.map(|i| c.history[n - 1 - i].clone()).unwrap_or_default();
-            }
-            Key::PageUp => c.scroll = (c.scroll + SHOWN / 2).min(c.lines.len().saturating_sub(SHOWN)),
-            Key::PageDown => c.scroll = c.scroll.saturating_sub(SHOWN / 2),
-            _ => {
-                if let Some(t) = k.text.as_deref().filter(|t| !t.is_empty() && t.chars().all(|ch| !ch.is_control() && ch != '`') && fnv_util::text::encodable(t)) {
-                    c.input.push_str(t);
-                }
-            }
-        }
-    }
+    c.type_keys(&typed, &keys, &mut submit);
     // Each line once in the history, then its statements one by one.
     let mut runs: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     for line in submit {
@@ -659,7 +1316,11 @@ fn typing(
         };
         let name = if rest.is_empty() { "home".to_string() } else { rest.to_ascii_lowercase() };
         match lower.as_str() {
-            "cls" | "clear" | "clr" => c.lines.clear(),
+            "cls" | "clear" | "clr" => {
+                c.lines.clear();
+                c.output_sel = None;
+                c.scroll = 0;
+            }
             // Joint progression's debug words (`fnv_game::coop_joint`, coop-shared-progress.md §3.2).
             "coop.presence" | "coop.ledger" => match script.as_deref().and_then(|s| s.rt.as_ref()) {
                 None => c.print(format!("{head}: scripts are not running")),
@@ -1234,6 +1895,155 @@ pub fn parse_form_id(s: &str) -> Option<FormId> {
     (!h.is_empty() && h.len() <= 8 && h.chars().all(|c| c.is_ascii_hexdigit())).then(|| u32::from_str_radix(h, 16).ok().map(FormId)).flatten()
 }
 
+fn input_metrics(prompt: &str, layout: Option<&TextLayoutInfo>, inv_scale: f32) -> (f32, f32) {
+    if let Some(run) = layout.and_then(|l| l.run_geometry.iter().find(|r| r.section_index == 1)) {
+        let chars = prompt.chars().count().max(1) as f32;
+        let char_w = (run.bounds.width() / chars).max(1.0);
+        return (run.bounds.max.x, char_w);
+    }
+    let scale = if inv_scale > 0.0 { 1.0 / inv_scale } else { 1.0 };
+    let char_w = (INPUT_FONT_PX * 0.6 * scale).max(1.0);
+    (prompt.chars().count() as f32 * char_w, char_w)
+}
+
+fn input_byte_at_x(local_x_phys: f32, prompt: &str, input: &str, layout: Option<&TextLayoutInfo>, inv_scale: f32) -> usize {
+    if input.is_empty() {
+        return 0;
+    }
+    let (prompt_w, char_w) = input_metrics(prompt, layout, inv_scale);
+    if local_x_phys <= prompt_w {
+        return 0;
+    }
+    let col = ((local_x_phys - prompt_w) / char_w).round().max(0.0) as usize;
+    byte_index_for_char_col(input, col)
+}
+
+fn output_pos_at_xy(
+    local_phys: Vec2,
+    lines: &[String],
+    visible: std::ops::Range<usize>,
+    layout: Option<&TextLayoutInfo>,
+    scroll_char_w: f32,
+    inv_scale: f32,
+) -> Option<OutputPos> {
+    if visible.is_empty() {
+        return None;
+    }
+    let scale = if inv_scale > 0.0 { 1.0 / inv_scale } else { 1.0 };
+    let line_h = layout
+        .and_then(|l| l.run_geometry.first().map(|r| r.bounds.height()))
+        .filter(|&h| h > 1.0)
+        .unwrap_or(SCROLL_FONT_PX * 1.25 * scale);
+    let row = if local_phys.y <= 0.0 {
+        0
+    } else {
+        (local_phys.y / line_h).floor() as usize
+    }
+    .min(visible.len() - 1);
+    let line_idx = visible.start + row;
+    let col_chars = (local_phys.x.max(0.0) / scroll_char_w.max(1.0)).round() as usize;
+    let col = byte_index_for_char_col(&lines[line_idx], col_chars);
+    Some(OutputPos { line: line_idx, col })
+}
+
+fn local_in_node(cursor_phys: Vec2, node: &ComputedNode, tf: &UiGlobalTransform) -> Vec2 {
+    let top_left = tf.translation - node.size() * 0.5;
+    cursor_phys - top_left
+}
+
+/// Mouse click, double-click, triple-click, and drag selection inside the console's
+/// input line and scrollback output [design]. Runs before [`click`] so panel interactions
+/// never fall through to 3D world picking.
+fn panel_pointer(
+    mouse: crate::pad::ActionButtons<MouseButton>,
+    keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time<Real>>,
+    mut c: ResMut<Console>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    parts: Query<(&Part, &ComputedNode, &UiGlobalTransform, Option<&TextLayoutInfo>)>,
+) {
+    if !c.open {
+        return;
+    }
+    let mouse = mouse.snapshot();
+    if !mouse.pressed(MouseButton::Left) && !mouse.just_pressed(MouseButton::Left) {
+        if c.drag.is_some() {
+            c.end_drag();
+        }
+        return;
+    }
+    let Ok(window) = windows.single() else { return };
+    let Some(cursor_phys) = window.physical_cursor_position() else { return };
+
+    let mut input_node = None;
+    let mut scroll_node = None;
+    for (part, node, tf, layout) in &parts {
+        match part {
+            Part::Input => input_node = Some((node, tf, layout)),
+            Part::Scroll => scroll_node = Some((node, tf, layout)),
+            Part::Selected => {}
+        }
+    }
+    let scroll_char_w = input_node
+        .map(|(n, _, l)| {
+            let (_, cw) = input_metrics(PROMPT_TEXT, l, n.inverse_scale_factor());
+            cw * (SCROLL_FONT_PX / INPUT_FONT_PX)
+        })
+        .unwrap_or_else(|| {
+            let scale = window.scale_factor().max(1.0);
+            (SCROLL_FONT_PX * 0.6 * scale).max(1.0)
+        });
+
+    if mouse.just_pressed(MouseButton::Left) {
+        let now = time.elapsed_secs_f64();
+        let pos_logical = window.cursor_position().unwrap_or(cursor_phys / window.scale_factor().max(1.0));
+        let same_spot = (pos_logical - c.last_click_pos).length() <= MULTI_CLICK_PX;
+        let in_window = now - c.last_click_secs <= MULTI_CLICK_SECS;
+        c.click_streak = if in_window && same_spot { (c.click_streak % 3) + 1 } else { 1 };
+        c.last_click_secs = now;
+        c.last_click_pos = pos_logical;
+        let streak = c.click_streak;
+        let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+
+        if let Some((node, tf, layout)) = input_node.filter(|(n, tf, _)| n.contains_point(**tf, cursor_phys)) {
+            let local = local_in_node(cursor_phys, node, tf);
+            let offset = input_byte_at_x(local.x, PROMPT_TEXT, &c.input, layout, node.inverse_scale_factor());
+            c.select_input_click(offset, streak, shift);
+            return;
+        }
+        if let Some((node, tf, layout)) = scroll_node.filter(|(n, tf, _)| n.contains_point(**tf, cursor_phys)) {
+            let local = local_in_node(cursor_phys, node, tf);
+            let vis = c.visible_range();
+            if let Some(pos) = output_pos_at_xy(local, &c.lines, vis, layout, scroll_char_w, node.inverse_scale_factor()) {
+                c.select_output_click(pos, streak, shift);
+            } else {
+                c.output_sel = None;
+                c.output_focused = true;
+            }
+        }
+    } else if mouse.pressed(MouseButton::Left) {
+        match c.drag {
+            Some(DragTarget::Input) => {
+                if let Some((node, tf, layout)) = input_node {
+                    let local = local_in_node(cursor_phys, node, tf);
+                    let offset = input_byte_at_x(local.x, PROMPT_TEXT, &c.input, layout, node.inverse_scale_factor());
+                    c.drag_input_to(offset);
+                }
+            }
+            Some(DragTarget::Output) => {
+                if let Some((node, tf, layout)) = scroll_node {
+                    let local = local_in_node(cursor_phys, node, tf);
+                    let vis = c.visible_range();
+                    if let Some(pos) = output_pos_at_xy(local, &c.lines, vis, layout, scroll_char_w, node.inverse_scale_factor()) {
+                        c.drag_output_to(pos);
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+}
+
 /// A click in the world picks what is under the pointer.
 #[allow(clippy::too_many_arguments)]
 fn click(
@@ -1248,7 +2058,7 @@ fn click(
     sim: Res<SimState>,
     play: Res<PlayWorld>,
     mut script: Option<ResMut<ScriptState>>,
-    panel: Query<&PointerState, With<ConsoleRoot>>,
+    panel: Query<(&PointerState, &ComputedNode, &UiGlobalTransform), With<ConsoleRoot>>,
     free_cam: Res<crate::free_cam::FreeCam>,
     (mut wheel, mut wheel_px): (MessageReader<MouseWheel>, Local<f32>),
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
@@ -1274,8 +2084,12 @@ fn click(
         return;
     }
     let Ok(window) = windows.single() else { return };
-    // A click on the console's own panel is not a pick, nor is the wheel turned over it.
-    let over_panel = panel.iter().any(|i| *i != PointerState::None);
+    // A click on the console's own panel (or an active console drag) is never a 3D pick.
+    let cursor_phys = window.physical_cursor_position();
+    let over_panel = c.drag.is_some()
+        || panel.iter().any(|(ps, node, tf)| {
+            *ps != PointerState::None || cursor_phys.is_some_and(|p| node.contains_point(*tf, p))
+        });
     if over_panel {
         steps = 0;
     }
@@ -1448,6 +2262,7 @@ fn spawn(commands: &mut Commands, shadow: bool) {
     // The player's tweak: the scrollback a darker green over a faint shadow [design: docs/design/tweaks.md].
     let green = if shadow { Color::srgb(0.6, 0.85, 0.6) } else { Color::srgb(0.75, 1.0, 0.75) };
     let shade = TextShadow { offset: Vec2::splat(1.5), color: Color::srgba(0.0, 0.0, 0.0, if shadow { 0.8 } else { 0.0 }) };
+    let full_width = || Node { width: Val::Percent(100.0), ..default() };
     commands.spawn((
         ConsoleRoot,
         PointerState::None,
@@ -1456,30 +2271,107 @@ fn spawn(commands: &mut Commands, shadow: bool) {
         GlobalZIndex(120),
         children![
             // The details of the selected reference, over the scrollback.
-            (Part::Selected, Text::new(""), font(15.0), TextColor(Color::srgb(1.0, 0.95, 0.6))),
-            (Part::Scroll, Text::new(""), font(14.0), TextColor(green), shade),
-            (Part::Input, Text::new("> "), font(16.0), TextColor(Color::WHITE)),
+            (Part::Selected, full_width(), Text::new(""), font(15.0), TextColor(Color::srgb(1.0, 0.95, 0.6))),
+            (
+                Part::Scroll,
+                full_width(),
+                Text::new(""),
+                font(SCROLL_FONT_PX),
+                TextColor(green),
+                shade,
+                children![
+                    (ScrollSpan::Before, TextSpan::new(""), font(SCROLL_FONT_PX), TextColor(green), shade),
+                    (ScrollSpan::Selected, TextSpan::new(""), font(SCROLL_FONT_PX), TextColor(SEL_FG), TextBackgroundColor(SEL_BG)),
+                    (ScrollSpan::After, TextSpan::new(""), font(SCROLL_FONT_PX), TextColor(green), shade),
+                ],
+            ),
+            (
+                Part::Input,
+                full_width(),
+                Text::new(""),
+                font(INPUT_FONT_PX),
+                TextColor(Color::WHITE),
+                children![
+                    (InputSpan::Prompt, TextSpan::new(PROMPT_TEXT), font(INPUT_FONT_PX), TextColor(Color::srgb(0.85, 0.95, 1.0))),
+                    (InputSpan::Before, TextSpan::new(""), font(INPUT_FONT_PX), TextColor(Color::WHITE)),
+                    (InputSpan::Selected, TextSpan::new(""), font(INPUT_FONT_PX), TextColor(SEL_FG), TextBackgroundColor(SEL_BG)),
+                    (InputSpan::Caret, TextSpan::new("|"), font(INPUT_FONT_PX), TextColor(Color::WHITE)),
+                    (InputSpan::After, TextSpan::new(""), font(INPUT_FONT_PX), TextColor(Color::WHITE)),
+                ],
+            ),
         ],
     ));
 }
 
-fn draw(c: Res<Console>, mut texts: Query<(&Part, &mut Text)>, time: Res<Time<Real>>) {
+fn draw(
+    c: Res<Console>,
+    mut selected_texts: Query<(&Part, &mut Text)>,
+    mut input_spans: Query<(&InputSpan, &mut TextSpan, &mut TextColor), Without<ScrollSpan>>,
+    mut scroll_spans: Query<(&ScrollSpan, &mut TextSpan), Without<InputSpan>>,
+    time: Res<Time<Real>>,
+) {
     if !c.open {
         return;
     }
-    let end = c.lines.len().saturating_sub(c.scroll);
-    let start = end.saturating_sub(SHOWN);
-    let caret = if time.elapsed_secs().fract() < 0.5 { "_" } else { " " };
-    for (part, mut t) in &mut texts {
-        let want = match part {
-            Part::Scroll => c.lines[start..end].join("
-"),
-            Part::Input => format!("> {}{caret}", c.input),
-            Part::Selected if c.selected.is_some() => c.selected_text.clone(),
-            Part::Selected => "Click something to select it".to_string(),
+    let blink_on = time.elapsed_secs().fract() < 0.5;
+    for (part, mut t) in &mut selected_texts {
+        if *part == Part::Selected {
+            let want = if c.selected.is_some() {
+                c.selected_text.as_str()
+            } else {
+                "Click something to select it"
+            };
+            if t.0 != want {
+                t.0 = want.to_string();
+            }
+        }
+    }
+
+    let (scroll_before, scroll_sel, scroll_after) = c.scroll_display_parts();
+    for (span, mut t) in &mut scroll_spans {
+        let want = match span {
+            ScrollSpan::Before => scroll_before.as_str(),
+            ScrollSpan::Selected => scroll_sel.as_str(),
+            ScrollSpan::After => scroll_after.as_str(),
         };
         if t.0 != want {
-            t.0 = want;
+            t.0 = want.to_string();
+        }
+    }
+
+    let (in_before, in_sel, in_after, show_caret) = c.input_display_parts();
+    for (span, mut t, mut color) in &mut input_spans {
+        match span {
+            InputSpan::Prompt => {
+                if t.0 != PROMPT_TEXT {
+                    t.0 = PROMPT_TEXT.to_string();
+                }
+            }
+            InputSpan::Before => {
+                if t.0 != in_before {
+                    t.0 = in_before.to_string();
+                }
+            }
+            InputSpan::Selected => {
+                if t.0 != in_sel {
+                    t.0 = in_sel.to_string();
+                }
+            }
+            InputSpan::Caret => {
+                let want = if show_caret { "|" } else { "" };
+                if t.0 != want {
+                    t.0 = want.to_string();
+                }
+                let want_color = Color::srgba(1.0, 1.0, 1.0, if blink_on { 1.0 } else { 0.0 });
+                if color.0 != want_color {
+                    color.0 = want_color;
+                }
+            }
+            InputSpan::After => {
+                if t.0 != in_after {
+                    t.0 = in_after.to_string();
+                }
+            }
         }
     }
 }
@@ -1975,5 +2867,204 @@ mod tests {
         assert_eq!(call(rt, "player.GetAV Health"), ["GetActorValue on player >> 70.00"]);
         assert_eq!(call(rt, "r.GetAV Health"), ["r.GetAV Health >> 70"]);
         assert_eq!(call(rt, "player.GetAV Health + x"), ["player.GetAV Health + x >> 80"]);
+    }
+
+    #[derive(Default)]
+    struct MockClipboard(Option<String>);
+
+    impl ClipboardIo for MockClipboard {
+        fn read(&mut self) -> Option<String> {
+            self.0.clone()
+        }
+        fn write(&mut self, text: &str) -> bool {
+            self.0 = Some(text.to_string());
+            true
+        }
+    }
+
+    fn key_press(key_code: KeyCode, logical_key: Key, text: Option<&str>) -> KeyboardInput {
+        KeyboardInput {
+            key_code,
+            logical_key,
+            state: bevy::input::ButtonState::Pressed,
+            text: text.map(Into::into),
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        }
+    }
+
+    #[test]
+    fn text_field_cursor_navigation_word_jumps_and_utf8_safety() {
+        let mut c = Console { input: "echo.cmd caf\u{00e9}".into(), ..Default::default() };
+        assert_eq!(c.cursor_pos(), c.input.len());
+
+        // Single-char left across multibyte UTF-8 'é'
+        c.edit_key_with_mods(&Key::ArrowLeft, None, false, false, false);
+        assert_eq!(&c.input[c.cursor_pos()..], "\u{00e9}");
+        c.edit_key_with_mods(&Key::ArrowRight, None, false, false, false);
+        assert_eq!(c.cursor_pos(), c.input.len());
+
+        // Ctrl+Left jumps word-by-word across words and punctuation
+        c.edit_key_with_mods(&Key::ArrowLeft, None, true, false, false);
+        assert_eq!(&c.input[..c.cursor_pos()], "echo.cmd ");
+        c.edit_key_with_mods(&Key::ArrowLeft, None, true, false, false);
+        assert_eq!(&c.input[..c.cursor_pos()], "echo.");
+        c.edit_key_with_mods(&Key::ArrowLeft, None, true, false, false);
+        assert_eq!(&c.input[..c.cursor_pos()], "echo");
+        c.edit_key_with_mods(&Key::ArrowLeft, None, true, false, false);
+        assert_eq!(c.cursor_pos(), 0);
+
+        // Ctrl+Right jumps forward across words and punctuation
+        c.edit_key_with_mods(&Key::ArrowRight, None, true, false, false);
+        assert_eq!(&c.input[..c.cursor_pos()], "echo");
+        c.edit_key_with_mods(&Key::ArrowRight, None, true, false, false);
+        assert_eq!(&c.input[..c.cursor_pos()], "echo.");
+        c.edit_key_with_mods(&Key::ArrowRight, None, true, false, false);
+        assert_eq!(&c.input[..c.cursor_pos()], "echo.cmd");
+        c.edit_key_with_mods(&Key::End, None, false, false, false);
+        assert_eq!(c.cursor_pos(), c.input.len());
+        c.edit_key_with_mods(&Key::Home, None, false, false, false);
+        assert_eq!(c.cursor_pos(), 0);
+
+        // Mid-line typing inserts at cursor
+        c.edit_key_with_mods(&Key::ArrowRight, None, true, false, false); // after "echo"
+        c.edit_key_with_mods(&Key::Character("1".into()), Some("1"), false, false, false);
+        assert_eq!(c.input, "echo1.cmd caf\u{00e9}");
+        assert_eq!(c.cursor_pos(), 5);
+    }
+
+    #[test]
+    fn text_field_shift_selection_delete_and_ctrl_word_deletes() {
+        let mut c = Console { input: "setstage demo alpha".into(), ..Default::default() };
+
+        // Shift+Ctrl+Left selects "alpha"
+        c.edit_key_with_mods(&Key::ArrowLeft, None, true, true, false);
+        assert_eq!(c.selected_input_text(), Some("alpha"));
+        assert_eq!(c.input_display_parts(), ("setstage demo ", "alpha", "", false));
+
+        // Plain ArrowLeft collapses to left edge of selection
+        c.edit_key_with_mods(&Key::ArrowLeft, None, false, false, false);
+        assert_eq!(c.selected_input_text(), None);
+        assert_eq!(&c.input[..c.cursor_pos()], "setstage demo ");
+
+        // Shift+End selects to end, then typing replaces selection
+        c.edit_key_with_mods(&Key::End, None, false, true, false);
+        assert_eq!(c.selected_input_text(), Some("alpha"));
+        c.edit_key_with_mods(&Key::Character("beta".into()), Some("beta"), false, false, false);
+        assert_eq!(c.input, "setstage demo beta");
+        assert_eq!(c.selected_input_text(), None);
+
+        // Shift+Home selects all, plain ArrowRight collapses to end
+        c.edit_key_with_mods(&Key::Home, None, false, true, false);
+        assert_eq!(c.selected_input_text(), Some("setstage demo beta"));
+        c.edit_key_with_mods(&Key::ArrowRight, None, false, false, false);
+        assert_eq!(c.cursor_pos(), c.input.len());
+
+        // Ctrl+Backspace deletes previous word ("beta"), then regular Delete forward-deletes
+        c.edit_key_with_mods(&Key::Backspace, None, true, false, false);
+        assert_eq!(c.input, "setstage demo ");
+        c.edit_key_with_mods(&Key::Home, None, false, false, false);
+        c.edit_key_with_mods(&Key::Delete, None, false, false, false);
+        assert_eq!(c.input, "etstage demo ");
+        c.edit_key_with_mods(&Key::Delete, None, true, false, false);
+        assert_eq!(c.input, " demo ");
+    }
+
+    #[test]
+    fn ctrl_a_c_x_v_work_with_input_and_output_selection() {
+        let mut c = Console {
+            input: "echo hello world 100".into(),
+            lines: vec!["line zero".into(), "line one".into(), "line two".into()],
+            ..Default::default()
+        };
+        let mut clip = MockClipboard::default();
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::ControlLeft);
+
+        let a = key_press(KeyCode::KeyA, Key::Character("a".into()), Some("a"));
+        let cp = key_press(KeyCode::KeyC, Key::Character("c".into()), Some("c"));
+        let cut = key_press(KeyCode::KeyX, Key::Character("x".into()), Some("x"));
+        let paste = key_press(KeyCode::KeyV, Key::Character("v".into()), Some("v"));
+
+        // Ctrl+A selects all input, Ctrl+C copies it
+        c.type_keys_with_clipboard(&[a.clone(), cp.clone()], &keys, &mut Vec::new(), &mut clip);
+        assert_eq!(c.selected_input_text(), Some("echo hello world 100"));
+        assert_eq!(clip.0.as_deref(), Some("echo hello world 100"));
+
+        // Ctrl+X cuts selection to clipboard and empties input
+        c.type_keys_with_clipboard(&[cut], &keys, &mut Vec::new(), &mut clip);
+        assert_eq!(c.input, "");
+        assert_eq!(c.cursor_pos(), 0);
+        assert_eq!(clip.0.as_deref(), Some("echo hello world 100"));
+
+        // Ctrl+V pastes back at cursor
+        c.type_keys_with_clipboard(&[paste.clone()], &keys, &mut Vec::new(), &mut clip);
+        assert_eq!(c.input, "echo hello world 100");
+
+        // Replace middle word via Ctrl+V
+        c.select_input_click(6, 2, false); // double-click on "hello"
+        assert_eq!(c.selected_input_text(), Some("hello"));
+        clip.0 = Some("goodbye".into());
+        c.type_keys_with_clipboard(&[paste], &keys, &mut Vec::new(), &mut clip);
+        assert_eq!(c.input, "echo goodbye world 100");
+
+        // Empty input + output focused: Ctrl+A selects visible output, Ctrl+C copies it
+        c.input.clear();
+        c.cursor = Some(0);
+        c.output_focused = true;
+        c.type_keys_with_clipboard(&[a, cp], &keys, &mut Vec::new(), &mut clip);
+        assert_eq!(clip.0.as_deref(), Some("line zero\nline one\nline two"));
+    }
+
+    #[test]
+    fn mouse_clicks_double_triple_and_multiline_output_selection() {
+        let mut c = Console {
+            input: "echo.cmd value".into(),
+            lines: vec!["first line".into(), "second word here".into(), "third line".into()],
+            ..Default::default()
+        };
+
+        // Single click places caret, double click selects word, triple click selects full line
+        c.select_input_click(6, 1, false);
+        c.end_drag();
+        assert_eq!(c.cursor_pos(), 6);
+        assert_eq!(c.selected_input_text(), None);
+
+        c.select_input_click(6, 2, false);
+        assert_eq!(c.selected_input_text(), Some("cmd"));
+
+        c.select_input_click(6, 3, false);
+        assert_eq!(c.selected_input_text(), Some("echo.cmd value"));
+
+        // Output double-click (word) and triple-click (line)
+        c.select_output_click(OutputPos { line: 1, col: 8 }, 2, false);
+        assert_eq!(c.selected_output_text().as_deref(), Some("word"));
+
+        c.select_output_click(OutputPos { line: 1, col: 8 }, 3, false);
+        assert_eq!(c.selected_output_text().as_deref(), Some("second word here"));
+
+        // Drag across multiple lines (backwards too) and verify display split
+        c.select_output_click(OutputPos { line: 2, col: 5 }, 1, false);
+        c.drag_output_to(OutputPos { line: 0, col: 6 });
+        c.end_drag();
+        assert_eq!(c.selected_output_text().as_deref(), Some("line\nsecond word here\nthird"));
+        let (before, sel, after) = c.scroll_display_parts();
+        assert_eq!(before, "first ");
+        assert_eq!(sel, "line\nsecond word here\nthird");
+        assert_eq!(after, " line");
+
+        // Hit-testing helper clamps gracefully
+        assert_eq!(input_byte_at_x(0.0, PROMPT_TEXT, &c.input, None, 1.0), 0);
+        assert_eq!(input_byte_at_x(10_000.0, PROMPT_TEXT, &c.input, None, 1.0), c.input.len());
+
+        // AltGr (ControlLeft + AltRight) inserts printable punctuation on international layouts
+        let mut altgr_console = Console { input: "a".into(), ..Default::default() };
+        let mut altgr_keys = ButtonInput::<KeyCode>::default();
+        altgr_keys.press(KeyCode::ControlLeft);
+        altgr_keys.press(KeyCode::AltRight);
+        let lbracket = key_press(KeyCode::Digit8, Key::Character("[".into()), Some("["));
+        let mut clip = MockClipboard::default();
+        altgr_console.type_keys_with_clipboard(&[lbracket], &altgr_keys, &mut Vec::new(), &mut clip);
+        assert_eq!(altgr_console.input, "a[");
     }
 }

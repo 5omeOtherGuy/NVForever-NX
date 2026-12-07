@@ -54,6 +54,12 @@ one is broken. Read §1–§4 for how the page works.
    rows hidden so far, where the owner asked: the upscaler's own rows (Upscaling Mode, DLSS
    Model, FSR Library, Anti-Aliasing), Generated Frames, the colour channels unless Custom,
    the controller rows, and Advanced Movement's categories while its Global Toggle is off.
+   Two rows are Lobby-only [design]: `kill-in-conversation` and
+   `extra-coop-games` are the host's choices for the session, so they are on the pause menu's
+   Lobby page (`lobby.rs`) and not on the game's Settings page (`set_shown_when(.., |_| false)`
+   in `coop_talk.rs` and `extra_games.rs`). `SHOWN_WITH` hides a row by another list row's
+   choice and cannot say "never", so the launcher keeps listing both (greyed without Co-op,
+   by `NEEDS`): that is intended, not drift, and the layout check counts them as shown there.
 7. **Words**: write the label in sentence case; the page shows it in Title Case in English,
    and so in another language until its file has a line for it (`pause::on_page`: the short words a, an, the, and, but, or, nor, for, so, yet, as,
    at, by, in, of, off, on, per, to, via stay lower case inside a label). A word written with
@@ -87,6 +93,17 @@ reads the field with the parse the notes had (each `--name` once, a value after 
 ignored, one the text is "a part of" left out), so every row names the same switches as
 before: in a test run a switch given keeps its rows at the command line's state over the
 INI's (`GivenSwitches`, `apply_stored`, `after_ini`), as #1382 has it.
+
+**Outside the play mode** [design: #5085, #5229]: a benchmark run with
+`--benchmark-settings stored` registers the renderer's Graphics and Display rows without the
+page (nvforever `settings::register_for_benchmark`, not the play mode's rows), reads them
+from the INI once through `nvf_play::settings::setup_rows_only` and lets the file go, so it
+never writes it. Its switches given on the command line win as in any measured run. Which
+rows it leaves out and why: `BENCHMARK_ABSENT` and docs/design/benchmark-mode.md, "Stored
+settings". A row added to the Graphics or Display tab is read by such a run unless it is
+added to that list; the test that keeps the list says which. The Frame rate counter rows are
+on it: every benchmark draws its own overlay, the frame rate row and graph, whatever they
+say [design: #5086] (benchmark-mode.md, "Overlay").
 
 ## 2. The layout table
 
@@ -193,6 +210,13 @@ after `resolution`: a list, so before the switch `borderless`), #3783's `occlusi
 `PipBoyGlance` (NVF Features › Gameplay, after `sprint`: the owner's word, 2026-11-27). The
 original puts the HUD and Pip-Boy colours and the crosshair in its Display category
 [observed: #1953], hence Interface there.
+
+The glance's two page controls (Controls, Glance Previous Page and Next Page: STATS, ITEMS, DATA) are the one exception to
+"a new NVForever control ships unbound": they are Q and E, but only inside the glance's input
+mode (`bindings::Control::in_glance`, `ControlHold`). While the glance is up the game's other
+controls are held, so Q and E (Auto Move and Activate in the game) do nothing else; with it
+down the two controls are not read. They may share a key with a game control, never with
+each other (a rebind swaps them, whatever the Duplicate Binds tweak says) [design].
 
 **How the table is applied** (`resolve_layout`) [design: #1953]:
 
@@ -644,8 +668,8 @@ unavailable and game-GPU wording uses `lang/*.toml`.
 
 | Existing setting | Systems and scope [design: `perf_overlay/usage.rs`] |
 |---|---|
-| `fps-counter-cpu` | Windows PDH machine use and process time; Linux `/proc/stat` machine use and `/proc/self/stat` process time. Other systems show Not available. |
-| `fps-counter-gpu` | Windows PDH busiest engine over all programs. Linux tries runtime NVML, readable amdgpu `gpu_busy_percent`, then DRM client nanosecond counters. Unsupported telemetry shows Not available. |
+| `fps-counter-cpu` | Windows PDH machine use and process time; Linux `/proc/stat` machine use and `/proc/self/stat` process time; macOS `host_statistics(HOST_CPU_LOAD_INFO)` machine use and `getrusage` process time. Other systems show Not available. |
+| `fps-counter-gpu` | Windows PDH busiest engine over all programs. Linux tries runtime NVML, readable amdgpu `gpu_busy_percent`, then DRM client nanosecond counters. macOS reads the first `IOAccelerator`'s `PerformanceStatistics` → `Device Utilization %`, the whole GPU over all programs [observed: Apple M5 Pro, macOS 27.2, `ioreg -r -c IOAccelerator`]. Unsupported telemetry shows Not available. |
 
 [design, #2249] `usage::linux::GPU_SOURCE_ORDER` prefers NVML then amdgpu to keep
 whole-device use where available; DRM is the fallback and shows **game 71%**, for
@@ -654,7 +678,9 @@ a device to the renderer on a multi-GPU machine. Selection occurs at the first G
 request, logs once (including no available source), and keeps its reader. DRM rescans
 fdinfo each requested second so clients opened later can start reporting. A lost
 selected source shows unavailable; restarting retries the higher-priority sources.
-Hidden overlays and disabled GPU rows reset DRM rate baselines. The first numeric
+Hidden overlays and disabled GPU rows reset DRM rate baselines. The sampler thread
+starts only once a CPU, GPU or RAM row shows, and stops collecting while none does; the
+frame rate, graph, VRAM, split, loaded and upscaling rows never read it [design: #5086]. The first numeric
 Windows usage log stays unchanged; a separate availability log waits at most ten
 half-second updates with both usage rows enabled, then spells out missing parts.
 

@@ -368,6 +368,9 @@ pub(crate) fn prepare(
             }
             jitter.offset = Vec2::ZERO;
             bias.0 = 0.0;
+            if let Some(mut ao) = ao {
+                ao.variant.w = 0.0;
+            }
             commands.entity(entity).remove::<(PreparedUpscale, MainPassResolutionOverride)>();
             continue;
         }
@@ -384,6 +387,9 @@ pub(crate) fn prepare(
         let Some(policy) = policy else {
             jitter.offset = Vec2::ZERO;
             bias.0 = 0.0;
+            if let Some(mut ao) = ao {
+                ao.variant.w = 0.0;
+            }
             commands.entity(entity).remove::<(PreparedUpscale, MainPassResolutionOverride)>();
             continue;
         };

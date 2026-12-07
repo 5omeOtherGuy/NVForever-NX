@@ -365,6 +365,9 @@ keeps the history at 15 frames a second and up (unit test
 worked out at FSR's render size between the depth prepass and the main pass, which draws at
 that size and reads it, so FSR accumulates it with the lit scene. What follows is the picture
 placement, now the fallback (`NVF_PLAY_DEBUG_AO=post`); `NVF_AO_BEFORE_FSR` applies to it only.
+Since #5170 `NVF_AO_BEFORE_FSR` is a developer aid: it is read only in builds with the aids
+(tests, debug builds, the `dev-aids` feature; `crate::dev_aids::var`,
+graphics-enhanced.md §3.23), and a release build always runs the occlusion before FSR.
 
 **Since 2026-11-08 it runs before FSR** (`ssao.rs` `ao_before_fsr`): at FSR's render size,
 from the depth prepass as drawn (before `expand_depth`), at half that size, and multiplied
@@ -375,8 +378,9 @@ scene and smoothed by FSR instead of being worked out again, unsmoothed, on ever
 the upscaled picture. Its largest radius on the screen is scaled to the render size, so it
 covers what it did at the display size. It darkens the HDR light before tonemapping, so
 bright surfaces lose less of their brightness than when it is multiplied into the
-tonemapped picture. `NVF_AO_BEFORE_FSR=0` brings back the way below, for comparisons;
-without FSR the pass is unchanged.
+tonemapped picture. `NVF_AO_BEFORE_FSR=0` brings back the way below, for comparisons (a
+developer aid since #5170, see above; there the occlusion reads the expanded depth at every
+step and its depth pyramid is not built); without FSR the pass is unchanged.
 
 Before: `ssao.wesl` ran after FSR on the expanded depth, where one render texel covers 1.5
 to 3 pixels. It took each normal from the neighbouring pixels, and there it found the same

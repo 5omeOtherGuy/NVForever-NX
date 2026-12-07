@@ -1591,6 +1591,97 @@ impl Ui {
         true
     }
 
+    /// A script's write by path (`SetUIFloat`, `SetUIFloatAlt`, `SetUIString`,
+    /// `SetUIStringEx`, `SetUIStringAlt`): the trait gives up its file's expression, so a
+    /// later change in what that expression read does not work the script's value out
+    /// again. The trait stays a plain value until its menu file is loaded again. The
+    /// engine's own writes ([`Ui::set`], [`Ui::set_trait`]) keep the expression. False when
+    /// the path names no trait, as [`Ui::set`].
+    /// [hypothesis, from the original's behaviour with mods made for it: its HUD writes the
+    /// pieces' `visible` (0 under a menu, hud.md §14.3; `ReticleCenter` 0 while aiming,
+    /// §14.1), yet a mod tile whose `visible` copies those pieces and that its scripts hide
+    /// with `SetUIFloat … visible 0` stays hidden there after a menu closes (Forced Entry's
+    /// `S6S\ForcedEntry.xml`, shown only on a locked object under the crosshair). Held only
+    /// until the sources changed, NVForever showed it again with its file text
+    /// ("HP: 0/100") over rocks and open ground. menu-xml.md §6 open question 3.]
+    pub fn set_by_script(&mut self, path: &str, count: Count, v: Value) -> bool {
+        let Some((t, k)) = self.find_trait_counted_cached(path, count) else { return false };
+        self.drop_expression(t, k);
+        self.set_at(t, k, v);
+        true
+    }
+
+    /// The live tile and missing user trait named by a path with exactly one complete
+    /// tile match under a menu root [design: menu-xml.md §5]. This does not check the menu's game lifetime.
+    pub fn missing_user_trait_target<'a>(&self, path: &'a str, count: Count) -> Option<(TileId, &'a str)> {
+        let mut stack = [""; 16];
+        let mut heap = Vec::new();
+        let (name, tiles) = split_slice(path, &mut stack, &mut heap).split_last()?;
+        if !name.starts_with('_') || name.len() < 2 {
+            return None;
+        }
+        let (root, children) = tiles.split_first()?;
+        let mut found = None;
+        let pseudo_roots = [self.screen, self.strings, self.globals];
+        for tile in self.roots.iter().copied().filter(|&t| {
+            let tile = self.tile(t);
+            self.is_live(t)
+                && !pseudo_roots.contains(&Some(t))
+                && tile.kind.eq_ignore_ascii_case("menu")
+                && tile.name.eq_ignore_ascii_case(root)
+        }) {
+            if !self.record_unique_match(tile, children, count, &mut found) {
+                return None;
+            }
+        }
+        found.filter(|&tile| self.tile(tile).trait_index(name).is_none()).map(|tile| (tile, *name))
+    }
+
+    /// Record the first complete path and stop searching as soon as there are two.
+    fn record_unique_match(&self, at: TileId, segs: &[&str], count: Count, found: &mut Option<TileId>) -> bool {
+        let Some((seg, rest)) = segs.split_first() else { return found.replace(at).is_none() };
+        let (name, index) = parse_seg(seg);
+        if let Some(index) = index {
+            return self.find_indexed_child(at, name, index, count)
+                .is_none_or(|child| self.record_unique_match(child, rest, count, found));
+        }
+        self.tile(at)
+            .children
+            .iter()
+            .copied()
+            .filter(|&child| name == "*" || self.tile(child).name.eq_ignore_ascii_case(name))
+            .all(|child| self.record_unique_match(child, rest, count, found))
+    }
+
+    /// `ModUIFloat`: adds to a trait by path as [`Ui::mod_float`], the trait kept as a
+    /// script's write ([`Ui::set_by_script`]).
+    pub fn mod_float_by_script(&mut self, path: &str, by: f64) -> bool {
+        let Some((t, k)) = self.find_trait_counted_cached(path, Count::FromLast) else { return false };
+        let v = self.tile(t).traits[k].value.num() + by;
+        self.drop_expression(t, k);
+        self.set_at(t, k, Value::Num(v));
+        true
+    }
+
+    /// Makes an expression trait a plain value holding what it holds now [design]: its
+    /// subscriptions forgotten and its sources cleared, so no update works it out again.
+    /// Nothing for a plain trait.
+    fn drop_expression(&mut self, t: TileId, k: usize) {
+        let slot = t.index as usize;
+        if self.tiles[slot].traits[k].expr.is_none() {
+            return;
+        }
+        self.forget_expression(t, k as u32);
+        let tr = &mut self.tiles[slot].traits[k];
+        tr.expr = None;
+        tr.sources.clear();
+        tr.struct_deps.clear();
+        tr.seen_valid = false;
+        self.tiles[slot].unmark_expr_trait(k as u32);
+        let key = (t.index, k as u32);
+        self.dirty_exprs.retain(|d| *d != key);
+    }
+
     /// Sets a tile's trait by name, making it when it is not there (the engine's own
     /// writes: the game code's `io()` traits, `screen()`'s size).
     /// Nothing for an id whose tile is unloaded.
@@ -2258,6 +2349,13 @@ impl Ui {
         } else {
             self.reshaped_run = 0;
         }
+        self.update_values()
+    }
+
+    /// The trait pass of [`Ui::update`] without its frame bookkeeping (the count of
+    /// frames that reshaped the tree is left alone). For a script that reads a trait in the
+    /// middle of a frame, right after it changed the tree.
+    pub fn update_values(&mut self) -> usize {
         if !self.dirty {
             return 0;
         }
@@ -2311,7 +2409,10 @@ impl Ui {
             }
         }
         self.dirty_exprs = next_wave;
-        self.warnings.push(format!("update: traits still changing after {MAX_PASSES} passes (a loop?)"));
+        let loop_warning = format!("update: traits still changing after {MAX_PASSES} passes (a loop?)");
+        if self.warnings.last() != Some(&loop_warning) {
+            self.warnings.push(loop_warning);
+        }
         changed
     }
 

@@ -1030,6 +1030,21 @@ impl Ui {
                 self.fill(src, target, &[node], 0, &origin);
                 self.uio.decisions[i].applied += 1;
                 self.uio.decisions[i].reason = "applied".into();
+            } else if let Some(ref tile_name) = entry.tile {
+                if let Some((owner, tmpl_idx)) = self.template_containing_tile(id, tile_name) {
+                    // [design] Mirror Target::Prefab's template-body patching for
+                    // Target::Menu: expand includes and append into the named tile inside
+                    // the template body so later instantiations inherit the injection.
+                    let node = uio_include(&entry.include);
+                    let expanded = self.expand_includes(src, &[node], 0);
+                    let slot = self.slot(owner).expect("a loaded tile");
+                    if let Some(nodes) = named_nodes(&mut self.tiles[slot].templates[tmpl_idx].body, tile_name) {
+                        nodes.extend(expanded);
+                        self.bump_shape(owner);
+                        self.uio.decisions[i].applied += 1;
+                        self.uio.decisions[i].reason = "applied".into();
+                    }
+                }
             }
         }
         Ok(id)
@@ -1042,6 +1057,18 @@ impl Ui {
                 return Some(id);
             }
             stack.extend(self.tile(id).children.iter().rev().copied());
+        }
+        None
+    }
+
+    fn template_containing_tile(&self, root: TileId, name: &str) -> Option<(TileId, usize)> {
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            let tile = self.tile(id);
+            if let Some(idx) = tile.templates.iter().position(|tp| has_named_node(&tp.body, name)) {
+                return Some((id, idx));
+            }
+            stack.extend(tile.children.iter().rev().copied());
         }
         None
     }
@@ -2655,6 +2682,20 @@ fn uio_include(file: &str) -> Node {
         attrs: vec![("src".into(), file.into()), ("nvf_uio".into(), "true".into())],
         ..Element::default()
     })
+}
+
+fn has_named_node(nodes: &[Node], name: &str) -> bool {
+    for node in nodes {
+        if let Node::Element(e) = node {
+            if is_tile(e) && e.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(name)) {
+                return true;
+            }
+            if has_named_node(&e.children, name) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn named_nodes<'a>(nodes: &'a mut [Node], name: &str) -> Option<&'a mut Vec<Node>> {

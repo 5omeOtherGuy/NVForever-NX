@@ -100,7 +100,7 @@ pub fn calls_unknown(p: &Program, table: &FunctionTable) -> bool {
             Stmt::Unmatched { cond, .. } => cond.as_ref().is_some_and(|c| expr(c, h)),
             // An extended statement calls only what its tree names.
             Stmt::While { body, .. } | Stmt::ForEach { body, .. } => stmts(body, h),
-            Stmt::Return | Stmt::Raw { .. } | Stmt::Let { .. } | Stmt::Eval { .. } | Stmt::Label { .. } | Stmt::GoTo { .. } | Stmt::Break | Stmt::Continue => false,
+            Stmt::Return | Stmt::Raw { .. } | Stmt::Let { .. } | Stmt::Eval { .. } | Stmt::Label { .. } | Stmt::GoTo { .. } | Stmt::GoToExpr { .. } | Stmt::Break | Stmt::Continue => false,
         })
     }
     stmts(&p.top, table) || p.blocks.iter().any(|b| stmts(&b.body, table))

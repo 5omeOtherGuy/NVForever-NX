@@ -527,6 +527,28 @@ impl Game<'_> {
         self.note_fast_travel_to(marker);
     }
 
+    /// Return whether confirmed travel may start. A pre-travel callback cannot start
+    /// another trip while the current callback chain is deciding the first one.
+    /// The GECK Wiki lists player, marker and worldspace in that order and documents
+    /// a sticky zero veto. The example alone includes distance [hypothesis].
+    pub fn itr_pre_fast_travel_allows(&mut self, marker: FormId, world: Option<FormId>, distance: f32) -> bool {
+        const EVENT: &str = "ITR:OnPreFastTravel";
+        if self.handling_event(EVENT) {
+            return false;
+        }
+        if !self.handled("itr:onprefasttravel") {
+            return true;
+        }
+        self.dispatch_pre_event(EVENT, Some(FormId::PLAYER_REF), None, true, |_| {
+            vec![
+                XVal::Ref(FormId::PLAYER_REF.0),
+                XVal::Ref(marker.0),
+                XVal::Ref(world.map_or(0, |w| w.0)),
+                XVal::Num(f64::from(distance)),
+            ]
+        })
+    }
+
     /// Attempt to fast-travel the player to `marker`: checks `can_fast_travel`
     /// (`EnableFastTravel 0`, cell/world flags, air, combat, hostiles near,
     /// encumbrance without Long Haul) and verifies `marker` is a placed, travelable
@@ -546,8 +568,13 @@ impl Game<'_> {
         else {
             return false;
         };
-        let cell = dest_cell.map(|c| self.world.placed.exterior_cell_at(c, dest_pos).unwrap_or(c));
         let from = self.world.peek(FormId::PLAYER_REF).map(|p| (p.cell, p.pos));
+        let world = dest_cell.and_then(|cell| self.world.placed.world_of(cell));
+        let distance = from.map_or(0.0, |(_, pos)| (dest_pos[0] - pos[0]).hypot(dest_pos[1] - pos[1]));
+        if !self.itr_pre_fast_travel_allows(marker, world, distance) {
+            return false;
+        }
+        let cell = dest_cell.map(|c| self.world.placed.exterior_cell_at(c, dest_pos).unwrap_or(c));
         if let Ok(p) = self.world.get(FormId::PLAYER_REF) {
             (p.cell, p.pos, p.rot) = (cell, dest_pos, [0.0, 0.0, dest_rot[2]]);
         }

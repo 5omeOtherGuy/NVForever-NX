@@ -116,6 +116,19 @@ Every count is the player's; others' deeds count nothing [design].
 - Saved: `PlayerState::challenges` (progress, the part step, completed, times, unlocked,
   not recurring). The queued rewards are not saved.
 
+### ChallengeLocked
+
+[ChallengeLocked](https://geckwiki.com/index.php?title=ChallengeLocked) documents
+its challenge argument and the Start Disabled flag [documented: GECK wiki]. The
+existing script schema maps the condition to index 607.
+[UnlockChallenge](https://geckwiki.com/index.php?title=UnlockChallenge) documents
+how the challenge is enabled for progression [documented: GECK wiki].
+
+- [hypothesis] Both the script call (opcode `0x125F`) and CTDA condition (index
+  `607`) return 1 when `START_DISABLED && !unlocked` and 0 otherwise. An absent,
+  unknown, or non-challenge form returns 0. The query leaves the challenge state
+  intact.
+
 ## 5. The Pip-Boy list
 
 The DATA page's Notes tab has the button "Challenges" with "R)" (pipboy.md §5); the

@@ -693,7 +693,13 @@ rules; what NVForever decides where they are open is tagged here.
   ones [documented: NVSE Event Handling], and OnDeath before the OnDeath block [order
   hypothesis]; LoadGame (the save's file name) and PostLoadGame (1) after a load, SaveGame
   (the save's name) before a save is taken [documented: NVSE Event Handling, session
-  events]. A firing point costs nothing while no handler is registered.
+  events; GECK wiki SetEventHandlerAlt example (`https://geckwiki.com/index.php?title=SetEventHandlerAlt`,
+  checked 2026-12-07: `SetEventHandlerAlt "LoadGame" FnOnLoadGame 1::"Save 185 c69 Primm 01 54 17.fos"`)].
+  `Game::dispatch_event` normalizes both `SaveGame` (bare stem from
+  `engine/nvf-play/src/save.rs`) and `LoadGame` (`.nvfsave` filename from
+  `engine/nvf-play/src/script.rs`, `run_scripts`) to `<stem>.fos` while leaving `GetSaveName`
+  (`ext-sup4.md`) untouched [design: pending a committed original-game probe]. A firing
+  point costs nothing while no handler is registered.
 - **Sessions.** NVForever starts the engine again to load a save, so every load begins a
   new session: SetEventHandler registrations end there, and GetGameRestarted is true
   again for every script, which is when mods register them [documented: SetEventHandler,

@@ -77,3 +77,42 @@ fn sun_casters_over_slice_skips_shared_mirror_and_held_cascades() {
     assert_eq!(vis.entities[&mirror_cam][0].entities, vec![far_caster], "shared mirror view must be skipped");
     assert_eq!(vis.entities[&mirror_cam][1].entities, vec![far_caster]);
 }
+
+#[test]
+fn sun_casters_over_slice_restricts_grass_chunks_to_cascade_zero() {
+    let mut world = World::new();
+    let main_cam = world.spawn((GlobalTransform::IDENTITY, Projection::Perspective(PerspectiveProjection::default()))).id();
+    // Place both a grass chunk and a normal prop right in front of the camera (z = -50),
+    // inside both cascade 0 and cascade 1.
+    let grass_caster = world.spawn((
+        Aabb::from_min_max(Vec3::splat(-5.0), Vec3::splat(5.0)),
+        GlobalTransform::from_xyz(0.0, 0.0, -50.0),
+        crate::grass::GrassChunk::test_stub(),
+    )).id();
+    let rock_caster = world.spawn((
+        Aabb::from_min_max(Vec3::splat(-5.0), Vec3::splat(5.0)),
+        GlobalTransform::from_xyz(0.0, 0.0, -50.0),
+    )).id();
+
+    let mut visible = CascadesVisibleEntities::default();
+    visible.entities.insert(main_cam, vec![
+        VisibleMeshEntities { entities: vec![grass_caster, rock_caster] },
+        VisibleMeshEntities { entities: vec![grass_caster, rock_caster] },
+    ]);
+    let mut cascades = Cascades::default();
+    let dummy_cascade = || Cascade {
+        world_from_cascade: Mat4::IDENTITY,
+        clip_from_cascade: Mat4::IDENTITY,
+        clip_from_world: Mat4::IDENTITY,
+        texel_size: 1.0,
+    };
+    cascades.cascades.insert(main_cam, vec![dummy_cascade(), dummy_cascade()]);
+    let config = CascadeShadowConfig { bounds: vec![100.0, 400.0], overlap_proportion: 0.2, minimum_distance: 5.0 };
+    let sun = world.spawn((Sun, visible, cascades, config, GlobalTransform::IDENTITY)).id();
+
+    world.run_system_once(sun_casters_over_slice).unwrap();
+
+    let vis = world.get::<CascadesVisibleEntities>(sun).unwrap();
+    assert_eq!(vis.entities[&main_cam][0].entities, vec![grass_caster, rock_caster], "grass casts in cascade 0");
+    assert_eq!(vis.entities[&main_cam][1].entities, vec![rock_caster], "grass stripped from cascade 1+");
+}

@@ -13,7 +13,7 @@
 //! Safety nets ([`safe`]): an interior start or door destination with nothing under it
 //! moves to the nearest door arrival into the cell; a player who falls out of an
 //! interior's geometry goes back to where they last stood. Test aid
-//! `NVF_PLAY_TEST_NEAR=<reference FormID, hex>`: start on a standing spot from which that
+//! `NVF_PLAY_TEST_NEAR=<reference FormID, hex, or its editor id>`: start on a standing spot from which that
 //! reference can be activated, looking at it.
 
 pub mod safe;
@@ -97,7 +97,9 @@ pub struct Player {
     /// The rotation of the first-person view this frame (game space, of a node looking
     /// along its +Y with +Z up), when the body's animation turns the view (an idle that
     /// drives the camera node, a body lying on a bed); the heading and pitch give it
-    /// otherwise.
+    /// otherwise. A conversation's close-up eases all but an idle's out as it comes in,
+    /// and back as it goes (nvforever's `player_body::TalkZoom`,
+    /// docs/design/dialogue-play.md §8.8).
     pub body_view: Option<Quat>,
     /// Where the game last put the player (the start of a game, a door, a script's
     /// move), until the player moves by themselves. The collision may have pushed the
@@ -592,6 +594,12 @@ fn movement_weight_pick(w: &mut World, name: &str) -> bool {
 fn init_player(mut commands: Commands, d: Res<PlayWorld>, sim: Res<SimState>, mut near: ResMut<NearAid>) {
     let [x, y, z] = d.eye;
     let mut feet = [x, y, z - EYE_HEIGHT];
+    if let Some(name) = near.named.take() {
+        match sim.refs.by_edid(&name) {
+            Some(id) => near.target = Some(id.0),
+            None => warn!("NVF_PLAY_TEST_NEAR: no reference named {name:?} in the load order"),
+        }
+    }
     if let Some(id) = near.target {
         // Where the reference stands, so physics streams its cells; only in the space played.
         let here = sim.refs.get(FormId(id)).filter(|r| match d.interior {
@@ -1001,6 +1009,10 @@ impl Default for ReloadPace {
     }
 }
 
+/// The step's settings: the tweaks, the console's control of the player, and what the other
+/// co-op players are doing ([`crate::coop_hold`]).
+type StepSettings<'w> = (Option<Res<'w, crate::tweaks::TweakSettings>>, Option<ResMut<'w, PlayerControl>>, Option<Res<'w, crate::coop_hold::CoopHold>>);
+
 /// What slows or speeds the player's steps: crippled legs, a two-handed weapon's run, the
 /// Modify Run Speed perks, a reload, Speed Mult and body armour, and `SetPCToddler`.
 type Paces<'w> = (
@@ -1396,10 +1408,13 @@ fn place_initial(mut phys: ResMut<PhysState>, mut player: ResMut<Player>, mut ne
     );
 }
 
-/// Test aid `NVF_PLAY_TEST_NEAR=<reference FormID, hex>`: start next to this reference.
+/// Test aid `NVF_PLAY_TEST_NEAR=<reference FormID, hex or editor id>`: start next to this
+/// reference (an editor id is looked up in the load order when the world starts).
 #[derive(Resource, Default)]
 struct NearAid {
     target: Option<u32>,
+    /// An editor id still to look up.
+    named: Option<String>,
     /// The reference's position until the start is placed.
     pos: Option<[f32; 3]>,
     /// The start asked for (`--pos` or the cell's), kept when no spot is found.
@@ -1411,6 +1426,7 @@ impl NearAid {
         let Ok(v) = std::env::var("NVF_PLAY_TEST_NEAR") else { return NearAid::default() };
         match v.trim().parse::<FormId>() {
             Ok(id) => NearAid { target: Some(id.0), ..default() },
+            Err(_) if !v.trim().is_empty() => NearAid { named: Some(v.trim().to_string()), ..default() },
             Err(e) => {
                 warn!("NVF_PLAY_TEST_NEAR: {e}");
                 NearAid::default()
@@ -1558,8 +1574,8 @@ const FELL_THROUGH: f32 = 1000.0;
 /// standing up is refused because headroom is blocked, keep `intent.sneak` and
 /// `control.sneak` crouched so camera height, movement speed, and `IsSneaking` stay in sync
 /// with the collider [design: `docs/spec-notes/sneak-bounding-box.md`].
-fn sync_sneak_heights(p: &mut PhysState, intent: &mut MoveIntent, control: Option<&mut PlayerControl>) {
-    if let Some(c) = p.player.as_mut() {
+fn sync_sneak_heights(p: &mut PhysState, intent: &mut MoveIntent, control: Option<&mut PlayerControl>, own_body: bool) {
+    if let Some(c) = p.player.as_mut().filter(|_| own_body) {
         let want_height = if p.sneak_bounding_box_fix && intent.sneak && !c.swimming {
             fnv_phys::character::HEIGHT * fnv_phys::character::CROUCH_HEIGHT_SCALE
         } else {
@@ -1605,9 +1621,12 @@ fn step(
     (mut seat, mut landed): (ResMut<crate::furniture::PlayerSeat>, MessageWriter<crate::rumble::Landed>),
     (mut blocks, noclip, mut inertia): (Option<ResMut<crate::blocking::ActorBlocks>>, Res<NoClip>, ResMut<crate::inertia::MovementInertia>),
     (mut falls, mut fell, mut lunge): (Option<ResMut<crate::falls::Falls>>, MessageWriter<crate::falls::Fell>, ResMut<Lunge>),
-    (tweaks, mut control): (Option<Res<crate::tweaks::TweakSettings>>, Option<ResMut<PlayerControl>>),
+    (tweaks, mut control, hold): StepSettings,
 ) {
-    if *state.get() != PlayState::Playing {
+    // The world goes on behind this player's own menu in a co-op game while another player
+    // is in play (`crate::coop_hold`): the bodies step, the player stands (no movement is
+    // asked for in a menu, `read_input`).
+    if !crate::coop_hold::world_goes_on(*state.get(), hold.as_deref().copied().unwrap_or_default()) {
         // No time reaches the stepper while not playing, so nothing steps; its remainder is
         // kept, and with it the share of a step everything is drawn at (`draw_alpha`), so
         // nothing drawn between steps shifts when a menu opens or closes. (Zeroed, it drew
@@ -1713,7 +1732,9 @@ fn step(
     let p = &mut *phys;
     let dt = p.world.params.dt;
     let n = p.stepper.advance(&p.world.params, time.delta_secs());
-    sync_sneak_heights(p, &mut intent, control.as_deref_mut());
+    // A menu has no stance to ask for: the player's body keeps the height it had; the
+    // others' bodies still follow theirs.
+    sync_sneak_heights(p, &mut intent, control.as_deref_mut(), *state.get() == PlayState::Playing);
     let c = p.player.as_mut().expect("placed");
     inertia.check_game_placed(player.placed);
     inertia.check_placed(c.feet);
@@ -2671,13 +2692,13 @@ mod tests {
 
         // 1. Default off (vanilla unchanged): sneaking does not shrink player or companion collider.
         assert!(!phys.sneak_bounding_box_fix, "must default to off");
-        sync_sneak_heights(&mut phys, &mut intent, Some(&mut control));
+        sync_sneak_heights(&mut phys, &mut intent, Some(&mut control), true);
         assert!((phys.player.as_ref().unwrap().params.height - fnv_phys::character::HEIGHT).abs() < 1e-3);
         assert!((phys.npcs[&companion_id].ch.params.height - companion_standing).abs() < 1e-3);
 
         // 2. Enabled: crouching in open space shrinks both player and crouching human companion.
         phys.sneak_bounding_box_fix = true;
-        sync_sneak_heights(&mut phys, &mut intent, Some(&mut control));
+        sync_sneak_heights(&mut phys, &mut intent, Some(&mut control), true);
         assert!((phys.player.as_ref().unwrap().params.height - crouched).abs() < 1e-3);
         assert!((phys.npcs[&companion_id].ch.params.height - companion_standing * fnv_phys::character::CROUCH_HEIGHT_SCALE).abs() < 1e-3);
 
@@ -2689,7 +2710,7 @@ mod tests {
         phys.world.step();
         intent.sneak = false;
         control.sneak = false;
-        sync_sneak_heights(&mut phys, &mut intent, Some(&mut control));
+        sync_sneak_heights(&mut phys, &mut intent, Some(&mut control), true);
         assert!((phys.player.as_ref().unwrap().params.height - crouched).abs() < 1e-3);
         assert!(intent.sneak, "blocked stand-up must keep MoveIntent::sneak active");
         assert!(control.sneak, "blocked stand-up must keep PlayerControl::sneak active");
@@ -2701,7 +2722,7 @@ mod tests {
         phys.world.step();
         intent.sneak = false;
         control.sneak = false;
-        sync_sneak_heights(&mut phys, &mut intent, Some(&mut control));
+        sync_sneak_heights(&mut phys, &mut intent, Some(&mut control), true);
         assert!((phys.player.as_ref().unwrap().params.height - fnv_phys::character::HEIGHT).abs() < 1e-3);
         assert!(!intent.sneak, "clear headroom allows standing up");
         assert!(!control.sneak, "clear headroom clears PlayerControl::sneak");

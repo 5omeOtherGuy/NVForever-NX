@@ -126,8 +126,8 @@ pub const JIP_NAMES: [&str; 1] = ["JIP NVSE Plugin"];
 ///   1.2 for both; GetPluginVersion, "usually the version times 100"]. The numbers read
 ///   on the owner's install for the plugins above are at or over the same figure for
 ///   theirs (JIP 57.30 = 57.30, JohnnyGuitar 528 = 5.28, ShowOff 184 ≥ 1.83, kNVSE 37 ≥ 30).
-/// - SUP, JIP PP LN, AnhNVSE, NX and UIO at [`UNOBSERVED_VERSION`]: their pages name no
-///   version and none was read in the original.
+/// - SUP, JIP PP LN, AnhNVSE, NX, UIO and ClimateControl at [`UNOBSERVED_VERSION`]:
+///   their catalogue functions have no documented version floor or observed version.
 /// - Improved Console (`"Improved Console"`) at `3.0` [documented: ext-version.md §2a
 ///   registered name `"Improved Console"`; observed: Fallout: New Vegas 1.4.0.525 +
 ///   xNVSE 6.4.9 + Improved Console v3 (10 official masters), `nvse.log` version `3`,
@@ -142,7 +142,7 @@ pub const JIP_NAMES: [&str; 1] = ["JIP NVSE Plugin"];
 /// functions are built, its menus are not, and a mod that finds it goes on to read its
 /// tiles), and the plugins whose registered name no page gives (ITR, One111, ppNVSE,
 /// vheyes-nvse and the smaller ones): ext-version.md §6.
-pub const PLUGINS: [(&str, f64); 18] = [
+pub const PLUGINS: [(&str, f64); 19] = [
     ("JIP NVSE Plugin", JIP_VERSION),
     ("JIP LN NVSE", JIP_VERSION),
     ("ShowOffNVSE Plugin", 184.0),
@@ -158,6 +158,7 @@ pub const PLUGINS: [(&str, f64); 18] = [
     ("AnhNVSE", UNOBSERVED_VERSION),
     ("Extensions for NVSE", UNOBSERVED_VERSION),
     ("UI Organizer Plugin", UNOBSERVED_VERSION),
+    ("ClimateControl", UNOBSERVED_VERSION),
     ("Improved Console", 3.0),
     // No script functions of their own; their work (engine speed-ups, a sharper local map)
     // is the engine's own here, as UIO's lists are (ext-version.md §4). Nuclear Sunset's

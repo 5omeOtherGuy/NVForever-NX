@@ -1723,6 +1723,11 @@ impl Combat {
         self.weapon
     }
 
+    /// Whether the equipped weapon's firing cycle will accept a fresh trigger pull.
+    pub fn player_attack_ready(&self) -> bool {
+        self.cycle.as_ref().is_none_or(|cycle| matches!(cycle.phase, Phase::Ready))
+    }
+
     /// The current weapon uses the gameplay melee/Fists blocking route.
     /// Presentation reads this capability rather than guessing weapon IDs or names.
     pub fn player_weapon_blocks(&self) -> bool {
@@ -2215,7 +2220,13 @@ impl Plugin for CombatPlugin {
             .add_systems(Update, sync_localized_dt_dr.before(PlaySet::Activation).run_if(resource_exists::<Combat>))
             .add_systems(
                 Update,
-                (track_limbs, (perk_speed, stat_speed), player_flinch, arm_sway, weapon_state, equip_sync, run_pace, reload_pace, weapon_sounds, fire, melee, (actor_attacks, sync_player_anim_events).chain(), fly, crate::dismember::resolve, (crate::mines::tick, crate::grass_fire::tick).chain(), crate::thrown::land, disarm, death_drops, meltdown, log_combat_lines).chain().in_set(PlaySet::Activation).run_if(in_state(PlayState::Playing)).run_if(resource_exists::<Combat>),
+                (track_limbs, (perk_speed, stat_speed), player_flinch, arm_sway, weapon_state, equip_sync, run_pace, reload_pace, weapon_sounds, fire, melee).chain().in_set(PlaySet::Activation).run_if(in_state(PlayState::Playing)).run_if(resource_exists::<Combat>),
+            )
+            // The fights, shots in flight and their results are the world's: they go on behind
+            // this player's menu while another co-op player is in play (`crate::coop_hold`).
+            .add_systems(
+                Update,
+                ((actor_attacks, sync_player_anim_events).chain(), fly, crate::dismember::resolve, (crate::mines::tick, crate::grass_fire::tick).chain(), crate::thrown::land, disarm, death_drops, meltdown, log_combat_lines).chain().after(melee).in_set(PlaySet::Activation).run_if(crate::coop_hold::world_steps).run_if(resource_exists::<Combat>),
             )
             // Another player's hits land while this player talks, too: the world stands
             // still behind a conversation, and a guest's hit that came then would be
@@ -2440,20 +2451,26 @@ fn perk_knockdown(c: &mut Combat, mut script: Option<&mut ScriptState>, sim: &mu
 /// (`MinePlasmaExplosion` in FalloutNV.esm) at its body, the killer's blast with the same
 /// weapon, so a kill by it does the same again: "this can cause a chain reaction" [observed:
 /// the perk's DESC]. A body gives one off once.
+///
+/// In co-op the host alone decides: a guest's kill has its stand-in actor as the killer,
+/// which holds no perks, so the guest's own state says whether it has Meltdown
+/// (`crate::coop_downed::CoopMeltdown`); the blast then goes out to the others as the
+/// host's own do (the explosion item). A guest's game gives none off itself, so there is one per kill.
 #[allow(clippy::too_many_arguments)]
-fn meltdown(mut c: ResMut<Combat>, mut hits: MessageReader<ActorHit>, mut script: Option<ResMut<ScriptState>>, mut sim: ResMut<SimState>, phys: Res<PhysState>, mut done: Local<HashSet<u32>>) {
+fn meltdown(mut c: ResMut<Combat>, mut hits: MessageReader<ActorHit>, mut script: Option<ResMut<ScriptState>>, mut sim: ResMut<SimState>, phys: Res<PhysState>, guests: Option<Res<crate::coop_downed::CoopMeltdown>>, mut done: Local<HashSet<u32>>) {
     let kills: Vec<(u32, FormId, FormId)> = hits.read().filter(|h| h.died).filter_map(|h| Some((h.form_id, h.by?, h.weapon?))).collect();
     for (victim, by, weapon) in kills {
         let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-        if done.contains(&victim) || (by != FormId::PLAYER_REF && !rt.game.is_teammate(by)) {
+        let guest = rt.game.is_coop_actor(by).then(|| guests.as_deref().is_some_and(|g| g.0.contains(&by)));
+        if done.contains(&victim) || rt.game.coop_guest || (by != FormId::PLAYER_REF && guest.is_none() && !rt.game.is_teammate(by)) {
             continue;
         }
         let energy = rt.game.data.weapon_skills.get(&weapon).copied() == Some(fnv_game::actor_values::ENERGY_WEAPONS as i64);
         let (has, explosion) = with_world(rt, &mut sim, |rt| {
             let g = &mut rt.game;
             // The player's tweak: a teammate's energy kill uses the player's Meltdown [design: docs/design/tweaks.md].
-            let who = if g.tweaks.teammates_meltdown && g.is_teammate(by) { FormId::PLAYER_REF } else { by };
-            (energy && g.entry_point(who, fnv_game::perks::HAS_MELTDOWN, 0.0).0 != 0.0, g.data.default_object(fnv_game::data::DefaultObject::MeltdownExplosion))
+            let who = meltdown_owner(by, g.tweaks.teammates_meltdown && g.is_teammate(by));
+            (meltdown_gives(energy, guest, || g.entry_point(who, fnv_game::perks::HAS_MELTDOWN, 0.0).0 != 0.0), g.data.default_object(fnv_game::data::DefaultObject::MeltdownExplosion))
         });
         if !has {
             continue;
@@ -2468,6 +2485,31 @@ fn meltdown(mut c: ResMut<Combat>, mut hits: MessageReader<ActorHit>, mut script
         c.meltdowns.insert(explosion);
         c.mine_explodes(explosion, at, Some((by, weapon)));
     }
+}
+
+/// Whether the No Self Meltdown Damage tweak spares `target` from a Meltdown blast: the
+/// player, the companions, and the body of the co-op player whose kill it was
+/// (`own_body`: the blast's cause when that is a guest's stand-in).
+fn meltdown_spares(target: FormId, own_body: Option<FormId>, teammate: bool) -> bool {
+    target == FormId::PLAYER_REF || teammate || own_body == Some(target)
+}
+
+/// Whose Meltdown perk a kill by `by` asks of the host's own game: the player's for a
+/// teammate's energy kill under the Meltdown for Companions tweak, else the killer's. (A
+/// guest's kill is not asked here: its stand-in holds no perks, see `crate::coop_downed::CoopMeltdown`.)
+fn meltdown_owner(by: FormId, teammate_uses_players: bool) -> FormId {
+    if teammate_uses_players {
+        FormId::PLAYER_REF
+    } else {
+        by
+    }
+}
+
+/// Whether a kill by `by` gives off a Meltdown explosion on the host: `guest` is the
+/// guest's state (`Some(has Meltdown)`) when the killer is a guest's stand-in, `own` the
+/// host's own perk answer for the killer otherwise (asked only then).
+fn meltdown_gives(energy: bool, guest: Option<bool>, own: impl FnOnce() -> bool) -> bool {
+    energy && guest.unwrap_or_else(own)
 }
 
 /// The player's Modify Run Speed perks (Travel Light, Tunnel Runner, Implant M-5 …,
@@ -4929,8 +4971,8 @@ pub(crate) fn crit_effect(c: &Combat, weapon: Option<FormId>) -> Option<(FormId,
 }
 
 /// When [`remote_hits`] runs: in play, and behind this player's own conversation.
-fn remote_hits_land(state: Res<State<PlayState>>) -> bool {
-    matches!(state.get(), PlayState::Playing | PlayState::Dialogue)
+fn remote_hits_land(state: Res<State<PlayState>>, hold: Option<Res<crate::coop_hold::CoopHold>>) -> bool {
+    matches!(state.get(), PlayState::Playing | PlayState::Dialogue) || crate::coop_hold::world_goes_on(*state.get(), hold.as_deref().copied().unwrap_or_default())
 }
 
 /// Hits from another game ([`RemoteHit`]: a co-op guest's on this host's actors), applied
@@ -5521,6 +5563,39 @@ fn melee(
         if !hits.is_empty() && !only_dead {
             wear_weapon(&c.forms, &mut sim, &mut stats, hud.as_deref_mut(), None, script.as_deref_mut(), FormId::PLAYER_REF, id, condition::weapon_wear(&c.rules, &w, &[]), None);
         }
+        // A blow that meets no actor but strikes a placed object within reach (a locked
+        // safe, a door, a bottle) runs the object's OnHit and OnHitWith blocks and the
+        // `OnHit` event handlers, its OnMagicEffectHit blocks for the weapon's object
+        // effect, and a destructible object takes the blow's damage (no armour), as a
+        // shot's object hit does [documented: GECK wiki OnHit, on an object that is not a
+        // weapon the block runs when an actor hits it; design: as the shot's object branch
+        // below, no push and no weapon wear]. Before this a blow on an
+        // object only showed its impact, so Forced Entry's melee lock damage (from
+        // `SetEventHandler "OnHit"`) never ran (docs/spec-notes/combat-rules.md §14).
+        if let Some((obj, point)) = struck_world.as_ref().and_then(|h| h.object.map(|o| (o, h.point))).filter(|_| hits.is_empty()) {
+            let r = FormId(obj as u32);
+            if !sim.is_actor(r.0) && sim.present(r.0) {
+                let info = HitInfo { attacker: Some(FormId::PLAYER_REF), weapon: Some(id), location: -1, ..HitInfo::default() };
+                let ran = script.as_deref_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| with_world(rt, &mut sim, |rt| rt.game.hit_object(r, info)));
+                let items: Vec<FormId> = c.forms.weapons.get(&id).and_then(|w| w.enchantment).into_iter().collect();
+                let ran = ran | script.as_deref_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| with_world(rt, &mut sim, |rt| rt.game.magic_effect_hits(r, &items, Some(FormId::PLAYER_REF))));
+                let a = attacker(script.as_deref_mut(), &mut sim, &c.rules, FormId::PLAYER_REF, &w, false);
+                let h = HitInput { weapon: &w, projectiles: 1, condition: weapon_condition, ammo_effects: &[], part: HitPart::default(), power: power_mult };
+                let roll = c.rng.next_f32();
+                let (ap, _) = hit_perks(script.as_deref_mut(), &mut sim, FormId::PLAYER_REF, id, None);
+                let d = damage::hit(&c.rules, &c.tuning, &h, &a, &Target::default(), &ap, &NoPerks, roll);
+                damage_destructible(c, &mut sim, script.as_deref_mut(), r, d.dealt, Some(Cause { actor: FormId::PLAYER_REF, weapon: id }));
+                stats.object_scripts += ran as u32;
+                info!(
+                    "combat: blow hits {} {r} at ({:.0}, {:.0}, {:.0}){}",
+                    sim.base_of(obj as u32).and_then(|b| sim.name(b).map(str::to_string)).unwrap_or_else(|| "object".into()),
+                    point[0],
+                    point[1],
+                    point[2],
+                    if ran { ", its hit blocks ran" } else { "" }
+                );
+            }
+        }
         for (actor, hit) in hits {
             let target = FormId(actor as u32);
             stats.melee_hits += 1;
@@ -5793,6 +5868,26 @@ fn destructibles_near(phys: &mut PhysState, sim: &SimState, script: Option<&Scri
         let Owner::Ref { form_id, .. } = o else { continue };
         let r = FormId(form_id);
         if out.iter().any(|x| x.0 == r) || !rt.game.is_destructible(r) {
+            continue;
+        }
+        let d = ref_pos(sim, r).map_or(radius, |p| vec::len(vec::sub(p, at)).min(radius));
+        out.push((r, d));
+    }
+    out
+}
+
+/// Every reference whose collision overlaps a sphere, with its distance (for
+/// ShowOff:OnExplosionHitAnyRef; [`destructibles_near`] keeps the destructible ones).
+fn refs_near(phys: &mut PhysState, sim: &SimState, at: V3, radius: f32) -> Vec<(FormId, f32)> {
+    phys.world.update_queries();
+    let shape = fnv_collide::Shape::Sphere { radius };
+    let pose = fnv_collide::Iso { translation: at, ..fnv_collide::Iso::IDENTITY };
+    let owners = phys.world.queries().overlap(&shape, &pose, &Filter::default()).unwrap_or_default();
+    let mut out: Vec<(FormId, f32)> = Vec::new();
+    for o in owners {
+        let Owner::Ref { form_id, .. } = o else { continue };
+        let r = FormId(form_id);
+        if out.iter().any(|x| x.0 == r) {
             continue;
         }
         let d = ref_pos(sim, r).map_or(radius, |p| vec::len(vec::sub(p, at)).min(radius));
@@ -6274,6 +6369,14 @@ fn fly(
             let mut n = 0;
             for f in c.flying.iter_mut().filter(|f| f.p.shooter == shooter) {
                 if let Some(ProjEvent::Explode { explosion, point, normal }) = f.p.detonate() {
+                    // ShowOff:OnPreProjectileExplode (ext-showoff.md §2a).
+                    let owner = f.by.actor;
+                    if let Some(r) = f.rref {
+                        if !with_world(rt, &mut sim, |rt| rt.game.pre_projectile_explode(r, Some(owner))) {
+                            info!("combat: detonation of {r} prevented by ShowOff:OnPreProjectileExplode");
+                            continue;
+                        }
+                    }
                     c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None, emitter: None });
                     n += 1;
                 }
@@ -6281,6 +6384,13 @@ fn fly(
             c.flying.retain(|f| f.p.alive);
             // Charges at rest are references ([`placed_charges`], #1986).
             for (id, pos, explosion, weapon) in placed_charges(&c.forms, &sim, &phys, actor) {
+                // A placed charge is a projectile at rest in the original [hypothesis]:
+                // ShowOff:OnPreProjectileExplode runs on it; a prevented one stays put
+                // [design] (ext-showoff.md §2a).
+                if !with_world(rt, &mut sim, |rt| rt.game.pre_projectile_explode(id, Some(actor))) {
+                    info!("combat: charge {id} kept by ShowOff:OnPreProjectileExplode");
+                    continue;
+                }
                 if let Err(e) = sim.world.set_deleted(id, true) {
                     warn!("combat: charge {id} could not be removed: {e}");
                     continue;
@@ -6367,6 +6477,9 @@ fn fly(
         .unwrap_or_default();
     let mut gas_hits: Vec<(FormId, By, bool)> = Vec::new();
     let mut proj_zone_hits: Vec<(FormId, By, Option<FormId>)> = Vec::new();
+    // Blasts queued this frame by shots that went off: (index in `c.boom`, the shot's
+    // reference, its owner), for ShowOff:OnPreProjectileExplode below.
+    let mut pre_explode: Vec<(usize, FormId, FormId)> = Vec::new();
     {
         let world = view(&mut phys, script.as_deref(), Some(&sim));
         let hold = c.tracer_hold;
@@ -6525,6 +6638,10 @@ fn fly(
                 );
             }
             let detonated_now = at_once && f.p.explosion.is_some() && !f.by.harmless && events.iter().any(|event| matches!(event, ProjEvent::Explode { .. }));
+            // The shot's reference as it was before this step's events: an impact
+            // grenade's Hit hands the reference to its pending hit before its Explode
+            // comes, and OnPreProjectileExplode still runs on it (ext-showoff.md §2a).
+            let shot_ref = f.rref;
             for e in events {
                 match e {
                     ProjEvent::Hit { mut actor, mut part, mut object, mut point, mut delay, mut normal, mut material } => {
@@ -6563,6 +6680,9 @@ fn fly(
                     }
                     // A harmless shot sets nothing off [design].
                     ProjEvent::Explode { explosion, point, normal } if !f.by.harmless => {
+                        if let Some(r) = shot_ref {
+                            pre_explode.push((c.boom.len(), r, f.by.actor));
+                        }
                         c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None, emitter: None });
                     }
                     ProjEvent::Explode { .. } => {}
@@ -6622,6 +6742,25 @@ fn fly(
             f.rref.map(|r| (r, left))
         }));
         c.flying.retain(|f| f.p.alive);
+    }
+    // ShowOff:OnPreProjectileExplode, while the shots that went off are still there
+    // (their references go just below): a handler's `SetFunctionValue 0` keeps the blast
+    // from going off [documented: GECK wiki ShowOff:OnPreProjectileExplode]. The shot has
+    // already stopped here, so a prevented one is gone rather than held a frame to be
+    // asked again [design] (ext-showoff.md §2a).
+    if !pre_explode.is_empty() {
+        if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+            let mut stopped: Vec<usize> = with_world(rt, &mut sim, |rt| {
+                pre_explode.iter().filter(|&&(_, r, owner)| !rt.game.pre_projectile_explode(r, Some(owner))).map(|&(i, _, _)| i).collect()
+            });
+            stopped.sort_unstable();
+            for i in stopped.into_iter().rev() {
+                if i < c.boom.len() {
+                    let prevented = c.boom.remove(i);
+                    info!("combat: explosion {} prevented by ShowOff:OnPreProjectileExplode", prevented.id);
+                }
+            }
+        }
     }
     for (r, by, inside) in gas_hits {
         let what = if inside { "a shot fired inside it" } else { "a shot through it" };
@@ -6811,6 +6950,9 @@ fn fly(
         let always = x.flags.iter().any(|f| f == "Knock Down - Always");
         let by_formula = x.flags.iter().any(|f| f == "Knock Down - By Formula");
         let player_blast = cause.is_some_and(|c| c.actor == FormId::PLAYER_REF);
+        // ShowOff:OnExplosionHitAnyRef: the references it has run for (ext-showoff.md §2a).
+        let any_ref = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.explosion_hit_any_ref_heard());
+        let mut any_ref_seen: Vec<FormId> = Vec::new();
         for b in hits {
             let target = if b.actor == PLAYER { FormId::PLAYER_REF } else { FormId(b.actor as u32) };
             // The player's tweak: the player's own blast spares the player (and optionally non-hostiles) [design: docs/design/tweaks.md].
@@ -6818,7 +6960,7 @@ fn fly(
                 continue;
             }
             // The player's tweak: a Meltdown blast spares the player and the companions [design: docs/design/tweaks.md].
-            if c.meltdowns.contains(&id) && script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.no_self_meltdown && (target == FormId::PLAYER_REF || rt.game.is_teammate(target))) {
+            if c.meltdowns.contains(&id) && script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.no_self_meltdown && meltdown_spares(target, cause.map(|k| k.actor).filter(|&a| rt.game.is_coop_actor(a)), rt.game.is_teammate(target))) {
                 continue;
             }
             let (dt_v, dr) = target_armor(c, script.as_deref_mut(), &mut sim, target);
@@ -6826,6 +6968,15 @@ fn fly(
             let raw = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map_or(b.damage, |rt| {
                 rt.game.explosion_hit_with_context(expl_ref, target, source_actor, f64::from(b.damage)) as f32
             });
+            // Then ShowOff:OnExplosionHitAnyRef's, with that damage [hypothesis: the order].
+            let raw = if any_ref {
+                any_ref_seen.push(target);
+                script.as_deref_mut().and_then(|s| s.rt.as_mut()).map_or(raw, |rt| {
+                    with_world(rt, &mut sim, |rt| rt.game.explosion_hit_any_ref(expl_ref, target, source_actor, f64::from(raw))) as f32
+                })
+            } else {
+                raw
+            };
             let (ap, tp) = blast_perks(script.as_deref_mut(), &mut sim, cause, target);
             let d = damage::blast_hit(&c.rules, &c.tuning, raw, dt_v, dr, &ap, &tp);
             log_blast_perks(cause, target, &ap, &tp, &d);
@@ -6933,12 +7084,31 @@ fn fly(
         // before its explosion, so its blast does not set off its destruction stage too.
         // [hypothesis, #4798] An emitting destructible takes no damage from its
         // own stage blast. Nearby destructibles still take that blast's damage.
+        // ShowOff:OnExplosionHitAnyRef for the references other than the actors above
+        // whose collision the blast's sphere reaches (a locked safe, a door), with the
+        // blast's damage at their distance [documented: GECK wiki
+        // ShowOff:OnExplosionHitAnyRef, "whenever an explosion hits any reference";
+        // hypothesis: reached as destructibles are]. A destructible takes what the
+        // handlers leave.
+        let mut any_ref_damage: Vec<(FormId, f32)> = Vec::new();
+        if any_ref {
+            let near: Vec<(FormId, f32)> = refs_near(&mut phys, &sim, at, x.radius)
+                .into_iter()
+                .filter(|(r, _)| Some(*r) != emitter && Some(*r) != expl_ref && !any_ref_seen.contains(r) && sim.present(r.0))
+                .collect();
+            for (r, d) in near {
+                let dmg = damage::explosion_damage(&c.tuning, x.damage, x.radius, d);
+                let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { break };
+                let out = with_world(rt, &mut sim, |rt| rt.game.explosion_hit_any_ref(expl_ref, r, source_actor, f64::from(dmg))) as f32;
+                any_ref_damage.push((r, out));
+            }
+        }
         for (r, d) in destructibles_near(&mut phys, &sim, script.as_deref(), at, x.radius)
             .into_iter()
             .filter(|(r, _)| Some(*r) != emitter && sim.present(r.0))
             .collect::<Vec<_>>()
         {
-            let dmg = damage::explosion_damage(&c.tuning, x.damage, x.radius, d);
+            let dmg = any_ref_damage.iter().find(|(k, _)| *k == r).map_or_else(|| damage::explosion_damage(&c.tuning, x.damage, x.radius, d), |&(_, v)| v);
             damage_destructible(c, &mut sim, script.as_deref_mut(), r, dmg, cause);
         }
         // The gas clouds it reaches go off (`crate::gas_traps`, #2687): a gas cloud's own
@@ -7516,6 +7686,34 @@ mod tests {
         assert!(blast_is_shared(true, false, take_mine_mark(&mut c.mine_blasts, e, at)));
         assert!(!blast_is_shared(true, true, false));
         assert!(!blast_is_shared(false, false, false));
+    }
+
+    #[test]
+    fn no_self_meltdown_spares_the_killing_guests_own_body_too() {
+        use super::*;
+        let (guest, other) = (FormId(0x1234), FormId(0x5678));
+        assert!(meltdown_spares(FormId::PLAYER_REF, None, false), "the host's player");
+        assert!(meltdown_spares(other, None, true), "a companion");
+        assert!(meltdown_spares(guest, Some(guest), false), "the killing guest's stand-in");
+        assert!(!meltdown_spares(other, Some(guest), false), "another body still takes it");
+        assert!(!meltdown_spares(guest, None, false), "a stand-in when the cause is not one");
+    }
+
+    #[test]
+    fn a_guests_meltdown_follows_its_own_state_not_its_stand_ins_perks() {
+        use super::*;
+        // The stand-in holds no perks: its own answer is never asked for a guest's kill.
+        assert!(meltdown_gives(true, Some(true), || panic!("a guest's kill asks the stand-in")));
+        assert!(!meltdown_gives(true, Some(false), || panic!("a guest's kill asks the stand-in")));
+        // Not an Energy Weapons kill: none, whoever the killer.
+        assert!(!meltdown_gives(false, Some(true), || true));
+        assert!(!meltdown_gives(false, None, || true));
+        // The host's own and its teammates' kills ask the perk as before.
+        assert!(meltdown_gives(true, None, || true));
+        assert!(!meltdown_gives(true, None, || false));
+        // Whose perk: the player's for a teammate under the tweak, else the killer's.
+        assert_eq!(meltdown_owner(FormId(0x1234), true), FormId::PLAYER_REF);
+        assert_eq!(meltdown_owner(FormId(0x1234), false), FormId(0x1234));
     }
 
     #[test]

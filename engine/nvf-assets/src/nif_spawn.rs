@@ -3335,12 +3335,12 @@ mod tests {
                     driven = driven.or(Driven::of(target));
                 }
             }
-            pose_actor_material(&mut material, &look, driven, driven, |path| sink.texture(path, true));
+            pose_actor_material(&mut material, &look, shape.stored_look().0.mult, driven, driven, |path| sink.texture(path, true));
             if shape.name.as_deref() == Some("Lamp") {
                 assert!(!material.base.unlit);
                 assert_eq!(sink.glow_requests, ["lamp_g.dds"]);
                 assert_eq!(material.extension.actor_clip_glow_image, Some(mask.id()));
-                pose_actor_material(&mut material, &look, driven, driven, |_| panic!("reload on a lit frame"));
+                pose_actor_material(&mut material, &look, shape.stored_look().0.mult, driven, driven, |_| panic!("reload on a lit frame"));
                 assert_eq!(material.base.emissive_texture.as_ref(), Some(&mask));
                 let gpu: StandardMaterialUniform = material.base.as_bind_group_shader_type(&default());
                 assert_ne!(gpu.flags & StandardMaterialFlags::EMISSIVE_TEXTURE.bits(), 0);
@@ -3350,7 +3350,7 @@ mod tests {
                 let emission = |offset| gpu.emissive.truncate() * (f32::from(pixels[offset]) / 255.0);
                 assert_eq!(emission(0), Vec3::ZERO);
                 assert_eq!(emission(4), Vec3::new(0.75, 0.5, 0.25));
-                pose_actor_material(&mut material, &shape.stored_look().0, driven, Driven::default(), |_| panic!("load while restoring"));
+                pose_actor_material(&mut material, &shape.stored_look().0, shape.stored_look().0.mult, driven, Driven::default(), |_| panic!("load while restoring"));
             }
             assert_eq!(material.base.emissive, LinearRgba::BLACK);
             assert!(material.base.emissive_texture.is_none());
@@ -3987,15 +3987,16 @@ mod bc5_material_tests {
         assert_eq!(material.base.reflectance, UNMASKED_SPECULAR);
         let base = material.base.base_color_texture.as_ref().unwrap();
         assert_eq!(images.get(base).unwrap().texture_descriptor.format, TextureFormat::Bc3RgbaUnormSrgb);
-        // The same ordinary DXT5 retains its mask, native bytes and normal convention.
-        let old = Props { textures: vec!["old.dds".into(), "old.dds".into()], specular: true, ..Default::default() };
+        // An ordinary DXT5 with a painted mask retains it, its native bytes and its normal
+        // convention (old.dds's all-255 alpha is no mask: `texture::FULL_MASK_MEAN`).
+        let old = Props { textures: vec!["old.dds".into(), "painted.dds".into()], specular: true, ..Default::default() };
         let (old_material, missing) = shape_material(&old, &mut triangle(), &mut cache, &owned.data, &mut images, None);
         assert!(missing.is_none());
         let old_normal = old_material.base.normal_map_texture.as_ref().unwrap();
         assert_eq!(old_material.base.specular_texture.as_ref(), Some(old_normal));
         assert_eq!(old_material.base.reflectance, 2.0);
         assert_eq!(images.get(old_normal).unwrap().texture_descriptor.format, TextureFormat::Bc3RgbaUnorm);
-        assert_eq!(images.get(old_normal).unwrap().data.as_deref(), Some([255; 16].as_slice()));
+        assert_eq!(images.get(old_normal).unwrap().data.as_deref(), Some(crate::texture::bc5_tests::PAINTED.as_slice()));
         // Tangent/UV admission remains in force even though decoding succeeded.
         let mut no_uv = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::MAIN_WORLD);
         no_uv.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);

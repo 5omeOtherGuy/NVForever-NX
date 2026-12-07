@@ -16,7 +16,7 @@ use fnv_sim::{FormId, World};
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The last hit an actor took (`crate::combat`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -315,6 +315,12 @@ pub struct RefExtra {
     /// S.P.E.C.I.A.L. included.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub av_permanent: BTreeMap<u16, f64>,
+    /// What the script effects of its perk abilities added with ModActorValue, by the
+    /// ability (SPEL) and actor value code: Skilled's script effect adds +5 to each skill
+    /// in ScriptEffectStart and has no ScriptEffectFinish, so the character revision takes
+    /// a removed trait's back (`crate::revision::take_back_trait_mods`, #6142).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
+    pub ability_mods: BTreeMap<FormId, BTreeMap<u16, f64>>,
     /// Damage taken per actor value code (DamageActorValue; RestoreActorValue heals it),
     /// S.P.E.C.I.A.L. included. The current value is the permanent value minus this.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
@@ -347,6 +353,12 @@ pub struct RefExtra {
     /// ([`Game::package_held`], issue #3041). Cleared when a new package is chosen.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub package_relocated: bool,
+    /// The actor reached the location of a current package whose type has no done state
+    /// (Guard, Sandbox, Sleep, ...): Must Reach Location no longer holds it, Must
+    /// Complete still does ([`Game::package_held`], issue #6045). Cleared when a package
+    /// is chosen.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub package_reached: bool,
     /// Once Per Day packages: GameDaysPassed when the actor last chose each.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub package_chosen_at: BTreeMap<FormId, f32>,
@@ -728,6 +740,15 @@ pub struct ActiveEffect {
     pub inactive: bool,
 }
 
+struct ItrEffectEvent {
+    key: &'static str,
+    name: &'static str,
+    target: FormId,
+    source: FormId,
+    index: usize,
+    caster: Option<FormId>,
+}
+
 /// An image space modifier playing on the screen (docs/spec-notes/image-modifiers.md §3).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActiveImageModifier {
@@ -841,6 +862,59 @@ pub struct ControlsCaller {
     /// The reference the script runs on.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub reference: Option<FormId>,
+}
+
+impl PlayerState {
+    /// Gives back the controls a script on `reference` took with DisablePlayerControls and
+    /// nothing ended: a table's activator whose screen never opened, or closed by a way its
+    /// own script does not see (a lobby called off, a decline, a lost connection). Only when
+    /// that reference is the last caller that still holds a group, and never a group the
+    /// story holds (`story_locked`). Returns whether any group was given back [design].
+    pub fn release_controls_of(&mut self, reference: FormId, story_locked: &[bool; 7]) -> bool {
+        if self.controls_disabled_by.as_ref().and_then(|c| c.reference) != Some(reference) {
+            return false;
+        }
+        let mut freed = false;
+        for (d, s) in self.controls_disabled.iter_mut().zip(story_locked) {
+            if *d && !*s {
+                *d = false;
+                freed = true;
+            }
+        }
+        if !self.controls_disabled.iter().any(|d| *d) {
+            self.controls_disabled_by = None;
+        }
+        freed
+    }
+}
+
+#[cfg(test)]
+mod table_release_tests {
+    use super::*;
+
+    fn held(r: u32) -> PlayerState {
+        PlayerState { controls_disabled: [true, true, true, true, false, false, false], controls_disabled_by: Some(ControlsCaller { unit: "table".into(), quest: None, reference: Some(FormId(r)) }), ..PlayerState::default() }
+    }
+
+    #[test]
+    fn a_tables_hold_is_given_back_and_only_its_own() {
+        let mut p = held(0x10);
+        assert!(!p.release_controls_of(FormId(0x11), &[false; 7]), "another reference's hold stays");
+        assert!(p.controls_disabled[0]);
+        assert!(p.release_controls_of(FormId(0x10), &[false; 7]));
+        assert_eq!(p.controls_disabled, [false; 7]);
+        assert!(p.controls_disabled_by.is_none());
+        assert!(!p.release_controls_of(FormId(0x10), &[false; 7]), "nothing left to give");
+    }
+
+    #[test]
+    fn the_stories_hold_is_kept() {
+        let mut p = held(0x10);
+        let story = [true, false, false, false, false, false, false];
+        assert!(p.release_controls_of(FormId(0x10), &story));
+        assert_eq!(p.controls_disabled, [true, false, false, false, false, false, false]);
+        assert!(p.controls_disabled_by.is_some(), "a group is still held");
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1640,10 +1714,10 @@ pub struct Game<'a> {
     handler_seq: u64,
     /// JIP LN's SetOn…EventHandler and main-loop registrations (task J6); not saved.
     pub(crate) jip: crate::jip_events::JipEvents,
-    /// The temporary inventory references foreach made this frame (task B5): container
-    /// and item, id [`TEMP_REF_BASE`] + index; gone at the next frame [observed: probe
+    /// Temporary inventory references in ascending handle order, with the container
+    /// and item for each. Handles expire at the next frame [observed: probe
     /// loops/02, valid after the loop, invalid a frame later].
-    pub(crate) temp_refs: Vec<(FormId, FormId)>,
+    temp_refs: Vec<(FormId, (FormId, FormId))>,
     /// Form lists as ListAddForm and the ListRemove… functions left them, for the
     /// session only [documented: ListAddForm, its changes are not saved]: a load keeps
     /// them ([`Game::take_session`]), as the original keeps the edited form in memory
@@ -1777,6 +1851,8 @@ pub struct Game<'a> {
     debug_plugins: BTreeSet<String>,
     /// The events being handled, innermost last (GetCurrentEventName).
     event_names: Vec<String>,
+    /// Actors whose ITR frenzy callbacks are running. Fresh on save reload.
+    pub(crate) frenzy_handlers_running: BTreeSet<FormId>,
     /// The scripts that saw GetGameLoaded / GetGameRestarted true (by unit key).
     loaded_seen: BTreeSet<String>,
     restarted_seen: BTreeSet<String>,
@@ -1803,6 +1879,9 @@ pub struct Game<'a> {
     pub ui_files: Option<Box<dyn fnv_ui::Source + Send + Sync>>,
     /// The menu an engine page stands for while [`Game::page_tick`] runs its blocks.
     pub(crate) page_menu: Option<u16>,
+    /// The menu code currently firing `OnMenuClose` so `GetActiveMenuMode` sees the
+    /// closing menu ID during handler dispatch and reverts to `0` once it returns [design].
+    pub(crate) closing_menu: Option<u16>,
     /// The clock of [`Game::page_tick`]'s frames (their `frame_seconds`): GetSecondsPassed
     /// in a block run there counts it [hypothesis: the original's MenuMode 1013 blocks see
     /// time pass under its start menu, for Just Assorted Mods' half-second MenuMode timer
@@ -1813,6 +1892,7 @@ pub struct Game<'a> {
     /// (`crate::ui_hud::defer`); the first UI function call makes them
     /// (`crate::ui_hud::flush`).
     pub ui_hud_pending: Option<Box<crate::ui_hud::Pending>>,
+    pub(crate) ui_hud_item_preview: crate::ui_hud::ItemPreview,
     /// A script called a UI function that reads or changes the tree: the engine writes
     /// the HUD every frame from then on.
     pub ui_used: bool,
@@ -1861,6 +1941,10 @@ pub struct Game<'a> {
     /// The idle animations actors were asked to play (`crate::idles::IdleRequest`), for
     /// the layer that animates actors to take.
     pub idle_requests: Vec<crate::idles::IdleRequest>,
+    /// Script packages RemoveScriptPackage took off an actor (actor, package), for the
+    /// layer that animates actors: an idle that package asked for stops now (#6148).
+    /// Not saved.
+    pub package_idle_stops: Vec<(FormId, FormId)>,
     /// Actors a script's `PickIdle` asked to choose an idle from the idle tree
     /// (`crate::idles::pick_idle`), for the layer that animates actors to take: it knows
     /// their animation folder. Each actor once. Not part of the saved state.
@@ -2066,6 +2150,10 @@ pub struct Game<'a> {
     /// in it yet. A speaker's own next line (`Game::continue_own_line`) acts only then;
     /// single player behaves as before it [design: co-op only].
     pub coop_game: bool,
+    /// A co-op game in which another player is still in play: a menu or conversation of this
+    /// player does not stop game time or the GameMode blocks (`Game::time_held`). Set by the
+    /// co-op layer each frame; single player never sets it.
+    pub world_runs_in_menu: bool,
     /// On a co-op host, while a guest's shot on a placed object runs its hit blocks as
     /// the player's ([`Game::hit_object`]): the weapon it was fired with.
     pub(crate) shot_for_player: Option<FormId>,
@@ -2103,6 +2191,15 @@ pub struct Game<'a> {
     pub coop_replay_depth: u8,
     /// Which characters were there for each stage the host set (`crate::coop_joint`).
     pub coop_presence: crate::coop_joint::SessionPresence,
+    /// The companions co-op guests lead, with each leader's own copy of the party's limit
+    /// variables (`crate::coop_companions`): the host's; saved with its game.
+    pub coop_party: crate::coop_companions::Roster,
+    /// A co-op guest's view of its companions and what it asks the host for
+    /// (`crate::coop_companions::View`). Not saved.
+    pub coop_view: crate::coop_companions::View,
+    /// The companions' lines of this load order, found on first use
+    /// (`Game::coop_companion_lines`). Not part of the saved state.
+    pub(crate) coop_companion_cache: std::sync::OnceLock<crate::coop_companions::Lines>,
     /// This load order's unique quest rewards, computed on first use
     /// (`Game::coop_uniques`). Not part of the saved state.
     pub coop_uniques_cache: std::sync::OnceLock<crate::coop_uniques::Uniques>,
@@ -2198,6 +2295,12 @@ pub struct Game<'a> {
     /// A co-op guest's: the host's story, read by the world's scripts ([`crate::coop::HostStory`]).
     /// Not saved.
     pub coop_host_story: crate::coop::HostStory,
+    /// A co-op guest's: the (reading reference, written reference, variable) triples where
+    /// a placed-reference script has written another reference's variable; that same
+    /// reference's script reads its own value from then on, not the host's
+    /// ([`crate::coop::StoryReads`]), so a counter it keeps on another reference advances.
+    /// Another script's write leaves the host's value in place. Not saved.
+    pub(crate) guest_wrote: BTreeSet<(FormId, FormId, u16)>,
     /// On a guest: the host's character name, for "Wait for <host>".
     pub coop_host_name: Option<String>,
     /// On a co-op host: what its scripts gave the player around each completed quest, for
@@ -2254,6 +2357,12 @@ pub struct Game<'a> {
     pub face_from_base: std::collections::BTreeMap<FormId, FormId>,
     /// Inside [`Game::came_through_start_menu`]: MenuMode blocks for any menu run too.
     pub(crate) start_frames: bool,
+    /// While [`Game::came_through_start_menu_within`] runs: where its frames are, for a
+    /// watchdog thread, and the time each script took (#6102).
+    start_progress: Option<std::sync::Arc<crate::start_frames::StartFramesProgress>>,
+    start_frame: u32,
+    start_depth: u32,
+    start_times: Option<crate::start_frames::ScriptTimes>,
     /// The perks' choice list open for an activation (`crate::activate_choices`). Not
     /// saved.
     pub activate_menu: Option<crate::activate_choices::ActivateMenu>,
@@ -2433,6 +2542,16 @@ pub struct Game<'a> {
     /// Deaths during a script run (KillActor, a script's damage) whose OnDeath blocks wait
     /// for the outermost script to finish, with their killers ([`Game::kill`]).
     deferred_deaths: Vec<(FormId, Option<FormId>)>,
+    /// An NPC or creature leveled list changed during a script run, and the placed actors'
+    /// inventory sources have not been worked out again since
+    /// ([`Game::refresh_actor_inventory_sources`]). The refresh walks every placed actor,
+    /// so it runs once: when the outermost run ends, or before the next command that is
+    /// not a leveled-list function ([`Game::settle_actor_sources`]) [design: a mod that
+    /// edits every list in one loop took 25 s with a walk per edit].
+    pub(crate) actor_sources_stale: bool,
+    /// Tests: how many times every placed actor's inventory source was worked out again.
+    #[cfg(test)]
+    pub(crate) actor_source_walks: u32,
     /// The actors a hit is being applied to, from its effects until it has read their
     /// Health back after its script events ([`Game::health_lowered`]). Not part of the
     /// saved state.
@@ -2470,6 +2589,8 @@ pub struct Game<'a> {
     pub(crate) syncing_effects: bool,
     /// When the abilities' and worn enchantments' conditions are checked next. Not saved.
     pub(crate) condition_check_due: f64,
+    /// Game time of the next idle NPC radiation-stage check. Session-local.
+    pub(crate) idle_rad_stage_check_due: f64,
     /// Image space modifiers on the screen, in the order they were applied
     /// (ApplyImageSpaceModifier). An animatable one ends by itself when its duration has
     /// passed; the others stay until removed. Their time passes with the frames outside
@@ -2478,6 +2599,8 @@ pub struct Game<'a> {
     pub image_modifiers: Vec<ActiveImageModifier>,
     /// ScriptEffectElapsedSeconds inside a ScriptEffectUpdate block (0 elsewhere).
     pub effect_elapsed: f64,
+    itr_effect_events: VecDeque<ItrEffectEvent>,
+    itr_effect_dispatch_held: bool,
     pub(crate) depth: u32,
     /// Script runs open now (result scripts, blocks, user-defined functions, queries)
     /// and the steps the outermost of them and every run under it have taken: one budget
@@ -2573,6 +2696,9 @@ pub struct GameSnapshot {
     /// persistent across game sessions"].
     #[serde(default, skip_serializing_if = "crate::nvse_nx::NxVars::is_empty")]
     pub nx: crate::nvse_nx::NxVars,
+    /// Explicit SetPersistent overrides, including clears of authored persistence.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub persistent_overrides: BTreeMap<FormId, bool>,
     pub sim: Snapshot,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub retired_scene_bases: BTreeMap<FormId, RetiredSceneBase>,
@@ -2756,6 +2882,13 @@ pub struct GameSnapshot {
     /// a solo save and older saves.
     #[serde(default, skip_serializing_if = "crate::coop_joint::SessionPresence::is_empty")]
     pub coop_presence: crate::coop_joint::SessionPresence,
+    /// The companions co-op guests lead (`crate::coop_companions::Roster`); absent in a solo
+    /// save and older saves.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::coop_companions::Roster::is_empty"
+    )]
+    pub coop_party: crate::coop_companions::Roster,
     /// The checkpoints' gear the guest was handed ([`Game::coop_checkpoint_gear`]), saved
     /// with the above so it still leaves at the way out after a load.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2796,6 +2929,9 @@ impl GameSnapshot {
         let dropped: BTreeSet<FormId> = self.sim.refs.iter().filter(|(_, r)| gone(r.base) || r.cell.is_some_and(&gone)).map(|(&id, _)| id).collect();
         self.sim.refs.retain(|id, _| !dropped.contains(id));
         n += dropped.len();
+        let before = self.persistent_overrides.len();
+        self.persistent_overrides.retain(|id, _| !gone(*id) && !dropped.contains(id));
+        n += before - self.persistent_overrides.len();
         let before = self.planted.len();
         self.planted.retain(|p| !gone(p.victim) && !dropped.contains(&p.victim) && !gone(p.item) && !p.blast.enchantment.is_some_and(&gone));
         n += before - self.planted.len();
@@ -3048,6 +3184,10 @@ pub struct Session {
     object_effect_overrides: std::collections::HashMap<FormId, FormId>,
     /// Session `SetWeaponCritDamage` (`CRDT/critical_damage`) overrides on loaded base forms.
     weapon_crit_damage_overrides: std::collections::HashMap<FormId, fnv_script::vm::XVal>,
+    /// Session-only JIP `InsertNode` / `AttachModel` runtime node registrations on loaded
+    /// plugin forms (excluding transient `0xFF` dynamic references) so nodes inserted in
+    /// startup `Begin MenuMode 4` blocks survive save loads.
+    jippp_nodes: std::collections::HashMap<FormId, Vec<crate::nvse_jippp::RuntimeNode>>,
 }
 
 /// An event handler: the event (lower case), the function or lambda, the filters by
@@ -3186,7 +3326,7 @@ impl<'a> Game<'a> {
         let (_, modular_tweaks) = crate::stewie_inis::load_modular_inis_from_data();
         crate::stewie_inis::apply_modular_tweaks_to_game(&modular_tweaks, &mut tweaks);
         crate::stewie_inis::apply_modular_game_settings_to_world(&mut world);
-        Game {
+        let mut game = Game {
             data,
             ext: Default::default(),
             udf: Vec::new(),
@@ -3271,6 +3411,7 @@ impl<'a> Game<'a> {
             scene: crate::nif_blocks::SceneMirror::for_load_order(data.scripts_use_nif_blocks()),
             input: Default::default(),
             event_names: Vec::new(),
+            frenzy_handlers_running: BTreeSet::new(),
             loaded_seen: BTreeSet::new(),
             restarted_seen: BTreeSet::new(),
             toggles: Default::default(),
@@ -3282,8 +3423,10 @@ impl<'a> Game<'a> {
             ui_dialogue_hook: None,
             ui_files: None,
             page_menu: None,
+            closing_menu: None,
             page_time: 0.0,
             ui_hud_pending: None,
+            ui_hud_item_preview: Default::default(),
             ui_used: false,
             ui_taps: Vec::new(),
             ui_gradients: Default::default(),
@@ -3301,6 +3444,7 @@ impl<'a> Game<'a> {
             knockout_news: Vec::new(),
             magic_news: Vec::new(),
             idle_requests: Vec::new(),
+            package_idle_stops: Vec::new(),
             idle_picks: Vec::new(),
             activate_idles: Vec::new(),
             activate_walk: None,
@@ -3365,6 +3509,7 @@ impl<'a> Game<'a> {
             coop_cells: BTreeSet::new(),
             own_cells: BTreeSet::new(),
             coop_game: false,
+            world_runs_in_menu: false,
             shot_for_player: None,
             coop_effects: None,
             coop_host_locks: [false; 7],
@@ -3384,6 +3529,9 @@ impl<'a> Game<'a> {
             coop_replaying: false,
             coop_replay_depth: 0,
             coop_presence: Default::default(),
+            coop_party: Default::default(),
+            coop_view: Default::default(),
+            coop_companion_cache: std::sync::OnceLock::new(),
             coop_uniques_cache: std::sync::OnceLock::new(),
             coop_joint_on: false,
             coop_prereqs_cache: std::sync::OnceLock::new(),
@@ -3404,6 +3552,7 @@ impl<'a> Game<'a> {
             coop_host_ended: Vec::new(),
             coop_host_objectives: BTreeMap::new(),
             coop_host_story: crate::coop::HostStory::default(),
+            guest_wrote: BTreeSet::new(),
             coop_host_name: None,
             coop_rewards: crate::coop_rewards::RewardLedger::default(),
             dead_through: None,
@@ -3422,6 +3571,10 @@ impl<'a> Game<'a> {
             appearance_changes: Vec::new(),
             face_from_base: std::collections::BTreeMap::new(),
             start_frames: false,
+            start_progress: None,
+            start_frame: 0,
+            start_depth: 0,
+            start_times: None,
             activate_menu: None,
             perk_acts: Vec::new(),
             story_guards: Default::default(),
@@ -3472,6 +3625,9 @@ impl<'a> Game<'a> {
             queued_ref_events: Vec::new(),
             action_refs: Default::default(),
             deferred_deaths: Vec::new(),
+            actor_sources_stale: false,
+            #[cfg(test)]
+            actor_source_walks: 0,
             hits_running: Vec::new(),
             door_open_seen: BTreeMap::new(),
             events: Vec::new(),
@@ -3489,8 +3645,11 @@ impl<'a> Game<'a> {
             next_effect: 1,
             syncing_effects: false,
             condition_check_due: 0.0,
+            idle_rad_stage_check_due: 0.0,
             image_modifiers: Vec::new(),
             effect_elapsed: 0.0,
+            itr_effect_events: VecDeque::new(),
+            itr_effect_dispatch_held: false,
             depth: 0,
             runs_open: 0,
             run_steps: 0,
@@ -3501,7 +3660,9 @@ impl<'a> Game<'a> {
             package_scan_due: 0.0,
             choosing_package: Vec::new(),
             softlock_seen: Default::default(),
-        }
+        };
+        game.other.drivables = crate::drivables::DrivablesState::load(data);
+        game
     }
 
     pub fn emit(&mut self, kind: EventKind) {
@@ -3983,8 +4144,18 @@ impl<'a> Game<'a> {
 
     // ---- running scripts ---------------------------------------------------------
 
+    /// VM run options: one-shot Script Runner files (`gr_`/`gl_`/`gn_`/`ln_`/`gx_`) get
+    /// [`crate::script_runner::SCRIPT_RUNNER_MAX_STEPS`] so large finite init loops over
+    /// all loaded forms complete cleanly, while regular per-frame scripts, delayed calls,
+    /// queries, and console runs keep [`GameConfig::max_steps`] (`100_000` by default)
+    /// [design].
     fn opts(&self) -> RunOpts {
-        RunOpts { strict: self.cfg.strict, max_steps: self.cfg.max_steps }
+        let max_steps = if self.sr.is_running() {
+            self.cfg.max_steps.max(crate::script_runner::SCRIPT_RUNNER_MAX_STEPS)
+        } else {
+            self.cfg.max_steps
+        };
+        RunOpts { strict: self.cfg.strict, max_steps }
     }
 
     /// A script run starts: the outermost one (no run open) starts the shared step count
@@ -4000,8 +4171,16 @@ impl<'a> Game<'a> {
         self.runs_open += 1;
     }
 
+    /// Script runs open now ([`Game::open_run`]); 0 outside any script.
+    pub(crate) fn runs_open(&self) -> u32 {
+        self.runs_open
+    }
+
     fn close_run(&mut self) {
         self.runs_open = self.runs_open.saturating_sub(1);
+        if self.runs_open == 0 {
+            self.settle_actor_sources();
+        }
     }
 
     /// Tests: the stack the nesting may use before a nested run moves to a thread of its
@@ -4660,6 +4839,44 @@ impl<'a> Game<'a> {
         self.data.script(FormId(id)).or_else(|| self.compiled_slots.get(&id).and_then(|&i| self.compiled_files.get(i).copied()))
     }
 
+    /// Resolve a main-loop token using the dispatcher's numeric conversion [design].
+    /// A script key binds session registrations to the original callable.
+    pub(crate) fn main_loop_callable(&self, f: &fnv_script::vm::XVal) -> Result<Option<std::sync::Arc<str>>, &'static str> {
+        use fnv_script::vm::XVal;
+        let id = match f {
+            XVal::Ref(id) => *id,
+            XVal::Num(n) => *n as u32,
+            _ => return Err("non-callable token"),
+        };
+        if id == 0 {
+            return Err("zero callable token");
+        }
+        if let Some(&index) = self.lambda_slots.get(&id) {
+            let lambda = &self.lambdas[index];
+            return if lambda.unit.is_some() && matches!(&*lambda.lambda, fnv_script::ir::XExpr::Lambda { .. }) {
+                Ok(None)
+            } else {
+                Err("unavailable lambda token")
+            };
+        }
+        self.callable_script(id)
+            .filter(|unit| unit.has_block(fnv_script::ir::FUNCTION_BLOCK))
+            .map(|unit| Some(unit.shared_key().clone()))
+            .ok_or("unresolved or non-function callable token")
+    }
+
+    pub(crate) fn same_main_loop_script(&self, f: &fnv_script::vm::XVal, key: Option<&std::sync::Arc<str>>) -> bool {
+        use fnv_script::vm::XVal;
+        use std::sync::Arc;
+
+        let (XVal::Ref(id), Some(key), Ok(Some(current))) = (f, key, self.main_loop_callable(f)) else {
+            return false;
+        };
+        // Authored keys identify records across Game instances. CompileScript units
+        // share a synthetic key, so only the original allocation identifies the body.
+        Arc::ptr_eq(key, &current) || (key == &current && self.data.script(FormId(*id)).is_some())
+    }
+
     /// Human-readable identifier for a script callable (FormID-backed UDF, compiled-file
     /// UDF, or lambda) used to enrich runtime error units such as delayed calls [design].
     /// Returns `None` when `f` does not resolve to a known script unit so unresolved
@@ -4725,7 +4942,7 @@ impl<'a> Game<'a> {
     /// `None`): zero while paused in menus, loading, or `FreezeTime`, otherwise the current
     /// frame step `cfg.frame_seconds` [observed: w4g_03_jip_callback_getsecondspassed].
     pub(crate) fn stateless_udf_seconds(&self) -> f64 {
-        if self.in_menu() || self.loading || self.gaps.jip3.time_frozen {
+        if self.time_held() || self.loading || self.gaps.jip3.time_frozen {
             0.0
         } else {
             self.cfg.frame_seconds
@@ -4738,7 +4955,18 @@ impl<'a> Game<'a> {
     /// own clocks and result scripts continue to read zero.
     pub(crate) fn run_function_with_seconds(&mut self, f: &fnv_script::vm::XVal, on: Option<Value>, args: Vec<fnv_script::vm::XVal>, caller: Option<FormId>, (ctx, seconds): (RunCtx, Option<f64>)) -> Result<fnv_script::vm::XVal, String> {
         let seconds = seconds.or_else(|| Some(self.stateless_udf_seconds()));
-        self.nested(move |g| g.run_function_here(f, on, args, caller, (ctx, seconds)))
+        // A callback, key handler or delayed call the start menu's frames run (#6102).
+        let id = match f {
+            fnv_script::vm::XVal::Ref(id) => Some(FormId(*id)),
+            fnv_script::vm::XVal::Num(x) => Some(FormId(*x as u32)),
+            _ => None,
+        };
+        let began = id.and_then(|id| self.start_script_begins(id));
+        let result = self.nested(move |g| g.run_function_here(f, on, args, caller, (ctx, seconds)));
+        if let Some(id) = id {
+            self.start_script_ends(id, began);
+        }
+        result
     }
 
     fn run_function_here(&mut self, f: &fnv_script::vm::XVal, on: Option<Value>, args: Vec<fnv_script::vm::XVal>, caller: Option<FormId>, (ctx, seconds): (RunCtx, Option<f64>)) -> Result<fnv_script::vm::XVal, String> {
@@ -5038,19 +5266,46 @@ impl<'a> Game<'a> {
     /// [`CAMERA_OVERLAY_BASE`]) so temporary inventory references can never collide with
     /// reserved audio-only BulletSnap `SOUN` IDs or camera overlay references.
     pub(crate) fn temp_ref(&mut self, container: FormId, item: FormId) -> FormId {
-        if let Some(i) = self.temp_refs.iter().position(|&(c, x)| c == container && x == item) {
-            return FormId(TEMP_REF_BASE + i as u32);
+        if let Some(&(id, _)) = self.temp_refs.iter().find(|(_, pair)| *pair == (container, item)) {
+            return id;
         }
-        let max = (BULLET_SNAP_SOUND_BASE - TEMP_REF_BASE) as usize;
-        assert!(self.temp_refs.len() < max, "temporary inventory references exhausted");
-        self.temp_refs.push((container, item));
-        FormId(TEMP_REF_BASE + self.temp_refs.len() as u32 - 1)
+        let start = self.temp_refs.last().map_or(TEMP_REF_BASE, |(id, _)| id.0 + 1);
+        let id = (start..BULLET_SNAP_SOUND_BASE)
+            .map(FormId)
+            .find(|&id| !self.inventory_handle_id_is_occupied(id))
+            .expect("temporary inventory references exhausted");
+        self.clear_reference_flag_overrides(id);
+        self.temp_refs.push((id, (container, item)));
+        id
+    }
+
+    /// Expire inventory handles and discard reference flags before their slots can be reused.
+    fn expire_temp_refs(&mut self) {
+        for index in 0..self.temp_refs.len() {
+            self.clear_reference_flag_overrides(self.temp_refs[index].0);
+        }
+        self.temp_refs.clear();
+    }
+
+    fn inventory_handle_id_is_occupied(&self, id: FormId) -> bool {
+        self.data.sig(id).is_some()
+            || self.world.placed.get(id).is_some()
+            || self.world.peek(id).is_some()
+    }
+
+    pub(crate) fn is_inactive_inventory_handle(&self, id: FormId) -> bool {
+        (TEMP_REF_BASE..BULLET_SNAP_SOUND_BASE).contains(&id.0)
+            && self.temp_item(id).is_none()
+            && !self.inventory_handle_id_is_occupied(id)
     }
 
     /// The container and item of a live temporary inventory reference.
     pub fn temp_item(&self, r: FormId) -> Option<(FormId, FormId)> {
-        let i = r.0.checked_sub(TEMP_REF_BASE).filter(|_| r.0 < BULLET_SNAP_SOUND_BASE)?;
-        self.temp_refs.get(i as usize).copied()
+        if !(TEMP_REF_BASE..BULLET_SNAP_SOUND_BASE).contains(&r.0) {
+            return None;
+        }
+        let index = self.temp_refs.binary_search_by_key(&r, |&(id, _)| id).ok()?;
+        Some(self.temp_refs[index].1)
     }
 
     /// How many parameters a function script's Function block or a lambda declares;
@@ -5129,14 +5384,17 @@ impl<'a> Game<'a> {
                 None
             })
             .collect();
-        Session { handlers, main_loop, main_loop_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), object_effect_overrides, weapon_crit_damage_overrides }
+        let jippp_nodes: std::collections::HashMap<FormId, Vec<crate::nvse_jippp::RuntimeNode>> = std::mem::take(&mut self.jippp.nodes)
+            .into_iter()
+            .filter(|(id, _)| (id.0 >> 24) != 0xFF)
+            .collect();
+        Session { handlers, main_loop, main_loop_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), object_effect_overrides, weapon_crit_damage_overrides, jippp_nodes }
     }
 
     /// Take over what lasts for the session ([`Game::take_session`]).
     pub fn put_session(&mut self, s: Session) {
         self.handlers = s.handlers;
-        self.jip.main_loop = s.main_loop;
-        self.jip.restore_main_loop_registrars(s.main_loop_registrars, s.jip_seq);
+        self.put_main_loop(s.main_loop, s.main_loop_registrars, s.jip_seq);
         self.restarted_seen = s.restarted_seen;
         self.handler_seq = s.handler_seq;
         self.pp_put_session(s.pp);
@@ -5163,6 +5421,7 @@ impl<'a> Game<'a> {
         for (form, val) in s.weapon_crit_damage_overrides {
             self.field_overrides.insert((form, "CRDT/critical_damage".into()), val);
         }
+        self.jippp.nodes = s.jippp_nodes;
     }
 
     /// Run every handler registered for `event` whose filters match, highest priority
@@ -5278,7 +5537,9 @@ impl<'a> Game<'a> {
             // Group 4 belongs to startup, not every pause page sharing code 1013
             // (script-language.md, Title-start MenuMode group 4).
             return (self.start_frames && want.num() == f64::from(menus::TITLE) && subject.num() == f64::from(menus::START))
-                || menus::answers(want.num() as u16, subject.num() as u16);
+                || menus::answers(want.num() as u16, subject.num() as u16)
+                || (subject.num() == f64::from(menus::MESSAGE)
+                    && self.pipboy_under_message().is_some_and(|code| menus::answers(want.num() as u16, code)));
         }
         match (want.as_form(), subject.as_form()) {
             // A form list as the parameter accepts any of its members [hypothesis, fit
@@ -5388,7 +5649,7 @@ impl<'a> Game<'a> {
     /// twice)]. OnDeath and OnActivate are sent where they happen, with their own
     /// arguments.
     /// Whether an extender handler is set for `event` (lower case).
-    pub(crate) fn handled(&self, event: &str) -> bool {
+    pub fn handled(&self, event: &str) -> bool {
         self.handlers.iter().any(|h| h.event == event)
     }
 
@@ -5573,7 +5834,7 @@ impl<'a> Game<'a> {
     pub fn tick(&mut self) {
         self.frame += 1;
         self.sync_knvse_ini();
-        self.temp_refs.clear();
+        self.expire_temp_refs();
         self.sync_player_level();
         // JIP's SetGameMainLoopCallback functions due this frame (task J6), then xNVSE's
         // delayed calls.
@@ -5581,6 +5842,7 @@ impl<'a> Game<'a> {
         // JIP's key-down and key-up events of the keys the engine says are held.
         self.jip_keys();
         self.run_delayed();
+        self.dispatch_weather_changes();
         // CacheUI's loops, tile scripts and typewriters; vheyes-nvse's moon fade, deferred
         // 3D refreshes and queued console command; kNVSE's SetAnimCurrentTime calls.
         self.small_tick();
@@ -5636,7 +5898,7 @@ impl<'a> Game<'a> {
         }
         let dt = self.cfg.frame_seconds;
         // A conversation with the player is menu mode too (`Game::in_menu`).
-        let in_menu = self.in_menu();
+        let in_menu = self.time_held();
         // FreezeTime holds game time (`nvse_jip3`).
         if !in_menu && !self.gaps.jip3.time_frozen {
             self.time += dt;
@@ -5720,6 +5982,56 @@ impl<'a> Game<'a> {
         if !in_menu && self.coop_game {
             self.story_guards_tick(dt);
         }
+        // The GameMode pass: the world's scripts. In a co-op game where this player's menu
+        // does not stop the world ([`Game::world_runs_in_menu`]) the menu's own MenuMode pass
+        // runs as well, as it does under a menu in a single-player game.
+        self.run_frame_blocks(in_menu, dt, world_logic, true);
+        if self.world_runs_in_menu && self.in_menu() {
+            self.run_frame_blocks(true, dt, world_logic, false);
+        }
+        // NVForever's VATS is no menu: its `Begin MenuMode 1056` blocks run beside
+        // GameMode while it marks (`menus::VATS`).
+        let held = |g: &Game| !in_menu && g.time_held();
+        if !in_menu && !held(self) && self.side_menu() == Some(menus::VATS) {
+            self.side_blocks(menus::VATS);
+        }
+        // Abilities and worn enchantments follow the loaded actors and what they wear,
+        // menus included (an item equipped in the Pip-Boy).
+        self.sync_loaded_actor_effects();
+        if !in_menu {
+            self.update_effects(dt);
+            self.tick_man_on_fire(dt);
+            self.tick_concussions();
+            self.tick_radiation(dt);
+            self.tick_needs(dt);
+            self.tick_knockouts(dt);
+            self.update_speech(dt);
+            self.apply_rotations(dt);
+            self.companions_sneak();
+        } else {
+            // The companion wheel's reply goes on behind it (`crate::companion_wheel`).
+            self.update_wheel_line(dt);
+        }
+        self.rotations.clear();
+        // The conversation's own lines go on in real time while it pauses the game;
+        // another menu on top of it (a message box) holds it.
+        if self.menu.is_none() {
+            self.update_dialogue(dt);
+        }
+        // The world's own upkeep goes on behind this player's menu when another player is
+        // in play ([`Game::world_runs_in_menu`]), as it does without a menu.
+        if self.menu.is_none() || self.world_runs_in_menu {
+            if world_logic {
+                self.tick_packages();
+            }
+            self.update_image_modifiers(dt);
+        }
+    }
+
+    /// One frame's per-frame script blocks of the running quests, the references in loaded
+    /// cells and the player's carried items: the GameMode blocks, or with `in_menu` the
+    /// MenuMode ones (and the quest delays counted apart, [`Game::tick`]).
+    fn run_frame_blocks(&mut self, in_menu: bool, dt: f64, world_logic: bool, guest_timers: bool) {
         let ev = if in_menu { event::MENU_MODE } else { event::GAME_MODE };
         let subject = self.open_menu_code().map(|m| Value::Num(m as f64));
         let data = self.data;
@@ -5743,7 +6055,7 @@ impl<'a> Game<'a> {
             })
             .collect();
         // A menu opened during this frame's GameMode holds the rest of it.
-        let held = |g: &Game| !in_menu && g.in_menu();
+        let held = |g: &Game| !in_menu && g.time_held();
         for (q, script) in due {
             if held(self) {
                 break;
@@ -5763,7 +6075,7 @@ impl<'a> Game<'a> {
         }
         let mut active = if scripts && world_logic { self.active_refs() } else { Vec::new() };
         // A guest's doctor runs here while it sees to the guest (`crate::coop_services`).
-        let own = if scripts { self.guest_own_refs_due(dt) } else { Vec::new() };
+        let own = if scripts && guest_timers { self.guest_own_refs_due(dt) } else { Vec::new() };
         for r in &own {
             if !active.contains(r) {
                 active.push(*r);
@@ -5804,38 +6116,6 @@ impl<'a> Game<'a> {
                 }
                 self.run_event(key, script, ev, subject, RunCtx { self_ref: None, action_ref: Some(holder), quest: None });
             }
-        }
-        // NVForever's VATS is no menu: its `Begin MenuMode 1056` blocks run beside
-        // GameMode while it marks (`menus::VATS`).
-        if !in_menu && !held(self) && self.side_menu() == Some(menus::VATS) {
-            self.side_blocks(menus::VATS);
-        }
-        // Abilities and worn enchantments follow the loaded actors and what they wear,
-        // menus included (an item equipped in the Pip-Boy).
-        self.sync_loaded_actor_effects();
-        if !in_menu {
-            self.update_effects(dt);
-            self.tick_man_on_fire(dt);
-            self.tick_concussions();
-            self.tick_radiation(dt);
-            self.tick_needs(dt);
-            self.tick_knockouts(dt);
-            self.update_speech(dt);
-            self.apply_rotations(dt);
-            self.companions_sneak();
-        } else {
-            // The companion wheel's reply goes on behind it (`crate::companion_wheel`).
-            self.update_wheel_line(dt);
-        }
-        self.rotations.clear();
-        // The conversation's own lines go on in real time while it pauses the game;
-        // another menu on top of it (a message box) holds it.
-        if self.menu.is_none() {
-            self.update_dialogue(dt);
-            if world_logic {
-                self.tick_packages();
-            }
-            self.update_image_modifiers(dt);
         }
     }
 
@@ -5884,7 +6164,9 @@ impl<'a> Game<'a> {
             if page {
                 self.mark_page_run(InstKey::Quest { quest: q }, Some(script));
             }
+            let began = self.start_script_begins(script);
             self.run_blocks(InstKey::Quest { quest: q }, script, event::MENU_MODE, subject, RunCtx { quest: Some(q), ..Default::default() }, !any);
+            self.start_script_ends(script, began);
         }
         for r in self.active_refs() {
             let Some(script) = self.ref_script(r).filter(|s| wants(*s)) else { continue };
@@ -5894,7 +6176,9 @@ impl<'a> Game<'a> {
             if page {
                 self.mark_page_run(InstKey::Ref { reference: r }, Some(script));
             }
+            let began = self.start_script_begins(script);
             self.run_blocks(InstKey::Ref { reference: r }, script, event::MENU_MODE, subject, RunCtx { self_ref: Some(r), ..Default::default() }, !any);
+            self.start_script_ends(script, began);
         }
     }
 
@@ -5939,14 +6223,78 @@ impl<'a> Game<'a> {
     /// These frames also admit the title-screen group 4, preserving the existing
     /// 1013/no-argument blocks. Ordinary held pause pages gain no title context.
     pub fn came_through_start_menu(&mut self, frames: u32, dt: f64) {
+        self.came_through_start_menu_within(frames, dt, std::time::Duration::MAX, None);
+    }
+
+    /// [`Game::came_through_start_menu`] that stops after the frame in which `limit` ran
+    /// out, the rest of its frames not run, and counts the time each script took. Those
+    /// frames run inside one engine frame before a save is read, and a mod list's script
+    /// there froze a load with nothing in the log to say which (#6102) [observed: a
+    /// player's 0.9.1 log, 2026-12-06]. `progress` tells a watchdog on another thread which
+    /// script is running ([`crate::start_frames`]). A limit that cuts the frames short can
+    /// leave a mod's MenuMode 1013 timer unfinished (an MCM mod not in MCM's list): the
+    /// caller says so in its warning [design].
+    pub fn came_through_start_menu_within(
+        &mut self,
+        frames: u32,
+        dt: f64,
+        limit: std::time::Duration,
+        progress: Option<std::sync::Arc<crate::start_frames::StartFramesProgress>>,
+    ) -> crate::start_frames::StartFramesReport {
+        let began = std::time::Instant::now();
         let keep = self.cfg.frame_seconds;
         self.cfg.frame_seconds = dt;
         self.start_frames = true;
-        for _ in 0..frames {
+        self.start_progress = progress;
+        self.start_times = Some(crate::start_frames::ScriptTimes::default());
+        let mut ran = 0;
+        for frame in 1..=frames {
+            self.start_frame = frame;
             self.page_tick(menus::START);
+            ran = frame;
+            if frame < frames && began.elapsed() >= limit {
+                break;
+            }
         }
         self.start_frames = false;
         self.cfg.frame_seconds = keep;
+        if let Some(p) = self.start_progress.take() {
+            p.set(None);
+        }
+        self.start_frame = 0;
+        let slowest = self.start_times.take().map(crate::start_frames::ScriptTimes::slowest).unwrap_or_default();
+        crate::start_frames::StartFramesReport { ran, asked: frames, elapsed: began.elapsed(), cut_short: ran < frames, slowest }
+    }
+
+    /// A script is about to run in a start-menu frame (a MenuMode block, a main-loop
+    /// callback, a key handler, a delayed call): the watchdog sees it and its time is
+    /// counted (#6102). Only the outermost run counts: a function it calls is part of
+    /// it. The time it started, none outside those frames or inside another run.
+    fn start_script_begins(&mut self, script: FormId) -> Option<(std::time::Instant, std::sync::Arc<str>)> {
+        if self.start_times.is_none() || self.start_depth > 0 {
+            return None;
+        }
+        self.start_depth += 1;
+        let plugin = self.data.script(script).map(|c| c.unit.plugin.clone()).unwrap_or_default();
+        let label: std::sync::Arc<str> = std::sync::Arc::from(format!("{} ({script}) in {}", self.data.name(script), if plugin.is_empty() { "no plugin" } else { &plugin }));
+        let now = std::time::Instant::now();
+        if let Some(p) = &self.start_progress {
+            p.set(Some(crate::start_frames::Running { frame: self.start_frame, script, label: label.clone(), since: now }));
+        }
+        Some((now, label))
+    }
+
+    /// The run [`Game::start_script_begins`] began returned.
+    fn start_script_ends(&mut self, script: FormId, began: Option<(std::time::Instant, std::sync::Arc<str>)>) {
+        let Some((began, label)) = began else { return };
+        self.start_depth -= 1;
+        let took = began.elapsed();
+        if let Some(p) = &self.start_progress {
+            p.set(None);
+        }
+        if let Some(t) = self.start_times.as_mut() {
+            t.add(script, &label, took);
+        }
     }
 
     /// A trigger is about to run its OnTrigger block for the actors inside it this frame:
@@ -6001,7 +6349,15 @@ impl<'a> Game<'a> {
     /// Whether game time is stopped for scripts (a menu, a conversation with the player,
     /// or a loading screen).
     pub fn paused(&self) -> bool {
-        self.in_menu() || self.loading
+        self.time_held() || self.loading
+    }
+
+    /// Whether an open menu or a conversation holds game time and the GameMode blocks:
+    /// [`Game::in_menu`], except in a co-op game where another player is still in play
+    /// ([`Game::world_runs_in_menu`]): the shared world stops only when every player is in a
+    /// menu.
+    pub fn time_held(&self) -> bool {
+        self.in_menu() && !self.world_runs_in_menu
     }
 
     /// Whether the game is in menu mode: a menu is open ([`Game::menu`]) or a
@@ -6070,18 +6426,25 @@ impl<'a> Game<'a> {
     /// menu `code` (the pause menu's Mods page for the start menu, 1013): the `Begin
     /// MenuMode <code>` blocks of the running quests and of the references in loaded
     /// cells run, as under a side menu ([`Game::side_blocks`]), and `MenuMode <code>` is
-    /// true while they do. Physical key edges reach JIP handlers first (see
-    /// mcm-page-key-events.md); no game time, queued events, OnLoad blocks or AI run.
-    /// The open menu is left as it is, so a menu a
-    /// block opens (ShowMessage, ShowTutorialMenu) stays open [design: issue #976 T11].
+    /// true while they do. Before them, as at the start of [`Game::tick`]: JIP's main-loop
+    /// callbacks that run in menu mode (SetGameMainLoopCallback flag 2), physical key edges
+    /// to JIP handlers (see mcm-page-key-events.md) and the extender's delayed calls that
+    /// run in menus (CallAfterFrames and the like) [documented: SetGameMainLoopCallback,
+    /// 2 "menu mode"; observed: MCM Extender drives its JSON menus from such a callback,
+    /// its OnPauseMenuOpen.gek, so with none run its pages stayed empty, issue #5900].
+    /// No game time, queued events, OnLoad blocks or AI run. The open menu is left as it
+    /// is, so a menu a block opens (ShowMessage, ShowTutorialMenu) stays open [design:
+    /// issue #976 T11].
     pub fn page_tick(&mut self, code: u16) {
         self.frame += 1;
-        self.temp_refs.clear();
+        self.expire_temp_refs();
         self.page_time += self.cfg.frame_seconds;
         let before = self.page_menu.replace(code);
+        self.run_main_loop();
         // The page holds the world, but its wheel/search handlers still need physical
         // edges, in the same menu context as its script blocks.
         self.jip_keys();
+        self.run_delayed();
         self.side_blocks(code);
         self.page_menu = before;
     }
@@ -6142,13 +6505,21 @@ impl<'a> Game<'a> {
     /// JIP's menu-open and menu-close events, with the menu's code [documented:
     /// SetOnMenuOpenEventHandler, SetOnMenuCloseEventHandler: the handler gets the menu
     /// ID; without one it runs for any menu].
-    fn jip_menu_event(&mut self, event: &str, code: u16) {
+    pub(crate) fn jip_menu_event(&mut self, event: &str, code: u16) {
+        let prev_closing = if event == "menuclose" {
+            self.closing_menu.replace(code)
+        } else {
+            None
+        };
         self.jip_event(event, None, vec![fnv_script::vm::XVal::Num(f64::from(code))]);
+        if event == "menuclose" {
+            self.closing_menu = prev_closing;
+        }
     }
 
-    /// `ShowMessage` of a message box: it opens at once when no menu is open, otherwise
-    /// it waits until the open menu and the boxes shown before it are closed
-    /// [hypothesis]. While it is open, game time stops and MenuMode 1001 runs [observed:
+    /// `ShowMessage` of a message box: it opens at once in play or over the Pip-Boy
+    /// [design: message-menu.md §4]. In other menus it waits its turn [hypothesis].
+    /// While it is open, game time stops and MenuMode 1001 runs [observed:
     /// the pack plugins' boxes held GameMode, VCG00's countdown and the world clock,
     /// layer5-captures.md §10.1].
     pub fn show_box(&mut self, message: FormId) {
@@ -6175,9 +6546,21 @@ impl<'a> Game<'a> {
         }
         self.queued.push(entry);
         self.boxes.push(message);
+        self.open_waiting_box();
+    }
+
+    fn open_waiting_box(&mut self) {
+        if self.menu_under.is_none() && self.menu.is_some_and(menus::is_pipboy) {
+            self.menu_under = self.menu.take();
+        }
         if self.menu.is_none() {
             self.open_menu(menus::MESSAGE);
         }
+    }
+
+    /// The Pip-Boy page which remains open beneath the current message.
+    pub fn pipboy_under_message(&self) -> Option<u16> {
+        self.menu_under.filter(|&code| self.menu == Some(menus::MESSAGE) && menus::is_pipboy(code))
     }
 
     /// With [`GameConfig::answer_ok_boxes`], a box a script shows that asks nothing
@@ -6300,7 +6683,10 @@ impl<'a> Game<'a> {
         if !self.tutorial.contains(&message) {
             self.tutorial.push(message);
         }
-        if self.menu != Some(menus::TUTORIAL) {
+        // The message-close callback can run between two boxes, with the Pip-Boy
+        // still covered and no top menu until the next box opens.
+        let covered_by_boxes = self.menu_under.is_some_and(menus::is_pipboy) && !self.boxes.is_empty();
+        if self.menu != Some(menus::TUTORIAL) && !covered_by_boxes {
             self.menu_under = self.menu.take();
             self.open_menu(menus::TUTORIAL);
         }
@@ -6316,6 +6702,9 @@ impl<'a> Game<'a> {
             true
         } else if let Some(m) = self.menu_under.filter(|&m| menus::same_menu(m, code)) {
             self.menu_under = None;
+            if menus::is_pipboy(m) {
+                self.emit(EventKind::MenuClosed { menu: m });
+            }
             self.jip_menu_event("menuclose", m);
             true
         } else {
@@ -6377,6 +6766,9 @@ impl<'a> Game<'a> {
     pub fn close_menu(&mut self) -> Option<u16> {
         let m = self.menu.take()?;
         self.other.jip9.invalidate_cursor_warp();
+        // Closed before the engine drew it (CloseActiveMenu in the script that showed it):
+        // it never opens (#6144).
+        self.drop_menu_requests(m);
         if m == menus::TUTORIAL {
             // The underlying menu was open throughout the tutorial.
             self.menu = self.menu_under.take();
@@ -6399,10 +6791,19 @@ impl<'a> Game<'a> {
             // ShowBarberMenuEx's filter is that menu's alone (#2018).
             self.other.jg10.barber_filter = None;
         }
+        if m == menus::MESSAGE && self.boxes.is_empty() {
+            self.menu = self.menu_under.take();
+        }
         self.emit(EventKind::MenuClosed { menu: m });
         self.jip_menu_event("menuclose", m);
+        if m == crate::crafting::RECIPE_MENU && self.menu != Some(crate::crafting::RECIPE_MENU) {
+            self.set_recipe_menu(None);
+        }
         if !self.boxes.is_empty() {
-            self.open_menu(menus::MESSAGE);
+            self.open_waiting_box();
+        } else if let Some(&tutorial) = self.tutorial.first().filter(|_| m == menus::MESSAGE) {
+            // A synchronous menu-close handler may already have opened it.
+            self.show_tutorial(tutorial);
         }
         Some(m)
     }
@@ -6412,9 +6813,63 @@ impl<'a> Game<'a> {
     /// MenuMode 0 after ShowTutorialMenu over a menu already open, capture mh1_tutorial,
     /// docs/spec-notes/tutorial-menu.md §4]. Returns the menus closed.
     pub fn close_all_menus(&mut self) -> Vec<u16> {
+        let covered = self.pipboy_under_message();
+        if covered.is_some() {
+            self.tutorial.clear();
+        }
         let mut closed: Vec<u16> = self.close_menu().into_iter().collect();
         if closed == [menus::TUTORIAL] && self.menu.is_some() {
             closed.extend(self.close_menu());
+        } else if let Some(code) = covered.filter(|&code| self.engine_menu_closed(code)) {
+            closed.push(code);
+        }
+        closed
+    }
+
+    /// The requests of a menu scripts asked for that the engine has not drawn yet
+    /// (ShowBarterMenu, ShowRepairMenu, ShowRecipeMenu, the casino games, Caravan: they wait
+    /// in the `*_requests` queues until the engine opens the menu and takes them off). Gone
+    /// with the menu, a closed menu is never drawn (#6144). True when some were waiting.
+    fn drop_menu_requests(&mut self, code: u16) -> bool {
+        fn drop<T>(v: &mut Vec<T>) -> bool {
+            !std::mem::take(v).is_empty()
+        }
+        match code {
+            menus::BARTER => drop(&mut self.barter_requests),
+            crate::crafting::RECIPE_MENU => drop(&mut self.recipe_requests),
+            crate::repair::REPAIR_SERVICES_MENU => drop(&mut self.repair_requests),
+            crate::roulette::MENU_CODE => drop(&mut self.roulette_requests),
+            crate::slots::MENU_CODE => drop(&mut self.slots_requests),
+            crate::blackjack::MENU_CODE => drop(&mut self.blackjack_requests),
+            crate::caravan::MENU_CODE => drop(&mut self.caravan_requests),
+            _ => false,
+        }
+    }
+
+    /// A script's `con_CloseAllMenus`: every menu scripts asked for that the engine has not
+    /// drawn yet goes, its requests too, so a menu shown and closed in the same frame is
+    /// never drawn (#6144: the Pip-Boy 2500 mod equips its Pip-Boy between `ShowRepairMenu`
+    /// and `con_CloseAllMenus`) [hypothesis: the original draws nothing of such a menu;
+    /// design: a menu the engine already drew is left to it]. Returns the menu closed.
+    pub fn drop_undrawn_menus(&mut self) -> Option<u16> {
+        let open = self.menu;
+        let closed = match open {
+            Some(m) if self.drop_menu_requests(m) => {
+                self.close_menu();
+                Some(m)
+            }
+            _ => None,
+        };
+        for code in [
+            menus::BARTER,
+            crate::crafting::RECIPE_MENU,
+            crate::repair::REPAIR_SERVICES_MENU,
+            crate::roulette::MENU_CODE,
+            crate::slots::MENU_CODE,
+            crate::blackjack::MENU_CODE,
+            crate::caravan::MENU_CODE,
+        ] {
+            self.drop_menu_requests(code);
         }
         closed
     }
@@ -6662,6 +7117,20 @@ impl<'a> Game<'a> {
         self.jip_dialog_topic(speaker, topic, info);
     }
 
+    /// A line `speaker` says to `target` that is only heard and read: its result scripts
+    /// have run already (`Game::run_info`), so none runs again. The co-op host says a
+    /// guest's companion line this way for the guest to hear (`crate::coop_companions`).
+    pub(crate) fn say_line_heard(&mut self, speaker: FormId, target: Option<FormId>, topic: FormId, info: FormId) {
+        if self.dialogue_view().info(&info).is_none() {
+            return;
+        }
+        self.cut_line(speaker);
+        self.mark_said(speaker, info, false);
+        let seconds = self.line_seconds(speaker, info);
+        self.emit(EventKind::LineStarted { speaker, target, topic, info, seconds });
+        self.speech.push(Speech { speaker, target, topic, info, remaining: seconds, say_to: true, greeting: false, farewell: false, conversation: None, earlier_topics: Vec::new(), hello: false, look: LineLook::Both, response: 0, force_subtitles: false, two_d: false, end_ran: true, remote: false, leads_on: false, through: None });
+    }
+
     fn run_speech_result(&mut self, unit: UnitId, speaker: FormId, quest: Option<FormId>, conversation_line: Option<[FormId; 3]>) {
         self.emit(EventKind::ResultScript { unit: self.data.unit(unit).key(), on: Some(speaker) });
         let outer = std::mem::replace(&mut self.conversation_result_line, conversation_line);
@@ -6784,6 +7253,12 @@ impl<'a> Game<'a> {
     /// A talking activator a line is said through ([`Speech::through`]) is talking too.
     pub fn is_talking(&self, actor: FormId) -> bool {
         self.speech.iter().any(|s| s.speaker == actor || s.through == Some(actor)) || self.dialogue.as_ref().is_some_and(|c| c.actor == actor && c.line.is_some())
+    }
+
+    /// Whether the player is in a conversation with this actor, also between its lines (while
+    /// the player chooses a reply).
+    pub fn talks_with_player(&self, actor: FormId) -> bool {
+        self.dialogue.as_ref().is_some_and(|c| c.actor == actor)
     }
 
     /// Whether an actor is saying its Goodbye greeting at the player (the player talked
@@ -7350,11 +7825,25 @@ impl<'a> Game<'a> {
         on: Option<FormId>,
         action_ref: Option<FormId>,
         initial_allowed: bool,
-        mut build_args: impl FnMut(bool) -> Vec<fnv_script::vm::XVal>,
+        build_args: impl FnMut(bool) -> Vec<fnv_script::vm::XVal>,
     ) -> bool {
+        self.dispatch_numeric_pre_event(event, on, action_ref, initial_allowed, build_args, |allowed, value| {
+            allowed && value != 0.0
+        })
+    }
+
+    fn dispatch_numeric_pre_event<T: Copy>(
+        &mut self,
+        event: &str,
+        on: Option<FormId>,
+        action_ref: Option<FormId>,
+        initial: T,
+        mut build_args: impl FnMut(T) -> Vec<fnv_script::vm::XVal>,
+        mut apply_return: impl FnMut(T, f64) -> T,
+    ) -> T {
         use fnv_script::vm::XVal;
         let mut handlers: Vec<_> = self.handlers.iter().filter(|h| h.event.eq_ignore_ascii_case(event)).cloned().collect();
-        if handlers.is_empty() { return initial_allowed; }
+        if handlers.is_empty() { return initial; }
         handlers.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.seq.cmp(&b.seq)));
         // A callback may unregister an array-filtered later callback. Keep the
         // dispatch snapshot's filters alive while its current allowed flag changes.
@@ -7363,16 +7852,16 @@ impl<'a> Game<'a> {
         }
         self.event_names.push(event.into());
         let door_run = self.npc_door_run.take();
-        let mut allowed = initial_allowed;
+        let mut state = initial;
         for handler in &handlers {
             // Skip any later handler unregistered mid-dispatch by an earlier handler
             // [observed: `w6d1_13_pre_scripted_lambda_and_unregister`, `lateRan=0`].
             if !self.handlers.iter().any(|live| live.seq == handler.seq) { continue; }
-            let args = build_args(allowed);
+            let args = build_args(state);
             if !self.handler_matches(handler, &args, on) { continue; }
             let ctx = RunCtx { self_ref: on, action_ref, ..RunCtx::default() };
             match self.run_function(&handler.func, on.map(|r| Value::Ref(r.0)), args, None, ctx) {
-                Ok(XVal::Num(value)) if self.udf_value_set && value == 0.0 => allowed = false,
+                Ok(XVal::Num(value)) if self.udf_value_set => state = apply_return(state, value),
                 Ok(_) => {},
                 Err(error) => self.handler_failed(format!("event handler for {event}"), error),
             }
@@ -7382,7 +7871,39 @@ impl<'a> Game<'a> {
         for handler in &handlers {
             for (_, filter) in &handler.filters { self.ext.release(filter); }
         }
-        allowed
+        state
+    }
+
+    /// Adjust combat-hit health damage using explicit numeric callback returns.
+    pub(crate) fn pre_hit_health_damage(
+        &mut self,
+        target: FormId,
+        info: &crate::combat::HitInfo,
+        damage: f64,
+    ) -> f64 {
+        use fnv_script::vm::XVal;
+        const EVENT: &str = "ITR:OnPreHitDamage";
+        // A callback's own hit follows ordinary damage rules without re-entering this event.
+        if self.event_names.iter().any(|name| name.eq_ignore_ascii_case(EVENT)) {
+            return damage;
+        }
+        let reported = f64::from(damage.min(f64::from(f32::MAX)) as f32);
+        self.dispatch_numeric_pre_event(
+            EVENT,
+            None,
+            None,
+            damage,
+            |_| vec![
+                XVal::Ref(target.0),
+                XVal::Ref(info.attacker.map_or(0, |r| r.0)),
+                XVal::Ref(info.weapon.map_or(0, |r| r.0)),
+                XVal::Num(reported),
+                XVal::Num(f64::from(info.location)),
+            ],
+            |current, scale| {
+                if scale.is_finite() { (current * scale.max(0.0)).min(f64::MAX) } else { current }
+            },
+        )
     }
 
     /// Regular activation only: after OnActivate observers and before a block or
@@ -7786,6 +8307,7 @@ impl<'a> Game<'a> {
         if items.is_empty() {
             return Vec::new();
         }
+        let ingestible = self.data.sig(self.unclone(source)) == Some(*b"ALCH");
         let mut started: Vec<crate::aid::Applied> = Vec::new();
         // The effects that took, kept here: one of duration 0 has finished by the hit check
         // and is a hit all the same [observed: gaps2, a used stimpak raises OnMagicEffectHit
@@ -7804,10 +8326,13 @@ impl<'a> Game<'a> {
             // holds once the head is crippled (crippled-limbs.md §2) [hypothesis: the
             // original rechecks a spell's effects as it does an ability's].
             let pass = self.conditions_pass(&e.conditions, Some(target), caster, &label);
+            let mgef = self.magic_effect_def(e.effect);
             if !pass && !permanent && e.duration == 0 {
+                if ingestible && (!mods.hit || self.resisted(target, mgef.as_ref()) < 1.0) {
+                    self.itr_effect_event(true, target, source, index, caster);
+                }
                 continue;
             }
-            let mgef = self.magic_effect_def(e.effect);
             let seconds = mods.seconds(mgef.as_ref(), e);
             if !permanent && e.duration > 0 {
                 let active = self
@@ -7866,15 +8391,22 @@ impl<'a> Game<'a> {
             });
             self.emit(EventKind::EffectStarted { id, target, source, effect: e.effect });
             if !pass {
+                // The Stimpak probe reports every slot even when the slot's condition fails.
+                if ingestible {
+                    self.itr_effect_event(true, target, source, index, caster);
+                }
                 started.push(crate::aid::Applied { id, effect: e.effect, change, duration: seconds, extended: false, inactive: true });
                 continue;
             }
-            self.start_change(id);
+            let change = self.with_itr_effect_application(target, source, index, caster, |g| {
+                g.start_change(id);
+                let change = g.effects.iter().find(|x| x.id == id).and_then(|x| x.change);
+                g.effect_archetype_start(id);
+                g.effect_event(id, event::SCRIPT_EFFECT_START, 0.0);
+                change
+            });
             took_ids.push(id);
-            let change = self.effects.iter().find(|x| x.id == id).and_then(|x| x.change);
             started.push(crate::aid::Applied { id, effect: e.effect, change, duration: seconds, extended: false, inactive: false });
-            self.effect_archetype_start(id);
-            self.effect_event(id, event::SCRIPT_EFFECT_START, 0.0);
             if !permanent && e.duration == 0 && self.effects.iter().any(|x| x.id == id) {
                 self.finish_effect(id, true);
             }
@@ -7908,6 +8440,58 @@ impl<'a> Game<'a> {
         }
         self.emit(EventKind::ItemRemoved { from: actor, item, count: 1, silent: false });
         Ok(self.ingest(actor, item).effects)
+    }
+
+    /// Queue the application before its start hooks can remove it. Hold delivery until
+    /// those hooks finish, including any nested effect transitions they cause.
+    pub(crate) fn with_itr_effect_application<T>(
+        &mut self, target: FormId, source: FormId, index: usize, caster: Option<FormId>, apply: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let held = std::mem::replace(&mut self.itr_effect_dispatch_held, true);
+        self.itr_effect_event(true, target, source, index, caster);
+        let result = apply(self);
+        self.itr_effect_dispatch_held = held;
+        self.dispatch_itr_effect_events();
+        result
+    }
+
+    /// Notify ITR listeners of an active-effect transition (docs/spec-notes/ext-itr.md §14).
+    pub(crate) fn itr_effect_event(&mut self, applied: bool, target: FormId, source: FormId, index: usize, caster: Option<FormId>) {
+        let (key, name) = if applied {
+            ("itr:oneffectapplied", "ITR:OnEffectApplied")
+        } else {
+            ("itr:oneffectremoved", "ITR:OnEffectRemoved")
+        };
+        if self.handled(key) {
+            self.itr_effect_events.push_back(ItrEffectEvent { key, name, target, source, index, caster });
+            self.dispatch_itr_effect_events();
+        }
+    }
+
+    fn dispatch_itr_effect_events(&mut self) {
+        if self.itr_effect_dispatch_held || self.itr_effect_events.is_empty() {
+            return;
+        }
+        use fnv_script::vm::XVal;
+        self.itr_effect_dispatch_held = true;
+        // A handler can dispel and recast its own spell forever. Limit a single
+        // synchronous drain while preserving FIFO order for delivered events.
+        const MAX_EVENTS_PER_DRAIN: usize = 256;
+        for _ in 0..MAX_EVENTS_PER_DRAIN {
+            let Some(ItrEffectEvent { key, name, target, source, index, caster }) = self.itr_effect_events.pop_front() else { break };
+            if self.handled(key) {
+                self.dispatch_event(
+                    name,
+                    vec![XVal::Ref(target.0), XVal::Ref(source.0), XVal::Num(index as f64), XVal::Ref(caster.map_or(0, |r| r.0))],
+                    Some(target),
+                );
+            }
+        }
+        if !self.itr_effect_events.is_empty() {
+            tracing::warn!("ITR effect event dispatch limit reached; dropping queued notifications");
+            self.itr_effect_events.clear();
+        }
+        self.itr_effect_dispatch_held = false;
     }
 
     /// ScriptEffectStart of an effect taking hold later (`crate::abilities`).
@@ -7959,6 +8543,10 @@ impl<'a> Game<'a> {
             self.instances.remove(&InstKey::Effect { id });
             self.emit(EventKind::EffectFinished { id, target: e.target, source: e.source });
             self.drug_wore_off(e.target, e.source);
+            let ingestible = self.data.sig(self.unclone(e.source)) == Some(*b"ALCH");
+            if (e.permanent || e.duration > 0.0) && (!e.inactive || ingestible) {
+                self.itr_effect_event(false, e.target, e.source, e.index, e.caster);
+            }
         }
     }
 
@@ -8275,7 +8863,9 @@ impl<'a> Game<'a> {
         // A null form parameter (FormID 0 in the CTDA) reads 0 without calling the
         // function, so no failed call is logged (#966) [observed for GetIsID and
         // GetQuestVariable, dialogue.md "A null form parameter"; hypothesis for the rest].
-        if c.params.iter().any(|p| matches!(p, ArgValue::Value(Value::Ref(0)))) {
+        if !crate::drivables::checks_condition_actor(ctx.opcode)
+            && c.params.iter().any(|p| matches!(p, ArgValue::Value(Value::Ref(0))))
+        {
             return 0.0;
         }
         // An extender function in a condition (a mod's CTDA): the registry has no entry for
@@ -8322,10 +8912,11 @@ impl<'a> Game<'a> {
 
     /// Dispatch a function by opcode (scripts and conditions share it).
     pub fn call_function(&mut self, ctx: &Ctx, args: &[ArgValue]) -> Value {
-        self.call_function_with_seconds(ctx, args, None)
+        self.dispatch_function(ctx, args, None).unwrap_or(Value::ZERO)
     }
 
-    fn call_function_with_seconds(&mut self, ctx: &Ctx, args: &[ArgValue], seconds: Option<f64>) -> Value {
+    /// Trace each call and return this invocation's own result to its caller.
+    pub(crate) fn dispatch_function(&mut self, ctx: &Ctx, args: &[ArgValue], seconds: Option<f64>) -> Result<Value, String> {
         let data = self.data;
         let name = || data.table.get(ctx.opcode).map(|f| f.name.clone()).unwrap_or_else(|| format!("0x{:04X}", ctx.opcode));
         // A console function (a number of ours, no opcode of the game's) by the function's catalogue name.
@@ -8339,11 +8930,11 @@ impl<'a> Game<'a> {
                 let r = elapsed.map_or_else(|| f(self, ctx, &Args(args)), |dt| Ok(Value::Num(dt)));
                 self.call_result(ctx, r, functions::end_unread(outer))
             }
-            Some(Kind::NoOp(_)) => Value::ZERO,
+            Some(Kind::NoOp(_)) => Ok(Value::ZERO),
             Some(Kind::Stub(_)) => {
                 *self.stubbed.entry(ctx.opcode).or_default() += 1;
                 self.stub_note(ctx, args);
-                Value::ZERO
+                Ok(Value::ZERO)
             }
             None => {
                 *self.unhandled.entry(ctx.opcode).or_default() += 1;
@@ -8352,14 +8943,14 @@ impl<'a> Game<'a> {
                     tracing::debug!(opcode = ctx.opcode, name = %n, unit = %ctx.unit, "unhandled script function");
                     self.emit(EventKind::Unhandled { opcode: format!("0x{:04X}", ctx.opcode), name: n, unit: ctx.unit.to_string() });
                 }
-                Value::ZERO
+                Ok(Value::ZERO)
             }
         }
     }
 
     /// A function's result: an error traced as `CallFailed`, the arguments it could not
     /// read in a call that succeeded as `ArgUnread` (`functions::Unread`).
-    fn call_result(&mut self, ctx: &Ctx, r: Result<Value, String>, unread: Vec<functions::Unread>) -> Value {
+    fn call_result(&mut self, ctx: &Ctx, r: Result<Value, String>, unread: Vec<functions::Unread>) -> Result<Value, String> {
         let data = self.data;
         let name = || data.table.get(ctx.opcode).map(|f| f.name.clone()).unwrap_or_else(|| format!("0x{:04X}", ctx.opcode));
         match r {
@@ -8378,12 +8969,12 @@ impl<'a> Game<'a> {
                         });
                     }
                 }
-                v
+                Ok(v)
             }
             Err(e) => {
                 let n = name();
-                self.emit(EventKind::CallFailed { opcode: format!("0x{:04X}", ctx.opcode), name: n, unit: ctx.unit.to_string(), error: e });
-                Value::ZERO
+                self.emit(EventKind::CallFailed { opcode: format!("0x{:04X}", ctx.opcode), name: n, unit: ctx.unit.to_string(), error: e.clone() });
+                Err(e)
             }
         }
     }
@@ -8404,9 +8995,9 @@ impl<'a> Game<'a> {
 
     // ---- snapshots -----------------------------------------------------------------
 
-    /// Actual save boundaries must refuse unsupported temporary scene references
-    /// before serializing/enqueueing, rather than dropping their reference closure.
-    /// Native placed-clone save semantics are not established by this preview guard.
+    /// Build the save copy and refuse unsupported temporary scene references
+    /// before serializing or enqueueing it. Temporary MISC clones are omitted
+    /// from the save copy by the policy in docs/spec-notes/temporary-scene-bases.md.
     pub fn checked_snapshot(&self) -> Result<GameSnapshot, String> {
         let snapshot = self.snapshot();
         let unsupported = snapshot
@@ -8448,6 +9039,7 @@ impl<'a> Game<'a> {
                 };
             }
         }
+        let omitted_misc = self.omit_temporary_misc(&mut sim);
         let retired_scene_bases = self.retired_scene_snapshot(&sim);
         let clone_sequence_floor = (!retired_scene_bases.is_empty()).then_some(self.clone_seq);
         GameSnapshot {
@@ -8464,14 +9056,20 @@ impl<'a> Game<'a> {
             // A created reference deleted since keeps no variables: its FormID is not
             // used again, so they could never be read.
             nx: crate::nvse_nx::NxVars(self.nx.0.iter().filter(|(id, _)| !sim.deleted_created.contains_key(id)).map(|(k, v)| (*k, v.clone())).collect()),
+            // Inventory handles are live-only. Save authored refs, the player, and
+            // created refs that the simulation snapshot will restore.
+            persistent_overrides: self.other.persistent_overrides.iter()
+                .filter(|&(&id, _)| id == FormId::PLAYER_REF
+                    || self.world.placed.get(id).is_some() || sim.refs.contains_key(&id))
+                .map(|(&id, &on)| (id, on)).collect(),
             sim,
             quests: self.quests.clone(),
             instances: self.instances.iter().map(|(k, v)| (*k, v.clone())).collect(),
-            extra: self.extra.refs.clone(),
+            extra: self.extra.refs.iter().filter(|(id, _)| !omitted_misc.contains(*id)).map(|(&id, e)| (id, e.clone())).collect(),
             player: self.player.clone(),
             form_lists: self.form_lists.clone(),
             loaded_cells: self.loaded_cells.clone(),
-            moved: self.moved.clone(),
+            moved: self.moved.difference(&omitted_misc).copied().collect(),
             menu: self.menu,
             loading: self.loading,
             message_box: self.message_box.clone(),
@@ -8530,6 +9128,7 @@ impl<'a> Game<'a> {
             script_worn: self.script_worn.clone(),
             coop_checked: self.coop_checked.clone(),
             coop_presence: self.coop_presence.clone(),
+            coop_party: self.coop_party.clone(),
             coop_checkpoint_gear: self.coop_checkpoint_gear.clone(),
         }
     }
@@ -8564,6 +9163,7 @@ impl<'a> Game<'a> {
             g.lambdas.push(LambdaDef { handle, unit, key: l.unit.clone(), lambda: std::sync::Arc::new(l.lambda.clone()), inst: l.inst, captured: None });
         }
         g.nx = s.nx.clone();
+        g.other.persistent_overrides = s.persistent_overrides.iter().map(|(&id, &on)| (id, on)).collect();
         g.quests = s.quests.clone();
         g.instances = s.instances.iter().cloned().collect();
         // A start-game-enabled quest the save has no entry for came with a plugin added
@@ -8609,6 +9209,8 @@ impl<'a> Game<'a> {
         g.script_worn = s.script_worn.clone();
         g.coop_checked = s.coop_checked.clone();
         g.coop_presence = s.coop_presence.clone();
+        g.coop_party = s.coop_party.clone();
+        g.coop_party.session_ended();
         g.coop_checkpoint_gear = s.coop_checkpoint_gear.clone();
         if s.said_day_days_clock {
             g.said_day = s.said_day.clone();
@@ -9024,9 +9626,16 @@ impl Host for Exec<'_, '_> {
                     let unit = self.unit.key();
                     self.game.emit(EventKind::UndeclaredVariable { owner: key.label(), index, unit });
                 }
-                // A co-op guest's world reads the host's story (`crate::coop::HostStory`).
-                if let (InstKey::Quest { quest }, Locals::Instance(own)) = (key, &self.locals) {
-                    if let Some(v) = self.game.host_story(Some(*own)).and_then(|h| h.vars.get(&(quest, index))) {
+                // A co-op guest's world reads the host's story (`crate::coop::HostStory`):
+                // a quest's variable, or another placed reference's.
+                if let Locals::Instance(own) = &self.locals {
+                    let on = match (key, own) {
+                        (InstKey::Quest { quest }, _) => Some(quest),
+                        // Not where this reference's own script wrote the pair.
+                        (InstKey::Ref { reference }, InstKey::Ref { reference: me }) if reference != *me && !self.game.guest_wrote.contains(&(*me, reference, index)) => Some(reference),
+                        _ => None,
+                    };
+                    if let Some(v) = on.and_then(|on| self.game.host_story(Some(*own))?.vars.get(&(on, index))) {
                         return Ok(*v);
                     }
                 }
@@ -9070,6 +9679,11 @@ impl Host for Exec<'_, '_> {
                 let (key, script) = self.remote(r)?;
                 let unit = self.unit.key();
                 self.game.store(key, Some(script), index, value, &unit, short(letter));
+                // A guest's script's own write to a reference's variable is read back by
+                // that script, not the host's.
+                if let (true, InstKey::Ref { reference }, Locals::Instance(InstKey::Ref { reference: me })) = (self.game.coop_guest, key, &self.locals) {
+                    self.game.guest_wrote.insert((*me, reference, index));
+                }
                 let value = self.game.var(key, index);
                 let name = self.game.var_name(Some(script), index);
                 self.game.emit(EventKind::VarSet { owner: key.label(), index, name, value });
@@ -9126,6 +9740,13 @@ impl Host for Exec<'_, '_> {
             },
             None => None,
         };
+        if self.game.actor_sources_stale {
+            let game = &mut *self.game;
+            let lists_only = game.data.table.get(opcode).is_some_and(|f| crate::nvse_leveled::edits_lists_only(&f.name));
+            if !lists_only {
+                game.settle_actor_sources();
+            }
+        }
         let ctx = Ctx {
             // The unit's key, built once for the unit (#1389).
             unit: std::sync::Arc::clone(self.unit.shared_key()),
@@ -9137,7 +9758,7 @@ impl Host for Exec<'_, '_> {
             inst: self.inst_key(),
             in_condition: false,
         };
-        Ok(self.game.call_function_with_seconds(&ctx, args, self.seconds))
+        Ok(self.game.dispatch_function(&ctx, args, self.seconds).unwrap_or(Value::ZERO))
     }
 
     fn no_reference_call(&mut self, name: &str, on: Option<Value>, call: &fnv_script::ir::XCall) {
@@ -9478,10 +10099,13 @@ impl Host for Exec<'_, '_> {
     }
 
     fn allows_null_receiver(&self, name: &str) -> bool {
-        functions::player_source::handles(name)
+        name == "getcurrentdialogue" || functions::player_source::handles(name)
     }
 
     fn ext_call(&mut self, name: &str, on: Option<Value>, args: &[fnv_script::vm::XVal]) -> Option<Result<fnv_script::vm::XVal, String>> {
+        if self.game.actor_sources_stale && !crate::nvse_leveled::edits_lists_only(name) {
+            self.game.settle_actor_sources();
+        }
         // JGLegacyWorldToScreen writes into locals of the calling script named by its
         // first three arguments. The extender chain sees only the game, so this runs
         // here where the running instance is known (#5151).
@@ -9510,7 +10134,12 @@ impl Host for Exec<'_, '_> {
                 action_ref: self.ctx.action_ref, quest: self.ctx.quest, inst: None, in_condition: false };
             return functions::objects::call_source(self.game, &source_ctx, on, name, args);
         }
-        let on = on.and_then(|v| v.as_form()).map(FormId);
+        // GetCurrentDialogue distinguishes an explicit null from an implicit caller.
+        let on = if name == "getcurrentdialogue" {
+            on.map(|v| FormId(v.as_form().unwrap_or(0)))
+        } else {
+            on.and_then(|v| v.as_form()).map(FormId)
+        };
         let ctx = self.ctx;
         // Who calls: DisablePlayerControlsAlt keeps its locks by plugin, GetNthExplicitRef
         // reads the calling script.

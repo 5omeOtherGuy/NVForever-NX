@@ -42,6 +42,9 @@ import bevy_render::globals::Globals;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::globals;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::pbr_fragment::pbr_input_from_standard_material;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::pbr_functions::{nvf_apply_pbr_lighting, main_pass_post_lighting_processing};
+@if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS) import bevy_pbr::render::mesh_view_bindings::lights;
+@if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS) import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT;
+@if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS) import bevy_pbr::render::shadows::fetch_directional_shadow;
 @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
 // The prepass view bind group holds the globals at binding 1 (the main pass at 11).
@@ -95,8 +98,10 @@ const WAVE_ALONG: f32 = 900.0;
 const WAVE_ACROSS: f32 = 2300.0;
 
 // Evaluate the identical deformation at either frame's model, time and camera.
+// `distance_sink` is disabled in orthographic shadow prepasses where `view.world_position`
+// is the shadow cascade camera origin rather than the player camera.
 @if(VERTEX_UVS_B)
-fn deform(base: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, motion: vec4<f32>, time: f32, camera: vec3<f32>, burn: f32) -> vec3<f32> {
+fn deform(base: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, motion: vec4<f32>, time: f32, camera: vec3<f32>, burn: f32, distance_sink: bool) -> vec3<f32> {
     var world = base;
     let along = wind.xyz;
     let across = vec3<f32>(-along.z, 0.0, along.x);
@@ -104,7 +109,7 @@ fn deform(base: vec3<f32>, uv_b: vec2<f32>, wind: vec4<f32>, motion: vec4<f32>, 
     let t = time * motion.x;
     let swing = 0.5 + 0.35 * sin(t - phase) + 0.15 * sin(2.31 * t - 1.7 * phase);
     world += along * (wind.w * uv_b.x * swing);
-    let far = clamp((distance(camera, world) - motion.y) / motion.z, 0.0, 1.0);
+    let far = select(0.0, clamp((distance(camera, world) - motion.y) / motion.z, 0.0, 1.0), distance_sink);
     let gone = max(far, saturate(burn * 2.0 - 1.0));
     world.y -= gone * (uv_b.y + SINK);
     return world;
@@ -120,7 +125,9 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     var foot = world;
     @if(VERTEX_COLORS) foot = foot_of(world, vertex.color.a);
     let burn = burn_at(foot);
-    @if(VERTEX_UVS_B) world = deform(world, vertex.uv_b, grass.wind, grass.motion, globals.time, view.world_position.xyz, burn);
+    @if(PREPASS_PIPELINE && VIEW_PROJECTION_ORTHOGRAPHIC) let distance_sink = false;
+    @if(!PREPASS_PIPELINE || !VIEW_PROJECTION_ORTHOGRAPHIC) let distance_sink = true;
+    @if(VERTEX_UVS_B) world = deform(world, vertex.uv_b, grass.wind, grass.motion, globals.time, view.world_position.xyz, burn, distance_sink);
     @if(VERTEX_UVS_B) out.uv_b = vertex.uv_b;
 
     out.world_position = vec4<f32>(world, 1.0);
@@ -145,7 +152,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
             let motion = select(grass.motion, grass.previous_motion, changed);
             let previous_time_unwrapped = globals.time - globals.delta_time;
             let previous_time = select(previous_time_unwrapped, previous_time_unwrapped + 3600.0, previous_time_unwrapped < 0.0);
-            previous_world = deform(previous_world, vertex.uv_b, wind, motion, previous_time, camera, burn);
+            previous_world = deform(previous_world, vertex.uv_b, wind, motion, previous_time, camera, burn, distance_sink);
         }
         out.previous_world_position = vec4(previous_world, 1.0);
     }
@@ -200,12 +207,12 @@ fn fragment(
     }
     pbr_input.material.base_color.a = 1.0;
     // Canopy shading: the dense root darker (occlusion and colour), the tips open.
+    @if(!PREPASS_PIPELINE && NVF_CANOPY) var canopy_tip = 0.5;
     @if(!PREPASS_PIPELINE && NVF_CANOPY) {
-        var tip = 0.5;
-        @if(VERTEX_UVS_B) tip = saturate(max(in.uv_b.x, in.uv_b.y / max(grass.motion.w, 6.0)));
-        let root_ao = mix(0.32, 1.0, pow(tip, 0.65));
+        @if(VERTEX_UVS_B) canopy_tip = saturate(max(in.uv_b.x, in.uv_b.y / max(grass.motion.w, 6.0)));
+        let root_ao = mix(0.32, 1.0, pow(canopy_tip, 0.65));
         pbr_input.diffuse_occlusion *= vec3<f32>(root_ao);
-        let root_grounding = mix(0.68, 1.0, smoothstep(0.0, 0.28, tip));
+        let root_grounding = mix(0.68, 1.0, smoothstep(0.0, 0.28, canopy_tip));
         pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * root_grounding, pbr_input.material.base_color.a);
     }
     var out: FragmentOutput;
@@ -217,6 +224,44 @@ fn fragment(
     @if(NVF_PHYSICAL_PBR) let grass_weights = vec2<f32>(1.0, 1.0);
     @if(!NVF_PHYSICAL_PBR) let grass_weights = pow(max(grass.light.xy, vec2(0.0)), vec2(1.0 / 2.2));
     var lit = nvf_apply_pbr_lighting(pbr_input, grass_weights).rgb;
+    // Backlit desert scrub translucency fallback under Physical lighting when SSS is off
+    // (when SSS is on, GrassSway::specialize enables NVF_FOLIAGE_SSS for full multi-light
+    // foliage transmission inside nvf_apply_pbr_lighting).
+    @if(!PREPASS_PIPELINE && NVF_CANOPY && !NVF_FOLIAGE_SSS) {
+        let view_z = dot(vec4<f32>(view.view_from_world[0].z, view.view_from_world[1].z, view.view_from_world[2].z, view.view_from_world[3].z), in.world_position);
+        let albedo = pbr_input.material.base_color.rgb;
+        let tip_weight = mix(0.35, 1.0, canopy_tip);
+        let ndotv = max(abs(dot(pbr_input.N, pbr_input.V)), 0.0001);
+        let rim_grazing = pow(1.0 - saturate(ndotv), 2.5);
+        for (var i = 0u; i < lights.n_directional_lights; i += 1u) {
+            let light = lights.directional_lights[i];
+            let L = light.direction_to_light;
+            if L.y <= -0.05 {
+                continue;
+            }
+            var sh = 1.0;
+            if (light.flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+                let back_pos = in.world_position + vec4<f32>(L * 6.0, 0.0);
+                let back_n = select(pbr_input.world_normal, -pbr_input.world_normal, dot(pbr_input.N, L) < 0.0);
+                sh = fetch_directional_shadow(i, back_pos, back_n, view_z, in.position.xy);
+            }
+            if sh <= 0.001 {
+                continue;
+            }
+            let back_wrap = saturate((-dot(pbr_input.N, L) + 0.42) / 1.42);
+            let path_len = 0.42 / max(back_wrap, 0.30);
+            let beer = exp(-vec3<f32>(0.18, 0.16, 1.15) * path_len);
+            let cos_a = dot(pbr_input.V, -L);
+            let g = 0.58;
+            let denom = max(1.0 + g * g - 2.0 * g * cos_a, 0.05);
+            let hg = (1.0 - g * g) / (2.0 * denom * sqrt(denom));
+            let phase = mix(0.65, min(hg, 3.2), 0.58);
+            let transmission = albedo * (0.32 * back_wrap * phase * sh * tip_weight) * beer;
+            let forward_rim = pow(saturate(cos_a * 0.5 + 0.5), 3.0);
+            let sheen = albedo * (rim_grazing * (0.12 + 0.32 * forward_rim) * sh * tip_weight) * vec3<f32>(1.15, 1.02, 0.78);
+            lit += (transmission + sheen) * light.color.rgb * (view.exposure / 3.14159265);
+        }
+    }
     // Embers while the patch burns, flickering, brighter at the foot [chosen].
     let burn = burn_at(in.world_position.xyz);
     if burn > 0.004 && burn < 0.5 {

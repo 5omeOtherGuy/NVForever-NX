@@ -57,6 +57,11 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     ("fSandboxDurationMultWandering", Setting::Float(0.5)),
     ("iMinSandboxRescanSeconds", Setting::Int(3)),
     ("iMaxSandboxRescanSeconds", Setting::Int(6)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings;
+    // hypothesis: unprobed in running original]
+    // Terminal hacking word-count bounds omitted from FalloutNV.esm.
+    ("iHackingMinWords", Setting::Int(5)),
+    ("iHackingMaxWords", Setting::Int(20)),
 ];
 
 /// Look up a built-in engine-default GMST by Editor ID (ASCII case-insensitive).
@@ -140,7 +145,32 @@ mod tests {
         assert_eq!(builtin_default("fCharacterDefaultTurningSpeed"), Some(&Setting::Float(90.0)));
         assert_eq!(builtin_default("iAntiCheatDuration"), Some(&Setting::Int(60)));
         assert_eq!(builtin_default("fSeenDataUpdateRadius"), Some(&Setting::Float(1024.0)));
+        assert_eq!(builtin_default("iHackingMinWords"), Some(&Setting::Int(5)));
+        assert_eq!(builtin_default("ihackingminwords"), Some(&Setting::Int(5)));
+        assert_eq!(builtin_default("IHACKINGMINWORDS"), Some(&Setting::Int(5)));
+        assert_eq!(builtin_default("iHackingMaxWords"), Some(&Setting::Int(20)));
+        assert_eq!(builtin_default("ihackingmaxwords"), Some(&Setting::Int(20)));
+        assert_eq!(builtin_default("IHACKINGMAXWORDS"), Some(&Setting::Int(20)));
         assert_eq!(builtin_default("uSyntheticUnknownSetting"), None);
         assert_eq!(builtin_default("fOwnedUnknownSetting"), None);
+    }
+
+    #[test]
+    fn hacking_word_defaults_yield_to_plugin_overrides() {
+        let mut forms = crate::FormStore::default();
+        let refs = crate::RefTable::default();
+        let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(world.setting_value("iHackingMinWords"), Some(&Setting::Int(5)));
+        assert_eq!(world.setting_value("ihackingminwords"), Some(&Setting::Int(5)));
+        assert_eq!(world.setting_value("iHackingMaxWords"), Some(&Setting::Int(20)));
+        assert_eq!(world.setting_value("IHACKINGMAXWORDS"), Some(&Setting::Int(20)));
+
+        forms.settings.insert("ihackingminwords".into(), Setting::Int(3));
+        forms.settings.insert("ihackingmaxwords".into(), Setting::Int(12));
+        let overridden = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(overridden.setting_value("iHackingMinWords"), Some(&Setting::Int(3)));
+        assert_eq!(overridden.setting_value("ihackingminwords"), Some(&Setting::Int(3)));
+        assert_eq!(overridden.setting_value("iHackingMaxWords"), Some(&Setting::Int(12)));
+        assert_eq!(overridden.setting_value("IHACKINGMAXWORDS"), Some(&Setting::Int(12)));
     }
 }

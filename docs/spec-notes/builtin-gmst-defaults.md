@@ -41,6 +41,8 @@ shipped in `FalloutNV.esm` (such as `fKnockbackForceMax`) are not seeded here.
 | `FCharacterDefaultTurningSpeed` | `Float` | `90.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fCharacterDefaultTurningSpeed, 90.000000"; setting name also on https://geckwiki.com/index.php?title=Settings, docs/spec-notes/actors.md §8.9]` | None yet (`actors.md §8.9` keeps `WALK_TURN_RATE`) |
 | `iAntiCheatDuration` | `Int` | `60` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iAntiCheatDuration, 60.000000"]` | None yet (script/console store parity) |
 | `fSeenDataUpdateRadius` | `Float` | `1024.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSeenDataUpdateRadius, 1024.000000"]` | None yet (script/console store parity) |
+| `iHackingMinWords` | `Int` | `5` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings; hypothesis: unprobed in running original]` | None yet (script/console store parity) |
+| `iHackingMaxWords` | `Int` | `20` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings; hypothesis: unprobed in running original]` | None yet (script/console store parity) |
 
 ## 3. Vanilla impact
 
@@ -48,7 +50,7 @@ Unmodded vanilla gameplay is unchanged:
 
 - `fCombatEnvironmentBloodChance` already defaulted to `0.75` (`WORLD_BLOOD_CHANCE`) when
   absent from the load order.
-- The other six settings have no gameplay consumer reading them yet, and `FormStore::settings`
+- The other seeded settings (including `iHackingMinWords` and `iHackingMaxWords`) have no live gameplay consumer reading them yet, and `FormStore::settings`
   continues to hold only loaded plugin `GMST` records.
 - Unknown setting names continue to fail cleanly (`No game setting <name>` / `0`).
 

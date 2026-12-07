@@ -189,7 +189,7 @@ pub fn file_stem_for(name: &str) -> String {
     if out.is_empty() {
         return "preset".into();
     }
-    const DEVICES: [&str; 22] = ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"];
+    const DEVICES: [&str; 24] = ["con", "prn", "aux", "nul", "com0", "lpt0", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"];
     if DEVICES.contains(&out.as_str()) {
         return format!("{out}-preset");
     }
@@ -335,6 +335,8 @@ mod tests {
         assert_eq!(file_stem_for("  --My_Look  -- "), "my-look");
         assert_eq!(file_stem_for("日本"), "preset");
         assert_eq!(file_stem_for("nul"), "nul-preset");
+        assert_eq!(file_stem_for("COM0"), "com0-preset");
+        assert_eq!(file_stem_for("lpt0"), "lpt0-preset");
         assert_eq!(file_stem_for(&"a".repeat(100)).len(), 60);
         let dir = folder("stems");
         assert_eq!(free_path(&dir, "look"), dir.join("look.toml"));

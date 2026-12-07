@@ -186,6 +186,7 @@ impl Plugin for PresetEditorPlugin {
                     .before(crate::imagespace::update_grade)
                     .before(crate::sky::update_sky),
             )
+            .add_systems(First, note_typing)
             .add_systems(EguiPrimaryContextPass, panel::draw.after(crate::tool_panel::draw).run_if(editor_open));
         aid::add(app);
     }
@@ -199,6 +200,25 @@ fn has_intents(editor: Res<PresetEditor>) -> bool {
     !editor.intents.is_empty()
 }
 
+/// A text field of the panel has the keys (egui's last pass): the game's own text-field
+/// hold (`KeyboardCapture`, set from it by `nvf_play::pause`) then keeps typed keys from the
+/// console, the radio and the other raw-key readers. Runs in `First`, before that hold is
+/// worked out.
+fn note_typing(egui_input: Option<Res<EguiWantsInput>>, mut live: ResMut<LiveTool>) {
+    let typing = live.who() == Some(WHO) && egui_input.is_some_and(|e| e.wants_keyboard_input());
+    if live.typing() != typing {
+        live.set_typing(typing);
+    }
+}
+
+/// A draft equal to the saved preset is dropped, so it does not keep the file watcher
+/// waiting.
+fn drop_clean_draft(p: &mut impl std::ops::DerefMut<Target = TonePresets>) {
+    if p.draft.is_some() && !p.is_dirty() {
+        p.draft = None;
+    }
+}
+
 // TEMPORARY (#6016): the editor's own frame, until the shared live-tool base replaces it:
 // when it may open, what takes the screen from it, the open and the close. No world hold,
 // no free camera; the HUD stays.
@@ -206,7 +226,9 @@ fn has_intents(editor: Res<PresetEditor>) -> bool {
 // After #5375: photo_mode::toggle's open test adds `&& !live_tool.holds()`, so the Photo
 // Mode binding (read through its own `PhotoInput`, not the held `ControlInput`) cannot open
 // photo mode over the editor. Until then photo mode opening closes the editor (photo mode
-// takes the screen: the draft is kept).
+// takes the screen: the draft is kept). `PhotoInput` reads raw keys and does not honour
+// `KeyboardCapture` either, so a Photo Mode key typed into the panel's name field opens
+// it too; the same open test (or a `KeyboardCapture` check in `PhotoInput`) covers that.
 
 /// What holds the screen, as the editor's open test sees it.
 #[derive(SystemParam)]
@@ -220,27 +242,46 @@ struct Screen<'w> {
     kill_cam: Option<Res<'w, nvf_play::kill_cam::KillCam>>,
     photo: Option<Res<'w, nvf_play::photo_mode::PhotoMode>>,
     combat: Option<Res<'w, nvf_play::after_combat::AfterCombat>>,
+    wheel: Option<Res<'w, nvf_play::weapon_wheel::WeaponWheel>>,
+    glance: Option<Res<'w, nvf_play::pipboy::glance::Glance>>,
+    emotes: Option<Res<'w, nvf_play::emotes::EmoteWheel>>,
+    capture: Option<Res<'w, nvf_play::bindings::KeyboardCapture>>,
+}
+
+/// Why the editor may not have the screen now, and whether a refused press says so on
+/// screen: only in the world, for what the player may not see at once (a fight, photo
+/// mode, a camera of its own), and not while a text field has the keys [our choice].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Taken {
+    why: &'static str,
+    tell: bool,
 }
 
 impl Screen<'_> {
     /// What has the screen instead of the editor, or `None`: it may be open.
-    fn taken_by(&self, live: &LiveTool) -> Option<&'static str> {
+    fn taken_by(&self, live: &LiveTool) -> Option<Taken> {
+        let quiet = |why| Some(Taken { why, tell: false });
+        let told = |why| Some(Taken { why, tell: !self.capture.as_deref().is_some_and(|c| c.0) });
         if self.state.as_deref().is_none_or(|s| *s.get() != PlayState::Playing) {
-            Some("not in the world: a conversation, a menu or a loading screen")
+            quiet("not in the world: a conversation, a menu or a loading screen")
         } else if self.console.as_deref().is_some_and(|c| c.open) {
-            Some("the console")
+            quiet("the console")
         } else if self.paused.as_deref().is_some_and(|p| p.0) || self.menu.as_deref().is_some_and(|m| m.0.is_some()) {
-            Some("a menu")
+            quiet("a menu")
         } else if self.loading.as_deref().is_some_and(|l| l.active()) {
-            Some("a loading screen")
+            quiet("a loading screen")
+        } else if self.wheel.as_deref().is_some_and(|w| w.holds_input()) || self.emotes.as_deref().is_some_and(|e| e.is_open()) {
+            quiet("a wheel")
+        } else if self.glance.as_deref().is_some_and(|g| g.open()) {
+            quiet("the Pip-Boy glance")
         } else if self.free_cam.as_deref().is_some_and(|f| f.on) || self.kill_cam.as_deref().is_some_and(|k| k.active()) {
-            Some("a camera of its own")
+            told("a camera of its own")
         } else if self.photo.as_deref().is_some_and(|p| p.on) {
-            Some("photo mode")
+            told("photo mode")
         } else if self.combat.as_deref().is_some_and(|c| c.fighting) {
-            Some("a fight")
+            told("a fight")
         } else if live.who().is_some_and(|w| w != WHO) {
-            Some("another tool")
+            quiet("another tool")
         } else {
             None
         }
@@ -272,7 +313,7 @@ fn toggle(
     input: ModeInput,
     screen: Screen,
     egui_input: Option<Res<EguiWantsInput>>,
-    presets: Option<Res<TonePresets>>,
+    mut presets: Option<ResMut<TonePresets>>,
     mut editor: ResMut<PresetEditor>,
     mut live: ResMut<LiveTool>,
     mut panel: ResMut<ToolPanel>,
@@ -300,10 +341,10 @@ fn toggle(
         if !(pressed || asked_open) {
             return;
         }
-        if let Some(why) = taken {
+        if let Some(Taken { why, tell }) = taken {
             info!("visual preset editor: not now ({why})");
             editor.intents.clear();
-            if let (true, Some(n)) = (pressed, notes.as_mut()) {
+            if let (true, true, Some(n)) = (pressed, tell, notes.as_mut()) {
                 n.push(nvf_play::script_events::Note { text: tr("The Visual Preset Editor cannot open right now.").into(), seconds: Some(2.5), ..Default::default() });
             }
             return;
@@ -312,7 +353,10 @@ fn toggle(
         info!("visual preset editor: open (active {active})");
         return;
     }
-    if let Some(why) = taken {
+    if let Some(Taken { why, .. }) = taken {
+        if let Some(p) = presets.as_mut() {
+            drop_clean_draft(p);
+        }
         let kept = if presets.as_deref().is_some_and(|p| p.draft.is_some()) { "; the draft is kept" } else { "" };
         info!("visual preset editor: closed ({why} took the screen){kept}");
         close_editor(&mut editor, &mut live, &mut panel);
@@ -328,6 +372,9 @@ fn toggle(
     if presets.as_deref().is_some_and(TonePresets::is_dirty) {
         editor.modal = Modal::CloseAsk;
         return;
+    }
+    if let Some(p) = presets.as_mut() {
+        drop_clean_draft(p);
     }
     close_editor(&mut editor, &mut live, &mut panel);
     info!("visual preset editor: closed");
@@ -381,7 +428,28 @@ fn close_in(world: &mut World) {
             close_editor(&mut editor, &mut live, &mut panel);
         });
     });
+    if let Some(mut p) = world.get_resource_mut::<TonePresets>() {
+        drop_clean_draft(&mut p);
+    }
     info!("visual preset editor: closed");
+}
+
+/// Lays `p`, the active preset as edited, as the draft; none when it is the saved preset
+/// again, so a clean draft never keeps the watcher waiting. An edit while the A/B
+/// comparison shows Default turns the comparison off, so the edit shows [our choice].
+fn lay_draft(world: &mut World, p: TonePreset) {
+    let mut s = world.resource_mut::<TonePresets>();
+    // A pick in between makes it stale.
+    if p.name != s.active || *s.active_preset_ref() == p {
+        return;
+    }
+    let was_bypassed = std::mem::take(&mut s.bypassed);
+    let clean = p == *s.base_preset_ref();
+    s.draft = (!clean).then_some(p);
+    if was_bypassed {
+        info!("visual preset editor: the comparison with Default is off, so the edit shows");
+        status(world, Some(tr("Comparison with Default off: your edit shows.").into()));
+    }
 }
 
 fn apply(world: &mut World, intent: Intent) {
@@ -404,16 +472,9 @@ fn apply(world: &mut World, intent: Intent) {
             }
             status(world, None);
         }
-        Intent::Edit(p) => {
-            let mut s = world.resource_mut::<TonePresets>();
-            // A pick in between makes it stale.
-            if p.name == s.active && *s.active_preset_ref() != *p {
-                s.draft = Some(*p);
-            }
-        }
+        Intent::Edit(p) => lay_draft(world, *p),
         Intent::Set(key, value) => {
-            let mut s = world.resource_mut::<TonePresets>();
-            let mut p = s.active_preset_ref().clone();
+            let mut p = world.resource::<TonePresets>().active_preset_ref().clone();
             let shown = if key == "curve" {
                 match PresetCurve::parse(&value) {
                     Ok(c) => {
@@ -433,9 +494,7 @@ fn apply(world: &mut World, intent: Intent) {
                 *v = n.clamp(lo, hi);
                 v.to_string()
             };
-            if *s.active_preset_ref() != p {
-                s.draft = Some(p);
-            }
+            lay_draft(world, p);
             info!("visual preset editor: {key} {shown} (draft)");
         }
         Intent::Save | Intent::SaveAndClose => {
@@ -486,6 +545,13 @@ fn apply(world: &mut World, intent: Intent) {
                 Ok(w) => {
                     info!("visual preset editor: duplicated as {} to {}; read back: {}", w.read_back.name, w.path.display(), summary(&w.read_back));
                     pick(world, &w.read_back.name);
+                    let mut s = world.resource_mut::<TonePresets>();
+                    if !s.active.eq_ignore_ascii_case(&w.read_back.name) {
+                        // The Graphics row did not take it (greyed, or out of reach now): the
+                        // presets' own pick, so the new file is what the panel shows.
+                        info!("visual preset editor: the Graphics row did not take {}; picked for this run", w.read_back.name);
+                        s.pick(&w.read_back.name);
+                    }
                     world.resource_mut::<PresetEditor>().modal = Modal::None;
                     status(world, Some(trf("Saved {name}.", &[("name", &w.read_back.name)])));
                 }
@@ -556,8 +622,13 @@ mod tests {
         press(&mut app, KeyCode::F10);
         assert!(!open(&app) && app.world().resource::<PresetEditor>().intents.is_empty());
         assert!(!app.world().resource::<LiveTool>().holds() && !app.world().resource::<ToolPanel>().open);
-        // The fight ends: the earlier press does not open it now.
+        // The aid's open, refused in the fight, is not kept for later either.
+        app.world_mut().resource_mut::<PresetEditor>().intents.push(Intent::Open);
+        app.update();
+        assert!(!open(&app) && app.world().resource::<PresetEditor>().intents.is_empty());
+        // The fight ends: neither earlier ask opens it now.
         app.insert_resource(nvf_play::after_combat::AfterCombat::default());
+        app.update();
         app.update();
         assert!(!open(&app));
         press(&mut app, KeyCode::F10);
@@ -631,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_open_panel_never_marks_presets_changed() {
+    fn same_value_edits_and_tab_changes_never_mark_presets_changed() {
         #[derive(Resource, Default)]
         struct Changes(u32);
         let mut app = app();
@@ -648,6 +719,86 @@ mod tests {
         ask(&mut app, Intent::Set("bloom.halation".into(), "0.15".into()));
         assert_eq!(app.world().resource::<Changes>().0, before);
         assert!(app.world().resource::<TonePresets>().draft.is_none());
+    }
+
+    #[test]
+    fn an_edit_while_comparing_turns_the_comparison_off() {
+        let mut app = app();
+        press(&mut app, KeyCode::F10);
+        assert!(app.world_mut().resource_mut::<TonePresets>().toggle_bypass().is_some());
+        edit_exposure(&mut app, 0.75);
+        let s = app.world().resource::<TonePresets>();
+        assert!(!s.bypassed && s.effective_preset_ref().exposure == 0.75, "the edit shows");
+        assert!(app.world().resource::<PresetEditor>().status.is_some());
+        // The aid's set does the same.
+        assert!(app.world_mut().resource_mut::<TonePresets>().toggle_bypass().is_some());
+        ask(&mut app, Intent::Set("contrast".into(), "1.2".into()));
+        let s = app.world().resource::<TonePresets>();
+        assert!(!s.bypassed && s.effective_preset_ref().contrast == 1.2);
+    }
+
+    #[test]
+    fn a_draft_back_at_the_saved_look_is_dropped_and_the_watcher_reads_again() {
+        let dir = std::env::temp_dir().join(format!("nvf-preset-editor-clean-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("look.toml");
+        std::fs::write(&file, "format = 1\nname = \"Look\"\nexposure = 0.5\n").unwrap();
+        let loaded = crate::tone_presets::read_dir_with_sources(&dir);
+        let mut app = app();
+        app.insert_resource(TonePresets { presets: loaded.presets, sources: loaded.sources, ..Default::default() });
+        assert!(app.world_mut().resource_mut::<TonePresets>().pick("Look"));
+        press(&mut app, KeyCode::F10);
+        // Dragged away and back: no draft.
+        edit_exposure(&mut app, 1.0);
+        assert!(app.world().resource::<TonePresets>().draft.is_some());
+        edit_exposure(&mut app, 0.5);
+        assert!(app.world().resource::<TonePresets>().draft.is_none());
+        // A clean draft left some other way goes at the close.
+        let base = app.world().resource::<TonePresets>().active_preset();
+        app.world_mut().resource_mut::<TonePresets>().draft = Some(base);
+        press(&mut app, KeyCode::Escape);
+        assert!(!open(&app) && app.world().resource::<TonePresets>().draft.is_none());
+        std::fs::write(&file, "format = 1\nname = \"Look\"\nexposure = 1.25\ncontrast = 1.1\n").unwrap();
+        let reloaded = app.world_mut().resource_mut::<TonePresets>().reload_active_from_disk();
+        assert!(matches!(reloaded, crate::tone_presets::ReloadOutcome::Reloaded { .. }), "{reloaded:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_makes_the_new_preset_active() {
+        let dir = std::env::temp_dir().join(format!("nvf-preset-editor-dup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = app();
+        app.world_mut().resource_mut::<PresetEditor>().dir = Some(dir.clone());
+        press(&mut app, KeyCode::F10);
+        edit_exposure(&mut app, 0.4);
+        ask(&mut app, Intent::AskName);
+        ask(&mut app, Intent::Duplicate("My Mojave".into()));
+        let s = app.world().resource::<TonePresets>();
+        assert_eq!(s.active, "My Mojave");
+        assert!(s.draft.is_none() && s.active_preset_ref().exposure == 0.4);
+        assert_eq!(app.world().resource::<PresetEditor>().modal, Modal::None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_some_refusals_say_so_on_screen() {
+        use bevy::ecs::system::SystemState;
+        let mut world = World::new();
+        world.insert_resource(State::new(PlayState::Playing));
+        world.insert_resource(nvf_play::after_combat::AfterCombat { fighting: true, quiet: 0.0 });
+        let mut sys = SystemState::<Screen>::new(&mut world);
+        let live = LiveTool::default();
+        assert_eq!(sys.get(&world).unwrap().taken_by(&live), Some(Taken { why: "a fight", tell: true }));
+        world.insert_resource(nvf_play::bindings::KeyboardCapture(true));
+        assert!(sys.get(&world).unwrap().taken_by(&live).is_some_and(|t| !t.tell), "a text field has the keys");
+        world.insert_resource(nvf_play::bindings::KeyboardCapture(false));
+        world.insert_resource(State::new(PlayState::Dialogue));
+        assert!(sys.get(&world).unwrap().taken_by(&live).is_some_and(|t| !t.tell), "a conversation");
+        world.insert_resource(State::new(PlayState::Playing));
+        world.insert_resource(nvf_play::after_combat::AfterCombat::default());
+        assert_eq!(sys.get(&world).unwrap().taken_by(&live), None);
     }
 
     #[test]

@@ -1276,6 +1276,9 @@ fn view_key(s: &Session) -> String {
     }
 }
 
+/// The page last drawn and when it came up ([`page_key`], seconds).
+type PageShown = (String, f32);
+
 #[allow(clippy::too_many_arguments)]
 fn draw(
     mut commands: Commands,
@@ -1293,7 +1296,7 @@ fn draw(
     (mut rows, read): (ResMut<MenuRows>, Res<ReadEntries>),
     mut faces: Local<Option<screen::Faces>>,
     mut shown: Local<Option<(String, u32)>>,
-    (mut page, mut logged): (Local<Option<(String, f32)>>, Local<Option<String>>),
+    (mut page, mut logged): (Local<Option<PageShown>>, Local<Option<String>>),
 ) {
     // The screen is laid out in its own texture, at its size whatever the UI scale; the
     // picture of it on the window scales (`screen::spawn_backdrop`, #1631).

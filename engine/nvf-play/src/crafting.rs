@@ -623,6 +623,9 @@ fn keys(
             open.quantity = None;
             let chosen = v.rows.get(open.selected.min(v.rows.len().saturating_sub(1))).map(|r| r.recipe);
             if let Some(recipe) = chosen.and_then(|f| rt.game.data.recipes.get(&f)) {
+                crate::script::with_world(rt, &mut sim, |rt| {
+                    dispatch_quantity_ok_click(&mut rt.game, open.category, recipe.form, to, most);
+                });
                 make_recipe(rt, &mut sim, recipe, to as u32, &mut sounds, corner.as_deref_mut());
                 follow_made(rt, &mut sim, open, recipe.form);
                 if normal_confirmed {open.pointer_pick=false;}
@@ -746,6 +749,45 @@ fn keys(
         // What the player has changed: draw it again.
         open.drawn = None;
     }
+}
+
+const QUANTITY_OK_BUTTON_PATH: &str = "QuantityMenu/NOGLOW_BRANCH/QM_MainRect/QM_OKButton";
+
+/// Sync `GetRecipeMenuCategory`/`GetRecipeMenuSelection` and `QuantityMenu`'s
+/// `QM_AmountMeter` traits (`user0`/`user2` -> `_Value`), then dispatch the vanilla
+/// `OnMenuClick` hook on `QuantityMenu/NOGLOW_BRANCH/QM_MainRect/QM_OKButton` when
+/// `RecipeMenu`'s "How many?" prompt commits (mouse click, keyboard `Enter`/`A`, touch,
+/// or test aid) [design].
+fn dispatch_quantity_ok_click(
+    game: &mut fnv_game::Game<'_>,
+    category: FormId,
+    recipe: FormId,
+    amount: i32,
+    most: i32,
+) -> usize {
+    game.set_recipe_menu(Some((Some(category), Some(recipe))));
+    if game.ui_tree.menu(crate::tiles::menus::QUANTITY_MENU).is_none() && game.ui_files.is_some() {
+        game.ui_prompt = Some(fnv_game::game::menus::QUANTITY);
+        fnv_game::ui_loading::sync(game, false, false);
+    }
+    if game.ui_tree.menu(crate::tiles::menus::QUANTITY_MENU).is_some() {
+        crate::tiles::menus::write_quantity(
+            &mut game.ui_tree,
+            crate::tiles::menus::Amount { amount, most },
+        );
+        game.ui_tree.update();
+    }
+    let tile_id = game
+        .ui_tree
+        .find_tile(QUANTITY_OK_BUTTON_PATH)
+        .map_or(-1.0, |t| fnv_game::ui_input::tile_id(&game.ui_tree, t));
+    game.jip_menu_click(
+        crate::tiles::menus::QUANTITY_MENU,
+        QUANTITY_OK_BUTTON_PATH,
+        f64::from(fnv_game::game::menus::QUANTITY),
+        tile_id,
+        "QM_OKButton",
+    )
 }
 
 /// After making `recipe` the ready recipes may have moved (they are listed first): the
@@ -1603,5 +1645,237 @@ mod tests {
         assert!(app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.recipe_requests.is_empty(), "same-category re-open request must be consumed while menu is open");
         assert!(app.world().resource::<RecipeMenu>().is_open());
         assert_eq!(app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.other.jip12.recipe_menu, Some((Some(FormId(CAT)), Some(FormId(RCPE_A)))));
+    }
+
+    #[test]
+    fn recipe_quantity_enter_fires_qm_ok_button_click_with_meter_value_and_recipe_getters() {
+        fn sub(sig: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(6 + data.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            out.extend_from_slice(data);
+            out
+        }
+        fn rec(sig: &[u8; 4], id: u32, subs: &[Vec<u8>]) -> Vec<u8> {
+            let body: Vec<u8> = subs.iter().flat_map(|s| s.iter().copied()).collect();
+            let mut out = Vec::with_capacity(24 + body.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&[0u8; 8]);
+            out.extend_from_slice(&body);
+            out
+        }
+        fn top(sig: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(24 + body.len());
+            out.extend_from_slice(b"GRUP");
+            out.extend_from_slice(&((24 + body.len()) as u32).to_le_bytes());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&[0u8; 12]);
+            out.extend_from_slice(body);
+            out
+        }
+
+        const CAT: u32 = 0x930;
+        const ING: u32 = 0x931;
+        const OUT: u32 = 0x932;
+        const RCPE_A: u32 = 0x933;
+        let data_plain = [(-1i32).to_le_bytes(), 0u32.to_le_bytes(), CAT.to_le_bytes(), 0u32.to_le_bytes()].concat();
+        let bytes = [
+            rec(b"TES4", 0, &[sub(b"HEDR", &[0, 0, 0x80, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0])]),
+            top(b"NPC_", &rec(b"NPC_", 0x7, &[sub(b"EDID", b"Player\0")])),
+            top(
+                b"MISC",
+                &[
+                    rec(b"MISC", ING, &[sub(b"EDID", b"IngItem\0"), sub(b"FULL", b"Ing\0"), sub(b"DATA", &[1, 0, 0, 0, 0, 0, 0, 0])]),
+                    rec(b"MISC", OUT, &[sub(b"EDID", b"OutItem\0"), sub(b"FULL", b"Out\0"), sub(b"DATA", &[1, 0, 0, 0, 0, 0, 0, 0])]),
+                ]
+                .concat(),
+            ),
+            top(b"RCCT", &rec(b"RCCT", CAT, &[sub(b"EDID", b"CampfireCat\0"), sub(b"FULL", b"Campfire\0")])),
+            top(
+                b"RCPE",
+                &rec(
+                    b"RCPE",
+                    RCPE_A,
+                    &[
+                        sub(b"EDID", b"AlphaR\0"),
+                        sub(b"FULL", b"Alpha Roast\0"),
+                        sub(b"DATA", &data_plain),
+                        sub(b"RCIL", &ING.to_le_bytes()),
+                        sub(b"RCQY", &1u32.to_le_bytes()),
+                        sub(b"RCOD", &OUT.to_le_bytes()),
+                        sub(b"RCQY", &1u32.to_le_bytes()),
+                    ],
+                ),
+            ),
+        ]
+        .concat();
+        let plugin = fnv_esm::Plugin::parse(&bytes, "QtyClickTest.esm".into()).unwrap();
+        let mut script = ScriptState::over_plugins(&[plugin]);
+        let mut sim = {
+            let rt = script.rt.as_ref().unwrap();
+            SimState { forms: rt.game.world.forms, refs: rt.game.world.placed, world: fnv_sim::World::new(rt.game.world.forms, rt.game.world.placed, fnv_sim::SimConfig::default()) }
+        };
+        // Player has 2 ingredients -> times_possible == 2.
+        sim.world.add_item(FormId::PLAYER_REF, FormId(ING), 2).unwrap();
+
+        {
+            let game = &mut script.rt.as_mut().unwrap().game;
+            let src = fnv_ui::MemSource::default().with(
+                r"menus\quantity_menu.xml",
+                r#"<menu name="QuantityMenu"><class>&QuantityMenu;</class><rect name="NOGLOW_BRANCH"><image name="QM_Background"/><rect name="QM_MainRect"><rect name="QM_AmountMeter"><user0>1</user0><user2>0</user2><user3>1</user3><user4>10</user4><_Value><copy src="me()" trait="user2"/><div src="me()" trait="user0"/></_Value></rect><hotrect name="QM_OKButton"><id>12</id></hotrect></rect></rect></menu>"#,
+            );
+            game.ui_tree.load_menu(&src, r"menus\quantity_menu.xml").unwrap();
+            game.ui_tree.update();
+            // Register a generic OnMenuOpen 1077 -> OnMenuClick on mixed-case/slash
+            // QM_Mainrect\QM_OKButton -> OnMenuClose 1077 unregister hook pattern.
+            game.run_query(
+                r#"Begin Function { }
+SetOnMenuOpenEventHandler (begin function {int iMenuID}
+    DispatchEventAlt "*CraftHook_Menu" 1
+end) 1 1077
+SetOnMenuCloseEventHandler (begin function {int iMenuID}
+    DispatchEventAlt "*CraftHook_Menu" 0
+end) 1 1077
+SetEventHandlerAlt "*CraftHook_Menu" (begin function {int reg}
+    SetOnMenuClickEventHandler (begin function {int iMenuID, int iElementID, string_var sEN}
+        float fVal = GetUIFloatAlt "QuantityMenu/NOGLOW_BRANCH/QM_Mainrect\QM_AmountMeter\_Value"
+        if fVal != 0.0
+            ref rRec = GetRecipeMenuSelection
+            Player.AuxVarSetRef "*CraftHook_Itm" rRec
+            ref rCat = GetRecipeMenuCategory
+            Player.AuxVarSetRef "*CraftHook_Cat" rCat
+            Player.AuxVarSetFlt "*CraftHook_Val" fVal
+            Player.AuxVarSetFlt "*CraftHook_Menu" iMenuID
+            Player.AuxVarSetFlt "*CraftHook_Elem" iElementID
+            Player.AuxVarSetStr "*CraftHook_Name" sEN
+            Player.AuxVarSetFlt "*CraftHook_Count" ((Player.AuxVarGetFlt "*CraftHook_Count") + 1)
+        endif
+    end) reg "QuantityMenu/NOGLOW_BRANCH/QM_Mainrect\QM_OKButton"
+end)
+Player.ShowRecipeMenu CampfireCat
+End
+"#,
+                Default::default(),
+            )
+            .unwrap();
+        }
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(PlayState::Playing)
+            .insert_resource(script)
+            .insert_resource(sim)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<RecipeMenu>()
+            .init_resource::<RecipeAid>()
+            .init_resource::<crate::pause::PlayClock>()
+            .init_resource::<crate::menu::ActiveMenu>()
+            .add_message::<UiSound>()
+            .add_message::<bevy::window::CursorMoved>()
+            .add_message::<RecipeInput>()
+            .add_systems(Update, (scripts_open, keys.run_if(in_state(PlayState::Menu))).chain())
+            .add_systems(OnExit(PlayState::Menu), close);
+
+        // Frame 1: scripts_open consumes ShowRecipeMenu and enters PlayState::Menu.
+        app.update();
+        assert!(app.world().resource::<RecipeMenu>().is_open());
+
+        // Frame 2: Enter on RecipeMenu opens the "How many?" prompt (1 of 2).
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Enter);
+        app.update();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        assert_eq!(app.world().resource::<RecipeMenu>().0.as_ref().and_then(|o| o.quantity), Some((1, 2)));
+
+        // Frame 3: Cancel with Escape must NOT fire QM_OKButton OnMenuClick.
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+        app.update();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        assert_eq!(app.world().resource::<RecipeMenu>().0.as_ref().and_then(|o| o.quantity), None);
+        {
+            let mut script = app.world_mut().resource_mut::<ScriptState>();
+            let game = &mut script.rt.as_mut().unwrap().game;
+            assert_eq!(
+                game.run_query("Begin Function {}\nSetFunctionValue (Player.AuxVarGetFlt \"*CraftHook_Count\")\nEnd\n", Default::default()).unwrap(),
+                fnv_script::vm::XVal::Num(0.0),
+                "cancelling QuantityMenu must not fire QM_OKButton OnMenuClick"
+            );
+        }
+
+        // Frame 4: Re-open QuantityMenu with Enter (1 of 2).
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Enter);
+        app.update();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        assert_eq!(app.world().resource::<RecipeMenu>().0.as_ref().and_then(|o| o.quantity), Some((1, 2)));
+
+        // Frame 5: Confirm QuantityMenu with Enter -> crafts 1 of 2 and fires QM_OKButton OnMenuClick!
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Enter);
+        app.update();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        assert_eq!(app.world().resource::<RecipeMenu>().0.as_ref().and_then(|o| o.quantity), None);
+        assert_eq!(app.world_mut().resource_mut::<SimState>().world.item_count(FormId::PLAYER_REF, FormId(OUT)).unwrap_or(0), 1);
+        assert_eq!(app.world_mut().resource_mut::<SimState>().world.item_count(FormId::PLAYER_REF, FormId(ING)).unwrap_or(0), 1);
+
+        {
+            let mut script = app.world_mut().resource_mut::<ScriptState>();
+            let game = &mut script.rt.as_mut().unwrap().game;
+            assert_eq!(
+                game.run_query("Begin Function {}\nSetFunctionValue (Player.AuxVarGetFlt \"*CraftHook_Count\")\nEnd\n", Default::default()).unwrap(),
+                fnv_script::vm::XVal::Num(1.0),
+                "keyboard Enter on QuantityMenu must fire QM_OKButton OnMenuClick"
+            );
+            assert_eq!(
+                game.run_query("Begin Function {}\nSetFunctionValue (Player.AuxVarGetFlt \"*CraftHook_Val\")\nEnd\n", Default::default()).unwrap(),
+                fnv_script::vm::XVal::Num(0.5),
+                "QM_AmountMeter/_Value must reflect amount/most (1/2 = 0.5) before OnMenuClick runs"
+            );
+            assert_eq!(
+                game.run_query("Begin Function {}\nSetFunctionValue (Player.AuxVarGetRef \"*CraftHook_Itm\")\nEnd\n", Default::default()).unwrap(),
+                fnv_script::vm::XVal::Ref(RCPE_A),
+                "GetRecipeMenuSelection must return the crafted RCPE inside OnMenuClick"
+            );
+            assert_eq!(
+                game.run_query("Begin Function {}\nSetFunctionValue (Player.AuxVarGetRef \"*CraftHook_Cat\")\nEnd\n", Default::default()).unwrap(),
+                fnv_script::vm::XVal::Ref(CAT),
+                "GetRecipeMenuCategory must return the bench RCCT inside OnMenuClick"
+            );
+            assert_eq!(
+                game.run_query("Begin Function {}\nSetFunctionValue (Player.AuxVarGetFlt \"*CraftHook_Menu\")\nEnd\n", Default::default()).unwrap(),
+                fnv_script::vm::XVal::Num(f64::from(fnv_game::game::menus::QUANTITY)),
+                "OnMenuClick iMenuID must be QuantityMenu (1016)"
+            );
+            assert_eq!(
+                game.run_query("Begin Function {}\nSetFunctionValue (Player.AuxVarGetFlt \"*CraftHook_Elem\")\nEnd\n", Default::default()).unwrap(),
+                fnv_script::vm::XVal::Num(12.0),
+                "OnMenuClick iElementID must match QM_OKButton's <id>"
+            );
+            assert_eq!(
+                game.run_query("Begin Function {}\nSetFunctionValue (Player.AuxVarGetStr \"*CraftHook_Name\")\nEnd\n", Default::default()).unwrap(),
+                fnv_script::vm::XVal::Str("qm_okbutton".into()),
+                "OnMenuClick sEN must be lowercase tile name"
+            );
+        }
+
+        // Frame 6: Exit RecipeMenu with Escape -> OnMenuClose 1077 unregisters the click handler.
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+        app.update();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear();
+        app.update(); // run OnExit(PlayState::Menu)
+        assert!(!app.world().resource::<RecipeMenu>().is_open());
+        {
+            let mut script = app.world_mut().resource_mut::<ScriptState>();
+            let game = &mut script.rt.as_mut().unwrap().game;
+            let ran = game.jip_menu_click(
+                crate::tiles::menus::QUANTITY_MENU,
+                QUANTITY_OK_BUTTON_PATH,
+                f64::from(fnv_game::game::menus::QUANTITY),
+                12.0,
+                "QM_OKButton",
+            );
+            assert_eq!(ran, 0, "OnMenuClose 1077 must unregister the QM_OKButton click handler");
+        }
     }
 }

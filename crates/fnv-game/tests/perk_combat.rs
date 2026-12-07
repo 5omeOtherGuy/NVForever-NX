@@ -47,6 +47,7 @@ const LIGHT_STEP: u32 = 0x713;
 const SPLASH: u32 = 0x714;
 const HEAVE: u32 = 0x715;
 const TRAVEL: u32 = 0x716;
+const HEAVY_MISC: u32 = 0x717;
 
 const P: FormId = FormId::PLAYER_REF;
 const GET_IS_ID: u16 = 72;
@@ -155,12 +156,21 @@ fn plugin_bytes() -> Vec<u8> {
     ]
     .concat();
     let npcs = [
-        record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player"))]),
+        record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player")), sub(b"DATA", [100i32.to_le_bytes().to_vec(), vec![5; 7]].concat())]),
         record(b"NPC_", 0, NPC, &[sub(b"EDID", z("Target")), sub(b"FULL", z("Target"))]),
         record(b"NPC_", 0, OTHER_NPC, &[sub(b"EDID", z("Other")), sub(b"FULL", z("Other"))]),
     ]
     .concat();
+    let gmsts = [
+        record(b"GMST", 0, 0x8A2, &[sub(b"EDID", z("fAVDCarryWeightsBase")), sub(b"DATA", 150.0f32.to_le_bytes().to_vec())]),
+        record(b"GMST", 0, 0x8A3, &[sub(b"EDID", z("fAVDCarryWeightMult")), sub(b"DATA", 10.0f32.to_le_bytes().to_vec())]),
+    ]
+    .concat();
     let weapons = [record(b"WEAP", 0, REVOLVER, &[sub(b"EDID", z("Revolver"))]), record(b"WEAP", 0, RIFLE, &[sub(b"EDID", z("Rifle"))])].concat();
+    let mut misc_data = Vec::with_capacity(8);
+    misc_data.extend(1i32.to_le_bytes());
+    misc_data.extend(10.0f32.to_le_bytes());
+    let misc = record(b"MISC", 0, HEAVY_MISC, &[sub(b"EDID", z("HeavyMisc")), sub(b"DATA", misc_data)]);
     let flst = record(b"FLST", 0, REVOLVERS, &[sub(b"EDID", z("Revolvers")), sub(b"LNAM", REVOLVER.to_le_bytes().to_vec())]);
     let achr = |id: u32, base: u32| record(b"ACHR", 0, id, &[sub(b"NAME", base.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]);
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("TestCell"))]);
@@ -168,9 +178,11 @@ fn plugin_bytes() -> Vec<u8> {
     let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &refs));
     [
         tes4(),
+        top(b"GMST", &gmsts),
         top(b"PERK", &perks),
         top(b"NPC_", &npcs),
         top(b"WEAP", &weapons),
+        top(b"MISC", &misc),
         top(b"FLST", &flst),
         top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
     ]
@@ -372,6 +384,44 @@ fn weight_perks_change_the_players_load() {
     g.player.perks.clear();
     g.sync_perk_weights();
     assert_eq!(g.world.weight_rules(P), WeightRules::default(), "the rules go with the perks");
+}
+
+/// `GetIsPlayerOverencumbered`, its alias `IsPCOverencumbered`, and SUP's
+/// `IsPlayerOverencumbered` must apply `GET_MAX_CARRY_WEIGHT` perk entry points.
+#[test]
+fn overencumbered_functions_honor_max_carry_weight_perks() {
+    use fnv_game::game::RunCtx;
+    use fnv_script::vm::XVal;
+
+    let query = |g: &mut Game, expr: &str| match g
+        .run_query(&format!("Begin Function {{ }}\nSetFunctionValue ({expr})\nEnd\n"), RunCtx::default())
+        .unwrap()
+    {
+        XVal::Num(x) => x,
+        other => panic!("{expr} returned {other:?}"),
+    };
+
+    let f = fixture();
+    let mut g = game(&f);
+    let base_cap = g.world.encumbrance(P).unwrap().capacity;
+    let count = (base_cap / 10.0).floor() as i32 + 1;
+    g.world.add_item(P, FormId(HEAVY_MISC), count).unwrap();
+    let carried = g.world.carried_weight(P).unwrap();
+    assert!(carried > base_cap && carried < base_cap + 25.0, "carried {carried} should sit between {base_cap} and {}", base_cap + 25.0);
+
+    for func in ["GetIsPlayerOverencumbered", "IsPCOverencumbered", "IsPlayerOverencumbered"] {
+        assert_eq!(query(&mut g, func), 1.0, "{func} should be overencumbered without Hoarder");
+    }
+
+    g.player.perks.insert(FormId(HOARDER), 1);
+    for func in ["GetIsPlayerOverencumbered", "IsPCOverencumbered", "IsPlayerOverencumbered"] {
+        assert_eq!(query(&mut g, func), 0.0, "{func} should honor GET_MAX_CARRY_WEIGHT (+25)");
+    }
+
+    g.player.perks.clear();
+    for func in ["GetIsPlayerOverencumbered", "IsPCOverencumbered", "IsPlayerOverencumbered"] {
+        assert_eq!(query(&mut g, func), 1.0, "{func} should return to overencumbered when Hoarder is removed");
+    }
 }
 
 /// Silent Running: the player's running is ignored when it is the one detected.

@@ -149,6 +149,27 @@
 //! the same materials gets `TERRAIN_LAYER` ([`terrain_layer_def`]), and a layer drawn blended
 //! covers by its painted opacity alone: its diffuse texture's alpha, which a ground pack may
 //! use for a height map, has no part in it. Road strips and other NIF shapes keep theirs.
+//!
+//! Blended fragments that draw nothing [design, #6502]: the main pass of a blended, added or
+//! multiplied shape that writes no depth gets `NVF_BLENDED` ([`blended_discard`]), and its
+//! fragments that would leave the frame exactly as it is are dropped before the lighting,
+//! not lit, fogged and blended in as nothing (the corners of particle, mist, smoke and fire
+//! quads). Only what is exactly nothing under the pipeline's blend equation (Bevy's blend
+//! states, `bevy_pbr` render/mesh.rs): alpha blend (colour × alpha + frame × (1 − alpha))
+//! and multiply (frame × colour × alpha + frame × (1 − alpha), the colour premultiplied by
+//! the shader) at alpha exactly 0; an added shape (frame + what [`add_display`] adds) where
+//! the alpha it adds by is 0 or below (both adds hold it to 0..1), or an unlit one outside a
+//! holes edge band whose colour is exactly black (its emitted light is that colour × the
+//! emissive colour); again after the lighting, before the read of the frame behind, where
+//! the added colour came out exactly black. Never a premultiplied shape (a window pane,
+//! whose colour is added whatever its alpha). Not a small threshold: a bright colour (neon
+//! × 25, HDR) at alpha 0.001 still adds a visible 0.025 of linear light, and a display-value
+//! add of colour 0.0001 adds about 0.015 of display value, some 4 levels over a mid-grey
+//! wall. The colour target is the fragment's only output there (no depth, no stencil, no
+//! motion vectors: blended shapes are in no prepass; hair's strand shading, whose lighting
+//! also marks the hairline, keeps its fragments), so the picture is the same; the added
+//! shapes' display sum loses only its round-off (`pow` there and back, about 10⁻⁷ of the
+//! frame's value).
 
 use bevy::asset::{load_internal_asset, uuid_handle};
 use bevy::mesh::MeshVertexBufferLayoutRef;
@@ -574,6 +595,36 @@ fn rtgi_volume_opt_in(descriptor: &mut RenderPipelineDescriptor, surface: &NifSu
     }
     if let Some(fragment) = descriptor.fragment.as_mut() {
         fragment.shader_defs.push(RTGI_VOLUME_DEF.into());
+    }
+}
+
+/// The main-pass shader def under which nif_material.wesl drops blended fragments that would
+/// leave the frame exactly as it is (module notes, "Blended fragments that draw nothing")
+/// [design, #6502].
+pub const BLENDED_DEF: &str = "NVF_BLENDED";
+
+/// Whether a pipeline takes [`BLENDED_DEF`]: the main pass (not a prepass or shadow pass) of
+/// a blended, added or multiplied mesh (the key's blend bits neither opaque nor alpha to
+/// coverage), and only where a fragment's colour is all it writes: no depth (a blended
+/// [`NifSurface::depth_write`] shape, hair, writes it), no alpha to coverage, no stencil.
+/// Told by the key and the pipeline as built, so no key bit or view binding of its own.
+fn blended_discard_applies(descriptor: &RenderPipelineDescriptor, mesh_key: MeshPipelineKey) -> bool {
+    let blend = mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS);
+    blend != MeshPipelineKey::BLEND_OPAQUE
+        && blend != MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE
+        && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE"))
+        && !descriptor.multisample.alpha_to_coverage_enabled
+        && descriptor.depth_stencil.as_ref().is_none_or(|d| d.depth_write_enabled != Some(true) && !d.stencil.is_enabled())
+}
+
+/// Give a pipeline [`BLENDED_DEF`] where [`blended_discard_applies`]. Call last in
+/// `specialize`, after everything that turns on depth writes or alpha to coverage.
+fn blended_discard(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey) {
+    if !blended_discard_applies(descriptor, mesh_key) {
+        return;
+    }
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        push_shader_def_once(&mut fragment.shader_defs, &ShaderDefVal::from(BLENDED_DEF));
     }
 }
 
@@ -1161,6 +1212,8 @@ impl MaterialExtension for NifSurface {
                 depth_stencil.bias = decal_bias(depth_stencil.bias);
             }
         }
+        // Last: it reads the depth write and alpha to coverage set above.
+        blended_discard(descriptor, key.mesh_key);
         Ok(())
     }
 }
@@ -1787,6 +1840,57 @@ mod tests {
         assert_eq!(opted(&prepass, &key, bound), prepass);
         prepass.fragment = main.fragment.clone();
         assert_eq!(opted(&prepass, &key, bound), prepass);
+    }
+
+    /// #6502: the blended def goes to the fragment of a main-pass pipeline whose blend bits
+    /// are alpha, premultiplied (added) or multiply and that writes nothing but its colour,
+    /// once; never to an opaque or alpha-to-coverage pipeline, a prepass or shadow pass, a
+    /// blended pipeline that writes depth (hair) or uses alpha to coverage or the stencil.
+    #[test]
+    fn the_blended_def_is_the_main_pass_of_colour_only_blended_pipelines() {
+        use bevy::render::render_resource::{BlendState, StencilFaceState, StencilOperation, StencilState};
+        let def = ShaderDefVal::from(BLENDED_DEF);
+        let count = |d: &RenderPipelineDescriptor| d.fragment.as_ref().map_or(0, |f| f.shader_defs.iter().filter(|x| **x == def).count());
+        // A blended main pass as Bevy builds it: blended target, depth tested, not written.
+        let blended = || {
+            let mut d = main_pipeline(4, Some(BlendState::ALPHA_BLENDING));
+            d.depth_stencil.as_mut().unwrap().depth_write_enabled = Some(false);
+            d
+        };
+        let run = |mut d: RenderPipelineDescriptor, key: MeshPipelineKey| {
+            blended_discard(&mut d, key);
+            d
+        };
+        let view = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::VIEW_PROJECTION_PERSPECTIVE;
+        for blend in [MeshPipelineKey::BLEND_ALPHA, MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA, MeshPipelineKey::BLEND_MULTIPLY] {
+            let key = view | blend;
+            let d = run(blended(), key);
+            assert_eq!(count(&d), 1, "{blend:?}: the main pass");
+            assert!(d.vertex.shader_defs.is_empty(), "{blend:?}: the fragment's def alone");
+            assert_eq!(count(&run(d, key)), 1, "{blend:?}: once");
+            assert_eq!(count(&run(blended(), blend)), 1, "{blend:?}: a view without a depth prepass too");
+            let mut writes_depth = blended();
+            writes_depth.depth_stencil.as_mut().unwrap().depth_write_enabled = Some(true);
+            assert_eq!(count(&run(writes_depth, key)), 0, "{blend:?}: a blended shape that writes depth (hair)");
+            let mut coverage = blended();
+            coverage.multisample.alpha_to_coverage_enabled = true;
+            assert_eq!(count(&run(coverage, key)), 0, "{blend:?}: alpha to coverage (soft edges)");
+            let mut stencil = blended();
+            let replace = StencilFaceState { pass_op: StencilOperation::Replace, ..StencilFaceState::IGNORE };
+            stencil.depth_stencil.as_mut().unwrap().stencil = StencilState { front: replace, back: replace, read_mask: 0xff, write_mask: 0xff };
+            assert_eq!(count(&run(stencil, key)), 0, "{blend:?}: a stencil write");
+            let mut prepass = prepass_pipeline(1);
+            prepass.fragment = blended().fragment;
+            prepass.depth_stencil.as_mut().unwrap().depth_write_enabled = Some(false);
+            assert_eq!(count(&run(prepass, key)), 0, "{blend:?}: a prepass or shadow pass");
+            let mut no_fragment = blended();
+            no_fragment.fragment = None;
+            assert_eq!(run(no_fragment.clone(), key), no_fragment, "{blend:?}: no fragment stage, nothing to give");
+        }
+        for blend in [MeshPipelineKey::BLEND_OPAQUE, MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE] {
+            assert_eq!(count(&run(main_pipeline(4, None), view | blend)), 0, "{blend:?}");
+            assert_eq!(count(&run(blended(), view | blend)), 0, "{blend:?}: told by the key, whatever the target");
+        }
     }
 
     #[test]

@@ -66,6 +66,12 @@
 // pipboy_screen): the texel is the menus' picture as `pipboy_picture` makes it (rolled,
 // softened, washed, with noise; NifSurface::pipboy_a, pipboy_b), red stops at a ceiling and
 // the pixels are marked for the image-space grade.
+//
+// NVF_BLENDED (the main pass of a blended, added or multiplied shape that writes nothing but
+// its colour; nif_material.rs "Blended fragments that draw nothing", [design, #6502]): a
+// fragment that would leave the frame exactly as it is is dropped before the lighting
+// (`blended_draws_nothing`), and an added one whose lit colour is exactly black before the
+// fog and the read of the frame behind.
 
 import bevy_pbr::{
     render::pbr_fragment::pbr_input_from_standard_material,
@@ -81,7 +87,7 @@ import bevy_pbr::{
 @if(!PREPASS_PIPELINE) import bevy_pbr::{
     render::forward_io::{VertexOutput, FragmentOutput},
     render::pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing, calculate_F0},
-    render::pbr_types::{STANDARD_MATERIAL_FLAGS_UNLIT_BIT, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT, STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT},
+    render::pbr_types::{STANDARD_MATERIAL_FLAGS_UNLIT_BIT, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT, STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT},
     render::pbr_lighting::{EnvBRDFApprox, F_AB},
     render::mesh_view_bindings::{lights, view, globals, view_transmission_texture, view_transmission_sampler, fog},
     render::mesh_view_types::FOG_MODE_ATMOSPHERIC,
@@ -399,6 +405,39 @@ fn add_display(colour: vec3<f32>, a: f32, behind: vec3<f32>) -> vec3<f32> {
 // behind is kept (nif_material.rs BLEND_ALPHA_POWER).
 fn blend_colour_scale(a: f32) -> f32 {
     return sqrt(saturate(a));
+}
+
+// [design, #6502] Whether a blended fragment of base colour `c` (texture × vertex colour ×
+// material colour, its alpha after the falloff and the soft fade) leaves the frame exactly as
+// it is, so NVF_BLENDED drops it before the lighting (nif_material.rs "Blended fragments
+// that draw nothing"). `flags` the material's, `falloff` and `add_whole` as the additive
+// block below reads them, `holes_band` the holes edge band (1 in it).
+// - Alpha blend (Bevy's ALPHA_BLENDING: colour × alpha + frame × (1 − alpha)) and multiply
+//   (Dst / OneMinusSrcAlpha: frame × colour + frame × (1 − alpha), with the colour
+//   premultiplied below as `factor` × alpha): alpha exactly 0, nothing else. The output
+//   alpha is the base alpha in both (the lighting keeps it; the holes band changes only the
+//   colour), and its channel blends to the frame's as well. Not "below 0.001": a hot colour
+//   (neon × 25) at alpha 0.001 still adds 0.025 of linear light to an HDR frame. Exactly 0
+//   rather than 0 or below, as a float target does not clamp a negative alpha.
+// - Additive (premultiplied, colour ONE: frame + the added colour, whose alpha is 0): the
+//   alpha it adds by (`add_a` below) at or below 0, which add_display and the linear add
+//   hold to 0 (0 × the colour); or an unlit shape, outside the holes band, whose colour is
+//   exactly black: its emitted light is that colour × the emissive colour, so its colour
+//   stays black to the fog, where black less fogged black is 0. Not "below 0.0001": the
+//   display-value sum turns a linear 0.0001 into 0.015 of display value, some 4 levels over
+//   a mid-grey frame. A lit shape is not tested on its colour here (a black surface still
+//   takes highlights and reflections): the check after the lighting catches it.
+// - Premultiplied (a window pane): never; its colour is added whatever its alpha.
+@if(NVF_BLENDED && !PREPASS_PIPELINE) fn blended_draws_nothing(flags: u32, c: vec4<f32>, falloff: f32, add_whole: f32, holes_band: f32) -> bool {
+    let mode = flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+    if mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND || mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY {
+        return c.a == 0.0;
+    }
+    if mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD {
+        let unlit_black = (flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u && holes_band <= 0.0 && all(c.rgb == vec3(0.0));
+        return select(c.a, falloff, add_whole > 0.5) <= 0.0 || unlit_black;
+    }
+    return false;
 }
 
 
@@ -1254,6 +1293,18 @@ fn nif_fragment(
     // equality with it: nothing is left to test here.
     @if(PREPASS_COVERAGE) pbr_input.material.base_color.a = 1.0;
     @if(!SOFT_EDGES && !PREPASS_COVERAGE) pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
+    // [design, #6502] NVF_BLENDED: a blended fragment that would leave the frame exactly as
+    // it is goes here, before the lighting (`blended_draws_nothing`). After every derivative
+    // and implicit-level texture read the fragment's quad needs: past this point the material
+    // reads its textures at a given level (the environment map and mask, the frame behind)
+    // and the shadow maps have one level. Not with soft edges or prepass coverage (alpha to
+    // coverage, an alpha of 1), the Pip-Boy screen (its alpha is a mark), the mesh terrain
+    // blend (it changes the colour and the unlit flag below) or hair's strand shading (its
+    // lighting writes the hairline mark, nvforever sss.wesl `nvf_hair_mark`, a write besides
+    // the colour).
+    @if(NVF_BLENDED && !PREPASS_PIPELINE && !SOFT_EDGES && !PREPASS_COVERAGE && !PIPBOY_SCREEN && !MESH_TERRAIN_BLEND && !NVF_HAIR) if blended_draws_nothing(pbr_input.material.flags, pbr_input.material.base_color, falloff, surface.add_whole, holes_band) {
+        discard;
+    }
     // [design] Mesh terrain blend (nif_surface_blend.rs; the mesh-terrain-blend settings row),
     // forward only: after the existing coverage tests and normal mapping, before lighting.
     // The weight comes from the unperturbed world_normal; alpha, positions, depth and that
@@ -1557,6 +1608,13 @@ fn nif_fragment(
         // keeps Bevy's copy of it in every view). A ONE / ONE shape adds its colour whole,
         // faded only by the view-angle falloff.
         let add_a = select(out.color.a, falloff, surface.add_whole > 0.5);
+        // [design, #6502] NVF_BLENDED: nothing to add (no alpha to add by, or the lit colour
+        // exactly black, which fogs to black less fogged black, 0): dropped before the fog,
+        // the read of the frame behind and the display sum, lit shapes included. Not with soft
+        // edges or the Pip-Boy screen, whose alpha below is not 0 (the frame would be scaled).
+        @if(NVF_BLENDED && !SOFT_EDGES && !PREPASS_COVERAGE && !PIPBOY_SCREEN) if add_a <= 0.0 || all(out.color.rgb == vec3(0.0)) {
+            discard;
+        }
         // Fog takes the added light away and adds no fog colour of its own: the frame
         // behind is already fogged. Bevy's fog is colour × k + fog term, so the added
         // light is the fogged colour less the fogged black (nif_material.rs
@@ -1564,12 +1622,24 @@ fn nif_fragment(
         // Fogged as a surface, black vertex colour still added the room's fog colour, and
         // a ONE / ONE glow card with no texture (Gomorrah's wall sconces) was a flat,
         // hard-edged board of fog colour.
-        let fogged_black = main_pass_post_lighting_processing(pbr_input, vec4(0.0, 0.0, 0.0, 1.0));
-        let fogged = vec4(fogged_addition(main_pass_post_lighting_processing(pbr_input, vec4(out.color.rgb, 1.0)).rgb, fogged_black.rgb), 1.0);
+        var fogged = main_pass_post_lighting_processing(pbr_input, vec4(out.color.rgb, 1.0)).rgb;
+        // [design, #6502] Black through the post-lighting step stays exactly black where the
+        // shape takes no fog (its flag clear), the step does not tonemap and dither (no HDR:
+        // TONEMAP_IN_SHADER) and no occlusion debug view can draw over it (its hook in the step,
+        // NVF_AMBIENT_OCCLUSION): there the second run is skipped and fogged_addition's
+        // subtraction of 0 is the hold at 0 alone, the same numbers.
+        @if(TONEMAP_IN_SHADER || NVF_AMBIENT_OCCLUSION) let black_moves = true;
+        @if(!TONEMAP_IN_SHADER && !NVF_AMBIENT_OCCLUSION) let black_moves = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT) != 0u;
+        if black_moves {
+            let fogged_black = main_pass_post_lighting_processing(pbr_input, vec4(0.0, 0.0, 0.0, 1.0));
+            fogged = fogged_addition(fogged, fogged_black.rgb);
+        } else {
+            fogged = max(fogged, vec3(0.0));
+        }
         @if(!ADD_LINEAR) let behind = textureSampleLevel(view_transmission_texture, view_transmission_sampler, transmission_uv(frag_coord_to_uv(in.position.xy)), 0.0).rgb;
-        @if(!ADD_LINEAR) out.color = vec4(add_display(fogged.rgb, add_a, behind), 0.0);
+        @if(!ADD_LINEAR) out.color = vec4(add_display(fogged, add_a, behind), 0.0);
         // NifSurface::add_linear: the colour added as it is, in linear light.
-        @if(ADD_LINEAR) out.color = vec4(fogged.rgb * saturate(add_a), 0.0);
+        @if(ADD_LINEAR) out.color = vec4(fogged * saturate(add_a), 0.0);
     } else {
         out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     }

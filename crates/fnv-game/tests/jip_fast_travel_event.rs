@@ -16,13 +16,13 @@ use serde_json::Value as Json;
 
 const MAP_MARKER_BASE: u32 = 0x10;
 const ARRIVAL_STAT: u32 = 0x800;
-const WRLD: u32 = 0x900;
+pub(super) const WRLD: u32 = 0x900;
 const PCELL: u32 = 0x901;
 const EXT: u32 = 0x902;
 const PLAIN_ROOM: u32 = 0x903;
 const INVERTED_ROOM: u32 = 0x904;
 const PLAIN_MARKER: u32 = 0x910;
-const LINKED_MARKER: u32 = 0x911;
+pub(super) const LINKED_MARKER: u32 = 0x911;
 const ARRIVAL_MARKER: u32 = 0x912;
 const UNDISCOVERED_MARKER: u32 = 0x913;
 const NOT_A_MARKER: u32 = 0x914;
@@ -31,7 +31,7 @@ const HIDDEN_MARKER: u32 = 0x916;
 const TRAVEL_HITS: u32 = 0xA00;
 const TRAVEL_UDF: u32 = 0xB00;
 
-struct Fixture {
+pub(super) struct Fixture {
     data: GameData,
     forms: FormStore,
     refs: RefTable,
@@ -72,7 +72,7 @@ fn map_marker(id: u32, edid: &str, name: &str, flags: u8, linked: Option<u32>, p
     record(b"REFR", 0x400, id, &subs)
 }
 
-fn fixture() -> Fixture {
+pub(super) fn fixture() -> Fixture {
     let globs = glob(TRAVEL_HITS, "TravelHits");
     let scpts = udf(
         TRAVEL_UDF,
@@ -148,7 +148,7 @@ fn fixture() -> Fixture {
     Fixture { data, forms, refs }
 }
 
-fn game(f: &Fixture) -> Game<'_> {
+pub(super) fn game(f: &Fixture) -> Game<'_> {
     let mut world = World::new(&f.forms, &f.refs, SimConfig::default());
     if let Ok(p) = world.get(FormId::PLAYER_REF) {
         p.cell = Some(FormId(EXT));

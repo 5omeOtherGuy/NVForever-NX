@@ -12097,6 +12097,23 @@ expect = [
 forbid = [{ text = "menu pause: the picture stands still (photo mode)", label = "the shared world paused under co-op photo mode" }]
 
 [[scenario]]
+name = "photo-mode-camera-lock"
+source = "#5207: a camera lock and finer camera controls; the aperture is a lens f-number (docs/design/photo-mode.md)"
+areas = ["ui"]
+paths = ["engine/nvf-play/src/photo_mode.rs"]
+env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_PHOTO = "10:open,10.5:set=aperture=1,11:lock,11.5:bump=30,12:lock,12.5:set=aperture=6,13:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 16
+expect = [
+  { text = "photo mode: the camera is locked", label = "the lock toggle locks the camera" },
+  { re = 'photo mode: the camera is locked: a 30 degree bump of the mouse leaves the view where it is', label = "a bumped mouse leaves a locked view where it is" },
+  { text = "photo mode: the camera is free again", label = "the toggle frees it again" },
+  { text = "test aid NVF_PLAY_TEST_PHOTO: Aperture f/1.4", label = "the aperture is a lens f-number" },
+  { text = "test aid NVF_PLAY_TEST_PHOTO: Aperture f/8", label = "a narrower opening is chosen" },
+]
+forbid = [{ text = "panicked", label = "no panic" }]
+
+[[scenario]]
 name = "photo-mode-lights"
 source = "[design] photo mode lights: Hue and Saturation sliders, brightness, range, point or spot, a direction and a width the player sets, shadows; a new light drops at the camera; the camera stands still while a light is edited and comes back exactly; the lights go when photo mode closes (docs/design/photo-mode.md)"
 areas = ["ui"]
@@ -12128,16 +12145,16 @@ name = "photo-mode-options"
 source = "[design] photo mode's camera is free (not locked to the player) and it has the options photo modes commonly have: depth of field, warmth, vignette, grain, letterbox, grid, hide player (docs/design/photo-mode.md)"
 areas = ["ui"]
 paths = ["engine/nvf-play/src/photo_mode.rs", "engine/nvforever/src/imagespace.rs", "engine/nvforever/src/imagespace.wesl", "engine/nvforever/src/player_body.rs"]
-env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_PHOTO = "10:open,11:lift=150,11.2:fly=600,11.5:face,12:set=blur=0.5,12.2:set=focus=30,12.4:set=warmth=0.4,12.6:set=vignette=0.6,12.8:set=grain=0.3,13:set=letterbox=1,13.2:set=grid=1,13.4:set=hide=1,13.6:tab=2,14:shot,17:set=camera=1,17.5:close" }
-args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_PHOTO = "10:open,11:lift=150,11.2:fly=600,11.5:face,12:set=aperture=3,12.2:set=focus=30,12.4:set=warmth=0.4,12.6:set=vignette=0.6,12.8:set=grain=0.3,13:set=letterbox=1,13.2:set=grid=1,13.4:set=hide=1,13.6:tab=2,14:shot,17:set=camera=1,17.5:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--fov", "75"]
 run_seconds = 20
 expect = [
   { re = 'photo mode: open \(the game pauses\), zoom \d+°', label = "photo mode opens" },
   { re = 'test aid NVF_PLAY_TEST_PHOTO: the free camera flies 600, now [1-9]\d{2,} from the player', label = "the free camera flies away from the player (100 units or more)" },
   { re = 'test aid NVF_PLAY_TEST_PHOTO: the free camera faces the player from [1-9]\d{2,}', label = "the free camera turns back to the player" },
-  "test aid NVF_PLAY_TEST_PHOTO: Blur 50%",
+  "test aid NVF_PLAY_TEST_PHOTO: Aperture f/2.8",
   { re = 'test aid NVF_PLAY_TEST_PHOTO: Focus \d+(\.\d)? m', label = "the focus reads in metres" },
-  { re = 'depth of field: lens blur \(bokeh\), aperture 0\.50, .*\(photo mode', label = "photo mode's depth of field reaches the grade (the lens blur since cf5ff970a)" },
+  { re = 'depth of field: lens blur \(bokeh\), aperture 0\.21, .*\(photo mode', label = "photo mode's depth of field reaches the grade (the lens blur since cf5ff970a)" },
   "test aid NVF_PLAY_TEST_PHOTO: Warmth +40",
   "test aid NVF_PLAY_TEST_PHOTO: Vignette 60%",
   "test aid NVF_PLAY_TEST_PHOTO: Film Grain 30%",
@@ -40071,22 +40088,48 @@ forbid = [
 
 [[scenario]]
 name = "coop-lobby-page"
-source = "the pause menu's Lobby page between Co-op and Photo Mode [design, 2026-11-30]: the emote loadout, the progression options and who may kill NPCs in conversation, moved here from Settings, and the Extra co-op games row (engine/nvf-play/src/lobby.rs, pause.rs, coop_talk.rs)"
+source = "the Lobby menu, opened by the pause menu's Lobby entry between Co-op and Photo Mode [design, 2026-12-05]: three tabs (Gameplay, Progression, Social); the emote loadout on Social, who may kill NPCs in conversation on Gameplay, and the Extra co-op games row on Social (engine/nvf-play/src/lobby.rs, lobby_settings.rs, coop_talk.rs)"
 areas = ["coop", "menus"]
-paths = ["engine/nvf-play/src/lobby.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/coop_talk.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvf-play/src/emotes.rs", "tools/smoke/fixtures/coop-lobby-home/"]
-note = "A hosted co-op session (UDP port 27981, the matchmaking service in the game, no guest): the Lobby page opened as the pause menu's entry opens it (aid: options), the Emotes menu (aid: emotes), slot 3 chosen and given the wave, back to the page, and the host's rule \"Players can kill NPCs in conversation\" turned off, then the host's \"Extra co-op games\" turned on (neither row is on the Settings page any more). The page is shot at the end. The run has its own home (tools/smoke/fixtures/coop-lobby-home, empty and not kept), so the two rules it changes never touch a real home; a rerun there reads what the last run kept, so delete the folder's contents first."
-env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/coop-lobby-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27981", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,14:emotes,15:slot=3,16:equip=wave,18:back,20:kill-talk,21:extra-games,23:shot=lobby_page.png" }
+paths = ["engine/nvf-play/src/lobby.rs", "engine/nvf-play/src/lobby_settings.rs", "engine/nvf-play/src/coop_talk.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvf-play/src/emotes.rs", "tools/smoke/fixtures/coop-lobby-home/"]
+note = "A hosted co-op session (UDP port 27981, the matchmaking service in the game, no guest): the pause menu's Lobby entry taken (aid: lobby, which opens the menu directly), the Social tab (aid: tab=), its Emotes menu (aid: emotes), slot 3 chosen and given the wave, back to the tab, the host's rule \"Players can kill NPCs in conversation\" turned off and the host's \"Extra co-op games\" turned on (aid: setting=, which sets a row as a press on the menu does; neither row is on the Settings page any more, both are kept in coop-lobby.ini), then the Progression and Gameplay tabs. The menu is shot at the end. The run has its own home (tools/smoke/fixtures/coop-lobby-home, empty and not kept), so a run never touches a real home; a rerun there reads what the last run kept, so delete the folder's contents first."
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/coop-lobby-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27981", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:lobby,13:tab=social,14:emotes,15:slot=3,16:equip=wave,18:back,20:setting=kill-in-conversation=0,21:setting=extra-coop-games=1,22:tab=progression,23:tab=gameplay,24:shot=lobby_page.png" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
 run_seconds = 26
 expect = [
   { re = 'co-op: hosting on UDP port 27981 \(encrypted', label = "the lobby opens: a co-op session" },
-  { text = "lobby: Options screen", label = "the Lobby page opens" },
+  { text = "lobby: Lobby", label = "the pause menu's Lobby entry is taken" },
+  { text = "lobby: Options screen", label = "the Lobby menu opens" },
   { text = "lobby: Emotes", label = "its Emotes menu opens" },
   { re = 'emotes: slot 3 is now wave', label = "slot 3 is given the wave" },
-  { text = "lobby: KillTalk", label = "the host's rule is taken" },
+  { text = "lobby settings: kill-in-conversation 0", label = "the host's rule is taken" },
   { text = "co-op talk: players cannot kill NPCs in conversation", label = "the rule turned off, kept in the settings" },
-  { text = "lobby: ExtraGames", label = "the host's Extra co-op games row is taken" },
+  { text = "lobby settings: extra-coop-games 1", label = "the host's Extra co-op games row is taken" },
   { text = "co-op: extra games on", label = "off by default, turned on by the host, kept in the settings" },
+  { text = "lobby: Pane(Progression)", label = "the Progression tab opens" },
+  { text = "lobby: Pane(Gameplay)", label = "the Gameplay tab opens" },
+]
+
+[[scenario]]
+name = "coop-lobby-settings-page"
+source = "the co-op Lobby menu's settings [design, 2026-12-05]: the host's rules kept past a lobby in coop-lobby.ini beside NVForever.ini, the old [Settings] lines of the rows that moved read once as their starting values (engine/nvf-play/src/lobby_settings.rs)"
+areas = ["coop", "menus", "settings"]
+paths = ["engine/nvf-play/src/lobby_settings.rs", "engine/nvf-play/src/lobby.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvf-play/src/coop_talk.rs", "tools/smoke/fixtures/coop-lobby-settings-home/"]
+note = "No lobby is opened. The run's own home (tools/smoke/fixtures/coop-lobby-settings-home) holds an NVForever.ini whose [Settings] lines still hold the three rows that moved (kill-in-conversation=0, extra-coop-games=1, coop-ask=0) and no coop-lobby.ini: the start moves them (read once as the rows' values), the Lobby entry opens the menu, and two rows are set as a press sets them; each change writes coop-lobby.ini at once and the log says it read the file back with the same rows. A rerun reads the coop-lobby.ini the last run kept and moves nothing, so delete that file from the folder first."
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/coop-lobby-settings-home", NVF_PLAY_TEST_COOP = "on", NVF_PLAY_TEST_LOBBY = "10:lobby,12:setting=friendly-fire=1,13:setting=extra-coop-games=0,15:shot=lobby_settings_page.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 18
+expect = [
+  { re = 'lobby settings: 3 row\(s\) moved from the old \[Settings\] lines of .*NVForever\.ini: kill-in-conversation=0, extra-coop-games=1, coop-ask=0', label = "the old [Settings] lines are read once as the starting values" },
+  { re = 'lobby settings: 3 row\(s\) of \d+ read from .*coop-lobby\.ini', label = "the moved rows are the lobby file's rows" },
+  { text = "lobby: Lobby", label = "the Lobby entry opens the menu" },
+  { text = "lobby settings: friendly-fire 1", label = "a row set on the menu is taken" },
+  { text = "lobby settings: extra-coop-games 0", label = "a moved row set on the menu overrides its old line" },
+  { re = 'lobby settings: 4 row\(s\) written to .*coop-lobby\.ini and read back', label = "coop-lobby.ini is written at once and reads back with the same rows" },
+]
+forbid = [
+  { re = 'lobby settings: .*is not a value of its row', label = "no line of the file is refused" },
+  { text = "lobby settings: not saved", label = "the file is written" },
+  { re = 'lobby settings: .* read back differs', label = "the file reads back as written" },
 ]
 
 [[scenario]]

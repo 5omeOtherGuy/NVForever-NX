@@ -694,6 +694,73 @@ fn array_functions() {
 }
 
 #[test]
+fn ar_find_erase_unique_handle_uninitialized_and_null_arrays() {
+    let h = run(
+        "array_var uninit\n\
+         array_var nul\n\
+         array_var u1\n\
+         array_var u2\n\
+         array_var live\n\
+         array_var dedup\n\
+         float f1\n\
+         float f2\n\
+         float f3\n\
+         float e1\n\
+         float e2\n\
+         float e3\n\
+         float e4\n\
+         float s1\n\
+         float s2\n\
+         float s3\n\
+         begin GameMode\n\
+         let nul := Ar_Null\n\
+         let f1 := Ar_Find 1, uninit\n\
+         let f2 := Ar_Find \"x\", nul\n\
+         let f3 := Ar_Find 1, nul, 0:5\n\
+         let e1 := Ar_Erase uninit\n\
+         let e2 := Ar_Erase uninit, 0\n\
+         let e3 := Ar_Erase nul, 0:999\n\
+         let u1 := Ar_Unique uninit\n\
+         let u2 := Ar_Unique nul\n\
+         let s1 := Ar_Size u1\n\
+         let s2 := Ar_Size u2\n\
+         let live := Ar_List 10, 20, 10, 30\n\
+         let e4 := Ar_Erase live, (Ar_Find 999, live)\n\
+         let dedup := Ar_Unique live\n\
+         let s3 := Ar_Size dedup\n\
+         end",
+    );
+    assert_eq!(h.0[&7], Value::Num(fnv_script::vm::BAD_NUMERIC_INDEX));
+    assert_eq!(h.0[&8], Value::Num(fnv_script::vm::BAD_NUMERIC_INDEX));
+    assert_eq!(h.0[&9], Value::Num(fnv_script::vm::BAD_NUMERIC_INDEX));
+    assert_eq!(h.0[&10], Value::Num(0.0));
+    assert_eq!(h.0[&11], Value::Num(0.0));
+    assert_eq!(h.0[&12], Value::Num(0.0));
+    assert_eq!(h.0[&13], Value::Num(0.0), "Ar_Erase with Ar_BadNumericIndex erases 0");
+    assert_eq!(h.0[&14], Value::Num(-1.0), "Ar_Unique on uninit returns Ar_Null");
+    assert_eq!(h.0[&15], Value::Num(-1.0), "Ar_Unique on Ar_Null returns Ar_Null");
+    assert_eq!(h.0[&16], Value::Num(3.0), "Ar_Unique on [10, 20, 10, 30] keeps 3 unique items");
+}
+
+#[test]
+fn ar_find_erase_unique_reject_non_array_non_zero_values() {
+    let t = table();
+    for src in [
+        "float f\nbegin GameMode\nlet f := Ar_Find 1, \"not_an_array\"\nend",
+        "float f\nbegin GameMode\nlet f := Ar_Find 1, 42\nend",
+        "float f\nbegin GameMode\nlet f := Ar_Erase \"not_an_array\", 0\nend",
+        "float f\nbegin GameMode\nlet f := Ar_Erase 42, 0:5\nend",
+        "array_var a\nbegin GameMode\nlet a := Ar_Unique \"not_an_array\"\nend",
+        "array_var a\nbegin GameMode\nlet a := Ar_Unique 42\nend",
+    ] {
+        let (c, p) = build(src);
+        let mut h = host_for(&c);
+        let r = Vm::new(&t, &mut h, RunOpts { strict: true, ..RunOpts::default() }).run(&p.blocks[0].body);
+        assert!(matches!(r, Err(fnv_script::vm::VmError::Type(_))), "expected VmError::Type for {src}, got {r:?}");
+    }
+}
+
+#[test]
 fn temporary_arrays_are_freed() {
     let h = run("array_var a\nfloat n\nbegin GameMode\nlet n := Ar_Size (Ar_List 1, 2, 3)\nlet a := Ar_List (Ar_List 1), 2\nlet a := Ar_Null\nend");
     assert_eq!(h.0[&2], Value::Num(3.0));

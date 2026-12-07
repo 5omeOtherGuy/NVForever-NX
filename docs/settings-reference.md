@@ -252,7 +252,12 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 ### `dialogue-look`: Turn to Each Other
 
 - On the page: On: at the start of a conversation the actor turns to the player and the view
-  turns to the actor.
+  turns to the actor. Off: the actor does not turn; the close-up still aims at the speaker.
+- In full: On: at the start of a conversation the actor turns its head (and, standing, its
+  body) to the player, and the view turns to the actor's face. Off: the actor does not
+  turn, and without "Close In on the Speaker" neither does the view. With the close-up on
+  the view always turns onto the speaker's face and stays on it, whatever this setting
+  says (since 2026-11-30; before, the view narrowed wherever you happened to look).
 - Command-line switches: `--no-dialogue-look`
 - Registered in `engine/nvf-play/src/dialogue_look.rs`
 
@@ -1459,9 +1464,10 @@ below cover them all.
   start: the row changes the next start's lighting. Off by default and in every preset;
   the original's display-value lighting stays the default look. The volumetric clouds and
   Volumetric light run with it, lit by the same sun and sky. With a material pack and
-  Reflections on authored materials, the pack's materials keep their reflections and every
-  surface takes flat ambient light in place of the sky's; without a pack the sky's light
-  reaches every surface.
+  Reflections on authored materials, every surface keeps the sky's light, the pack's
+  materials keep their reflections, and every other surface reflects a blurred sky (the
+  sky's diffuse light along the reflection) in place of the sky's sharp reflection; without
+  a pack the sky's light, its reflection too, reaches every surface.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.25
 

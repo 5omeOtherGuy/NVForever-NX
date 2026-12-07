@@ -3987,15 +3987,16 @@ mod bc5_material_tests {
         assert_eq!(material.base.reflectance, UNMASKED_SPECULAR);
         let base = material.base.base_color_texture.as_ref().unwrap();
         assert_eq!(images.get(base).unwrap().texture_descriptor.format, TextureFormat::Bc3RgbaUnormSrgb);
-        // The same ordinary DXT5 retains its mask, native bytes and normal convention.
-        let old = Props { textures: vec!["old.dds".into(), "old.dds".into()], specular: true, ..Default::default() };
+        // An ordinary DXT5 with a painted mask retains it, its native bytes and its normal
+        // convention (old.dds's all-255 alpha is no mask: `texture::FULL_MASK_MEAN`).
+        let old = Props { textures: vec!["old.dds".into(), "painted.dds".into()], specular: true, ..Default::default() };
         let (old_material, missing) = shape_material(&old, &mut triangle(), &mut cache, &owned.data, &mut images, None);
         assert!(missing.is_none());
         let old_normal = old_material.base.normal_map_texture.as_ref().unwrap();
         assert_eq!(old_material.base.specular_texture.as_ref(), Some(old_normal));
         assert_eq!(old_material.base.reflectance, 2.0);
         assert_eq!(images.get(old_normal).unwrap().texture_descriptor.format, TextureFormat::Bc3RgbaUnorm);
-        assert_eq!(images.get(old_normal).unwrap().data.as_deref(), Some([255; 16].as_slice()));
+        assert_eq!(images.get(old_normal).unwrap().data.as_deref(), Some(crate::texture::bc5_tests::PAINTED.as_slice()));
         // Tangent/UV admission remains in force even though decoding succeeded.
         let mut no_uv = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::MAIN_WORLD);
         no_uv.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);

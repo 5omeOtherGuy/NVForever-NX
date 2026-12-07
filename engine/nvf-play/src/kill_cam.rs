@@ -658,7 +658,7 @@ fn update(
     state: Res<State<PlayState>>,
     vats: Res<VatsMode>,
     mut cam: ResMut<KillCam>,
-    mut script: Option<ResMut<ScriptState>>,
+    (mut script, mut sim): (Option<ResMut<ScriptState>>, Option<ResMut<crate::sim::SimState>>),
     mut phys: ResMut<PhysState>,
     player: Res<Player>,
     mut control: ResMut<PlayerControl>,
@@ -672,6 +672,7 @@ fn update(
     // the plugin also uses Tab, which opens the Pip-Boy here].
     let skip_key = tweaks.as_ref().is_some_and(|t| t.kill_cam_exit_key) && mouse.is_some_and(|m| m.just_pressed(MouseButton::Right));
     let cam = &mut *cam;
+    let itr_before = itr_playing_target(cam);
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let playing = *state.get() == PlayState::Playing;
     let player_dead = rt.game.is_dead(FormId::PLAYER_REF);
@@ -1007,7 +1008,27 @@ fn update(
         }),
         None => cam.linger.is_some_and(|l| l.angle != Angle::FirstPerson),
     };
+    if let Some(sim) = sim.as_deref_mut() {
+        tell_itr_killcam(rt, sim, itr_before, itr_playing_target(cam));
+    }
 }
+
+fn itr_playing_target(cam: &KillCam) -> Option<FormId> {
+    cam.show.as_ref().filter(|show| show.kind == Kind::Kill && show.playing.is_some()).map(|show| show.target)
+}
+
+fn tell_itr_killcam(rt: &mut crate::script::Runtime, sim: &mut crate::sim::SimState, before: Option<FormId>, after: Option<FormId>) {
+    let Some((key, event)) = camera_paths::itr_killcam_event(before, after) else { return };
+    if !rt.game.handled(key) {
+        return;
+    }
+    let args = after.map_or_else(Vec::new, |target| vec![fnv_script::vm::XVal::Ref(target.0)]);
+    crate::script::with_world(rt, sim, |rt| rt.game.dispatch_event(event, args, None));
+}
+
+#[cfg(test)]
+#[path = "kill_cam/itr_killcam_tests.rs"]
+mod itr_killcam_tests;
 
 /// Where a shot looks (game space): its Target actor's point (`attacker`, `target`: the
 /// target's middle, the player's upper chest, [`PLAYER_LOOK_HEIGHT`]), moved Target %

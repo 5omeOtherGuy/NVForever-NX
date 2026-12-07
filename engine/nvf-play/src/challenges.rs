@@ -24,7 +24,7 @@ pub fn notice_text(g: &fnv_game::Game, n: &Notice) -> String {
 /// `CHAL` record has an `ICON` subrecord and no GMST names a challenge icon; hypothesis:
 /// default neutral face pending an unmodded original-game capture, challenges.md §4].
 pub fn notice_note(g: &fnv_game::Game, n: &Notice) -> Note {
-    Note { text: notice_text(g, n), icon: None, seconds: None }
+    Note { text: notice_text(g, n), ..Note::default() }
 }
 
 fn title(g: &fnv_game::Game, c: FormId) -> String {
@@ -166,13 +166,13 @@ mod tests {
         let step_notices = game.take_challenge_notices();
         assert_eq!(step_notices, vec![Notice::Progress { challenge: id, progress: 75, threshold: 100 }]);
         let progress = notice_note(&game, &step_notices[0]);
-        assert_eq!(progress, Note { text: "Limber Jack 75/100".into(), icon: None, seconds: None });
+        assert_eq!(progress, Note { text: "Limber Jack 75/100".into(), ..Note::default() });
 
         game.challenge_step(id, 25.0);
         let done_notices = game.take_challenge_notices();
         assert_eq!(done_notices, vec![Notice::Completed { challenge: id }]);
         let completed = notice_note(&game, &done_notices[0]);
-        assert_eq!(completed, Note { text: "Challenge completed: Limber Jack".into(), icon: None, seconds: None });
+        assert_eq!(completed, Note { text: "Challenge completed: Limber Jack".into(), ..Note::default() });
 
         let mut corner = CornerMessages::default();
         assert!(corner.push(completed.clone()));

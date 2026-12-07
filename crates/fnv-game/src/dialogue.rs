@@ -794,6 +794,8 @@ impl<'a> Game<'a> {
             self.dialogue = Some(Conversation { actor, through, line: None, choices, topic_list: true, lines: 0, then: None, ending: false });
             self.consume_wake_talk(actor);
             self.emit(EventKind::DialogueStarted { actor, topic });
+            self.dialogue_transition();
+            self.jip_menu_event("menuopen", crate::game::menus::DIALOGUE);
             return Ok((first, Some(serial)));
         }
         let listener = Some(FormId::PLAYER_REF);
@@ -894,13 +896,18 @@ impl<'a> Game<'a> {
         };
         self.emit(EventKind::LineStarted { speaker: actor, target: Some(FormId::PLAYER_REF), topic, info, seconds });
         self.cover_info(info);
+        let mut first_line = false;
         if let Some(c) = self.dialogue.as_mut() {
             c.line = Some(Line { topic, info, response: skip, remaining: first });
             c.choices.clear();
             c.lines += 1;
+            first_line = !self.coop_guest && c.lines == 1;
         }
         // The line is up, whether or not a script of it runs: whoever started it reads it next.
         self.dialogue_transition();
+        if first_line {
+            self.jip_menu_event("menuopen", crate::game::menus::DIALOGUE);
+        }
         self.emit_response(actor, def, info, skip);
         self.run_line_result(actor, def, info, false);
         if def.has(info_flag::RUN_IMMEDIATELY) {
@@ -1821,6 +1828,7 @@ impl<'a> Game<'a> {
             self.emit(EventKind::LineEnded { speaker: c.actor, info: l.info, cut: true });
         }
         self.emit(EventKind::DialogueEnded { actor: c.actor, reason, lines: c.lines });
+        self.jip_menu_event("menuclose", crate::game::menus::DIALOGUE);
         // A force greet held by the last line's end script ([`Game::hold_force_greet`]),
         // only when that line closed the conversation: not when the end script itself ended
         // it some other way (a ForceFlee after the StartConversation) [design]. Refusals (the
@@ -2109,6 +2117,16 @@ impl<'a> Game<'a> {
     /// The actor the player is in a conversation with.
     pub fn dialogue_actor(&self) -> Option<FormId> {
         self.dialogue.as_ref().map(|c| c.actor)
+    }
+
+    /// Text of the current response in the player's conversation with this speaker.
+    pub(crate) fn current_dialogue_text(&self, actor: FormId) -> String {
+        let Some(line) = self.dialogue.as_ref().filter(|c| c.actor == actor).and_then(|c| c.line.as_ref()) else {
+            return String::new();
+        };
+        let view = self.dialogue_view();
+        let Some(info) = view.info(&line.info) else { return String::new() };
+        info.response_order().get(line.response).map_or_else(String::new, |&i| info.responses[i].text.clone())
     }
 
     /// The emotion type code of the response an actor is saying (GetDialogueEmotion):

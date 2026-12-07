@@ -16,7 +16,7 @@ use fnv_sim::{FormId, World};
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The last hit an actor took (`crate::combat`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -353,6 +353,12 @@ pub struct RefExtra {
     /// ([`Game::package_held`], issue #3041). Cleared when a new package is chosen.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub package_relocated: bool,
+    /// The actor reached the location of a current package whose type has no done state
+    /// (Guard, Sandbox, Sleep, ...): Must Reach Location no longer holds it, Must
+    /// Complete still does ([`Game::package_held`], issue #6045). Cleared when a package
+    /// is chosen.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub package_reached: bool,
     /// Once Per Day packages: GameDaysPassed when the actor last chose each.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub package_chosen_at: BTreeMap<FormId, f32>,
@@ -732,6 +738,15 @@ pub struct ActiveEffect {
     /// value change and no script running (aid-items.md §13).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub inactive: bool,
+}
+
+struct ItrEffectEvent {
+    key: &'static str,
+    name: &'static str,
+    target: FormId,
+    source: FormId,
+    index: usize,
+    caster: Option<FormId>,
 }
 
 /// An image space modifier playing on the screen (docs/spec-notes/image-modifiers.md §3).
@@ -1864,6 +1879,9 @@ pub struct Game<'a> {
     pub ui_files: Option<Box<dyn fnv_ui::Source + Send + Sync>>,
     /// The menu an engine page stands for while [`Game::page_tick`] runs its blocks.
     pub(crate) page_menu: Option<u16>,
+    /// The menu code currently firing `OnMenuClose` so `GetActiveMenuMode` sees the
+    /// closing menu ID during handler dispatch and reverts to `0` once it returns [design].
+    pub(crate) closing_menu: Option<u16>,
     /// The clock of [`Game::page_tick`]'s frames (their `frame_seconds`): GetSecondsPassed
     /// in a block run there counts it [hypothesis: the original's MenuMode 1013 blocks see
     /// time pass under its start menu, for Just Assorted Mods' half-second MenuMode timer
@@ -1923,6 +1941,10 @@ pub struct Game<'a> {
     /// The idle animations actors were asked to play (`crate::idles::IdleRequest`), for
     /// the layer that animates actors to take.
     pub idle_requests: Vec<crate::idles::IdleRequest>,
+    /// Script packages RemoveScriptPackage took off an actor (actor, package), for the
+    /// layer that animates actors: an idle that package asked for stops now (#6148).
+    /// Not saved.
+    pub package_idle_stops: Vec<(FormId, FormId)>,
     /// Actors a script's `PickIdle` asked to choose an idle from the idle tree
     /// (`crate::idles::pick_idle`), for the layer that animates actors to take: it knows
     /// their animation folder. Each actor once. Not part of the saved state.
@@ -2577,6 +2599,8 @@ pub struct Game<'a> {
     pub image_modifiers: Vec<ActiveImageModifier>,
     /// ScriptEffectElapsedSeconds inside a ScriptEffectUpdate block (0 elsewhere).
     pub effect_elapsed: f64,
+    itr_effect_events: VecDeque<ItrEffectEvent>,
+    itr_effect_dispatch_held: bool,
     pub(crate) depth: u32,
     /// Script runs open now (result scripts, blocks, user-defined functions, queries)
     /// and the steps the outermost of them and every run under it have taken: one budget
@@ -3160,6 +3184,10 @@ pub struct Session {
     object_effect_overrides: std::collections::HashMap<FormId, FormId>,
     /// Session `SetWeaponCritDamage` (`CRDT/critical_damage`) overrides on loaded base forms.
     weapon_crit_damage_overrides: std::collections::HashMap<FormId, fnv_script::vm::XVal>,
+    /// Session-only JIP `InsertNode` / `AttachModel` runtime node registrations on loaded
+    /// plugin forms (excluding transient `0xFF` dynamic references) so nodes inserted in
+    /// startup `Begin MenuMode 4` blocks survive save loads.
+    jippp_nodes: std::collections::HashMap<FormId, Vec<crate::nvse_jippp::RuntimeNode>>,
 }
 
 /// An event handler: the event (lower case), the function or lambda, the filters by
@@ -3298,7 +3326,7 @@ impl<'a> Game<'a> {
         let (_, modular_tweaks) = crate::stewie_inis::load_modular_inis_from_data();
         crate::stewie_inis::apply_modular_tweaks_to_game(&modular_tweaks, &mut tweaks);
         crate::stewie_inis::apply_modular_game_settings_to_world(&mut world);
-        Game {
+        let mut game = Game {
             data,
             ext: Default::default(),
             udf: Vec::new(),
@@ -3395,6 +3423,7 @@ impl<'a> Game<'a> {
             ui_dialogue_hook: None,
             ui_files: None,
             page_menu: None,
+            closing_menu: None,
             page_time: 0.0,
             ui_hud_pending: None,
             ui_hud_item_preview: Default::default(),
@@ -3415,6 +3444,7 @@ impl<'a> Game<'a> {
             knockout_news: Vec::new(),
             magic_news: Vec::new(),
             idle_requests: Vec::new(),
+            package_idle_stops: Vec::new(),
             idle_picks: Vec::new(),
             activate_idles: Vec::new(),
             activate_walk: None,
@@ -3618,6 +3648,8 @@ impl<'a> Game<'a> {
             idle_rad_stage_check_due: 0.0,
             image_modifiers: Vec::new(),
             effect_elapsed: 0.0,
+            itr_effect_events: VecDeque::new(),
+            itr_effect_dispatch_held: false,
             depth: 0,
             runs_open: 0,
             run_steps: 0,
@@ -3628,7 +3660,9 @@ impl<'a> Game<'a> {
             package_scan_due: 0.0,
             choosing_package: Vec::new(),
             softlock_seen: Default::default(),
-        }
+        };
+        game.other.drivables = crate::drivables::DrivablesState::load(data);
+        game
     }
 
     pub fn emit(&mut self, kind: EventKind) {
@@ -4110,8 +4144,18 @@ impl<'a> Game<'a> {
 
     // ---- running scripts ---------------------------------------------------------
 
+    /// VM run options: one-shot Script Runner files (`gr_`/`gl_`/`gn_`/`ln_`/`gx_`) get
+    /// [`crate::script_runner::SCRIPT_RUNNER_MAX_STEPS`] so large finite init loops over
+    /// all loaded forms complete cleanly, while regular per-frame scripts, delayed calls,
+    /// queries, and console runs keep [`GameConfig::max_steps`] (`100_000` by default)
+    /// [design].
     fn opts(&self) -> RunOpts {
-        RunOpts { strict: self.cfg.strict, max_steps: self.cfg.max_steps }
+        let max_steps = if self.sr.is_running() {
+            self.cfg.max_steps.max(crate::script_runner::SCRIPT_RUNNER_MAX_STEPS)
+        } else {
+            self.cfg.max_steps
+        };
+        RunOpts { strict: self.cfg.strict, max_steps }
     }
 
     /// A script run starts: the outermost one (no run open) starts the shared step count
@@ -5340,7 +5384,11 @@ impl<'a> Game<'a> {
                 None
             })
             .collect();
-        Session { handlers, main_loop, main_loop_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), object_effect_overrides, weapon_crit_damage_overrides }
+        let jippp_nodes: std::collections::HashMap<FormId, Vec<crate::nvse_jippp::RuntimeNode>> = std::mem::take(&mut self.jippp.nodes)
+            .into_iter()
+            .filter(|(id, _)| (id.0 >> 24) != 0xFF)
+            .collect();
+        Session { handlers, main_loop, main_loop_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), object_effect_overrides, weapon_crit_damage_overrides, jippp_nodes }
     }
 
     /// Take over what lasts for the session ([`Game::take_session`]).
@@ -5373,6 +5421,7 @@ impl<'a> Game<'a> {
         for (form, val) in s.weapon_crit_damage_overrides {
             self.field_overrides.insert((form, "CRDT/critical_damage".into()), val);
         }
+        self.jippp.nodes = s.jippp_nodes;
     }
 
     /// Run every handler registered for `event` whose filters match, highest priority
@@ -5600,8 +5649,12 @@ impl<'a> Game<'a> {
     /// twice)]. OnDeath and OnActivate are sent where they happen, with their own
     /// arguments.
     /// Whether an extender handler is set for `event` (lower case).
-    pub(crate) fn handled(&self, event: &str) -> bool {
+    pub fn handled(&self, event: &str) -> bool {
         self.handlers.iter().any(|h| h.event == event)
+    }
+
+    pub(crate) fn handling_event(&self, event: &str) -> bool {
+        self.event_names.iter().any(|name| name.eq_ignore_ascii_case(event))
     }
 
     pub(crate) fn ext_event(&mut self, ev: u16, on: FormId, other: Option<Value>) {
@@ -5793,6 +5846,7 @@ impl<'a> Game<'a> {
         // JIP's key-down and key-up events of the keys the engine says are held.
         self.jip_keys();
         self.run_delayed();
+        self.dispatch_weather_changes();
         // CacheUI's loops, tile scripts and typewriters; vheyes-nvse's moon fade, deferred
         // 3D refreshes and queued console command; kNVSE's SetAnimCurrentTime calls.
         self.small_tick();
@@ -6455,8 +6509,16 @@ impl<'a> Game<'a> {
     /// JIP's menu-open and menu-close events, with the menu's code [documented:
     /// SetOnMenuOpenEventHandler, SetOnMenuCloseEventHandler: the handler gets the menu
     /// ID; without one it runs for any menu].
-    fn jip_menu_event(&mut self, event: &str, code: u16) {
+    pub(crate) fn jip_menu_event(&mut self, event: &str, code: u16) {
+        let prev_closing = if event == "menuclose" {
+            self.closing_menu.replace(code)
+        } else {
+            None
+        };
         self.jip_event(event, None, vec![fnv_script::vm::XVal::Num(f64::from(code))]);
+        if event == "menuclose" {
+            self.closing_menu = prev_closing;
+        }
     }
 
     /// `ShowMessage` of a message box: it opens at once in play or over the Pip-Boy
@@ -6708,6 +6770,9 @@ impl<'a> Game<'a> {
     pub fn close_menu(&mut self) -> Option<u16> {
         let m = self.menu.take()?;
         self.other.jip9.invalidate_cursor_warp();
+        // Closed before the engine drew it (CloseActiveMenu in the script that showed it):
+        // it never opens (#6144).
+        self.drop_menu_requests(m);
         if m == menus::TUTORIAL {
             // The underlying menu was open throughout the tutorial.
             self.menu = self.menu_under.take();
@@ -6735,6 +6800,9 @@ impl<'a> Game<'a> {
         }
         self.emit(EventKind::MenuClosed { menu: m });
         self.jip_menu_event("menuclose", m);
+        if m == crate::crafting::RECIPE_MENU && self.menu != Some(crate::crafting::RECIPE_MENU) {
+            self.set_recipe_menu(None);
+        }
         if !self.boxes.is_empty() {
             self.open_waiting_box();
         } else if let Some(&tutorial) = self.tutorial.first().filter(|_| m == menus::MESSAGE) {
@@ -6758,6 +6826,54 @@ impl<'a> Game<'a> {
             closed.extend(self.close_menu());
         } else if let Some(code) = covered.filter(|&code| self.engine_menu_closed(code)) {
             closed.push(code);
+        }
+        closed
+    }
+
+    /// The requests of a menu scripts asked for that the engine has not drawn yet
+    /// (ShowBarterMenu, ShowRepairMenu, ShowRecipeMenu, the casino games, Caravan: they wait
+    /// in the `*_requests` queues until the engine opens the menu and takes them off). Gone
+    /// with the menu, a closed menu is never drawn (#6144). True when some were waiting.
+    fn drop_menu_requests(&mut self, code: u16) -> bool {
+        fn drop<T>(v: &mut Vec<T>) -> bool {
+            !std::mem::take(v).is_empty()
+        }
+        match code {
+            menus::BARTER => drop(&mut self.barter_requests),
+            crate::crafting::RECIPE_MENU => drop(&mut self.recipe_requests),
+            crate::repair::REPAIR_SERVICES_MENU => drop(&mut self.repair_requests),
+            crate::roulette::MENU_CODE => drop(&mut self.roulette_requests),
+            crate::slots::MENU_CODE => drop(&mut self.slots_requests),
+            crate::blackjack::MENU_CODE => drop(&mut self.blackjack_requests),
+            crate::caravan::MENU_CODE => drop(&mut self.caravan_requests),
+            _ => false,
+        }
+    }
+
+    /// A script's `con_CloseAllMenus`: every menu scripts asked for that the engine has not
+    /// drawn yet goes, its requests too, so a menu shown and closed in the same frame is
+    /// never drawn (#6144: the Pip-Boy 2500 mod equips its Pip-Boy between `ShowRepairMenu`
+    /// and `con_CloseAllMenus`) [hypothesis: the original draws nothing of such a menu;
+    /// design: a menu the engine already drew is left to it]. Returns the menu closed.
+    pub fn drop_undrawn_menus(&mut self) -> Option<u16> {
+        let open = self.menu;
+        let closed = match open {
+            Some(m) if self.drop_menu_requests(m) => {
+                self.close_menu();
+                Some(m)
+            }
+            _ => None,
+        };
+        for code in [
+            menus::BARTER,
+            crate::crafting::RECIPE_MENU,
+            crate::repair::REPAIR_SERVICES_MENU,
+            crate::roulette::MENU_CODE,
+            crate::slots::MENU_CODE,
+            crate::blackjack::MENU_CODE,
+            crate::caravan::MENU_CODE,
+        ] {
+            self.drop_menu_requests(code);
         }
         closed
     }
@@ -8195,6 +8311,7 @@ impl<'a> Game<'a> {
         if items.is_empty() {
             return Vec::new();
         }
+        let ingestible = self.data.sig(self.unclone(source)) == Some(*b"ALCH");
         let mut started: Vec<crate::aid::Applied> = Vec::new();
         // The effects that took, kept here: one of duration 0 has finished by the hit check
         // and is a hit all the same [observed: gaps2, a used stimpak raises OnMagicEffectHit
@@ -8213,10 +8330,13 @@ impl<'a> Game<'a> {
             // holds once the head is crippled (crippled-limbs.md §2) [hypothesis: the
             // original rechecks a spell's effects as it does an ability's].
             let pass = self.conditions_pass(&e.conditions, Some(target), caster, &label);
+            let mgef = self.magic_effect_def(e.effect);
             if !pass && !permanent && e.duration == 0 {
+                if ingestible && (!mods.hit || self.resisted(target, mgef.as_ref()) < 1.0) {
+                    self.itr_effect_event(true, target, source, index, caster);
+                }
                 continue;
             }
-            let mgef = self.magic_effect_def(e.effect);
             let seconds = mods.seconds(mgef.as_ref(), e);
             if !permanent && e.duration > 0 {
                 let active = self
@@ -8275,15 +8395,22 @@ impl<'a> Game<'a> {
             });
             self.emit(EventKind::EffectStarted { id, target, source, effect: e.effect });
             if !pass {
+                // The Stimpak probe reports every slot even when the slot's condition fails.
+                if ingestible {
+                    self.itr_effect_event(true, target, source, index, caster);
+                }
                 started.push(crate::aid::Applied { id, effect: e.effect, change, duration: seconds, extended: false, inactive: true });
                 continue;
             }
-            self.start_change(id);
+            let change = self.with_itr_effect_application(target, source, index, caster, |g| {
+                g.start_change(id);
+                let change = g.effects.iter().find(|x| x.id == id).and_then(|x| x.change);
+                g.effect_archetype_start(id);
+                g.effect_event(id, event::SCRIPT_EFFECT_START, 0.0);
+                change
+            });
             took_ids.push(id);
-            let change = self.effects.iter().find(|x| x.id == id).and_then(|x| x.change);
             started.push(crate::aid::Applied { id, effect: e.effect, change, duration: seconds, extended: false, inactive: false });
-            self.effect_archetype_start(id);
-            self.effect_event(id, event::SCRIPT_EFFECT_START, 0.0);
             if !permanent && e.duration == 0 && self.effects.iter().any(|x| x.id == id) {
                 self.finish_effect(id, true);
             }
@@ -8317,6 +8444,58 @@ impl<'a> Game<'a> {
         }
         self.emit(EventKind::ItemRemoved { from: actor, item, count: 1, silent: false });
         Ok(self.ingest(actor, item).effects)
+    }
+
+    /// Queue the application before its start hooks can remove it. Hold delivery until
+    /// those hooks finish, including any nested effect transitions they cause.
+    pub(crate) fn with_itr_effect_application<T>(
+        &mut self, target: FormId, source: FormId, index: usize, caster: Option<FormId>, apply: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let held = std::mem::replace(&mut self.itr_effect_dispatch_held, true);
+        self.itr_effect_event(true, target, source, index, caster);
+        let result = apply(self);
+        self.itr_effect_dispatch_held = held;
+        self.dispatch_itr_effect_events();
+        result
+    }
+
+    /// Notify ITR listeners of an active-effect transition (docs/spec-notes/ext-itr.md §14).
+    pub(crate) fn itr_effect_event(&mut self, applied: bool, target: FormId, source: FormId, index: usize, caster: Option<FormId>) {
+        let (key, name) = if applied {
+            ("itr:oneffectapplied", "ITR:OnEffectApplied")
+        } else {
+            ("itr:oneffectremoved", "ITR:OnEffectRemoved")
+        };
+        if self.handled(key) {
+            self.itr_effect_events.push_back(ItrEffectEvent { key, name, target, source, index, caster });
+            self.dispatch_itr_effect_events();
+        }
+    }
+
+    fn dispatch_itr_effect_events(&mut self) {
+        if self.itr_effect_dispatch_held || self.itr_effect_events.is_empty() {
+            return;
+        }
+        use fnv_script::vm::XVal;
+        self.itr_effect_dispatch_held = true;
+        // A handler can dispel and recast its own spell forever. Limit a single
+        // synchronous drain while preserving FIFO order for delivered events.
+        const MAX_EVENTS_PER_DRAIN: usize = 256;
+        for _ in 0..MAX_EVENTS_PER_DRAIN {
+            let Some(ItrEffectEvent { key, name, target, source, index, caster }) = self.itr_effect_events.pop_front() else { break };
+            if self.handled(key) {
+                self.dispatch_event(
+                    name,
+                    vec![XVal::Ref(target.0), XVal::Ref(source.0), XVal::Num(index as f64), XVal::Ref(caster.map_or(0, |r| r.0))],
+                    Some(target),
+                );
+            }
+        }
+        if !self.itr_effect_events.is_empty() {
+            tracing::warn!("ITR effect event dispatch limit reached; dropping queued notifications");
+            self.itr_effect_events.clear();
+        }
+        self.itr_effect_dispatch_held = false;
     }
 
     /// ScriptEffectStart of an effect taking hold later (`crate::abilities`).
@@ -8368,6 +8547,10 @@ impl<'a> Game<'a> {
             self.instances.remove(&InstKey::Effect { id });
             self.emit(EventKind::EffectFinished { id, target: e.target, source: e.source });
             self.drug_wore_off(e.target, e.source);
+            let ingestible = self.data.sig(self.unclone(e.source)) == Some(*b"ALCH");
+            if (e.permanent || e.duration > 0.0) && (!e.inactive || ingestible) {
+                self.itr_effect_event(false, e.target, e.source, e.index, e.caster);
+            }
         }
     }
 
@@ -8684,7 +8867,9 @@ impl<'a> Game<'a> {
         // A null form parameter (FormID 0 in the CTDA) reads 0 without calling the
         // function, so no failed call is logged (#966) [observed for GetIsID and
         // GetQuestVariable, dialogue.md "A null form parameter"; hypothesis for the rest].
-        if c.params.iter().any(|p| matches!(p, ArgValue::Value(Value::Ref(0)))) {
+        if !crate::drivables::checks_condition_actor(ctx.opcode)
+            && c.params.iter().any(|p| matches!(p, ArgValue::Value(Value::Ref(0))))
+        {
             return 0.0;
         }
         // An extender function in a condition (a mod's CTDA): the registry has no entry for
@@ -9918,7 +10103,7 @@ impl Host for Exec<'_, '_> {
     }
 
     fn allows_null_receiver(&self, name: &str) -> bool {
-        functions::player_source::handles(name)
+        name == "getcurrentdialogue" || functions::player_source::handles(name)
     }
 
     fn ext_call(&mut self, name: &str, on: Option<Value>, args: &[fnv_script::vm::XVal]) -> Option<Result<fnv_script::vm::XVal, String>> {
@@ -9953,7 +10138,12 @@ impl Host for Exec<'_, '_> {
                 action_ref: self.ctx.action_ref, quest: self.ctx.quest, inst: None, in_condition: false };
             return functions::objects::call_source(self.game, &source_ctx, on, name, args);
         }
-        let on = on.and_then(|v| v.as_form()).map(FormId);
+        // GetCurrentDialogue distinguishes an explicit null from an implicit caller.
+        let on = if name == "getcurrentdialogue" {
+            on.map(|v| FormId(v.as_form().unwrap_or(0)))
+        } else {
+            on.and_then(|v| v.as_form()).map(FormId)
+        };
         let ctx = self.ctx;
         // Who calls: DisablePlayerControlsAlt keeps its locks by plugin, GetNthExplicitRef
         // reads the calling script.

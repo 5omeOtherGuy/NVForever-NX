@@ -96,7 +96,7 @@ fn field_num(g: &Game, f: FormId, sub: &str, path: &str) -> Option<f64> {
 }
 
 /// A weapon mod slot's effect (WEAP DNAM `effect_mod1..3`), by the schema's name.
-fn mod_effect(g: &Game, w: FormId, slot: u8) -> Option<String> {
+pub(crate) fn mod_effect(g: &Game, w: FormId, slot: u8) -> Option<String> {
     match crate::nvse::record_value(g, w, "DNAM", &format!("effect_mod{slot}"))? {
         XVal::Str(s) => Some(s),
         // WeaponModEffect [documented: the Layer 1 schema, objects.json].

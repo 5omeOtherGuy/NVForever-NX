@@ -413,6 +413,8 @@ pub enum NpcSpotRefused {
 /// the border is not known until that square is in].
 const NPC_SPOT_MARGIN: f32 = 256.0;
 
+pub(crate) mod itr_contacts;
+
 /// Shared actor slope limit [design, #2511; physics.md §6.4.1/§6.9]: below the cone
 /// face's angle so thin walls higher than the step height block actors too.
 pub use fnv_phys::character::ACTOR_MAX_SLOPE_DEG as NPC_MAX_SLOPE_DEG;
@@ -2301,6 +2303,9 @@ fn travel(
     // Vault 3's way out (0x000EC6EB to WastelandNVmini) lands on NVVault3Entrance, placed
     // in the square to the west, so the player was put on the terrain inside it), as the start waits for them
     // (`ready_around`, #1103).
+    // The memory before the cells come in (#5687: a game ran out of memory a second after a
+    // travel; `crate::mem_status`).
+    info!("travel: memory before it: {}", crate::mem_status::MemNow::read());
     let centre = phys.cell_at(t.feet);
     let around: Vec<PhysCell> = match centre {
         PhysCell::Exterior(cx, cy) => cells::wanted((cx, cy)).into_iter().map(|(x, y)| PhysCell::Exterior(x, y)).collect(),

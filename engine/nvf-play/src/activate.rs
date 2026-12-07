@@ -899,7 +899,7 @@ pub(crate) fn activate(
     script: Option<ResMut<crate::script::ScriptState>>,
     locks: Option<Res<crate::control::ControlLocks>>,
     stats: Option<ResMut<crate::control::LockStats>>,
-    (mut mines, mut disarm_rolls, mut hold, mut used, mut sips): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, Local<SipPace>),
+    (mut mines, mut disarm_rolls, mut hold, mut used, (match_tables, match_extra), mut sips): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, (Option<Res<crate::coop_tables::Tables>>, Option<Res<crate::extra_games::ExtraGames>>), Local<SipPace>),
 ) {
     // A reference queued by a lock just opened, or by the perks' choice list answered
     // with the default action: activated as if E were pressed on it.
@@ -1057,13 +1057,13 @@ pub(crate) fn activate(
                     Ok(crate::script::ByHand::Refused) => {
                         info!("activate 0x{:08X} {}: destroyed or prevented, it cannot be activated", t.form_id, t.name);
                     }
-                    Ok(crate::script::ByHand::Talk) => {
+                    Ok(crate::script::ByHand::Talk(_)) => {
                         info!("activate 0x{:08X} {} ({}): a conversation started", t.form_id, t.name, t.action.label());
                     }
                     Ok(crate::script::ByHand::Greeted) => {
                         info!("activate 0x{:08X} {} ({}): it said its greeting, no conversation", t.form_id, t.name, t.action.label());
                     }
-                    Ok(crate::script::ByHand::Woken) => {
+                    Ok(crate::script::ByHand::Woken(_)) => {
                         info!("activate 0x{:08X} {} ({}): asleep, it wakes and gets up before talking", t.form_id, t.name, t.action.label());
                     }
                     Ok(crate::script::ByHand::Wheel) => {
@@ -1099,6 +1099,14 @@ pub(crate) fn activate(
     }
     if t.action == Action::Inaccessible {
         info!("activate 0x{:08X} {}: nothing to do (an inaccessible door)", t.form_id, t.name);
+        return;
+    }
+    // A darts board, a Five Finger Fillet knife or a pool table in a co-op session with the
+    // extra games on: the co-op match opens on the activation (`crate::minigames`,
+    // `crate::pool`), the mod's own script is left alone. Single player never gets here.
+    if crate::coop_tables::native_on(match_tables.as_deref(), match_extra.as_deref()) && crate::minigames::claims(&sim, t.form_id) {
+        sounds.write(crate::world_sounds::Activated { reference: t.form_id });
+        info!("activate 0x{:08X} {}: a co-op match table, played natively", t.form_id, t.name);
         return;
     }
     // The player's tweak: a Stimpak gets a knocked-out companion up [design: docs/design/tweaks.md].
@@ -1152,7 +1160,7 @@ pub(crate) fn activate(
     // conversation; no OnActivate block, perks' choices, companion wheel or waking.
     if let Some(bars) = t.through {
         match crate::script::talk_by_hand(script.map(|s| s.into_inner()), &mut sim, t.form_id) {
-            Ok(crate::script::ByHand::Talk) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): a conversation started", t.form_id, t.name),
+            Ok(crate::script::ByHand::Talk(_)) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): a conversation started", t.form_id, t.name),
             Ok(crate::script::ByHand::Greeted) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): it said its greeting, no conversation", t.form_id, t.name),
             Ok(_) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): no conversation", t.form_id, t.name),
             Err(e) => {
@@ -1176,12 +1184,12 @@ pub(crate) fn activate(
             info!("activate 0x{:08X} {} ({}): its script's OnActivate ran", t.form_id, t.name, t.action.label());
             return;
         }
-        Ok(crate::script::ByHand::Talk) => {
+        Ok(crate::script::ByHand::Talk(_)) => {
             // The dialogue screen opens (`crate::dialogue`).
             info!("activate 0x{:08X} {} ({}): a conversation started", t.form_id, t.name, t.action.label());
             return;
         }
-        Ok(crate::script::ByHand::Woken) => {
+        Ok(crate::script::ByHand::Woken(_)) => {
             info!("activate 0x{:08X} {} ({}): asleep, it wakes and gets up before talking", t.form_id, t.name, t.action.label());
             return;
         }
@@ -1219,7 +1227,7 @@ pub(crate) fn activate(
                 None => true,
             };
             if allowed {
-                let r = crate::hotkeys::use_slot(&mut sim.world, Some(crate::hotkeys::Slot { item: item.0, mods: 0 }));
+                let r = crate::hotkeys::use_slot(&mut sim.world, Some(crate::hotkeys::Slot::new(item.0, 0)));
                 if let crate::hotkeys::Used::UsedUp(u) = r {
                     if let Some(m) = used.as_mut() {
                         m.write(crate::ItemUsed { item: u.0, limb: None });
@@ -1269,7 +1277,14 @@ pub(crate) fn activate(
     for e in effects {
         match e {
             Effect::RefChanged(form_id) => {
-                changed.write(RefChanged::new(form_id));
+                let change = match &a.outcome {
+                    Outcome::PickedUp { item, count, .. } if form_id == t.form_id => RefChanged {
+                        transfer: Some((*item, *count)),
+                        ..RefChanged::picked_up(form_id, FormId::PLAYER_REF.0)
+                    },
+                    _ => RefChanged::new(form_id),
+                };
+                changed.write(change);
             }
             Effect::Travel { world, interior, feet, heading_deg } => {
                 let to = match (interior, world) {
@@ -1305,7 +1320,7 @@ type AllVisuals<'w, 's> = Query<'w, 's, (&'static RefVisual, &'static mut Visibi
 /// hidden actor has no hit volume (`crate::hitvol`) and its corpse leaves the physics world
 /// (nvforever `ragdoll.rs`): "cull its 3D, and remove its Havok data" [documented: GECK
 /// wiki SetCriticalStage].
-pub(crate) fn drawn(sim: &SimState, script: Option<&crate::script::ScriptState>, id: u32) -> bool {
+pub fn drawn(sim: &SimState, script: Option<&crate::script::ScriptState>, id: u32) -> bool {
     sim.present(id) && !script.and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.culled(FormId(id)))
 }
 

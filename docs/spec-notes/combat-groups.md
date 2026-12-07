@@ -41,6 +41,13 @@ town's side.
   direct assistance (such as Gibson's dogs helping mole rats, §4), and direct assaults
   (`Why::Assault`) unchanged.
 
+- **Absent or disabled combatants** [design, #5181]: Only present actors can
+  recruit assistance from a combat state (both for their own allies and when
+  counted as attackers of the player). Teammates and escorts ignore absent or
+  disabled attackers even while their combat targets are still recorded prior to
+  awareness settlement. The reported NVForever reproduction is
+  [issue #5181](https://github.com/LootJunkieAzza/NVForever/issues/5181).
+
 ## 2. Joiners fight the first of the foes to start
 
 - **The original** [observed: §3.5]: the first OnStartCombat events were Gangers 3, 6, 2

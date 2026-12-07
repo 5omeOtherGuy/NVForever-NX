@@ -7,8 +7,7 @@
 //! switch (`quest-sync`, on the Progression tab: whether the host's quest progress also counts
 //! in its own save) and its emotes (the Social tab's button, `crate::emotes`, kept in the
 //! player's own home). Extra co-op games, the games options, are the host's and sit on the
-//! Social tab, where future settings go (Listen to Conversation's switch and its skills option
-//! are rows there too, the host's). Each setting is only a row of the table below, in the
+//! Social tab, where future settings go. Each setting is only a row of the table below, in the
 //! tab (section) it belongs to; party mode, when it lands, is a host row of Progression of its
 //! own, and requires nothing.
 //!
@@ -185,21 +184,6 @@ lobby_rows! {
             note: "Not used yet: no extra games are in this build, so nothing reads this. The host's choice will count for all.",
             default: false,
             requires: []
-        },
-        // Listen to Conversation (the co-op Listen feature): the rows stand here so the host
-        // sets them with the other Social choices; the feature reads them with
-        // `LobbySettings::on("listen")` and `on("listen-skills")` when it lands.
-        switch "listen" {
-            label: "Listen to Conversations",
-            note: "Not used yet: nothing reads this. On: a player can listen in to another player's conversation. Off: nobody can; others see Wait for the speaker. The host's choice counts for all.",
-            default: true,
-            requires: []
-        },
-        switch "listen-skills" {
-            label: "Listeners' skills count in conversations",
-            note: "Not used yet: nothing reads this. On: a listener's higher skills and S.P.E.C.I.A.L. count in the checks of the conversation it listens to. Off: only the speaker's own count.",
-            default: true,
-            requires: [("listen", "Needs Listen to Conversations.")]
         }
     }
 }
@@ -763,7 +747,7 @@ mod tests {
         let keys = |h: &str| SECTIONS.iter().find(|(s, _)| *s == h).map(|(_, k)| k.to_vec()).unwrap();
         assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "coop-ask"]);
         assert_eq!(keys("Progression"), ["quest-sync"]);
-        assert_eq!(keys("Social"), ["extra-coop-games", "listen", "listen-skills"]);
+        assert_eq!(keys("Social"), ["extra-coop-games"]);
         for r in ROWS {
             assert!(SECTIONS.iter().any(|(h, k)| *h == r.section && k.contains(&r.key)), "{} is under its own section", r.key);
         }

@@ -132,6 +132,7 @@ mod projectile_trait_overrides;
 mod quest_marker_data;
 mod radiation;
 mod radio_data;
+mod itr_radio_track;
 mod remove_script_package_flee;
 mod respawn;
 mod save_pairs;

@@ -60,9 +60,7 @@ fn load(dir: &Path) -> Loaded {
 
 fn coop_game(l: &Loaded) -> Game<'_> {
     let world = World::new(&l.forms, &l.refs, SimConfig::default());
-    let mut cfg = GameConfig::default();
-    cfg.package_interval = Some(10.0);
-    let mut g = Game::new(&l.data, world, cfg);
+    let mut g = Game::new(&l.data, world, GameConfig { package_interval: Some(10.0), ..GameConfig::default() });
     g.new_game();
     g.coop_game = true;
     g.world_runs_in_menu = true;

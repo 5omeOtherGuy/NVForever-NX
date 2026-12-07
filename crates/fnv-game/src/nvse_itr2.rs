@@ -454,11 +454,15 @@ impl Game<'_> {
 
     /// GetPerkEligibility's answer for one perk (module notes, ext-itr.md §11).
     fn eligibility(&mut self, p: FormId, d: &Delta, flags: i64) -> Option<Eligibility> {
+        let level = d.level.unwrap_or_else(|| self.player_level());
+        self.eligibility_at_level(p, d, flags, level)
+    }
+
+    fn eligibility_at_level(&mut self, p: FormId, d: &Delta, flags: i64, level: f64) -> Option<Eligibility> {
         let def = self.perk_def(p)?;
         let (is_trait, hidden, playable, min_level, max) = (def.is_trait, def.hidden, def.playable, def.min_level, def.ranks.max(1));
         let conds = def.conditions.clone().unwrap_or_default();
         let owned = self.perk_rank(p, d);
-        let level = d.level.unwrap_or_else(|| self.player_level());
         let meta = |kind: &'static str, text: &str| Req { kind, function: "PerkData".into(), cmp: "", current: 0.0, required: 0.0, arg_form: Some(p), arg_value: None, text: text.into() };
         let mut blockers = Vec::new();
         let mut scripted = false;
@@ -547,7 +551,7 @@ impl Game<'_> {
                 ("perk", XVal::Ref(p.0)),
                 ("name", XVal::Str(name)),
                 ("ownedRank", XVal::Num(f64::from(e.owned))),
-                ("nextRank", XVal::Num(f64::from((e.owned + 1).min(e.max)))),
+                ("nextRank", XVal::Num(f64::from(e.owned.saturating_add(1).min(e.max)))),
                 ("maxRank", XVal::Num(f64::from(e.max))),
                 ("eligible", yes(e.status == "takeable")),
                 ("status", XVal::Str(e.status.into())),
@@ -555,6 +559,48 @@ impl Game<'_> {
                 ("indeterminate", indeterminate),
             ],
         )
+    }
+
+    /// GetEligiblePerksEx flags are independent of GetPerkEligibility flags.
+    fn eligible_perks_ex(&mut self, flags: i64, override_level: f64) -> XVal {
+        const TRAITS: i64 = 4;
+        const MAXED: i64 = 8;
+        const HIDDEN_OR_CHALLENGE: i64 = 16;
+        const BLOCKED: i64 = 256;
+        let level = if override_level > 0.0 { override_level } else { self.player_level() };
+        let mut items = Vec::new();
+        for p in self.perks_in_order() {
+            let Some(def) = self.perk_def(p) else { continue };
+            let challenge = def.hidden || (!def.is_trait && def.min_level == 0);
+            if (def.is_trait && flags & TRAITS == 0)
+                || (challenge && flags & HIDDEN_OR_CHALLENGE == 0)
+                || (!def.playable && !challenge)
+                || (!self.coop_session && crate::coop_perks::is_coop_perk(p))
+            {
+                continue;
+            }
+            let maxed = self.player.perks.get(&p).copied().unwrap_or(0) >= def.ranks.max(1);
+            if maxed && flags & MAXED == 0 {
+                continue;
+            }
+            // Metadata was filtered above. Keep the Delta empty so CTDAs read live values.
+            let Some(mut entry) = self.eligibility_at_level(p, &Delta::default(), 1 | 2 | 4 | 8 | 16, level) else { continue };
+            // Flag 256 admits blocked non-maxed rows [design]. The identities of
+            // FNV's extra rows with a positive override are still unknown.
+            if maxed {
+                entry.status = "maxed";
+            } else if entry.status != "takeable" && flags & BLOCKED == 0 {
+                continue;
+            }
+            for req in &mut entry.blockers {
+                if req.kind == "Level" && req.cmp == ">=" {
+                    let (current, required) = (req.current, req.required);
+                    req.text = format!("Level {current}/{required}, missing {}", required - current);
+                }
+            }
+            items.push(self.eligibility_map(p, &entry));
+        }
+        list(self, items)
     }
 
     /// Every perk, by least level then name (the level-up menu's order).
@@ -760,6 +806,12 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             s.hidden.clear();
             s.order.clear();
             XVal::Num(n as f64)
+        }
+        "getcurrentdialogue" => {
+            if subject.is_none_or(|r| r == FormId(0)) {
+                return Some(Err("Function GetCurrentDialogue requires a calling reference but none or NULL was provided".into()));
+            }
+            XVal::Str(actor.map_or_else(String::new, |actor| g.current_dialogue_text(actor)))
         }
         // The lines of the entries shown; no array (0) with the menu closed [documented].
         "getdisplayeddialogueinfos" => match g.dialogue.as_ref().map(|d| d.choices.iter().map(|c| XVal::Ref(c.info.0)).collect::<Vec<_>>()) {
@@ -1181,6 +1233,13 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
                 }
             }
             list(g, items)
+        }
+        "geteligibleperksex" => {
+            let integer = |v: &XVal| matches!(v, XVal::Num(n) if n.is_finite() && n.fract() == 0.0);
+            if !matches!(args.len(), 1 | 2) || !args.iter().all(integer) {
+                return Some(Err("GetEligiblePerksEx expects flags:int [overrideLevel:int]".into()));
+            }
+            g.eligible_perks_ex(num(args, 0, 0.0) as i64, num(args, 1, 0.0))
         }
         // `perk [flags]`: the perk data gates, the top-level requirements and the entry
         // points' filters [documented: GetPerkConditions; flags change nothing].

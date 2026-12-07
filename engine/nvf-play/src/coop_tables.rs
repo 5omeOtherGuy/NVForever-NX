@@ -15,17 +15,28 @@ use bevy::prelude::*;
 use std::collections::HashMap;
 
 pub mod blackjack;
+pub mod matches;
+pub use matches::*;
 
 /// The layouts of the actions, by their `game` byte (never 0).
 pub mod game {
     /// A blackjack table shared by the players at it (`crate::coop_tables::blackjack`;
     /// the table is the one in the world, its reference).
     pub const BLACKJACK: u8 = 1;
+    /// A darts board (`crate::coop_tables::matches::DartsView`; the table the board).
+    pub const DARTS: u8 = 20;
+    /// A Five Finger Fillet knife (`FilletView`; the table the knife).
+    pub const FILLET: u8 = 22;
     /// The interaction wheel's messages between two players (`crate::coop_social::wire`;
     /// their table the player they are for).
     pub const SOCIAL: u8 = 7;
     /// A ping (`crate::world_marks`; table [`EVERYONE`]).
     pub const PING: u8 = 10;
+    /// A pool table (`crate::pool::PoolView`; the table the placed table).
+    pub const POOL: u8 = 21;
+    /// A table's view (`matches::Tables::send_view`): its table the table, its blob the
+    /// game's byte then the game's view; an empty blob: the player left its table.
+    pub const VIEW: u8 = 23;
     /// The actor a player is in a conversation with, 0 for none (`crate::coop_talk`;
     /// table 0).
     pub const TALK: u8 = 40;
@@ -35,6 +46,17 @@ pub mod game {
     pub const COMPANION: u8 = 61;
     /// The table of an action for every player.
     pub const EVERYONE: u32 = u32::MAX;
+
+    /// The game's name, as the lobby and the notes say it.
+    pub fn word(g: u8) -> &'static str {
+        match g {
+            BLACKJACK => "blackjack",
+            DARTS => "darts",
+            FILLET => "five finger fillet",
+            POOL => "pool",
+            _ => "a table",
+        }
+    }
 }
 
 /// The co-op side of the actions, kept by nvforever `coop.rs`.
@@ -51,6 +73,27 @@ pub struct Tables {
     pub actions_out: Vec<(u32, u8, Vec<u8>)>,
     /// Actions from the others: from, table, game, blob.
     pub actions_in: Vec<(u8, u32, u8, Vec<u8>)>,
+    /// The players near this one (same place, within [`WATCH_RANGE`]); matches' view layer.
+    pub near: Vec<u8>,
+    /// What this player's table shows now (table, game, blob).
+    pub out: Option<TableView>,
+    /// The others' views: table, game, blob, when heard (real seconds).
+    pub seen: HashMap<u8, (u32, u8, Vec<u8>, f32)>,
+    /// Joined players' bare heartbeats: table, game, when (real seconds); the match owner's proof they are still there.
+    pub here: HashMap<u8, (u32, u8, f32)>,
+    /// Players who said they left a table (an empty view) while this player had that table
+    /// open: the player and the table. Kept while that table stays open here.
+    pub left: Vec<(u8, u32)>,
+    /// The players in the session and in this place, near or far, a lost link or not
+    /// ([`Tables::near`] leaves out the far and the lost).
+    pub around: Vec<u8>,
+    /// Those of [`Tables::around`] whose link is lost for now (the session waits for them).
+    pub lost: Vec<u8>,
+    /// Seats counted as left because their player is gone from the session without a word
+    /// (`matches::presence`): nobody takes such a player's stake.
+    pub dropped: Vec<u8>,
+    /// The view last sent and when (real seconds).
+    pub(crate) sent: Option<(f32, Option<TableView>)>,
 }
 
 impl Tables {

@@ -39,6 +39,7 @@ const NPC: u32 = 0x93F;
 const NPC_REF: u32 = 0x940;
 const GMST_F: u32 = 0x941;
 const GMST_S: u32 = 0x942;
+const RCCT: u32 = 0x948;
 
 fn f32b(v: f32) -> Vec<u8> {
     v.to_le_bytes().to_vec()
@@ -73,6 +74,7 @@ fn plugin_bytes() -> Vec<u8> {
         edid(b"IMAD", IMAD_HOLD_B, "TestHoldModifierB", &[sub(b"DNAM", imad_hold_dnam)]),
     ]
     .concat();
+    let rcct = edid(b"RCCT", RCCT, "TestRecipeCategory", &[sub(b"FULL", z("Campfire"))]);
     let rcpe = edid(b"RCPE", RCPE, "TestRecipe", &[sub(b"FULL", z("Test Recipe"))]);
     let wrld = edid(b"WRLD", WRLD, "TestWorld", &[sub(b"CNAM", u32s(&[CLMT]))]);
     let pcell = edid(b"CELL", PCELL, "", &[sub(b"DATA", vec![0])]);
@@ -90,6 +92,7 @@ fn plugin_bytes() -> Vec<u8> {
         top(b"MISC", &misc),
         top(b"IMAD", &imad),
         top(b"CLMT", &clmt),
+        top(b"RCCT", &rcct),
         top(b"RCPE", &rcpe),
         top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[room, room_children].concat()))),
         top(b"WRLD", &[wrld, world_children].concat()),
@@ -435,5 +438,54 @@ fn quantity_and_text_input_menus() {
     assert_eq!(g.menu, None);
     g.tick();
     assert_eq!(s(&mut g, "SetFunctionValue (PlayerREF.AuxVarGetStr \"*t\")"), "Typed");
+}
+
+#[test]
+fn recipe_menu_category_synced_before_on_menu_open_and_cleared_on_close() {
+    let f = fixture();
+    let mut g = game(&f);
+
+    // 1. OnMenuOpen 1077 reads GetRecipeMenuCategory and saves it to an AuxVar.
+    // 2. OnCrafting reads that AuxVar and calls `PlayerREF.ShowRecipeMenu rCategory`.
+    q(
+        &mut g,
+        r#"
+SetOnMenuOpenEventHandler (begin function {int id}
+    ref rCategory = GetRecipeMenuCategory
+    PlayerREF.AuxVarSetRef "*CraftingMenu" rCategory
+end) 1 1077
+SetOnCraftingEventHandler (begin function {ref k, int i}
+    ref rCategory = PlayerREF.AuxVarGetRef "*CraftingMenu"
+    PlayerREF.ShowRecipeMenu rCategory
+end) 1
+"#,
+    );
+
+    // Opening the recipe menu must populate GetRecipeMenuCategory BEFORE OnMenuOpen 1077 fires.
+    q(&mut g, "PlayerREF.ShowRecipeMenu TestRecipeCategory");
+    assert_eq!(g.menu, Some(fnv_game::crafting::RECIPE_MENU));
+    assert_eq!(
+        q(&mut g, r#"SetFunctionValue (PlayerREF.AuxVarGetRef "*CraftingMenu")"#),
+        XVal::Ref(RCCT),
+        "OnMenuOpen 1077 must see the opening category from GetRecipeMenuCategory"
+    );
+    assert_eq!(q(&mut g, "SetFunctionValue (GetRecipeMenuCategory)"), XVal::Ref(RCCT));
+
+    // Crafting fires OnCrafting, which calls `PlayerREF.ShowRecipeMenu rCategory` cleanly with 0 errors.
+    g.events.clear();
+    g.recipe_requests.clear();
+    g.item_crafted(FormId(MISC), 1);
+    assert!(
+        !g.events.iter().any(|e| matches!(&e.kind, fnv_game::trace::EventKind::ScriptError { .. })),
+        "OnCrafting ShowRecipeMenu must succeed without ScriptError: {:?}",
+        g.events
+    );
+    assert_eq!(g.recipe_requests.len(), 1);
+    assert_eq!(g.recipe_requests[0].category, FormId(RCCT));
+    assert_eq!(q(&mut g, "SetFunctionValue (GetRecipeMenuCategory)"), XVal::Ref(RCCT));
+
+    // Closing the recipe menu clears GetRecipeMenuCategory back to 0.
+    assert_eq!(g.close_menu(), Some(fnv_game::crafting::RECIPE_MENU));
+    assert_eq!(q(&mut g, "SetFunctionValue (GetRecipeMenuCategory)"), XVal::Ref(0));
 }
 

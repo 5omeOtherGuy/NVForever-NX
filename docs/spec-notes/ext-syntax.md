@@ -245,7 +245,11 @@ no DLL or source consulted].
 **Label / GoTo** (FOSE1): `Label n` marks a place, `GoTo n` jumps back to it; `n` is
 0–255 (256 labels; other values do not work); the label must come before the GoTo. The
 pages call it outdated next to while/foreach [documented: Label; Goto]. GoTo to a label
-in a different block, or forwards: open.
+in a different block, or forwards: open. FOSE/xNVSE `GoTo` also accepts computed variable
+and expression targets (`GoTo var` / `GoTo <expr>`) [hypothesis]; NVForever compiles
+non-literal `GoTo <expr>` targets separately from literal `GoTo n`, evaluates the target
+expression at run time as a number truncated to `i32` (ignoring non-finite or out-of-`i32`
+values), and resolves it with the same label lookup as literal `GoTo n` [design].
 
 - `[design]` / `[hypothesis]` **VM resolution for reused labels, `ScriptWait` resume,
   and loop escape:** Each statement-list execution frame records the most recently

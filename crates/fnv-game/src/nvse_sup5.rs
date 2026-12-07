@@ -367,8 +367,10 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             XVal::Str(t.map(|t| t.strftime(fmt).to_string()).unwrap_or_default())
         }
         // The load order into SUPNVSE.log in the game's folder [documented: DumpLoadOrder]
-        // (NVForever's copy, appended in blocks). The block markers and index formatting
-        // follow #3709 [hypothesis] (see docs/spec-notes/ext-sup5.md §3).
+        // (NVForever's copy, appended in blocks). The block markers, index formatting, and
+        // CRLF line endings match live SUP NVSE 855 output [observed 2026-12-07:
+        // wave6d14_sup_dump_load_order in docs/spec-notes/ext-sup5.md §3]; the leading
+        // CRLF separator guard is [design].
         "dumploadorder" => {
             use std::fmt::Write as _;
 

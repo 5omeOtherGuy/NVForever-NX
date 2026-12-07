@@ -82,6 +82,11 @@ pub struct Compiled {
 }
 
 impl Compiled {
+    /// Decode bytes produced by NVForever's source compiler.
+    pub fn decode(&self, table: &FunctionTable) -> crate::Decoded {
+        crate::decode::decode_source(&self.bytes, table)
+    }
+
     pub fn errors(&self) -> impl Iterator<Item = &Diag> {
         self.diags.iter().filter(|d| d.error)
     }

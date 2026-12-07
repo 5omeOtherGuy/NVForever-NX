@@ -13,6 +13,8 @@
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import nvforever::volumetric_clouds_march::{CloudVolume, MediumRay, MediumSample, vc_trace_refined, vc_view_sample, vc_view_code, vc_dither};
+@if(NVF_AERIAL_LUT)
+import nvforever::cloud_archetype_march::{nvf_archetype_active, nvf_archetype_horizon_colour, nvf_trace_archetype_clouds};
 
 // medium.rs MediumTraceUniform: the same fields in the same order.
 struct MediumTrace {
@@ -40,6 +42,24 @@ struct MediumTrace {
 @group(0) @binding(2) var noise_base: texture_3d<f32>;
 @group(0) @binding(3) var noise_sampler: sampler;
 @group(0) @binding(4) var noise_erosion: texture_3d<f32>;
+
+@if(NVF_AERIAL_LUT)
+struct NvfCloudAerial {
+    world_from_clip: mat4x4<f32>,
+    unjittered_clip_from_world: mat4x4<f32>,
+    sun_dir: vec4<f32>,
+    params: vec4<f32>,
+    weather_fog: vec4<f32>,
+    weather_range: vec4<f32>,
+    mist: vec4<f32>,
+    preset: vec4<f32>,
+}
+@if(NVF_AERIAL_LUT)
+@group(1) @binding(0) var<uniform> nvf_aerial: NvfCloudAerial;
+@if(NVF_AERIAL_LUT)
+@group(1) @binding(1) var nvf_aerial_lut: texture_3d<f32>;
+@if(NVF_AERIAL_LUT)
+@group(1) @binding(2) var nvf_aerial_sampler: sampler;
 
 struct TraceOutput {
     @location(0) light: vec4<f32>,
@@ -132,6 +152,27 @@ fn medium_offset(texel: vec2<u32>, phase: u32, mode: u32, cycle: u32) -> f32 {
     return fract(spatial + turn);
 }
 
+@if(NVF_AERIAL_LUT)
+fn medium_apply_aerial(s: MediumSample, uv: vec2<f32>, view: u32, is_mirror: bool) -> MediumSample {
+    if view != 0u || s.hit_distance <= 0.0 || s.transmittance >= F16_ONE_FROM || nvf_aerial.weather_range.w < 0.5 {
+        return s;
+    }
+    if is_mirror {
+        // Mirror rays do not share the main camera's frustum aerial LUT; blend distant reflected
+        // clouds smoothly into the physical horizon sky colour instead.
+        let far_t = smoothstep(100000.0, 440000.0, s.hit_distance) * 0.45;
+        let haze_col = nvf_archetype_horizon_colour(nvf_aerial.preset.xy) * (1.0 - s.transmittance);
+        return MediumSample(mix(s.colour, haze_col, far_t), s.transmittance, s.hit_distance);
+    }
+    let d_max = max(nvf_aerial.params.x, 1.0);
+    let w = sqrt(clamp(s.hit_distance / d_max, 0.0, 1.0));
+    let lut = textureSampleLevel(nvf_aerial_lut, nvf_aerial_sampler, vec3<f32>(clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), w), 0.0);
+    let near_fade = smoothstep(0.0, 1.0 / 32.0, w);
+    let air_t = mix(1.0, clamp(lut.a, 0.0, 1.0), near_fade);
+    let air_l = lut.rgb * near_fade;
+    return MediumSample(s.colour * air_t + air_l * (1.0 - s.transmittance), s.transmittance, s.hit_distance);
+}
+
 @fragment
 fn medium_trace_refined(in: FullscreenVertexOutput) -> TraceOutput {
     let dir = medium_ray_dir(in.position.xy);
@@ -152,7 +193,22 @@ fn medium_trace_refined(in: FullscreenVertexOutput) -> TraceOutput {
         // The first prototype's per-pixel start offset, from the same pixel position: at the
         // render size the buffer's texel is the main pass's pixel.
         let dither = vc_dither(in.position.xy, u32(medium.grid.z), volume.flags.y > 0.5);
-        s = vc_trace_refined(ray, dither, noise_base, noise_sampler, noise_erosion, volume);
+        var vol = volume;
+        var used_arch = false;
+        @if(NVF_AERIAL_LUT)
+        if nvf_aerial.weather_range.w > 0.5 {
+            vol.air_low.w = 0.0;
+            if nvf_archetype_active() {
+                let a_s = nvf_trace_archetype_clouds(ray.origin, ray.dir, dither, noise_base, noise_sampler, noise_erosion, nvf_aerial.preset.xy);
+                s = MediumSample(a_s.colour, a_s.transmittance, a_s.hit_distance);
+                used_arch = true;
+            }
+        }
+        if !used_arch {
+            s = vc_trace_refined(ray, dither, noise_base, noise_sampler, noise_erosion, vol);
+        }
+        @if(NVF_AERIAL_LUT)
+        s = medium_apply_aerial(s, in.position.xy / max(medium.grid.xy, vec2<f32>(1.0)), view, medium.tiles.w > 0.0);
     }
     return medium_output(s);
 }
@@ -164,13 +220,39 @@ fn medium_trace_tiles_refined(in: FullscreenVertexOutput) -> TraceOutput {
     let phase = u32(medium.tiles.x);
     let side = clamp(u32(medium.tiles.z), 1u, 3u);
     let texel = side * tile + medium_corner(tile, size, phase, side);
-    let ray = MediumRay(medium.origin.xyz, medium_ray_dir(vec2<f32>(texel) + 0.5), 0.0, medium.grid.w, medium.origin.w);
+    var frag = vec2<f32>(texel) + 0.5;
+    // Physical lighting's archetype clouds: each cast of a texel goes through another point of
+    // it (the R2 sequence over the casts, turned per texel), so the history's blend averages a
+    // dense cloud's edge over the texel instead of keeping one point sample's stair step [design].
+    @if(NVF_AERIAL_LUT)
+    if nvf_aerial.weather_range.w > 0.5 && nvf_archetype_active() {
+        let nth = f32((phase / (side * side)) % 64u) + 1.0;
+        let turn = fract(52.9829189 * fract(dot(vec2<f32>(texel), vec2<f32>(0.06711056, 0.00583715))));
+        frag += fract(vec2<f32>(0.7548776662, 0.5698402910) * nth + vec2<f32>(turn, turn * 1.7)) - 0.5;
+    }
+    let ray = MediumRay(medium.origin.xyz, medium_ray_dir(frag), 0.0, medium.grid.w, medium.origin.w);
     var s: MediumSample;
     let view = vc_view_code(volume);
     if view == 1u || view == 2u || view == 4u {
         s = vc_view_sample(ray, view, noise_base, noise_sampler, noise_erosion, volume);
     } else {
-        s = vc_trace_refined(ray, medium_offset(texel, phase, u32(medium.tiles.y), side * side), noise_base, noise_sampler, noise_erosion, volume);
+        var vol = volume;
+        let tile_dither = medium_offset(texel, phase, u32(medium.tiles.y), side * side);
+        var used_arch = false;
+        @if(NVF_AERIAL_LUT)
+        if nvf_aerial.weather_range.w > 0.5 {
+            vol.air_low.w = 0.0;
+            if nvf_archetype_active() {
+                let a_s = nvf_trace_archetype_clouds(ray.origin, ray.dir, tile_dither, noise_base, noise_sampler, noise_erosion, nvf_aerial.preset.xy);
+                s = MediumSample(a_s.colour, a_s.transmittance, a_s.hit_distance);
+                used_arch = true;
+            }
+        }
+        if !used_arch {
+            s = vc_trace_refined(ray, tile_dither, noise_base, noise_sampler, noise_erosion, vol);
+        }
+        @if(NVF_AERIAL_LUT)
+        s = medium_apply_aerial(s, frag / max(medium.grid.xy, vec2<f32>(1.0)), view, false);
     }
     return medium_output(s);
 }

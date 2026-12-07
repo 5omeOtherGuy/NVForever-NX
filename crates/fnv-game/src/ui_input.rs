@@ -72,7 +72,13 @@ pub fn idle(g: &mut Game) -> Option<Report> {
     if g.ui_pointer.over.is_none() && !g.ui_pointer.pending() {
         return None;
     }
-    Some(step(g, &[], &Input::default(), &fnv_ui::input::no_measure))
+    let report = step(g, &[], &Input::default(), &fnv_ui::input::no_measure);
+    for click in &report.clicks {
+        if matches!(click.by, By::Script) {
+            g.take_consumed_script_filter_click(click.tile);
+        }
+    }
+    Some(report)
 }
 
 /// One line for the log about a click.

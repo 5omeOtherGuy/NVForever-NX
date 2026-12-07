@@ -64,6 +64,7 @@ observer session 2026-10-19), §4 what is left and why.
 | SetAngle / SetAngleEx / Rotate on the player (follow-up) | stored on `PLAYER_REF` only, never read back into the live view | mirrored and applied to `Player::pitch` and `Player::heading` around `PlaySet::Scripts` via `sync_player_angles_to_sim` and `apply_script_player_angles` in `engine/nvf-play/src/script.rs` [hypothesis: see `docs/handoff/observer-checks.md` check #124, where `player.SetAngle X 80` read `22.7151` in the original game; `±MAX_PITCH` (89 deg) clamp, `rem_euclid(TAU)` heading normalization, non-finite skip, and dropping writes under `ViewDriven(true)` are [design]] | wiki SetAngle; `docs/handoff/observer-checks.md` #124 |
 | SetSecuritronExpression | lost on load | kept in saves (`GameSnapshot::securitron_faces`, old saves load) | wiki: "persists across saves and game restarts" |
 | MoveToMarkerWithFade | a plain MoveTo (273 shipped calls) | fades out, waits `FADE_OUT_HOLD` [hypothesis, capture asked], moves, fades in; the player and disabled references move at once [hypothesis]; pending moves are saved | wiki MoveToMarkerWithFade |
+| RemoveScriptPackage ending a ForceFlee | dropped only the script package; the flight went on (`IsFleeing` 1, procedure 16 `FLEE`) | also ends a flight a function started (`Flight::forced`, set by `ForceFlee`), with or without an earlier AddScriptPackage, and the actor chooses its package again; the combat AI's own morale flights stay [design]; see `crates/fnv-game/src/functions/actor.rs::remove_script_package` | `schemas/script/notes.json` RemoveScriptPackage: "it cancels one a function started" [documented] |
 
 ## 3. Waiting for game captures
 
@@ -86,8 +87,7 @@ stays as it is until the answer comes back.
 
 ## 4. Left, with the reason
 
-- **Low, not done here**: RemoveScriptPackage
-  ending a ForceFlee, AddSpell and SetFactionRank on the base of non-unique actors,
+- **Low, not done here**: AddSpell and SetFactionRank on the base of non-unique actors,
   SetItemValue and SetMinimalUse (stored, never read), GetCombatTarget on the player,
   GetLineOfSight from the player to objects, PlayBink `muteAudio 0`, StartConversation's
   walk to the target, PlayMagicShaderVisuals' perspective, ShowMessage's per-FormID text,

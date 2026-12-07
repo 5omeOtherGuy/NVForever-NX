@@ -70,6 +70,7 @@ observe)**; the compile cases settle it from the compiled order.
 | 12 | `#` | 1 | To number (ToNumber; ext-strings.md). |
 | 12 | `*` | 1 | Unbox: a string map's "value" element, otherwise the first element (ext-arrays.md). |
 | 12 | `&` | 1 | Box: a one-element array holding the value. |
+| 12 | `~` | 1 | Bitwise NOT [hypothesis: xNVSE unary prefix `~` bitwise NOT at precedence 12 with right-associativity (`~~x`) and integer operand demotion; design: VM evaluates via 64-bit signed `i64` truncating complement alongside `&`, `\|`, `<<`, `>>`, mapping non-finite `NaN`/`±Inf` operands to `0 -> ~0 = -1`]. |
 | 13 | `!` | 1 | Logical not. |
 | 14 | `( )` | — | Grouping. |
 | 15 | `[ ]` | 2 | Subscript: an array element by key, or a one-character string; the inside acts as if parenthesised. |
@@ -245,6 +246,17 @@ no DLL or source consulted].
 0–255 (256 labels; other values do not work); the label must come before the GoTo. The
 pages call it outdated next to while/foreach [documented: Label; Goto]. GoTo to a label
 in a different block, or forwards: open.
+
+- `[design]` / `[hypothesis]` **VM resolution for reused labels, `ScriptWait` resume,
+  and loop escape:** Each statement-list execution frame records the most recently
+  executed index for each `Label n`, so consecutive loops reusing the same label number
+  each jump to their own latest `Label n` and nested UDF calls cannot clobber the
+  caller's labels. On `GoTo n`, the VM checks the frame's seen labels first, then falls
+  back to the nearest preceding `Label n` in `stmts[..ip]` (preserving backward loop
+  jumps after `ScriptWait` resume when the seen table starts empty), and finally falls
+  back to a forward search in `stmts[ip + 1..]` when no preceding `Label n` exists. A
+  `GoTo n` inside `While` or `ForEach` escapes the loop and resolves against the
+  enclosing statement list.
 
 ## 7. Blocks
 

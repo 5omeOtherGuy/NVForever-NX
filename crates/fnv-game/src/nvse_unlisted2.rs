@@ -304,7 +304,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         // Lists with nothing in them here [observed: rest4.eligibleperks, pipboyradio,
         // comparenif: empty arrays; nifids.id no array].
-        "geteligibleperksex" | "getpipboyradiovoiceentrydata" | "comparenifblocks" | "getnifchildrenidsbyname" => {
+        "getpipboyradiovoiceentrydata" | "comparenifblocks" | "getnifchildrenidsbyname" => {
             XVal::Array(g.ext.new_array(fnv_script::vm::ArrayKind::List, Vec::new()))
         }
         "getnifchildrenidsbyid" => XVal::Array(0),
@@ -366,7 +366,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             XVal::Num(1.0)
         }
-        "getcurrentdialogue" | "setdismemberedlimbvelocity" | "spawntempparticle" | "getswitchnodeindex" | "setweapadditionalfloat"
+        "setdismemberedlimbvelocity" | "spawntempparticle" | "getswitchnodeindex" | "setweapadditionalfloat"
         | "setweapadditionalflag" | "setondamagecalcflag" | "addperkentry" | "istemporaryreference" | "getlevelupmenuunspentpoints"
         | "setlevelupmenupoints" | "getnoequipshowoff" | "setnoequipshowoff" | "getliveeffectbasetrait" | "setliveeffectmagnitudemodifier"
         | "showingoffdisable" | "showingoffenable" | "setfactioncombatreactiontemp" | "getniftypebyid"

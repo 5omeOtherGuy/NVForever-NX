@@ -194,6 +194,16 @@ has them.
   below what the level needs, or with no bobby pin [the owner; the words are
   NVForever's, the original's are executable settings: §2]. `DRSLocked` plays
   [hypothesis].
+- A script's `Activate` with the player as action ref goes the same way (#6146):
+  a door whose OnActivate ends in `Activate` (a common pattern, e.g. Fallout3.esm's
+  `CG04OverseerOfficeDoorSCRIPT`, which checks for the key and for bobby pins and then
+  calls `Activate`) asks for the menu, with the same refusals, rather than only showing
+  the "is locked" line (`nvf-play script_events`, `ScriptEffect::OpenLockpick`)
+  [documented: GECK wiki Activate, "performs the default activation"; hypothesis: the
+  original opens the lockpicking menu here, as the script's own no-pins message
+  implies]. When the menu closes with the lock open, the door is activated again as by
+  hand, so its script runs again and finds it unlocked. Another actor's scripted
+  `Activate` of a locked lock opens no menu.
 - When the lock turns all the way (or is forced open) it is unlocked for good
   (`World::unlock`; as with a key, [hypothesis] for a picked lock) and the menu starts to
   leave 1.5 s later [design]. When the menu has closed, the door or container is

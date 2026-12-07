@@ -359,17 +359,60 @@ const ALLOC_FAIL_LINES: u32 = 4;
 /// Allocations that failed in this run.
 static ALLOC_FAILS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// The system allocator, which says in the run log when it has no memory to give (#2755).
+/// The allocator behind [`SaysWhenEmpty`]: the system's (`std::alloc::System`), unless the
+/// build turns on the opt-in feature `mimalloc` (desktop only, #5244). The maintainer kept
+/// the system allocator as the default (2026-12-06, #5286): mimalloc was faster but held
+/// about 1 GB more committed memory for the whole run.
+#[cfg(not(all(feature = "mimalloc", not(target_os = "android"))))]
+static BACKING_ALLOCATOR: std::alloc::System = std::alloc::System;
+
+#[cfg(all(feature = "mimalloc", not(target_os = "android")))]
+static BACKING_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// With the feature `mimalloc`: mimalloc gives freed memory back to the system at once
+/// instead of after its default delay (purge delay 0; mimalloc v3's default is 1000 ms, v2's
+/// 10 ms, per the `mi_option_purge_delay` line of `c_src/mimalloc/v3/src/options.c` in
+/// `libmimalloc-sys` 0.1.49). Call it first thing in `run`, before other threads start
+/// (mimalloc's option setter is not thread safe).
+///
+/// Why, measured in NVForever (#5286, 2026-12-02; Windows 11, Goodsprings at noon,
+/// 1920 × 1080, not the original game): with the delay at 0 the steady working set was about
+/// 0.3 GB lower (3.48 GB against 3.73–3.78 GB), and the frame time kept mimalloc's gain
+/// (10.46 ms against 10.67 ms at the default delay, 11.05 ms with the system allocator).
+/// Committed memory did not drop (steady private bytes 5.61 GB against 5.50–5.60 GB).
+/// The same as the environment variable `MIMALLOC_PURGE_DELAY=0` of those runs. mimalloc
+/// reads that variable when the process loads, before `run`; the value set here replaces it.
+#[cfg(all(feature = "mimalloc", not(target_os = "android")))]
+pub fn tune_allocator() {
+    // `mi_option_purge_delay` in `mi_option_e` of `c_src/mimalloc/v3/include/mimalloc.h`
+    // (the 16th entry, so 15; v2's header has it at the same place). `libmimalloc-sys`
+    // exposes `mi_option_set` only under its `extended` feature and this option as no
+    // constant at all, so the one function is declared here; the library is linked anyway.
+    const MI_OPTION_PURGE_DELAY: std::ffi::c_int = 15;
+    extern "C" {
+        fn mi_option_set(option: std::ffi::c_int, value: std::ffi::c_long);
+    }
+    // SAFETY: a plain setter of mimalloc's (`void mi_option_set(mi_option_t, long)`), called
+    // before any other thread of ours runs.
+    unsafe { mi_option_set(MI_OPTION_PURGE_DELAY, 0) };
+}
+
+/// Without the feature `mimalloc`: nothing to tune.
+#[cfg(not(all(feature = "mimalloc", not(target_os = "android"))))]
+pub fn tune_allocator() {}
+
+/// Global allocator wrapper that logs to the run log when an allocation fails (#2755), backed
+/// by [`BACKING_ALLOCATOR`] (the system's, or mimalloc under the feature `mimalloc`, #5244).
 /// Rust aborts when an allocation fails and its caller cannot go on: on Windows that is a
 /// fail-fast, which no exception filter sees (native_crash.rs), so the run log just stopped.
 /// Rust's own "memory allocation of N bytes failed" goes to the console only.
 pub struct SaysWhenEmpty;
 
-// SAFETY: every call goes to the system allocator unchanged; a null answer is only noted.
+// SAFETY: every call goes to `BACKING_ALLOCATOR` unchanged; a null answer is only noted.
 unsafe impl std::alloc::GlobalAlloc for SaysWhenEmpty {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        // SAFETY: the caller's contract is System's.
-        let p = unsafe { std::alloc::System.alloc(layout) };
+        // SAFETY: the caller's contract is `BACKING_ALLOCATOR`'s.
+        let p = unsafe { BACKING_ALLOCATOR.alloc(layout) };
         if p.is_null() {
             alloc_failed(layout.size());
         }
@@ -377,13 +420,13 @@ unsafe impl std::alloc::GlobalAlloc for SaysWhenEmpty {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
-        // SAFETY: the caller's contract is System's.
-        unsafe { std::alloc::System.dealloc(ptr, layout) }
+        // SAFETY: the caller's contract is `BACKING_ALLOCATOR`'s.
+        unsafe { BACKING_ALLOCATOR.dealloc(ptr, layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
-        // SAFETY: the caller's contract is System's.
-        let p = unsafe { std::alloc::System.alloc_zeroed(layout) };
+        // SAFETY: the caller's contract is `BACKING_ALLOCATOR`'s.
+        let p = unsafe { BACKING_ALLOCATOR.alloc_zeroed(layout) };
         if p.is_null() {
             alloc_failed(layout.size());
         }
@@ -391,8 +434,8 @@ unsafe impl std::alloc::GlobalAlloc for SaysWhenEmpty {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
-        // SAFETY: the caller's contract is System's.
-        let p = unsafe { std::alloc::System.realloc(ptr, layout, new_size) };
+        // SAFETY: the caller's contract is `BACKING_ALLOCATOR`'s.
+        let p = unsafe { BACKING_ALLOCATOR.realloc(ptr, layout, new_size) };
         if p.is_null() {
             alloc_failed(new_size);
         }

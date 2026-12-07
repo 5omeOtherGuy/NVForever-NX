@@ -28,5 +28,5 @@ separate self-reset question in observer check 66.
 `StopQuest` on VDeadSea and VFreeformGoodsprings (both Start Game Enabled, running) read 0
 at once, 2 and 62 loops later. An external `ResetQuest` on each then read 1 at once and 2,
 62 and 362 loops later: **an external reset restarts a stopped Start Game Enabled
-quest.** NVForever leaves it stopped (scripts.md §5), so the engine differs. Still open:
-the MCM case.
+quest.** NVForever now does the same (`functions::quest::reset_quest`, scripts.md §5).
+Still open: the MCM case.

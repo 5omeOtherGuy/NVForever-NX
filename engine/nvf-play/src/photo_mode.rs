@@ -65,15 +65,22 @@
 //! `path=motion=smooth|eased`, `path=stop`, `path=clock=<seconds>` (a replay moves this
 //! much each frame instead of the real frame time) and `path=samples=<s>:<s>...` (the
 //! camera is logged at these seconds of every replay, and each replay compared with the one
-//! before). While a replay plays once the other actions wait for it to end; a started
-//! replay leaves the actions after it for the next frame.
+//! before), `path=poke=<seconds>` (at that second of the next replay the hands press the
+//! lock, bump the mouse and fly, to show the replay ignoring them). While a replay runs, or
+//! is starting, the panel's actions wait for it to end and are then done in the order set,
+//! ahead of later ones; `path=stop` stops a loop that has begun and waits for a `path=play`
+//! or `path=loop` queued after it; `screen=` is taken at once. The camera's moves (`orbit=`,
+//! `near=`, `fly=`, `lift=`, `face`, `lock`, `bump=`, `light-*`) stand for the test's hands:
+//! a replay ignores them, as it ignores the mouse and the sticks, and the log says so.
 //!
 //! **A replay** (the Path tab's Play or Loop) moves the camera along the path: the lock,
 //! the eased look and the camera's keys stand aside, walls do not stop it, and the panel,
 //! the grid, the notice and the light markers are hidden. Any key but the F-keys, Print
 //! Screen and the modifiers alone, any mouse button and any controller button
 //! ([`photo_path_tab::STOP_BUTTONS`]) stop it where it is; that press does nothing else
-//! (Esc and B do not close Photo Mode then).
+//! (Esc and B do not close Photo Mode then), and a camera a smooth curve swung beyond the
+//! free camera's range is brought back within it. While the console is over Photo Mode the
+//! replay holds still and no key stops it.
 
 use crate::bindings::{Bindings, Control, InputDevice};
 use crate::pad::PadInput;
@@ -686,6 +693,8 @@ pub struct PhotoMode {
     path_swallow: bool,
     /// Replays started since the game began (they number the test aid's lines).
     path_replays: u32,
+    /// A replay was stopped: `place` brings the camera back within its range.
+    path_settle: bool,
 }
 
 impl PhotoMode {
@@ -873,7 +882,7 @@ impl PhotoMode {
     /// Stop the replay where it is; the press that stopped it does nothing else this frame.
     fn stop_replay(&mut self, aid: &mut PathAid) {
         let Some(play) = self.path_play.take() else { return };
-        (self.path_swallow, self.look_eased) = (true, Vec2::ZERO);
+        (self.path_swallow, self.path_settle, self.look_eased) = (true, true, Vec2::ZERO);
         info!("photo path: stopped at {:.2} s; the camera stays there", play.replay.elapsed);
         aid.replay_over(play.number);
     }
@@ -947,23 +956,30 @@ impl Sample {
 struct PathAid {
     clock: Option<f64>,
     samples: Vec<f64>,
+    /// `path=poke=<s>`: the second of the next replay at which the hands act (`place`).
+    poke: Option<f64>,
     /// The replay measured now, its samples and the camera's largest distance from the
     /// path's pose.
     number: u32,
     taken: Vec<Option<Sample>>,
+    /// The camera's largest distance from the path's pose (units) and largest turn from its
+    /// heading or pitch (degrees).
     worst: f32,
+    worst_turn: f32,
     /// The last replay's number and samples.
     last: Option<(u32, Vec<Option<Sample>>)>,
 }
 
 impl PathAid {
     /// A replay frame drawn: `cam` (the camera as placed), `wanted` (the path's pose there).
-    fn frame(&mut self, number: u32, elapsed: f64, cam: Sample, wanted: [f32; 3]) {
+    fn frame(&mut self, number: u32, elapsed: f64, cam: Sample, wanted: photo_path::ReplayPose) {
         if number != self.number {
-            (self.number, self.taken, self.worst) = (number, vec![None; self.samples.len()], 0.0);
+            (self.number, self.taken, self.worst, self.worst_turn) = (number, vec![None; self.samples.len()], 0.0, 0.0);
         }
-        let d = (0..3).map(|i| (cam.eye[i] - wanted[i]).powi(2)).sum::<f32>().sqrt();
+        let d = (0..3).map(|i| (cam.eye[i] - wanted.eye[i]).powi(2)).sum::<f32>().sqrt();
+        let apart = |a: f32, b: f32| ((a - b + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI).abs().to_degrees();
         self.worst = self.worst.max(d);
+        self.worst_turn = self.worst_turn.max(apart(cam.heading, wanted.heading)).max(apart(cam.pitch, wanted.pitch));
         for (t, slot) in self.samples.iter().zip(self.taken.iter_mut()) {
             if slot.is_none() && elapsed >= *t {
                 *slot = Some(cam);
@@ -980,7 +996,7 @@ impl PathAid {
         if number != self.number {
             return;
         }
-        info!("photo path: replay {number}: the camera followed the path (largest difference {:.4} units)", self.worst);
+        info!("photo path: replay {number}: the camera followed the path (largest difference {:.4} units, {:.4} degrees)", self.worst, self.worst_turn);
         if self.samples.is_empty() {
             return;
         }
@@ -1265,6 +1281,13 @@ impl Plugin for PhotoModePlugin {
     }
 }
 
+/// Put actions back to wait (they are due again at once), ahead of every action not yet
+/// due and in their own order, so an action that waited still goes before one scheduled
+/// after it.
+fn wait(aid: &mut PhotoAid, acts: Vec<String>) {
+    aid.0.splice(0..0, acts.into_iter().map(|a| (f32::NEG_INFINITY, a)));
+}
+
 /// Take the aid's actions due by `now`.
 fn due(aid: &mut PhotoAid, now: f32) -> Vec<String> {
     let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut aid.0).into_iter().partition(|(t, _)| *t <= now);
@@ -1295,14 +1318,11 @@ fn toggle(
     cams: Query<(&Transform, &Projection), With<PlayerCamera>>,
     mut aid_actions: Local<Vec<String>>,
 ) {
-    // `open`, `open-coop` and `close` are this system's; the rest go on to `adjust`.
-    for a in due(&mut aid, time.elapsed_secs()) {
-        if a == "open" || a == "open-coop" || a == "close" {
-            aid_actions.push(a);
-        } else {
-            aid.0.push((f32::NEG_INFINITY, a));
-        }
-    }
+    // `open`, `open-coop` and `close` are this system's; the rest go on to `adjust`, in
+    // their order.
+    let (mine, rest): (Vec<String>, Vec<String>) = due(&mut aid, time.elapsed_secs()).into_iter().partition(|a| a == "open" || a == "open-coop" || a == "close");
+    aid_actions.extend(mine);
+    wait(&mut aid, rest);
     let by_aid = |acts: &mut Vec<String>, name: &str| {
         let hit = acts.iter().position(|a| a == name);
         hit.map(|i| acts.remove(i)).is_some()
@@ -1406,12 +1426,24 @@ fn close_photo(photo: &mut PhotoMode, control: &mut PlayerControl, next: &mut Ne
 
 /// A press stops a replay (`photo_path_tab::stops_replay`, any mouse button,
 /// `photo_path_tab::STOP_BUTTONS`); mouse and stick movement and the wheel do not. After
-/// the scripts and before `toggle` and `adjust`, which then leave the press alone.
-fn stop_path(keys: Res<ButtonInput<KeyCode>>, mouse: Res<ButtonInput<MouseButton>>, pads: crate::pad::ActionPads, mut photo: ResMut<PhotoMode>, mut aid: ResMut<PathAid>) {
+/// the scripts and before `toggle` and `adjust`, which then leave the press alone. While
+/// photo mode is not active (the console over it) the replay holds still and no key stops
+/// it; the Console binding opens the console over a replay without stopping it.
+fn stop_path(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    pads: crate::pad::ActionPads,
+    mut photo: ResMut<PhotoMode>,
+    mut aid: ResMut<PathAid>,
+    (console, bindings): (Option<Res<crate::console::Console>>, Option<Res<Bindings>>),
+) {
     if photo.path_swallow {
         photo.path_swallow = false;
     }
-    if photo.path_play.is_none() {
+    if photo.path_play.is_none() || !photo.active || console.is_some_and(|c| c.open) {
+        return;
+    }
+    if crate::bindings::binding_just_pressed(bindings.as_deref(), Control::Console, |k| keys.just_pressed(k), |m| mouse.just_pressed(m)) {
         return;
     }
     let key = keys.get_just_pressed().any(|&k| photo_path_tab::stops_replay(k));
@@ -1426,6 +1458,18 @@ fn stop_path(keys: Res<ButtonInput<KeyCode>>, mouse: Res<ButtonInput<MouseButton
 fn hold_world(photo: Res<PhotoMode>, console: Res<crate::console::Console>, paused: Res<crate::pause::Paused>, menu: Res<crate::menu::ActiveMenu>, mut next: ResMut<NextState<PlayState>>, state: Res<State<PlayState>>) {
     if photo.holds_world() && !console.open && !paused.0 && menu.0.is_none() && matches!(*state.get(), PlayState::Playing | PlayState::Menu) {
         NextState::set_if_different(&mut *next, PlayState::Menu);
+    }
+}
+
+/// `at` brought within [`MAX_FREE_RANGE`] of `pivot` along the line between them (the free
+/// camera's range).
+fn within_range(at: [f32; 3], pivot: [f32; 3]) -> [f32; 3] {
+    let off = [at[0] - pivot[0], at[1] - pivot[1], at[2] - pivot[2]];
+    let len = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt();
+    if len > MAX_FREE_RANGE {
+        [0, 1, 2].map(|i| pivot[i] + off[i] * MAX_FREE_RANGE / len)
+    } else {
+        at
     }
 }
 
@@ -1492,11 +1536,16 @@ fn place(
         }
         true
     });
+    // The aid's moves stand for the test's hands (the mouse, the sticks, the keys as the
+    // camera reads them): a replay ignores them, as it ignores the mouse and the sticks.
+    let replaying_now = f.path_play.is_some();
     aid.retain(|(at, a)| {
         if *at > now {
             return true;
         }
-        if let Some(d) = a.strip_prefix("orbit=").and_then(|d| d.parse::<f32>().ok()) {
+        if replaying_now && (a.starts_with("orbit=") || a.starts_with("near=")) {
+            info!("test aid NVF_PLAY_TEST_PHOTO: {a} during a replay: ignored");
+        } else if let Some(d) = a.strip_prefix("orbit=").and_then(|d| d.parse::<f32>().ok()) {
             f.heading += d.to_radians();
             info!("test aid NVF_PLAY_TEST_PHOTO: orbit {d}°");
         } else if let Some(d) = a.strip_prefix("near=").and_then(|d| d.parse::<f32>().ok()) {
@@ -1512,14 +1561,37 @@ fn place(
         false
     });
     // A replay puts the camera on the path (the Camera Free); the camera's own inputs, the
-    // lock and the aid's moves stand aside meanwhile.
-    let replay = follow_path(f, path_aid.clock.unwrap_or_else(|| real.delta_secs_f64()));
+    // lock and the aid's moves stand aside meanwhile. It holds still while photo mode is not
+    // active (the console over it).
+    let step = if f.active { path_aid.clock.unwrap_or_else(|| real.delta_secs_f64()) } else { 0.0 };
+    let replay = follow_path(f, step);
     let replaying = replay.is_some();
-    if replaying {
-        (fly, lift, face, aid_light) = (0.0, 0.0, false, None);
+    // `path=poke=<s>` (test aid): at that second of the next replay the hands press the
+    // lock, bump the mouse and fly, so the log shows the replay ignoring them.
+    if let (Some(play), Some(at)) = (f.path_play.filter(|_| replaying), path_aid.poke) {
+        if play.replay.elapsed >= at {
+            path_aid.poke = None;
+            (aid_lock, aid_bump, fly) = (true, aid_bump + 30.0, fly + 200.0);
+            info!("test aid NVF_PLAY_TEST_PHOTO: replay {} at {:.2} s: the hands press the lock, bump the mouse 30 degrees and fly 200 units", play.number, play.replay.elapsed);
+        }
+    }
+    if replaying && (aid_lock || aid_bump != 0.0 || fly != 0.0 || lift != 0.0 || face || aid_light.is_some()) {
+        info!("test aid NVF_PLAY_TEST_PHOTO: the hands during a replay: ignored, the camera stays on the path");
     }
     let free = f.settings.free_camera();
     let pivot = body.pivot.unwrap_or(p.eye());
+    // A replay stopped where a smooth curve swung past its keys: the camera back within its
+    // range, as a flight there would leave it, before Photo Mode moves it again.
+    if !replaying && f.path_settle {
+        f.path_settle = false;
+        if let Some(at) = f.free_at {
+            let kept = within_range(at, pivot);
+            if kept != at {
+                f.free_at = Some(kept);
+                info!("photo path: the stopped camera is brought back within {MAX_FREE_RANGE:.0} units of the player");
+            }
+        }
+    }
     // Walls stop the camera; actors and the player's own capsule do not (`no_actors`: on
     // the ship line the rays meet the characters' capsules, which pulled the orbit camera
     // in to the back of the player's head [observed 2026-11-13, ship frame run]).
@@ -1536,7 +1608,7 @@ fn place(
         };
         [from[0] + d[0] / len * r, from[1] + d[1] / len * r, from[2] + d[2] / len * r]
     };
-    if let (Some(i), Some(e)) = (aid_light, f.lights.editing) {
+    if let (Some(i), Some(e), false) = (aid_light, f.lights.editing, replaying) {
         if let Some(l) = f.lights.lights.get_mut(e) {
             crate::photo_lights::drive(l, i, f.heading, 1.0);
             info!("test aid NVF_PLAY_TEST_PHOTO: light {} now at ({:.0}, {:.0}, {:.0}) direction {:+.0} tilt {:+.0}", e + 1, l.at[0], l.at[1], l.at[2], l.yaw, l.pitch);
@@ -1602,12 +1674,7 @@ fn place(
                     now = reach(now, to);
                 }
                 // Kept within reach of the player.
-                let off = [now[0] - pivot[0], now[1] - pivot[1], now[2] - pivot[2]];
-                let len = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt();
-                if len > MAX_FREE_RANGE {
-                    now = [0, 1, 2].map(|i| pivot[i] + off[i] * MAX_FREE_RANGE / len);
-                }
-                f.free_at = Some(now);
+                f.free_at = Some(within_range(now, pivot));
             }
         } else {
             let step = MOVE_SPEED * fast * dt;
@@ -1630,7 +1697,7 @@ fn place(
         info!("test aid NVF_PLAY_TEST_PHOTO: the camera stands still while a light is edited");
         (fly, lift, face) = (0.0, 0.0, false);
     }
-    if let Some(at) = f.free_at.filter(|_| free && (fly != 0.0 || lift != 0.0)) {
+    if let Some(at) = f.free_at.filter(|_| !replaying && free && (fly != 0.0 || lift != 0.0)) {
         let dir = space::look_dir(f.heading, f.pitch);
         let up = reach(at, [at[0], at[1], at[2] + lift]);
         let to = reach(up, [0, 1, 2].map(|i| up[i] + dir[i] * fly));
@@ -1638,7 +1705,7 @@ fn place(
         info!("test aid NVF_PLAY_TEST_PHOTO: the free camera flies {fly:.0}, now {:.0} from the player", (gone[0] * gone[0] + gone[1] * gone[1] + gone[2] * gone[2]).sqrt());
         f.free_at = Some(to);
     }
-    if let Some(at) = f.free_at.filter(|_| free && face) {
+    if let Some(at) = f.free_at.filter(|_| !replaying && free && face) {
         let v = [pivot[0] - at[0], pivot[1] - at[1], pivot[2] - at[2]];
         let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-3);
         (f.heading, f.pitch) = (v[0].atan2(v[1]), (v[2] / len).asin().clamp(-MAX_PITCH, MAX_PITCH));
@@ -1687,7 +1754,7 @@ fn replay_frame(f: &mut PhotoMode, aid: &mut PathAid, play: PathPlay, step: phot
         info!("photo path: loop {} begins", play.laps + 1);
     }
     let cam = Sample { eye: f.cam_at, heading: f.heading, pitch: f.pitch, fov: f.settings.fov, roll: f.settings.roll() };
-    let wanted = photo_path::pose_at(&f.path.file, play.replay.elapsed).eye;
+    let wanted = photo_path::pose_at(&f.path.file, play.replay.elapsed);
     aid.frame(play.number, play.replay.elapsed, cam, wanted);
     if step.done {
         (f.path_play, f.look_eased) = (None, Vec2::ZERO);
@@ -1779,8 +1846,49 @@ fn place_names(world: Option<&crate::PlayWorld>, loc: Option<&crate::Location>) 
 /// What `adjust` reads of where the player is, for the Path tab.
 type PlaceParams<'w> = (Option<Res<'w, crate::PlayWorld>>, Option<Res<'w, crate::Location>>, Option<Res<'w, Player>>, Option<Res<'w, BodyView>>);
 
-/// The test aid's `path=` actions (but `path=stop`); `true` when one started a replay.
-fn path_aid_action(f: &mut PhotoMode, aid: &mut PathAid, act: &str, here: Here) -> bool {
+impl PhotoMode {
+    /// The test aid's due actions this frame (`adjust`), in their order. The `path=`
+    /// actions are done here; the others are given back to be done now. While a replay
+    /// runs, or a press stopped one this frame, every action waits for it to end, but
+    /// `path=stop`, which stops a loop that has begun. A `path=stop` with a `path=play` or
+    /// `path=loop` after it waits for that replay too, and one with no replay to stop does
+    /// nothing. Also the path actions done, in order (for the tests).
+    fn sort_aid(&mut self, acts: Vec<String>, aid: &mut PhotoAid, path_aid: &mut PathAid, here: Here) -> (Vec<String>, Vec<String>) {
+        let (mut now, mut done, mut waiting) = (Vec::new(), Vec::new(), Vec::new());
+        let mut queue: std::collections::VecDeque<String> = acts.into();
+        while let Some(a) = queue.pop_front() {
+            if !self.takes_input() {
+                // A loop that has begun (not one starting this frame) stops on request.
+                let stops_loop = !self.path_swallow && self.path_play.is_some_and(|p| p.replay.looping && p.started);
+                if a == "path=stop" && stops_loop {
+                    self.stop_replay(path_aid);
+                    done.push(a);
+                } else {
+                    waiting.push(a);
+                }
+                continue;
+            }
+            let Some(act) = a.strip_prefix("path=") else {
+                now.push(a);
+                continue;
+            };
+            if act == "stop" {
+                // A replay queued after it: the stop is for that one.
+                if let Some(i) = queue.iter().position(|x| x == "path=play" || x == "path=loop") {
+                    queue.insert(i + 1, a);
+                    continue;
+                }
+            }
+            path_aid_action(self, path_aid, act, here);
+            done.push(a);
+        }
+        wait(aid, waiting);
+        (now, done)
+    }
+}
+
+/// One of the test aid's `path=` actions (`PhotoMode::sort_aid`).
+fn path_aid_action(f: &mut PhotoMode, aid: &mut PathAid, act: &str, here: Here) {
     if let Some(v) = act.strip_prefix("step=").and_then(|v| v.trim().parse::<f64>().ok()) {
         f.path.set_step(v);
         info!("test aid NVF_PLAY_TEST_PHOTO: path step {:.1} s", f.path.step);
@@ -1791,6 +1899,9 @@ fn path_aid_action(f: &mut PhotoMode, aid: &mut PathAid, act: &str, here: Here) 
     } else if let Some(v) = act.strip_prefix("clock=").and_then(|v| v.trim().parse::<f64>().ok()) {
         aid.clock = (v.is_finite() && v > 0.0).then_some(v);
         info!("test aid NVF_PLAY_TEST_PHOTO: a replay moves {v} s a frame");
+    } else if let Some(v) = act.strip_prefix("poke=").and_then(|v| v.trim().parse::<f64>().ok()) {
+        aid.poke = Some(v);
+        info!("test aid NVF_PLAY_TEST_PHOTO: the hands act {v} s into the next replay");
     } else if let Some(v) = act.strip_prefix("samples=") {
         aid.samples = v.split(':').filter_map(|t| t.trim().parse::<f64>().ok()).collect();
         info!("test aid NVF_PLAY_TEST_PHOTO: replays sampled at {:?} s", aid.samples);
@@ -1798,11 +1909,9 @@ fn path_aid_action(f: &mut PhotoMode, aid: &mut PathAid, act: &str, here: Here) 
         info!("test aid NVF_PLAY_TEST_PHOTO: no replay to stop");
     } else if let Some(row) = PathRow::by_name(act) {
         f.path_row_press(row, 1.0, here);
-        return f.path_play.is_some();
     } else {
         warn!("test aid NVF_PLAY_TEST_PHOTO: path={act}: not an action");
     }
-    false
 }
 
 /// The panel's keys and buttons, and the shutter.
@@ -1817,9 +1926,10 @@ fn adjust(
     mut commands: Commands,
     (mut path_aid, (world, loc, player, body)): (ResMut<PathAid>, PlaceParams),
 ) {
-    // `toggle` passed these on (it runs first and keeps `open` and `close`).
-    let acts = due(&mut aid, time.elapsed_secs());
-    for a in acts.iter().filter_map(|a| a.strip_prefix("screen=")) {
+    // `toggle` passed these on (it runs first and keeps `open` and `close`). A screenshot
+    // is taken at once, during a replay too (a frame of the take), and only once.
+    let (shots, acts): (Vec<String>, Vec<String>) = due(&mut aid, time.elapsed_secs()).into_iter().partition(|a| a.starts_with("screen="));
+    for a in shots.iter().filter_map(|a| a.strip_prefix("screen=")) {
         info!("test aid NVF_PLAY_TEST_PHOTO: screenshot {a}");
         commands.spawn(Screenshot::primary_window()).observe(bevy::render::view::screenshot::save_to_disk(PathBuf::from(a)));
     }
@@ -1834,42 +1944,15 @@ fn adjust(
         return;
     }
     let f = &mut *photo;
-    let mut acts = acts;
-    // A replay: the aid's `path=stop` stops a loop; the other actions wait for its end (a
-    // replay played once makes `path=stop` wait too, for the loop after it).
-    if let Some(play) = f.path_play {
-        if play.replay.looping {
-            if let Some(i) = acts.iter().position(|a| a == "path=stop") {
-                acts.remove(i);
-                f.stop_replay(&mut path_aid);
-            }
-        }
-        aid.0.extend(acts.into_iter().map(|a| (f32::NEG_INFINITY, a)));
-        return;
-    }
-    // The press that stopped a replay does nothing else.
-    if f.path_swallow {
-        aid.0.extend(acts.into_iter().map(|a| (f32::NEG_INFINITY, a)));
-        return;
-    }
     // Where the player is, for the Path tab (an Add, Play or Loop checks the place).
     let needs_place = f.tab() == Tab::Path || acts.iter().any(|a| a.starts_with("path="));
     let (here_world, here_cell) = if needs_place { place_names(world.as_deref(), loc.as_deref()) } else { (None, None) };
     let pivot = player.as_deref().map_or([0.0; 3], |p| body.as_deref().and_then(|b| b.pivot).unwrap_or(p.eye()));
     let here = Here { world: here_world.as_deref(), cell: here_cell.as_deref(), player: pivot };
-    // The aid's path actions, in order; a replay started leaves the actions after it for
-    // the next frame.
-    let mut i = 0;
-    while i < acts.len() {
-        let Some(act) = acts[i].strip_prefix("path=").map(str::to_string) else {
-            i += 1;
-            continue;
-        };
-        acts.remove(i);
-        if path_aid_action(f, &mut path_aid, &act, here) {
-            aid.0.extend(acts.drain(i..).map(|a| (f32::NEG_INFINITY, a)));
-            break;
-        }
+    let (acts, _) = f.sort_aid(acts, &mut aid, &mut path_aid, here);
+    // A replay, or the press that stopped one: the panel's keys wait too.
+    if !f.takes_input() {
+        return;
     }
     // Next Tab and Previous Tab (Tab, Shift+Tab; the shoulders) change the tab.
     let shift = keys.key_pressed(KeyCode::ShiftLeft) || keys.key_pressed(KeyCode::ShiftRight);
@@ -3014,6 +3097,82 @@ mod tests {
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear();
         app.update();
         assert!(app.world().resource::<PhotoMode>().takes_input());
+    }
+
+    /// One frame's aid in the systems' order: `place` moves the replay a fixed step,
+    /// `stop_path` clears the swallowed press, `toggle` passes the due actions on and
+    /// `adjust` sorts them. The path actions done and the others done now are collected.
+    fn aid_frame(f: &mut PhotoMode, aid: &mut PhotoAid, path_aid: &mut PathAid, t: f32, done: &mut Vec<String>, now: &mut Vec<String>) {
+        if let Some((step, _)) = follow_path(f, 0.05) {
+            if step.done {
+                f.path_play = None;
+            }
+        }
+        f.path_swallow = false;
+        let passed = due(aid, t);
+        wait(aid, passed);
+        let acts = due(aid, t);
+        let (n, d) = f.sort_aid(acts, aid, path_aid, HERE);
+        done.extend(d);
+        now.extend(n);
+    }
+
+    /// A slow replay (2 s at 0.05 s a frame, frames 0.25 s apart: 10 s): the actions that
+    /// fall due meanwhile wait, and are done in the order they were set for.
+    #[test]
+    fn waiting_aid_actions_keep_their_order() {
+        let mut f = with_path();
+        let mut aid = PhotoAid(parse_aid("1:path=play,2:path=play,3:path=loop,3.5:hide,4:path=stop,4.5:set=roll=5").unwrap());
+        let (mut path_aid, mut done, mut now) = (PathAid::default(), Vec::new(), Vec::new());
+        for frame in 0..400 {
+            aid_frame(&mut f, &mut aid, &mut path_aid, frame as f32 * 0.25, &mut done, &mut now);
+        }
+        assert_eq!(done, ["path=play", "path=play", "path=loop", "path=stop"]);
+        assert_eq!(now, ["hide", "set=roll=5"]);
+        assert!(f.path_play.is_none() && aid.0.is_empty());
+        assert_eq!(f.path_replays, 3);
+        // A stop set before the loop it is for waits for it, and stops it once it has begun.
+        let mut f = with_path();
+        let mut aid = PhotoAid(parse_aid("1:path=stop,1:path=loop,1:hide").unwrap());
+        let (mut done, mut now) = (Vec::new(), Vec::new());
+        for frame in 0..3 {
+            aid_frame(&mut f, &mut aid, &mut path_aid, 1.0 + frame as f32 * 0.25, &mut done, &mut now);
+        }
+        assert_eq!(done, ["path=loop", "path=stop"]);
+        assert!(f.path_play.is_none());
+        assert_eq!(now, ["hide"], "an action after a replay started waits for it");
+    }
+
+    #[test]
+    fn a_stopped_replay_is_brought_back_within_range() {
+        assert_eq!(within_range([5000.0, 0.0, 100.0], [0.0, 0.0, 100.0]), [4000.0, 0.0, 100.0]);
+        assert_eq!(within_range([300.0, -20.0, 5.0], [0.0; 3]), [300.0, -20.0, 5.0]);
+        let mut f = with_path();
+        f.start_replay(true, HERE);
+        f.stop_replay(&mut PathAid::default());
+        assert!(f.path_settle && f.path_swallow);
+        // A replay played to its end leaves the camera at its last key, within range.
+        let mut g = with_path();
+        g.start_replay(false, HERE);
+        assert!(!g.path_settle);
+    }
+
+    #[test]
+    fn keys_wait_while_the_console_is_over_a_replay() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>().init_resource::<ButtonInput<MouseButton>>().init_resource::<PathAid>().insert_resource(with_path()).add_systems(Update, stop_path);
+        app.world_mut().resource_mut::<PhotoMode>().start_replay(true, HERE);
+        app.init_resource::<crate::console::Console>();
+        app.world_mut().resource_mut::<crate::console::Console>().open = true;
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyA);
+        app.update();
+        assert!(app.world().resource::<PhotoMode>().path_play.is_some(), "typing in the console leaves the replay");
+        app.world_mut().resource_mut::<crate::console::Console>().open = false;
+        app.world_mut().resource_mut::<PhotoMode>().active = false;
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyB);
+        app.update();
+        assert!(app.world().resource::<PhotoMode>().path_play.is_some(), "photo mode not active: no key stops it");
     }
 
     #[test]

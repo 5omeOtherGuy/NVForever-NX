@@ -107,8 +107,10 @@ press its rows, and Step repeats while held; Reset does nothing there. During a 
 every key but the F-keys, Print Screen and the modifier keys alone, any mouse button and
 any controller button (but the sticks' movement) stops it where the camera is, and that
 press does nothing else: Esc and B do not close Photo Mode then, Enter takes no photo
-[our choice, #6182: a screen recorder's hotkey works mid-move]. The mouse, the wheel and
-the sticks do not stop it.
+[our choice, #6182: a screen recorder's hotkey works mid-move]. Media and volume keys are
+keys too and stop it. The mouse, the wheel and the sticks do not stop it. While the console
+is open over Photo Mode the replay holds still and no key stops it; the Console binding opens
+the console over a replay without stopping it.
 
 ## Lights [design]
 
@@ -169,8 +171,9 @@ a path from the tab, loading one and the list of saved paths come in a later sta
   light markers are hidden: a replay is a take. Play in Orbit switches the Camera to Free.
   Zoom, Roll and Focus ride the path when every key has them, and the path's aperture is
   set once at the start. After a replay played once the camera stands at the last key and
-  is Photo Mode's own again; a stopped replay leaves it where it was. The lens values stay
-  as the replay left them [our choice].
+  is Photo Mode's own again; a stopped replay leaves it where it was, brought back within
+  the free camera's 4,000 units if a smooth curve had swung it beyond them (walls are not
+  checked there). The lens values stay as the replay left them [our choice].
 - **The path stays while the game runs** [our choice]: closing Photo Mode keeps it (the
   log says how many keys), so the same move can be played again after a setting is
   changed. Reopened somewhere else, Play refuses it with a notice.
@@ -226,8 +229,10 @@ order, PNG writing, the test aid, the pause and the fixed keys. The smoke scenar
 and closes it; `photo-mode-options` flies the free camera and turns the new options on;
 `photo-mode-lights` adds, colours, moves, aims and widens two lights with the camera held,
 saves a photo and checks the lights go on close; `photo-mode-path` adds three keys on
-the Path tab, plays the path twice on the aid's fixed clock and checks that both replays
-give the same camera at the same seconds and end at the last key, then loops and stops it.
+the Path tab, plays the path twice on the aid's fixed clock (0.1 s a frame, so it holds at
+any frame rate), presses the lock, bumps the mouse and flies half a second into the first
+replay, and checks that both replays give the same camera at the same seconds, follow the
+path exactly and end at the last key, then loops and stops it.
 Unit tests in `nvf-play/src/photo_lights.rs`
 cover hue/saturation to colour, ranges, the light limit, input routing while editing, the
 camera put back, pinning and clearing. Unit tests in `nvf-play/src/photo_path.rs` cover
@@ -237,4 +242,6 @@ and the lens values. Unit tests in `nvf-play/src/photo_path_tab.rs` cover the ke
 (the view and the lens, the step, full, elsewhere, out of reach), the rows' text, the
 replay's first and last frame, the keys that stop a replay and the rows' scrolling; those in
 `photo_mode.rs` cover a replay standing the lock and the eased look aside, a press that
-stops it without closing Photo Mode, the path kept on close and the hidden light markers.
+stops it without closing Photo Mode, keys left alone under the console, the test aid's
+actions kept in order while a slow replay runs, a stopped camera brought back within range,
+the path kept on close and the hidden light markers.

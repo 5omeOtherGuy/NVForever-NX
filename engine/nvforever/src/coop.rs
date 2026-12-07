@@ -186,6 +186,7 @@ mod scene;
 mod social;
 mod story;
 mod syncing;
+mod tables;
 
 pub use connect::set_load_order;
 pub use leave::HoldLeave;

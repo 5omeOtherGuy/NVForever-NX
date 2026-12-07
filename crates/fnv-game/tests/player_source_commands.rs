@@ -451,3 +451,41 @@ fn source_kill_all_actors_and_alias_share_the_loaded_area_kill_pass() {
     let lines = functions::console::kill_all_actors(&mut g3, &functions::console::ConsoleCtx::default(), &[]).unwrap();
     assert_eq!(lines, vec!["KillAllActors >> 1 killed, 1 essential knocked out"]);
 }
+
+/// GetPCInFaction asks about the player's factions whatever the calling reference, as a
+/// script call and as a condition (index 132, opcode 0x1084), #6162.
+#[test]
+fn get_pc_in_faction_reads_the_players_membership() {
+    let f = fixture();
+    let mut g = game(&f);
+    const LOCAL_FAC: u32 = 0x123;
+    let c = cond::parse(
+        &serde_json::json!({
+            "type": 0, "function": 132, "comparison_value_raw": 1.0f32.to_bits(),
+            "parameter1_raw": LOCAL_FAC, "parameter2_raw": 0, "run_on": 0,
+        }),
+        &g.data.param_types,
+        &|id| (id == LOCAL_FAC).then_some(EXPELLED_FAC.0),
+    )
+    .unwrap();
+    assert_eq!(c.opcode(), 0x1084);
+    let neighbor = success(&mut g, "SetFunctionValue ProgressionNeighborRef");
+    let XVal::Ref(neighbor) = neighbor else { panic!("{neighbor:?}") };
+    let neighbor = FormId(neighbor);
+
+    assert_eq!(success(&mut g, "SetFunctionValue (GetPCInFaction ExpelledFaction)"), XVal::Num(0.0));
+    assert_eq!(g.eval_conditions(std::slice::from_ref(&c), Some(neighbor), None, "not a member")[0].value, 0.0);
+
+    // A member of the faction that is not the player changes nothing.
+    success(&mut g, "ProgressionNeighborRef.AddToFaction ExpelledFaction 1");
+    assert_eq!(success(&mut g, "SetFunctionValue (ProgressionNeighborRef.GetPCInFaction ExpelledFaction)"), XVal::Num(0.0));
+
+    success(&mut g, "player.AddToFaction ExpelledFaction 0");
+    assert_eq!(success(&mut g, "SetFunctionValue (GetPCInFaction ExpelledFaction)"), XVal::Num(1.0));
+    assert_eq!(success(&mut g, "SetFunctionValue (ProgressionNeighborRef.GetPCInFaction ExpelledFaction)"), XVal::Num(1.0));
+    assert_eq!(success(&mut g, "SetFunctionValue (GetPCInFaction OtherFaction)"), XVal::Num(0.0));
+    assert!(g.conditions_pass(std::slice::from_ref(&c), Some(neighbor), None, "member, asked on another subject"));
+
+    success(&mut g, "player.RemoveFromFaction ExpelledFaction");
+    assert_eq!(success(&mut g, "SetFunctionValue (GetPCInFaction ExpelledFaction)"), XVal::Num(0.0));
+}

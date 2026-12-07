@@ -186,6 +186,8 @@ mod scene;
 mod social;
 mod story;
 mod syncing;
+mod tables;
+mod matches;
 
 pub use connect::set_load_order;
 pub use leave::HoldLeave;
@@ -587,7 +589,7 @@ impl Plugin for CoopPlugin {
                     lobby,
                     send,
                     take_events,
-                    social::pump,
+                    (social::pump, matches::near, matches::mirror_extra).chain(),
                     share_doors,
                     social_mates,
                     share_npcs,

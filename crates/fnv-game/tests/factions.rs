@@ -2843,3 +2843,5 @@ fn start_combat_ignores_allies_and_friends_unless_frenzied() {
     assert_eq!(g.awareness.state(member), State::Combat);
     assert_eq!(g.combat_target_of(member), Some(leader));
 }
+
+mod silver_rush_tests;

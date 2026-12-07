@@ -350,6 +350,10 @@ PAGELESS = [
     # [documented: the TTW NVSE mod page's function list; the GECK wiki has no page].
     {"name": "TTW_EnableRadioFix", "page": None, "origin": "TTW", "returns": {"type": "void", "name": None},
      "params": [_i("enable")], "categories": ["Functions (TTW)", "Radio Functions"]},
+    # Base-game GECK1 function absent from the wiki export (docs/spec-notes/skip-anim.md).
+    {"name": "SkipAnim", "page": "SkipAnim", "origin": "GECK1", "calling_reference": "ref",
+     "returns": {"type": "void", "name": None},
+     "categories": ["Actor Functions", "Animation Functions", "Functions", "Functions (FO3)", "Functions (GECK)"]},
 ]
 
 
@@ -553,7 +557,8 @@ _IT, _JG, _O1 = "ITR", "JohnnyGuitar", "One111"
 PAGELESS += [
     _x("GetActorCoverState", _IT, "int", ref="reference"), _x("GetActorCoverInfo", _IT, "array", ref="reference"),
     _x("GetCurrentDialogue", _IT, "int"), _x("GetEligiblePerksEx", _IT, "array", [_R("actor"), _I("flag", True)]),
-    _x("SetDismemberedLimbVelocity", _IT, "int", [_I("limb"), _F("x"), _F("y"), _F("z"), _I("a", True), _I("b", True)], ref="reference"),
+    _x("SetDismemberedLimbVelocity", _IT, "int", [_I("limb"), _F("x"), _F("y"), _F("z"), _I("a", True), _I("b", True)], ref="reference", aliases=["SetDismLimbVel"]),
+    _x("GetLimbGoneType", _IT, "int", [_I("limb")], ref="reference"),
     _x("SpawnTempParticle", _IT, "int", [_F(f"v{i}") for i in range(1, 10)]),
     _x("GetCameraShotPath", _JG, "int", [_p("cameraShot", "form")]),
     _x("SetCameraShotPath", _JG, "int", [_p("cameraShot", "form"), _S("path")]),

@@ -494,7 +494,7 @@ impl Awareness {
         }
     }
 
-    fn hunts(&self, who: FormId) -> bool {
+    pub(crate) fn hunts(&self, who: FormId) -> bool {
         self.state.in_combat() && (self.targets.contains_key(&who) || self.alarms.iter().any(|x| x.owner == who))
     }
 
@@ -671,6 +671,11 @@ pub struct DetectionEvent {
     pub kind: EventType,
 }
 
+/// Seconds after the player hits a living actor during which `player.GetCombatTarget`
+/// still names that actor when nothing is under the reticle [hypothesis: matches
+/// `nvf_play::hud_target::HIT_SECONDS`; no source gives the original's exact window].
+pub const PLAYER_HIT_TARGET_SECONDS: f64 = 5.0;
+
 /// Every actor's [`Awareness`], the events not yet heard and the changes not yet told.
 /// Saves keep the actors in a fight and `forced` (#971); the rest the engine measures again.
 #[derive(Debug, Clone, Default)]
@@ -715,6 +720,11 @@ pub struct Awarenesses {
     /// indefinitely; `Band::Detected` clears the entry immediately so real sight enters
     /// `State::Combat` with no delay].
     pub unreachable_noticed: BTreeMap<(FormId, FormId), f64>,
+    /// Last living actor struck by the player and the `Game::time` of that hit, for
+    /// `player.GetCombatTarget` [documented: `schemas/script/notes.json` GetCombatTarget;
+    /// window [`PLAYER_HIT_TARGET_SECONDS`] is hypothesis]. Kept separate from
+    /// `jip.pc_target` so hits never fire spurious `pctargetchange` events [design].
+    pub(crate) player_hit_target: Option<(FormId, f64)>,
     rng: u64,
 }
 
@@ -1420,7 +1430,7 @@ impl Game<'_> {
     /// [design] A pursuit counts for the player while its actor is present in the
     /// player's loaded space or shares its cell-less headless world. Offscreen
     /// awareness can time out normally.
-    pub(crate) fn player_in_combat(&self) -> bool {
+    pub fn player_in_combat(&self) -> bool {
         let player = FormId::PLAYER_REF;
         let space = self.space_of(player);
         self.awareness.actors.iter().any(|(&id, a)| a.hunts(player) && self.present_in_loaded_space(id, space))
@@ -1917,11 +1927,13 @@ impl Game<'_> {
             self.fighting.remove(&r);
             if !self.is_dead(r) && self.world.is_enabled(r).unwrap_or(false) {
                 self.ref_event(r, event::ON_COMBAT_END, None, None);
+                self.queue_code_mod_event(crate::code_mod::Event::Combat { actor: r, target: None, started: false });
             }
         }
         for (r, target) in started {
             self.fighting.insert(r);
             self.ref_event(r, event::ON_START_COMBAT, target.map(|t| Value::Ref(t.0)), target);
+            self.queue_code_mod_event(crate::code_mod::Event::Combat { actor: r, target, started: true });
         }
     }
 }
@@ -1982,10 +1994,12 @@ pub fn is_in_combat(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String>
     yes(g.awareness.state(r).in_combat())
 }
 
-/// `actor.GetCombatTarget`: the actor it fights ([`Game::combat_target_of`]): the
-/// detected target with the highest value [engineering choice: no source says how the
-/// original picks among several], kept while it is out of sight; 0 outside Combat and
-/// Lost.
+/// `actor.GetCombatTarget`: the actor it fights ([`Game::combat_target_of`]): for NPCs,
+/// the detected target with the highest value [engineering choice: no source says how the
+/// original picks among several], kept while it is out of sight, 0 outside Combat and
+/// Lost; for the player, the living actor under the reticle within `fAutoAimMaxDistance`
+/// or recently struck by the player [documented: `schemas/script/notes.json`
+/// GetCombatTarget].
 pub fn get_combat_target(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     Ok(g.combat_target_of(r).map(|t| Value::Ref(t.0)).unwrap_or(Value::NONE))
@@ -2036,13 +2050,44 @@ impl Game<'_> {
     /// or is forgotten (dead, gone, no longer hostile, `Awareness::forget`, or off both
     /// lists by their timers), when it turns to another, at StopCombat and on going back
     /// to Normal; no timer of its own (how long the original keeps it: #2010).
+    /// For `FormId::PLAYER_REF`: ITR's `ForceCombatTarget` if set, else the living actor
+    /// under the player's reticle within `fAutoAimMaxDistance` (`current_pc_target`), else
+    /// the last living actor struck by the player within [`PLAYER_HIT_TARGET_SECONDS`]
+    /// [documented: `schemas/script/notes.json` GetCombatTarget; living/present-in-space
+    /// filtering and hit-target decay window are design/hypothesis matching the HUD target
+    /// health bar].
     pub fn combat_target_of(&self, r: FormId) -> Option<FormId> {
+        if r == FormId::PLAYER_REF {
+            if let Some(t) = self.itr_forced_target(r) {
+                return Some(t);
+            }
+            if let Some(t) = self.current_pc_target().filter(|&t| self.is_valid_player_combat_target(t)) {
+                return Some(t);
+            }
+            return self
+                .awareness
+                .player_hit_target
+                .filter(|&(t, at)| {
+                    self.time >= at
+                        && self.time - at <= PLAYER_HIT_TARGET_SECONDS
+                        && self.is_valid_player_combat_target(t)
+                })
+                .map(|(t, _)| t);
+        }
         let a = self.awareness.get(r).filter(|a| matches!(a.state, State::Combat | State::Lost))?;
         // ITR's ForceCombatTarget over the actor's own choice (`crate::nvse_itr2`).
         if let Some(t) = self.itr_forced_target(r) {
             return Some(t);
         }
         a.combat_target().map(|(t, _)| t).or_else(|| a.fighting.filter(|&f| !self.is_dead(f) && (a.targets.contains_key(&f) || a.alarms.iter().any(|x| x.owner == f))))
+    }
+
+    /// Whether `t` is a living non-player actor (`NPC_`/`CREA`) currently present in the
+    /// player's loaded space, eligible for `player.GetCombatTarget` [design].
+    pub(crate) fn is_valid_player_combat_target(&self, t: FormId) -> bool {
+        self.is_pc_target_actor(t)
+            && !self.is_dead(t)
+            && self.present_in_loaded_space(t, self.space_of(FormId::PLAYER_REF))
     }
 
     /// The actor `r` fights now, as its combat AI sees it: in Combat, ITR's

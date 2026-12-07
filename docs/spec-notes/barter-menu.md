@@ -921,3 +921,8 @@ unchanged, and physical-phone acceptance remains open.
 ### Synchronous item-menu filter updates on script clicks
 
 **[design, #6422]** When a script invokes `ClickMenuButton` or `ClickMenuTile` on an open `ContainerMenu` (1008) or `BarterMenu` (1053) category heading or filter arrow (`CM_ItemsTitle`, `CM_ContainerTitle`, `BM_ItemsTitle`, `BM_ContainerTitle`, or the corresponding `*FilterArrow` tiles), `fnv-game` synchronously advances that menu's JIP item filter state (honoring `bSynchronizeContainerCategories`), queues one pending model category delta, and records the already-applied script clicks so `tiles::input::follow_item_menu` does not double-advance when `ui_pointer` drains on the next frame. `MenuPlugin` forwards those pending deltas into `MenuInput` on the same frame and publishes `ItemMenuView` / `BarterView` after `apply_input`, so an immediate `GetMenuItemFilter` call in the same click handler and subsequent polls read the updated category filter without lag.
+
+### Code mod barter price hook
+[design] The crate-level barter quote uses `BarterPriceInput { vendor: u32,
+item: u32, buying: bool, base: f64 }`, returning
+`BarterPriceOutput { caps: f64 }` in the inclusive range 0–u32::MAX.

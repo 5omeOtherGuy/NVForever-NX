@@ -884,6 +884,28 @@ nvforever's `NVF_SKIN_SSS` or `NVF_HAIR` defs, the facing test is the geometric 
 to 30 degrees past the terminator (`@elif`), since the skin's and the hair's light wraps
 past it.
 
+Another change (the physical aerial perspective table, #6073, docs/design/graphics-enhanced.md
+§3.25), each part marked `NVForever patch (#6073)`, for nvforever's `physical_aerial.rs`,
+built the same way as the skin colour's:
+
+- `src/render/mesh_view_bindings.rs`: the render-world view component
+  `NvfAerialLutBindings` (the aerial uniform at binding 53, the 32×16×32 `Rgba16Float`
+  frustum table as a filterable float 3D texture at binding 54 and a filtering sampler at
+  binding 55), the layout key bit `MeshPipelineViewLayoutKey::NVF_AERIAL_LUT` (22), set from
+  `MeshPipelineKey::NVF_AERIAL_LUT` in `From<MeshPipelineKey>`, and bindings 53–55 of the
+  mesh view bind group (`layout_entries`, `prepare_mesh_view_bind_groups`), present only for
+  a view with it.
+- `src/render/mesh.rs`: `MeshPipelineKey::NVF_AERIAL_LUT` (bit 32, after the skin colour's
+  31, so the last flag: `LAST_FLAG` is it now, and the bit fields above it move up by one
+  more, the colour target format then ending at bit 53, still below the base mesh key's bits
+  from 58), set by `check_views_need_specialization` from the same component, and the shader
+  def of the same name.
+
+The shader that reads the bindings is nvforever's (`physical_aerial.wesl`
+`nvf_apply_physical_aerial`, reached from `physical_aerial.rs`'s edits of
+`pbr_functions.wesl` `apply_fog` under `DISTANCE_FOG` and `NVF_AERIAL_LUT`). Bevy inserts no
+such component; without it the layouts and shader defs are upstream's.
+
 Graphics pass 2026-11-23, four more changes:
 
 - `src/cluster/gpu.rs`, `src/cluster/mod.rs`: bevy#25869 (GPU clustering keeps each view's
@@ -1068,6 +1090,25 @@ directional/spot shadow texture, each camera contributes the sum of the configur
 cascade counts for its layer-matched shadowed directional lights, even if it opts out.
 The largest per-view sum, capped by the texture limits, sets the starting layer for
 spot shadows.
+
+The fourth (directional shadow only, 2026-12-07, the grass shadows under Physical lighting:
+nvforever grass.rs `GrassChunk`, #6075), marked `NVForever directional shadow only`, in
+`src/lib.rs`:
+
+- The component `NvfDirectionalShadowOnly`. `check_point_light_mesh_visibility`'s caster
+  query takes `Without<NvfDirectionalShadowOnly>`, so a mesh with it is no point or spot
+  light's caster: not in the search of every caster (the flashlight, the menu scenes'
+  lights, every lamp with `NVF_LIGHT_SHADOW_CASTER_GRID=0`) and not when a candidate list
+  names it (the same query skips it). `check_dir_light_mesh_visibility` is unchanged, so
+  directional lights cast it as any other caster.
+- The game puts it on every grass chunk (a required component of `GrassChunk`): grass casts
+  for the sun and the moon only. Grass on the world's layer 0 cannot be told apart from
+  other casters by render layers, and moving it to a layer of its own would mean adding that
+  layer to every camera that draws the world.
+
+Bevy inserts no such component; without it nothing changes. Upstream can keep a mesh out of
+every light's shadows (`NotShadowCaster`) but not out of only the point and spot lights';
+drop this if it gains a per-light-kind caster filter.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 

@@ -81,6 +81,24 @@ itr-nvse.dll and plugin implementation source code were not consulted.
   unit, loaded scripted trigger overlaps, and corpse volumes within one
   extra capsule radius of the controller. These engine rules are unprobed.
 
+### Jump initiation
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] ITR NVSE 2.3.0 lists ITR:OnJumpStart. The event dispatches the
+  actor reference when a jump begins. Walking off a ledge does not trigger it.
+  [ITR NVSE event list](https://www.nexusmods.com/newvegas/mods/96922)
+
+  > Ref: the actor that started jumping.
+
+  [GECK Wiki OnJumpStart](https://geckwiki.com/index.php?title=ITR%3AOnJumpStart)
+- [design] Record an upward jump impulse accepted by the character controller,
+  including a jump out of water. Report it after the physics steps, before the
+  frame's scripted updates, with the actor as the calling reference. Player jumps
+  and scripted jumps by simulated NPCs are covered. The event adds no NPC jump
+  behavior. Check for listeners before queuing and building arguments. Reports are
+  consumed in their frame and have no saved state.
+
 ## 3. Camera, keys, eyes (batch 1)
 
 | Function | NVForever |
@@ -136,6 +154,29 @@ No itr-nvse.dll or C++ source code was consulted for these events.
   as a nonnegative integer. A missing baseline yields zero.
 - [hypothesis] Use NVForever's firing state as the transition boundary and
   dispatch these as global events without an implicit calling reference.
+
+### Actor landings
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] [Into the Rough - NVSE 2.3.0](https://www.nexusmods.com/newvegas/mods/96922)
+  (introduced in ITR NVSE 1.0.0) provides `ITR:OnActorLanded`. It covers both
+  jumps and falls, including landings without damage, for actors actively
+  simulated. The arguments are:
+
+  > 1. Ref: the actor that landed.
+  > 2. Float: the total time in seconds the actor was airborne before landing.
+
+  [GECK Wiki OnActorLanded](https://geckwiki.com/index.php?title=ITR%3AOnActorLanded)
+- [design] Use physics ground contact for the player and simulated NPCs. Measure
+  completed airborne physics steps up to contact. Entering swimming or being
+  placed on the ground does not count. A placement in the air starts a fresh
+  interval when identified by the fall tracker. Loading clears the airtime,
+  independently of restoring the fall damage height. ResetFallTime can reset
+  damage height while the event still reports the measured interval.
+- [design] Report once before fall damage, with the actor as the calling
+  reference. Reuse existing fall tracking and check for listeners before
+  building event arguments.
 
 ## 4. Records (batch 1)
 
@@ -233,6 +274,27 @@ No itr-nvse.dll or C++ source code was consulted for these events.
 - [design] Start carries the playback target reference. End has an empty
   payload. Both events are global, without an implicit calling reference.
 
+### Radio track changes
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] ITR NVSE 2.1.0 introduced `ITR:OnRadioTrackChange`. It dispatches
+  `(string path, int injected)` for Pip-Boy and world radios.
+  [GECK Wiki OnRadioTrackChange](https://geckwiki.com/index.php?title=ITR%3AOnRadioTrackChange)
+  quotes the dispatched arguments as:
+
+  > 1. String: the track's file path.
+  > 2. Int: 1 if the track was injected by itr-nvse, otherwise 0.
+- [design] Compare decoded audible tracks after tuning and audio selection.
+  Prefer the Pip-Boy programme, then the table radio, then the audible
+  receiver with the lowest reference ID. Muting the Radio category silences
+  every receiver. A stable station, form, path and injected flag emits no
+  repeat event. When the last active track stops, report an empty path and 0.
+  Loading a save resets the comparison.
+- [design] The game and audio bridge carries the injected flag. Playback of
+  files queued by PlayRadioFile or QueueRadioTrack remains pending. The
+  event requires a playback report.
+
 ## 6. UI and items (batch 1)
 
 | Function | NVForever |
@@ -310,6 +372,57 @@ itr-nvse.dll and plugin implementation source code were not consulted.
 - [design] DamageActorValue, effect damage, and anonymous unlocated hazards
   such as falls and drowning stay silent. A nested hit during the callback
   applies ordinary damage without dispatching this event again.
+
+### ITR health loss and death
+
+itr-nvse.dll and plugin implementation source code were not consulted.
+
+- [documented] “A numeric value returned with SetFunctionValue multiplies the change.”
+  [OnPreHealthDamage](https://geckwiki.com/index.php?title=ITR:OnPreHealthDamage)
+- [documented] “Gibbing, dismemberment, explosions, and VATS finishing moves cannot be vetoed by this event.”
+  [OnPreDeath](https://geckwiki.com/index.php?title=ITR:OnPreDeath)
+- [documented] The v2.1.0 event list includes “ITR:OnPreDeath, ITR:OnPreHitDamage and ITR:OnPreHealthDamage events”.
+  [Nexus changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+- Probe reference: `tools/capture/jip-probes/itr230.steps.json` (#5742).
+- [design] Positive damage magnitude from combat, damaging effects or DamageAV
+  is offered before the health write. All handlers see the original signed delta.
+  Their finite nonnegative multipliers apply before the existing health floor.
+  Recursive health damage applies without a nested ITR event.
+- [design] Pre-death runs for a living nonessential actor before recording death.
+  Nested attempts on that actor are ignored during delivery. A veto keeps an
+  NPC alive and puts it in the essential-down state. In the engine, a vetoed
+  scripted kill with a limb argument waits for the dismemberment pass. The
+  pass can override the veto only by committing the requested limb loss from
+  the actor's current posed BPTD. If the part is unavailable, the veto holds.
+  Player death, fatal explosions, and VATS playback hits are observer-only.
+  Other combat dismemberment and finisher exceptions remain unmodeled.
+
+### Actor cover queries (#5724)
+
+No plugin DLL or C++ source code was consulted.
+
+- [observed] In GSProspectorSaloonInterior on 2026-12-04 (FNV 1.4.0.525,
+  xNVSE 6.4.9, ITR NVSE 20300/2.3.0), GetCommandOpcode returned 0x40DC
+  (16604) for GetActorCoverState and 0x40DD (16605) for GetActorCoverInfo.
+  The session's `nvse.log` identified their registration calls as
+  RegisterCommand and RegTypedCommand, respectively. #5722's
+  [itr230.steps.json](../../tools/capture/jip-probes/itr230.steps.json)
+  records both opcode queries and returns the full five-key StringMap
+  for PlayerREF and Trudy via SetFunctionValue.
+- [observed] Both reference-called getters reported state -1 for PlayerREF
+  and Trudy (00104E85). GetActorCoverInfo returned a StringMap with numeric
+  hasCover and hasProcedure (both 0), numeric state, a reference-valued
+  navmesh (0010A1DA for both), and a numeric triangle (42 for the player,
+  107 for Trudy).
+- [design] Resolve position against winning enabled NAVM triangles in the
+  actor's loaded cell. If the NAVM DATA cell is zero or cannot resolve to a
+  CELL record, use the containing cell subgroup as the navigation loader does.
+  Pick the containing triangle with the nearest surface
+  within 64 game units vertically and use its zero-based record index.
+  With no matching triangle, return a null navmesh and triangle -1.
+- [design] NVForever does not keep an ITR-compatible cover procedure state.
+  Report no cover and no procedure with state -1. A missing or non-actor
+  caller returns state -1 and an empty StringMap.
 
 ## 9. Paths, navmeshes, ground, doors, references (batch 2)
 
@@ -399,6 +512,41 @@ Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
   restricted to co-op. Unprobed bits have no effect. Label maxed entries
   “maxed”, set eligible to 0, and clamp nextRank to maxRank. Missing or
   unreadable requirements follow the existing eligibility evaluator.
+
+### ITR:OnEntryPoint (#5705)
+
+Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
+
+- [documented] The public description lists “ref perk, int entryPointID,
+  ref actor, ref filterForm”. The GECK page says the filter can be
+  “0 when the entry point has no filter” and dates the event to 1.0.0.
+  [Nexus Mods #96922](https://www.nexusmods.com/newvegas/mods/96922?tab=description)
+  · [GECK OnEntryPoint](https://geckwiki.com/index.php?title=ITR%3AOnEntryPoint)
+
+- [observed] On 2026-12-04, after a fresh `coc GSProspectorSaloonInterior`
+  in Fallout: New Vegas 1.4.0.525 (`0x040020D0`), xNVSE 6.4.9
+  (`0x06040090`), and `itr-nvse` 20300 (2.3.0),
+  `SetEventHandler "ITR:OnEntryPoint"` returned 1.0. PR #5742 contains
+  the `itr230.register.ITR:OnEntryPoint` step in
+  `tools/capture/jip-probes/itr230.steps.json`.
+  Callback timing, arguments and Jury Rigging dispatch remain unprobed.
+
+- [design] Dispatch once per matching, condition-passing entry in evaluation
+  order, after selection and before the caller uses the result. Unowned ranks,
+  failed conditions and ownership-only checks emit no notification. Activate
+  choices report each eligible choice when evaluated.
+- [design] Use the first supplied nonzero argument-tab form as the filter,
+  with the activation target as the filter for activate choices. The actor is
+  the calling reference and the owner-condition target is separate.
+- [design] Leave the current selection intact if a callback edits perks. A
+  nested entry-point evaluation while one of these callbacks is running
+  evaluates normally and suppresses the nested notification. Build event
+  arguments only when a handler is registered.
+
+- [design] The shared Pip-Boy repair-list query reports its first matching
+  owned Has Jury Rigging perk on the next game tick, with the item being
+  repaired as the filter. It uses the same listener and recursion checks
+  as other entry points, and the existing admission rule remains in effect.
 
 ## 11. Recipes, containers, references, menus (batch 2)
 
@@ -497,3 +645,30 @@ Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
   effect condition and resistance checks. The regression exercises full
   resistance at that boundary. Reflection and absorption are outside this
   hit path's implemented gates.
+
+## ITR limb state and velocity (#5725)
+
+No plugin DLL or C++ source code was consulted.
+
+- [observed] In GSProspectorSaloonInterior on 2026-12-04 (FNV 1.4.0.525,
+  xNVSE 6.4.9, ITR NVSE 20300/2.3.0), GetCommandOpcode identified
+  GetLimbGoneType as 0x40E6 (16614) and SetDismemberedLimbVelocity as
+  0x40DB (16603). See [itr230.steps.json](../../tools/capture/jip-probes/itr230.steps.json).
+- [documented] GECK names the third KillActor argument `CauseOfDeath`.
+  [GECK KillActor](https://geckwiki.com/index.php?title=KillActor)
+- [observed] GetLimbGoneType returned 0 for intact limbs 0, 1 and 2 and
+  for invalid indices -1 and 99. The probe ran `rT.KillActor rP 1 1`
+  on Trudy with limb `1` (head) and `CauseOfDeath = 1`.
+  The subsequent `GetLimbGoneType 1` returned `2`.
+  The remaining tested limbs 0, 2, 3 and 4 returned 0.
+  SetDismemberedLimbVelocity returned 0 for an intact limb and 1 for a gone limb.
+- [design] Use GetHitLocation indices 0 through 14 and the saved per-actor
+  severed/exploded flags. Encode a severed limb as 1 [hypothesis] and an
+  exploded limb as 2 (2 observed after `rT.KillActor rP 1 1` in the probe
+  above; 2 = exploded [hypothesis]). Use the seeded actor pick
+  for LVLN and LVLC placements. Missing callers and other forms return 0.
+- [design] SetDismLimbVel is an alias. Keep the last finite three-axis velocity
+  for each gone limb in session state and clear it when resurrection restores
+  the limb. Accept the optional integer arguments and leave their effects
+  undefined in NVForever. The session record is available to a physics
+  consumer. This patch does not apply it to rendered debris.

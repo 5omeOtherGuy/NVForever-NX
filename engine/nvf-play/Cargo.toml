@@ -34,6 +34,8 @@ swash = "0.2.10"
 fnv-dds.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Photo Mode's camera path files (photo_path.rs); the version nvforever reads TOML with.
+toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std"] }
 # A new hacking game on every visit to a terminal (terminal.rs); the generator
 # fnv-game's rules already use.
 rand_core = "0.9"

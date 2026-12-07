@@ -367,6 +367,10 @@ pub(crate) struct Coop {
     pub(crate) extra_games: bool,
     /// What a guest heard the host choose for the extra games.
     pub(crate) host_extra: Option<bool>,
+    /// The host's lobby settings as a host sends them (every row by key,
+    /// `nvf_play::lobby_settings`), and what a guest heard the host's to be.
+    pub(crate) lobby_rows: Vec<(String, String)>,
+    pub(crate) host_lobby: Option<Vec<(String, String)>>,
     /// The downed player this one was last told it can revive.
     revive_offer: Option<u8>,
     /// Revived by this player (name), shown on the black until it lifts.
@@ -496,6 +500,8 @@ impl Coop {
             friendly_fire: std::env::var(FRIENDLY_FIRE_ENV).is_ok_and(|v| v == "1"),
             extra_games: false,
             host_extra: None,
+            lobby_rows: Vec::new(),
+            host_lobby: None,
             revive_offer: None,
             revived_by: None,
             strays: Vec::new(),
@@ -597,7 +603,7 @@ impl Plugin for CoopPlugin {
                     replication::replicate,
                     follow_looks,
                     follow_npcs,
-                    (leash, rejoin::rejoin_host, syncing::syncing, games::sync_extra_games).chain(),
+                    (leash, rejoin::rejoin_host, syncing::syncing, games::sync_extra_games, games::sync_lobby_settings).chain(),
                     scene::share_scene,
                     downed,
                     revive::bodies,
@@ -1300,7 +1306,17 @@ fn lobby(
             players.push(if p.lost { format!("{n}{}", tr(" (reconnecting)")) } else { n });
         }
     }
-    let guests = if coop.is_host() { coop.peers.iter().map(|(&id, p)| (id, label(id, &p.name))).collect() } else { Vec::new() };
+    let mut guests: Vec<(u8, String)> = if coop.is_host() { coop.peers.iter().map(|(&id, p)| (id, label(id, &p.name))).collect() } else { Vec::new() };
+    // Test aid: NVF_COOP_TEST_FAKE_GUESTS=<n> lists n made-up guests on the host's page (their
+    // lines and Kick / Ban buttons; nothing is connected), to look at a full lobby alone.
+    if coop.is_host() {
+        let fake = std::env::var("NVF_COOP_TEST_FAKE_GUESTS").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(5);
+        for i in 0..fake {
+            let name = format!("Guest {}{}", i + 1, path_label(Some(nvf_coop::stack::Path::Direct), Some(std::time::Duration::from_millis(30 + 7 * u64::from(i)))));
+            players.push(name.clone());
+            guests.push((200 + i, name));
+        }
+    }
     let asks = if coop.is_host() { coop.asking.clone() } else { Vec::new() };
     let host = coop.is_host();
     state.set_if_neq(LobbyState {

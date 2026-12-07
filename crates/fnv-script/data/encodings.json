@@ -1,6 +1,6 @@
 {
   "format": "fnv.script.encodings/1",
-  "note": "Bytecode parameter encodings that are not the default tagged value, and the spellings of enumerated codes. Observed in the ten shipped masters by lining up compiled calls with their source (docs/spec-notes/scripts.md section 2.4); names are the ones shipped source uses (alignment: no master calls GetIsAlignment in a script; its codes are the ones mods compiled with the GECK ship, Karmic Balance.esp and Vegas Elysium.esp naming all five, #2275; anim_group aiming entries 18-22 AimUp/AimDown/AimIS/AimISUp/AimISDown: [documented: https://geckwiki.com/index.php?title=AnimGroups]). Functions not listed here: every parameter is a tagged value (observed for every other function shipped scripts call). xedit_types: the rule used for functions shipped scripts never call [hypothesis: same encoding as the observed functions with that xEdit parameter type].",
+  "note": "Bytecode parameter encodings that are not the default tagged value, and the spellings of enumerated codes. Observed in the ten shipped masters by lining up compiled calls with their source (docs/spec-notes/scripts.md section 2.4); names are the ones shipped source uses (alignment: no master calls GetIsAlignment in a script; its codes are the ones mods compiled with the GECK ship, Karmic Balance.esp and Vegas Elysium.esp naming all five, #2275; anim_group aiming entries 18-22 AimUp/AimDown/AimIS/AimISUp/AimISDown: [documented: https://geckwiki.com/index.php?title=AnimGroups]; equip_type entries 0-13 BigGuns..Alcohol, confirming 5=ThrowWeapons: [documented: https://geckwiki.com/index.php?title=Equip_Type and https://geckwiki.com/index.php?title=GetIsUsedItemEquipType]). Functions not listed here: every parameter is a tagged value (observed for every other function shipped scripts call). xedit_types: the rule used for functions shipped scripts never call [hypothesis: same encoding as the observed functions with that xEdit parameter type].",
   "functions": {
     "0x1004": {"name": "Rotate", "params": ["axis", "value"]},
     "0x1006": {"name": "GetPos", "params": ["axis"]},
@@ -55,7 +55,8 @@
     "ptMiscStat": "enum:misc_stat",
     "ptCriticalStage": "enum:critical_stage",
     "ptFormType": "enum:form_type",
-    "ptAlignment": "enum:alignment"
+    "ptAlignment": "enum:alignment",
+    "ptEquipType": "enum:equip_type"
   },
   "enums": {
     "actor_value": {
@@ -104,6 +105,12 @@
     },
     "alignment": {
       "0": "Good", "1": "Neutral", "2": "Evil", "3": "VeryGood", "4": "VeryEvil"
+    },
+    "equip_type": {
+      "0": "BigGuns", "1": "EnergyWeapons", "2": "SmallGuns", "3": "MeleeWeapons",
+      "4": "UnarmedWeapons", "5": "ThrowWeapons", "6": "Mine", "7": "BodyWear",
+      "8": "HeadWear", "9": "HandWear", "10": "Chems", "11": "Stimpack",
+      "12": "Food", "13": "Alcohol"
     }
   }
 }

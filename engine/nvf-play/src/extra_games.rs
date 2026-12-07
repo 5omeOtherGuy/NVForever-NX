@@ -1,10 +1,10 @@
 //! "Extra co-op games": the one switch for every game NVForever adds that the original game
-//! does not have [design]: today, Caravan against a player
-//! on the interaction wheel, and any new table or wheel game after it. Off by
+//! does not have [design]. No game reads it yet: it stands ready for the first table or wheel
+//! game NVForever adds (a player against player Caravan is the plan, not in this build). Off by
 //! default, so nothing is added to a game without its players choosing it.
 //!
 //! The choice is the host's and counts for the whole party: a host's own game reads its own
-//! row (kept in its settings file, on the pause menu's Lobby page), a guest's game reads what
+//! row (kept in its lobby settings file, `crate::lobby_settings`), a guest's game reads what
 //! the host told it (`nvf_coop::repl::Effect::Games`, set by `nvforever`'s replication) and
 //! its own row means nothing while it is in a session.
 //!
@@ -16,10 +16,10 @@
 //! With it off, the game's wheel entry, table props and prompts do not appear at all, and a
 //! host refuses a guest's message for the game (`ExtraGames::on` on the host is its own row).
 
-use crate::settings::{add_setting, Setting};
 use bevy::prelude::*;
 
-/// The settings row's key (also the test aid's and the INI's).
+/// The lobby settings row's key (`crate::lobby_settings`, which hands the host's choice to
+/// [`ExtraGames::set_own`]).
 pub const KEY: &str = "extra-coop-games";
 
 /// Where the choice stands in this game.
@@ -72,25 +72,6 @@ pub struct ExtraGamesPlugin;
 impl Plugin for ExtraGamesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ExtraGames>();
-        add_setting(
-            app,
-            Setting {
-                key: KEY,
-                group: crate::pause::GROUP_MENUS,
-                label: "Extra co-op games",
-                note: "On: games NVForever adds that the original lacks (Caravan against a player) appear. Off: none do. The host's choice counts for all.",
-                switches: "",
-                get: |w| w.resource::<ExtraGames>().own(),
-                set: |w, on| {
-                    info!("co-op: extra games {}", if on { "on" } else { "off" });
-                    w.resource_mut::<ExtraGames>().set_own(on);
-                },
-                slider: None,
-            },
-        );
-        // Not a row of the Settings page: it is on the pause menu's Lobby page (`crate::lobby`),
-        // the host's choice for the session. The INI and the test aids still set it.
-        crate::settings::set_shown_when(app, KEY, "coop", |_| false);
     }
 }
 
@@ -124,12 +105,9 @@ mod tests {
     }
 
     #[test]
-    fn the_row_is_registered_off_and_keeps_no_page_entry() {
+    fn the_games_follow_the_lobby_settings_row() {
         let mut app = App::new();
         app.add_plugins(ExtraGamesPlugin);
-        let s = app.world().resource::<crate::settings::Settings>();
-        let i = s.index(KEY).expect("registered");
-        assert!(!(s.list()[i].get)(app.world()), "off by default");
         assert!(!on(app.world()));
         app.world_mut().resource_mut::<ExtraGames>().set_own(true);
         assert!(on(app.world()));

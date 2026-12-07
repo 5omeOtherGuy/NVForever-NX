@@ -1032,6 +1032,18 @@ fn fragment(
     }
     pbr_input.material.base_color.a = 1.0;
 
+    // Kaplanyan & Hill (2016) Specular AA on desert terrain under Physical lighting so
+    // normal-mapped rocky slopes do not glint like wet stone at low grazing sun angles.
+    @if(NVF_PHYSICAL_PBR) {
+        let t_dndx = dpdx(pbr_input.N);
+        let t_dndy = dpdy(pbr_input.N);
+        let t_n_var = dot(t_dndx, t_dndx) + dot(t_dndy, t_dndy);
+        let t_r = pbr_input.material.perceptual_roughness;
+        let t_a = t_r * t_r;
+        let t_af = sqrt(clamp(t_a * t_a + clamp(0.25 * t_n_var, 0.0, 0.18), 0.002, 1.0));
+        pbr_input.material.perceptual_roughness = clamp(sqrt(t_af), t_r, 0.99);
+    }
+
     @if(TERRAIN_PARALLAX && NVF_PHYSICAL_PBR && VERTEX_UVS_A && VERTEX_TANGENTS) {
         pbr_input.directional_shadow_factor *= parallax_self_shadow(in.instance_index, pom_shadow_taps, in.world_position, calculate_tbn_mikktspace(in.world_normal, in.world_tangent), pom_shadow_w, min(counts.x, 6u), pom_shadow_footprint);
     }

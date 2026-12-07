@@ -9,6 +9,7 @@ autotests = false
 
 [dependencies]
 fnv-esm = { path = "../fnv-esm" }
+fnv-nav = { path = "../fnv-nav" }
 fnv-sim = { path = "../fnv-sim" }
 fnv-world = { path = "../fnv-world" }
 fnv-script = { path = "../fnv-script" }

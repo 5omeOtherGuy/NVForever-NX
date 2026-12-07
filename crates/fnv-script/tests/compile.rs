@@ -1224,6 +1224,29 @@ end",
 }
 
 #[test]
+fn lutana_nvse_plugin_alias_reports_installed_case_insensitively() {
+    let h = run(
+        "float lo
+float hi
+float v_lo
+float v_mix
+float ln
+begin GameMode
+let lo := IsPluginInstalled \"lutana_nvse\"
+let hi := IsPluginInstalled \"LUTANA_NVSE\"
+let v_lo := GetPluginVersion \"lutana_nvse\"
+let v_mix := GetPluginVersion \"Lutana_NVSE\"
+let ln := GetLNVersion
+end",
+    );
+    assert_eq!(h.0[&1], Value::Num(1.0));
+    assert_eq!(h.0[&2], Value::Num(1.0));
+    assert_eq!(h.0[&3], Value::Num(19.0));
+    assert_eq!(h.0[&4], Value::Num(19.0));
+    assert_eq!(h.0[&5], Value::Num(57.3));
+}
+
+#[test]
 fn fatan_follows_the_games_approximation() {
     // [observed: jip-probes rules1 and rules2 (#1025), eight and ten decimals].
     let h = run(

@@ -1166,6 +1166,53 @@ fn a_speaker_in_another_players_conversation_keeps_its_package_and_ai() {
     assert!(g.take_ai_reset(actor()), "and is taken up after it");
 }
 
+/// Co-op: RemoveScriptPackage waits with the rest; GetIsCurrentPackage meanwhile reads what the
+/// script asked for, so a later line of the conversation sees it.
+#[test]
+fn removing_a_script_package_waits_and_a_later_line_reads_the_asked_package() {
+    let f = leaving_speaker_fixture();
+    let mut g = game(&f);
+    g.coop_game = true;
+    g.world_runs_in_menu = true;
+    g.extra.entry(actor()).or_default().script_package = Some(FormId(P_LEAVE));
+    g.evaluate_package(actor());
+    assert_eq!(current_package(&g), Some(FormId(P_LEAVE)));
+    let is_current = |g: &mut Game, p: u32| call(g, 0x10A1, NPC1_REF, &[ArgValue::Value(Value::Ref(p))]);
+    g.start_dialogue(actor(), None).unwrap();
+    g.world_runs_in_menu = true;
+    call(&mut g, 0x1098, NPC1_REF, &[]);
+    g.frames(60);
+    assert_eq!(current_package(&g), Some(FormId(P_LEAVE)), "held");
+    assert_eq!(is_current(&mut g, P_STAY), 1.0, "a condition sees the package asked for");
+    assert_eq!(is_current(&mut g, P_LEAVE), 0.0);
+    g.end_dialogue();
+    g.frames(2);
+    assert_eq!(current_package(&g), Some(FormId(P_STAY)), "taken up after the close");
+    assert_eq!(is_current(&mut g, P_STAY), 1.0);
+}
+
+/// Co-op: the package held back is chosen as the conversation closes, before the frame's
+/// periodic choice (`Game::release_conversation_packages` runs before `tick_packages`): the
+/// first package chosen after the close is the one asked for, with no other between.
+#[test]
+fn the_held_package_is_chosen_first_after_the_close() {
+    let f = leaving_speaker_fixture();
+    let mut g = game(&f);
+    g.cfg.package_interval = Some(0.5);
+    g.coop_game = true;
+    g.evaluate_package(actor());
+    g.extra.entry(actor()).or_default().script_package = Some(FormId(P_LEAVE));
+    g.start_dialogue(actor(), None).unwrap();
+    g.world_runs_in_menu = true;
+    g.frames(120);
+    let chosen = |g: &Game| g.events.iter().filter_map(|e| if let EventKind::PackageChosen { actor: a, package } = e.kind { (a == actor()).then_some(package) } else { None }).collect::<Vec<_>>();
+    assert!(!chosen(&g).contains(&FormId(P_LEAVE)), "nothing was chosen while it was held: {:X?}", chosen(&g));
+    let before = chosen(&g).len();
+    g.end_dialogue();
+    g.tick();
+    assert_eq!(chosen(&g).get(before), Some(&FormId(P_LEAVE)), "the first choice after the close: {:X?}", chosen(&g));
+}
+
 // Lines for the co-op timing and combat tests: T_STAGE's line sets TestGate to 7 as it ends
 // (the stage of a quest) and its choices lead to T_UNLOCKED, whose line needs that.
 const T_STAGE: u32 = 0x9C1;
@@ -1197,6 +1244,25 @@ fn a_stage_set_by_a_line_unlocks_the_next_topic_in_the_same_conversation() {
         assert_eq!(g.world.global(FormId(G_GATE)).unwrap(), 7.0, "the end script ran as the line ended (co-op: {coop})");
         assert!(offered(&g).contains(&T_UNLOCKED), "the topic the stage unlocks is offered (co-op: {coop}): {:X?}", offered(&g));
     }
+}
+
+/// Co-op: the speaker goes into combat while the player is choosing (no line is being said):
+/// the conversation closes at once, nothing more runs, and the actor fights.
+#[test]
+fn combat_between_lines_closes_the_conversation_in_co_op() {
+    let f = staging_fixture();
+    let mut g = game(&f);
+    g.coop_game = true;
+    g.world_runs_in_menu = true;
+    assert_eq!(g.start_dialogue(actor(), Some(FormId(T_STAGE))), Ok(FormId(L_STAGE)));
+    listen(&mut g);
+    assert!(g.dialogue.as_ref().is_some_and(|c| !c.choices.is_empty()), "the player is choosing");
+    g.start_combat(actor(), FormId::PLAYER_REF);
+    g.frames(2);
+    assert!(g.dialogue.is_none(), "closed between lines");
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::DialogueEnded { reason, .. } if reason == "combat")));
+    assert_eq!(g.world.global(FormId(G_GATE)).unwrap(), 7.0, "the line's end script had run, once");
+    assert!(g.awareness.state(actor()).in_combat());
 }
 
 /// Co-op: the speaker is attacked while it says a line: the line finishes (its end script

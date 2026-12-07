@@ -2377,9 +2377,10 @@ pub struct Game<'a> {
     /// hurt them meanwhile, or nobody's ([`Game::coop_talk_kill`]; `combat::talk_guard`).
     pub coop_talking: BTreeSet<FormId>,
     /// Actors whose package change was held back because they were in a conversation with a
-    /// player ([`Game::in_player_conversation`]); each chooses again once it is over
+    /// player ([`Game::in_player_conversation`]), with the package asked for (what
+    /// GetIsCurrentPackage answers meanwhile); each chooses again once it is over
     /// ([`Game::release_conversation_packages`]). Not saved.
-    pub(crate) conversation_held: BTreeSet<FormId>,
+    pub(crate) conversation_held: BTreeMap<FormId, Option<FormId>>,
     /// The last dialogue line said, for the log of a conversation that combat breaks off
     /// ([`Game::break_off_for_combat`]). Not saved.
     pub(crate) last_line_said: Option<FormId>,
@@ -3525,7 +3526,7 @@ impl<'a> Game<'a> {
             say_to_unsaid: Vec::new(),
             moving_talkers: BTreeSet::new(),
             coop_talking: BTreeSet::new(),
-            conversation_held: BTreeSet::new(),
+            conversation_held: BTreeMap::new(),
             last_line_said: None,
             coop_talk_kill: true,
             idle_said: BTreeMap::new(),

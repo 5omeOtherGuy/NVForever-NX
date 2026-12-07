@@ -291,7 +291,7 @@ impl<'a> Game<'a> {
         // A speaker the conversation holds keeps the package it talks under until the
         // conversation closes ([`Game::in_player_conversation`]).
         if self.in_player_conversation(actor) {
-            self.conversation_held.insert(actor);
+            self.conversation_held.insert(actor, package);
             return;
         }
         let e = self.extra.entry(actor).or_default();
@@ -414,12 +414,23 @@ impl<'a> Game<'a> {
 
     /// A package change asked of `actor` while a co-op conversation holds it: noted, to be
     /// taken up by [`Game::release_conversation_packages`]. Returns whether it was held.
-    pub(crate) fn hold_for_talk(&mut self, actor: FormId) -> bool {
+    pub(crate) fn hold_for_talk(&mut self, actor: FormId, asked: Option<FormId>) -> bool {
         let held = self.in_player_conversation(actor);
         if held {
-            self.conversation_held.insert(actor);
+            self.conversation_held.insert(actor, asked);
         }
         held
+    }
+
+    /// The package `actor` runs as a condition or script asks (GetIsCurrentPackage): the one a
+    /// conversation holds back, if it holds one back, else the current package. A later line of
+    /// the same conversation thus reads what an earlier line's script asked for, as in
+    /// single player [design].
+    pub fn asked_package(&mut self, actor: FormId) -> Option<FormId> {
+        match self.conversation_held.get(&actor) {
+            Some(p) => *p,
+            None => self.current_package(actor),
+        }
     }
 
     /// The actors held by a conversation whose conversation is over choose their package
@@ -428,7 +439,7 @@ impl<'a> Game<'a> {
         if self.conversation_held.is_empty() {
             return;
         }
-        let ready: Vec<FormId> = self.conversation_held.iter().copied().filter(|a| !self.in_player_conversation(*a)).collect();
+        let ready: Vec<FormId> = self.conversation_held.keys().copied().filter(|a| !self.in_player_conversation(*a)).collect();
         for a in ready {
             self.conversation_held.remove(&a);
             if self.present(a) && !self.extra.get(&a).is_some_and(|e| e.dead) && !self.ai_off(a) {

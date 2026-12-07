@@ -1,5 +1,5 @@
 //! A co-op conversation holds its speaker (`Game::in_player_conversation`) over FalloutNV.esm's own lines:
-//! - Sunny Smiles's "Let's go." line of Ghost Town Gunfight hands her a script package as
+//! - INFO 0x00105D09 (Ghost Town Gunfight, Sunny Smiles's line) hands her a script package as
 //!   it starts: she keeps the package she has until the conversation closes, then takes it up;
 //! - the same for every line of the load order whose result script changes an actor's
 //!   package or AI (AddScriptPackage, RemoveScriptPackage, EvaluatePackage, ResetAI): said
@@ -18,9 +18,9 @@ use serde_json::Value as Json;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Sunny Smiles's reference and her "Let's go." line [observed: FalloutNV.esm].
+/// Sunny Smiles's reference and the line that sends her off, INFO 0x00105D09 [observed: FalloutNV.esm].
 const SUNNY_REF: FormId = FormId(0x0010_4E85);
-const LETS_GO: FormId = FormId(0x0010_5D09);
+const SENDS_OFF: FormId = FormId(0x0010_5D09);
 const ADD_SCRIPT_PACKAGE: u16 = 0x1097;
 const REMOVE_SCRIPT_PACKAGE: u16 = 0x1098;
 const EVALUATE_PACKAGE: u16 = 0x105E;
@@ -82,7 +82,7 @@ fn script_package(g: &Game, a: FormId) -> Option<FormId> {
 }
 
 #[test]
-fn sunnys_lets_go_line_does_not_send_her_off_until_the_conversation_closes() {
+fn sunnys_sending_off_line_does_not_send_her_off_until_the_conversation_closes() {
     let Some(dir) = data_dir() else { return };
     let l = load(&dir);
     let mut g = coop_game(&l);
@@ -91,7 +91,7 @@ fn sunnys_lets_go_line_does_not_send_her_off_until_the_conversation_closes() {
     let before = package(&g, SUNNY_REF);
     open(&mut g, SUNNY_REF);
     // Said in the conversation: the begin script gives her a script package.
-    assert_eq!(g.run_info(LETS_GO, Some(SUNNY_REF), true), Ok(true));
+    assert_eq!(g.run_info(SENDS_OFF, Some(SUNNY_REF), true), Ok(true));
     let given = script_package(&g, SUNNY_REF).expect("the line gave Sunny a script package");
     assert_ne!(Some(given), before, "it is a package she did not have");
     g.frames(240);

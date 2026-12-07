@@ -695,21 +695,30 @@ All of it is in `GameSnapshot`.
   pushed (`Game::in_player_conversation`; the AI treats it as restrained, `fnv_ai`), and
   the package changes its lines' scripts ask for (EvaluatePackage, AddScriptPackage,
   RemoveScriptPackage, ResetAI) are held and taken up once the conversation has closed
-  (`Game::release_conversation_packages`). Sunny Smiles's "Let's go." line in Ghost Town
-  Gunfight (VMS16) gives her a travel package from its begin script, and she walked off in
-  the middle of her own line. Line scripts keep their own times: the begin result runs as
+  (`Game::release_conversation_packages`). A condition or script that asks for the current
+  package meanwhile (GetIsCurrentPackage) reads the package that was asked for
+  (`Game::asked_package`), so a later line of the same conversation sees what an earlier
+  one set; 5 INFO conditions of FalloutNV.esm test it and 8 test GetCurrentAIPackage, which
+  reads Talking for the speaker either way [observed: scan of the INFO records' conditions].
+  The begin script of INFO 0x00105D09 (Ghost Town Gunfight, VMS16) gives Sunny Smiles a
+  travel package, and she walked off in the middle of her own line [observed: FalloutNV.esm
+  records; the owner's co-op playtest]. Line scripts keep their own times: the begin result runs as
   the line starts and the end result when its last response is over, so a stage or item a
   line sets is there for the next topic of the same conversation as in single player
   [design; hypothesis: the original's AI does not move an actor that is talking to the
   player, and what it was asked then takes effect after the conversation]. Single player
   is unchanged.
 - **Co-op: combat breaks a conversation off after the line.** When the speaker is attacked
-  or goes into a combat state while the conversation runs, the line being said finishes
+  or goes into a combat state, or something fights the player, while the conversation runs
+  (`Game::break_off_for_combat`; the engine's co-op talk guard, `nvf-play` `coop_talk`, no
+  longer cuts the talk for a fight, only for the player down, a loading screen and walking
+  away), the line being said finishes
   (its end result runs, its Add Topics join; nothing is rolled back) and the conversation
   closes (`ended::COMBAT`, logged as `co-op: dialogue interrupted after <INFO> by combat`);
   between lines it closes at once. The actor then fights, and the next talk starts from
   the stage reached [design: the owner's rule]. Single player is unchanged. A chain of
-  lines that never reaches a Goodbye keeps the conversation open as before [no case found].
+  lines that never reaches a Goodbye keeps the conversation open as before [design; no stuck
+  chain was seen in the playtest or the tests: hypothesis].
 - **A line.** The begin result script runs when the line starts, the end result script
   when its last response is over [documented: Category:Dialogue]. Responses follow each
   other in number order; each lasts `Game::response_seconds` of real time (the one place a response

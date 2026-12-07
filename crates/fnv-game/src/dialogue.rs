@@ -1094,14 +1094,23 @@ impl<'a> Game<'a> {
         self.dialogue_transition();
     }
 
-    /// Co-op: the speaker of the player's conversation was attacked or went into combat. The
+    /// Co-op: the speaker of the player's conversation was attacked or went into combat, or
+    /// something fights the player (the engine used to cut the talk for that at once, the line
+    /// without its end script). The
     /// line it was saying has finished (its end script ran, its Add Topics joined, nothing is
     /// rolled back) and the conversation closes now, so that the actor can fight; the next
     /// talk starts from the quest's stage as usual. Returns whether it closed
     /// [design: the owner's rule for co-op, where the world does not stop behind a
     /// conversation]. Single player is as before.
     fn break_off_for_combat(&mut self, actor: FormId) -> bool {
-        if !self.coop_game || !self.awareness.state(actor).in_combat() {
+        if !self.coop_game {
+            return false;
+        }
+        // The speaker is in a combat state, or something fights the player.
+        let me = FormId::PLAYER_REF;
+        let fight = self.awareness.state(actor).in_combat()
+            || self.awareness.actors.iter().any(|(r, a)| a.state == crate::awareness::State::Combat && self.combat_target_of(*r) == Some(me));
+        if !fight {
             return false;
         }
         let after = self.last_line_said.unwrap_or(FormId(0));

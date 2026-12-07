@@ -55,6 +55,17 @@ pub struct JipppState {
     pub clamp: Vec<FormId>,
 }
 
+impl JipppState {
+    /// Whether `f` has an `InsertNode` entry whose inserted block name matches
+    /// `exact_name` case-sensitively [documented: ModelHasBlock includes nodes inserted
+    /// into the model].
+    pub(crate) fn has_inserted_node(&self, f: FormId, exact_name: &str) -> bool {
+        self.nodes
+            .get(&f)
+            .is_some_and(|list| list.iter().any(|n| !n.attached && added_name(&n.spec) == Some(exact_name)))
+    }
+}
+
 impl Game<'_> {
     /// The engine takes the references ClampToGround asked to drop to the floor.
     pub fn take_clamp_requests(&mut self) -> Vec<FormId> {
@@ -66,12 +77,15 @@ impl Game<'_> {
     /// file at a load) or drawn anew (the player's body rebuilt) [documented: the
     /// addOrRemove table as ext-jippp.md §1 gives it, mode 3 also at once on a drawn
     /// reference; hypothesis: the list's nodes are built into the 3D whenever it is
-    /// built]. Each frame (`Game::tick`); base forms' lists are not replayed
-    /// (ext-jippp.md §1).
+    /// built]. Each frame (`Game::tick`); when `f` is the player's currently equipped
+    /// weapon base form, its `InsertNode` entries are also replayed into `PLAYER_REF`'s
+    /// drawn models so weapon-attached helper nodes (e.g. `##SightingNode|^##SightHelper`)
+    /// appear in the equipped weapon hierarchy [design].
     pub(crate) fn insert_runtime_nodes(&mut self) {
         if self.jippp.nodes.is_empty() {
             return;
         }
+        let equipped_weapon = crate::functions::items::equipped_weapon(self, FormId::PLAYER_REF);
         let wanted: Vec<(FormId, String)> = self.jippp.nodes.iter().flat_map(|(f, l)| l.iter().filter(|n| !n.attached).map(|n| (*f, n.spec.clone()))).collect();
         for (f, spec) in wanted {
             let Some((target, what)) = spec.split_once('|') else { continue };
@@ -80,6 +94,9 @@ impl Game<'_> {
                 None => (false, what),
             };
             self.scene.insert_node(f, target, name, as_parent);
+            if Some(f) == equipped_weapon && f != FormId::PLAYER_REF {
+                self.scene.insert_node(FormId::PLAYER_REF, target, name, as_parent);
+            }
         }
     }
 }

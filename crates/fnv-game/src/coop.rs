@@ -98,6 +98,13 @@ fn guest_lines(data: &GameData) -> BTreeSet<FormId> {
 // scripts), so each fires once per world. `player.HasPerk` and `player.GetItemCount` stay
 // the host's.
 //
+// Ambient creatures count too (a perched bird that takes off when someone comes near): the
+// script of a placed creature that names no story and reacts to the player's distance in
+// a GameMode block takes the nearest player's distance as the encounters' do, so such a
+// creature reacts to a guest as it does to the host. Without it the creature sat still
+// beside a guest while the host was far off, and it was still there when the guest walked
+// up to it [design, #6205].
+//
 // Which scripts are encounters is read from the load order's scripts themselves
 // ([`find_coop_encounters`]), so a mod's encounters built the same way count too:
 // - **A core:** a script, on a placed reference or a quest, that names no story (no
@@ -149,6 +156,8 @@ struct EncounterFacts {
     controls: BTreeSet<FormId>,
     /// One of its blocks makes it a core.
     core: bool,
+    /// A GameMode block asks the player's distance.
+    near: bool,
 }
 
 /// One block's calls and its use of GameDaysPassed.
@@ -241,6 +250,7 @@ fn encounter_facts(g: &Game, unit: &Compiled, days: Option<FormId>) -> Encounter
         let starts_off = enabled.iter().all(|r| g.world.placed.get(*r).is_some_and(|p| p.initially_disabled()));
         let trigger = event == Some(crate::game::event::ON_TRIGGER_ENTER) && by_player && enabled.len() >= 2 && starts_off;
         f.core |= respawn || ambush || trigger;
+        f.near |= event == Some(crate::game::event::GAME_MODE) && near;
     }
     f
 }
@@ -303,6 +313,14 @@ fn find_coop_encounters(g: &Game) -> BTreeSet<FormId> {
     let core_holders: BTreeSet<FormId> = cores.iter().filter_map(|s| holders.get(s)).flatten().copied().collect();
     let controlled: BTreeSet<FormId> = cores.iter().filter_map(|s| facts.get(s)).flat_map(|f| f.controls.iter().copied()).collect();
     let mut out: BTreeSet<FormId> = cores.intersection(&on_refs).copied().collect();
+    // Ambient creatures: a script on placed creatures only (ACRE), no story, that reacts to
+    // the player's distance and names nothing the story names.
+    let creature_script = |s: &FormId| holders.get(s).is_some_and(|h| !h.is_empty() && h.iter().all(|r| g.world.placed.get(*r).is_some_and(|p| &p.sig == b"ACRE")));
+    for (s, f) in &facts {
+        if f.near && !f.story && f.quests.is_empty() && f.controls.is_disjoint(&named) && creature_script(s) {
+            out.insert(*s);
+        }
+    }
     for (s, f) in &facts {
         if cores.contains(s) || !on_refs.contains(s) || f.story || !f.quests.is_subset(&core_quests) {
             continue;
@@ -980,6 +998,36 @@ impl Game<'_> {
             .chain(self.coop_actors.keys().copied())
             .filter_map(|p| self.space_pos(p).filter(|(s, _)| *s == space).map(|(_, q)| (p, (0..3).map(|i| (q[i] - at[i]).powi(2)).sum::<f32>().sqrt())))
             .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Whether (and why) `actor`, one of the host's actors that the host simulates away from every
+    /// drawn place (`nvforever` `coop::far_combat`), starts a fight with the guest's actor
+    /// `guest` standing `distance` units off [design, #6205]:
+    /// - one that would attack the guest by the rules of [`Game::would_attack`]: the players
+    ///   are one side there (a guest's actor is taken for the player), and the guest's own
+    ///   grudges and the guest's own StartCombat count for it as the host's do;
+    /// - one whose AI data gives an aggro radius that it attacks within half of, without
+    ///   warning (`crate::aggro`), unless it is the guest's ally or friend, its package
+    ///   allows no such behaviour, or it is down, restrained or a teammate.
+    ///
+    /// An Unaggressive creature with neither (a perched bird, a grazing herd) never starts a
+    /// fight with a guest on its own. Before this only the host's own relations were asked
+    /// (`would_attack` towards the host's player), so what a guest had done to a creature out
+    /// here (a grudge from its hit) was not read.
+    pub fn far_fight_starts(&mut self, actor: FormId, guest: FormId, distance: f32) -> Option<String> {
+        if !self.is_coop_actor(guest) || self.is_dead(actor) {
+            return None;
+        }
+        if self.would_attack(actor, guest) {
+            return Some(self.combat_reason(actor, guest));
+        }
+        let out = self.extra.get(&actor).is_some_and(|e| e.dead || e.out_cold() || e.restrained || e.teammate);
+        let radius = self.aggro_radius(actor)?;
+        (!out
+            && f64::from(distance) <= radius * crate::aggro::AGGRO_ATTACK_SHARE
+            && !matches!(self.reaction_to(actor, guest), crate::provocation::ALLY | crate::provocation::FRIEND)
+            && self.package_allows_aggro(actor))
+        .then(|| format!("it is {distance:.0} units from the guest, inside half its aggro radius of {radius:.0}: it attacks without a warning"))
     }
 
     /// The distance from `t` to the nearest player ([`Game::nearest_player`]).

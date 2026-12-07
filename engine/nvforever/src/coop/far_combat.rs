@@ -176,14 +176,16 @@ pub(super) fn far_fights(
                 let near = guests.iter().filter(|g| g.2 == space && dist(g.3) <= SIGHT).min_by(|a, b| dist(a.3).total_cmp(&dist(b.3))).copied();
                 // One that does not attack on sight but has an aggro radius attacks a guest
                 // inside its no-warning share of it (`fnv_game::aggro`; the warnings
-                // themselves need detection, which these actors have not).
-                let aggro = |g: &fnv_game::game::Game<'_>, d: f32| g.aggro_radius(me).is_some_and(|r| f64::from(d) <= r * fnv_game::aggro::AGGRO_ATTACK_SHARE);
-                match near {
-                    Some(g) if game.would_attack(me, FormId::PLAYER_REF) || aggro(&*game, dist(g.3)) => {
+                // themselves need detection, which these actors have not). Whether this one
+                // fights that guest is `Game::far_fight_starts`'s rule: an Unaggressive
+                // creature starts nothing on its own.
+                match near.and_then(|g| game.far_fight_starts(me, g.1, dist(g.3)).map(|why| (g, why))) {
+                    Some((g, why)) => {
                         game.start_combat(me, g.1);
+                        info!("hostility: {me} against player {}: {why}", g.0 + 1);
                         Some(g)
                     }
-                    _ => None,
+                    None => None,
                 }
             }
         };

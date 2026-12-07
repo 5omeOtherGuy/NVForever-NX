@@ -47,6 +47,7 @@ mod destruction_stage_blocks;
 mod dialogue_data;
 mod dialogue;
 mod coop_encounters;
+mod unaggressive_creatures_coop;
 mod coop_kills;
 mod difficulty;
 mod effect_updates;

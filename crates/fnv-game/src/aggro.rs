@@ -205,3 +205,20 @@ impl Game<'_> {
         (self.provocations.aggro_inside.contains(&actor) || turning || self.crimes.warning_now.contains(&actor)).then_some(FormId::PLAYER_REF)
     }
 }
+
+/// `[actor].GetActorAggroRadiusViolated` (`0x1076`, condition index 118): 1 while the
+/// player is violating `actor`'s aggro radius or `actor` holds an active aggro warning
+/// [documented: GECK wiki GetActorAggroRadiusViolated].
+pub fn get_actor_aggro_radius_violated(
+    g: &mut Game,
+    ctx: &crate::functions::Ctx,
+    _a: &crate::functions::Args,
+) -> Result<fnv_script::vm::Value, String> {
+    let Some(actor) = ctx.subject().ok().filter(|&r| r != FormId(0)) else {
+        return Ok(fnv_script::vm::Value::ZERO);
+    };
+    crate::functions::yes(
+        g.provocations.aggro_inside.contains(&actor)
+            || g.provocations.aggro_warnings.contains_key(&actor),
+    )
+}

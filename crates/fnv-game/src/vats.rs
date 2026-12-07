@@ -89,6 +89,19 @@ pub struct VatsState {
     pub player_damage_mult: Option<f32>,
 }
 
+/// The ITR event for a transition into or out of firing playback.
+pub fn itr_playback_event(was_firing: bool, is_firing: bool) -> Option<(&'static str, &'static str)> {
+    match (was_firing, is_firing) {
+        (false, true) => Some(("itr:onvatsenter", "ITR:OnVATSEnter")),
+        (true, false) => Some(("itr:onvatsleave", "ITR:OnVATSLeave")),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "vats/itr_playback_tests.rs"]
+mod itr_playback_tests;
+
 impl Game<'_> {
     /// The engine's VATS mode state and the shot leaving now (only while firing).
     pub fn set_vats(&mut self, mode: u8, shot: Option<VatsShot>) {

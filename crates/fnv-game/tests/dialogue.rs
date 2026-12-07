@@ -2418,9 +2418,14 @@ fn run_immediately_runs_both_results_when_the_line_is_picked() {
     set_global(&mut g, G_OUT, 0.0);
     assert_eq!(pick(&mut g, T_TOP2), FormId(E_NOW));
     assert_eq!(out(&g), 12.0);
+    let speaker = g.dialogue_actor().unwrap();
+    let ctx = fnv_game::game::RunCtx { self_ref: Some(speaker), ..Default::default() };
+    let source = "Begin Function {}\nSetFunctionValue (GetCurrentDialogue)\nEnd\n";
+    assert_eq!(g.run_query(source, ctx).unwrap(), fnv_script::vm::XVal::Str("Now".into()));
     set_global(&mut g, G_OUT, 0.0);
     listen(&mut g);
     assert_eq!(out(&g), 0.0);
+    assert_eq!(g.run_query(source, ctx).unwrap(), fnv_script::vm::XVal::Str(String::new()));
     // The entry is now shaded: the actor has said that line.
     let c = g.dialogue_choices().iter().find(|c| c.topic == FormId(T_TOP2)).unwrap();
     assert!(c.darkened);

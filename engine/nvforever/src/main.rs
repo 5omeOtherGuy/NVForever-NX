@@ -1398,6 +1398,8 @@ fn report_mo2_folders(args: &Args) -> Vec<(std::path::PathBuf, &'static str)> {
 
 /// Start the engine from the desktop command line.
 pub fn run() -> AppExit {
+    // The opt-in mimalloc build's purge delay (crash.rs); nothing in a default build.
+    crash::tune_allocator();
     // Started as this run's exit watcher (exit_watch.rs): wait for the game's process, no game.
     if exit_watch::run_if_watcher() {
         return AppExit::Success;
@@ -2291,7 +2293,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         info!(
             "authored reflections: {}",
             match (reflections, authored) {
-                (true, true) if physical_pbr && reflection_run => "on (authored materials reflect the world camera's cube once the reflection gate is in; under Physical lighting the cube then takes the sky's image-based light's place and every surface takes flat ambient)",
+                (true, true) if physical_pbr && reflection_run => "on (authored materials reflect the world camera's cube; under Physical lighting every surface keeps the sky's diffuse image-based light and the rest reflect the sky's diffuse cube)",
                 (true, true) if physical_pbr => "on, but no authored set in the mount reads a cube (Physical lighting: the sky's image-based light reaches every surface)",
                 (true, true) => "on (authored materials reflect the world camera's cube where the mount has authored sets)",
                 (true, false) => "off (Authored materials is off)",
@@ -3522,12 +3524,10 @@ fn script_weather(mut script: Option<ResMut<nvf_play::script::ScriptState>>, wor
     }
 }
 
-/// Publish this bridge pass's sky observation; clock/fade scheduling stays unchanged.
+/// Publish a confirmed sky observation even when it matches the game's cold-start seed.
 fn report_script_weather(g: &mut fnv_game::Game<'_>, sky: &sky::SkyState) {
     let (shown, raining) = (fnv_sim::FormId(sky.weather.form_id), sky.raining());
-    if g.weather.shown != Some(shown) || g.weather.raining != raining {
-        g.set_shown_weather(shown, raining);
-    }
+    g.set_shown_weather(shown, raining);
     // Progress changes even while the shown form and stable-rain flag do not.
     g.set_shown_weather_sample(sky.fade, sky.weather.classification, sky.prev.is_none());
 }
@@ -3845,6 +3845,65 @@ mod tests {
     fn a_refused_load_is_told_on_the_main_menu_only() {
         assert_eq!(parse(&["--play", "--menu", "--load-refused=old: why"]).load_refused.as_deref(), Some("old: why"));
         assert!(Args::try_parse_from(["nvforever", "--play", "--load-refused=old: why"]).is_err());
+    }
+
+    #[test]
+    fn itr_weather_bridge_confirms_the_matching_seed_before_the_first_change() {
+        use bevy::prelude::{App, Update};
+        use fnv_game::weather::NV_DEFAULT_WEATHER;
+        use nvf_play::script::ScriptState;
+
+        // The game seeds NVDefaultWeather when the authored load order contains it.
+        let record = |sig: &[u8], flags: u32, id: u32, payload: &[u8]| {
+            [
+                sig, &(payload.len() as u32).to_le_bytes(), &flags.to_le_bytes(),
+                &id.to_le_bytes(), &[0; 4], &15u16.to_le_bytes(), &[0; 2], payload,
+            ].concat()
+        };
+        let header = [
+            b"HEDR".as_slice(), &12u16.to_le_bytes(), &1.34f32.to_le_bytes(),
+            &0i32.to_le_bytes(), &0x800u32.to_le_bytes(),
+        ].concat();
+        let mut bytes = record(b"TES4", 1, 0, &header);
+        const NEXT: u32 = 0x0012_37D7;
+        let mut weathers = record(b"WTHR", 0, NV_DEFAULT_WEATHER.0, &[]);
+        weathers.extend(record(b"WTHR", 0, NEXT, &[]));
+        bytes.extend([
+            b"GRUP".as_slice(), &((24 + weathers.len()) as u32).to_le_bytes(), b"WTHR",
+            &0i32.to_le_bytes(), &[0; 8], &weathers,
+        ].concat());
+        let plugin = fnv_esm::Plugin::parse(&bytes, "WeatherFixture.esm".into()).unwrap();
+        let mut script = ScriptState::over_plugins(&[plugin]);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        let mut sky = crate::sky::authored_session_sky();
+        sky.weather.form_id = NV_DEFAULT_WEATHER.0;
+        sky.weather.classification = 1;
+        sky.prev = None;
+        sky.fade = 1.0;
+        assert_eq!(game.weather.shown, Some(NV_DEFAULT_WEATHER));
+        assert_eq!(game.weather.raining, sky.raining());
+        game.run_source(r#"SetEventHandler "ITR:OnWeatherChange" (Begin Function {ref oldWeather, ref newWeather}
+PrintC "%i|%i" oldWeather newWeather
+End)"#, Default::default()).unwrap();
+
+        let mut app = App::new();
+        app.insert_resource(script)
+            .insert_resource(sky)
+            .add_systems(Update, super::script_weather);
+        app.update();
+        {
+            let mut script = app.world_mut().resource_mut::<ScriptState>();
+            let game = &mut script.rt.as_mut().unwrap().game;
+            game.tick();
+            assert!(game.console_out.is_empty());
+        }
+        app.world_mut().resource_mut::<crate::sky::SkyState>().weather.form_id = NEXT;
+        app.update();
+        app.update();
+        let mut script = app.world_mut().resource_mut::<ScriptState>();
+        let game = &mut script.rt.as_mut().unwrap().game;
+        game.tick();
+        assert_eq!(game.console_out, ["00064609|001237D7"]);
     }
 
     #[test]

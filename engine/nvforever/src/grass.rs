@@ -113,6 +113,16 @@ impl MaterialExtension for GrassSway {
         // Grass fades in and out with its cell (fade.rs).
         nvf_assets::fade_prepass(descriptor, key.mesh_key);
         nvf_assets::enable_foliage_canopy(descriptor);
+        if nvf_assets::authored::physical_pbr()
+            && nvf_assets::authored::sss_enabled()
+            && !descriptor.vertex.shader_defs.contains(&"PREPASS_PIPELINE".into())
+        {
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                if !fragment.shader_defs.contains(&"NVF_FOLIAGE_SSS".into()) {
+                    fragment.shader_defs.push("NVF_FOLIAGE_SSS".into());
+                }
+            }
+        }
         if !GRASS_READS_AMBIENT_OCCLUSION {
             nvf_assets::ambient_occlusion_opt_out(descriptor);
         }
@@ -206,6 +216,13 @@ pub struct GrassChunk {
     centre: Vec3,
     radius: f32,
     plants: u32,
+}
+
+#[cfg(test)]
+impl GrassChunk {
+    pub(crate) fn test_stub() -> Self {
+        Self { centre: Vec3::ZERO, radius: 1.0, plants: 1 }
+    }
 }
 
 /// On a cell whose grass was not grown because grass was switched off: what growing it
@@ -424,16 +441,22 @@ impl GrassCtx<'_> {
         if let Some(fires) = self.fires.as_deref_mut().filter(|_| !grown.patches.is_empty()) {
             fires.fires.add_fuel(grid, grown.patches);
         }
+        let cast_shadows = nvf_assets::authored::physical_pbr();
         for (mesh, material, chunk) in grown.chunks {
-            commands.entity(cell).with_child((
-                Mesh3d(models.meshes.add(mesh)),
-                MeshMaterial3d(material),
-                Transform::IDENTITY,
-                chunk,
-                // The plants are small and many: they take the sun's shadows but
-                // cast none [chosen].
-                NotShadowCaster,
-            ));
+            commands.entity(cell).with_children(|parent| {
+                let mut child = parent.spawn((
+                    Mesh3d(models.meshes.add(mesh)),
+                    MeshMaterial3d(material),
+                    Transform::IDENTITY,
+                    chunk,
+                ));
+                if !cast_shadows {
+                    // Display-value mode: plants take the sun's shadows but cast none [chosen].
+                    // Under Physical lighting grass casts near-field Cascade-0 shadows only
+                    // (sky.rs `sun_casters_over_slice` strips GrassChunk from cascades 1+).
+                    child.insert(NotShadowCaster);
+                }
+            });
         }
     }
 

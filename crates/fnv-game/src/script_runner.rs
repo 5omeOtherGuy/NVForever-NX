@@ -28,6 +28,13 @@ pub const UDF_FOLDER: &str = "nvse\\user_defined_functions";
 /// to ..\Data\NVSE\plugins\scripts\"].
 pub const FOLDER: &str = "nvse\\plugins\\scripts";
 
+/// Step budget for one-shot Script Runner files (`gr_`, `gl_`, `gn_`, `ln_`, `gx_`)
+/// [design: startup/load scripts routinely iterate all 30,000–60,000+ loaded `CELL`,
+/// `LIGH`, or item forms in a single finite loop (~160k–1.5M+ VM statements on FNV/TTW),
+/// exceeding the 100,000-statement per-frame guard while still bounding runaway infinite
+/// loops cleanly].
+pub const SCRIPT_RUNNER_MAX_STEPS: u64 = 5_000_000;
+
 /// A file that takes this long to compile and run is named in the log [engineering choice:
 /// 219 files of Nuclear Sunset held the loading screen ~80 s on 2026-11-25 (log
 /// nvforever-20261125-142835-8120.log), most well under this].

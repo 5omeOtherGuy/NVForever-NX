@@ -371,7 +371,7 @@ mod tests {
     use super::*;
 
     fn note(text: &str, seconds: Option<f32>) -> Note {
-        Note { text: text.into(), icon: None, seconds }
+        Note { text: text.into(), seconds, ..Note::default() }
     }
 
     /// Letters that take 17, spaces 13, lines of 36: about the game's font 7.

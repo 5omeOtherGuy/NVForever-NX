@@ -7,7 +7,7 @@ use crate::pipboy::{FlatScreen,PageBody,SCREEN_CROP};
 
 #[derive(Resource,Default)]
 struct Seen {asks:Vec<u32>,go:Vec<u32>,pip:Vec<PipBoyInput>}
-fn hear(mut asks:MessageReader<FastTravelAsk>,mut go:MessageReader<FastTravelGo>,mut pip:MessageReader<PipBoyInput>,mut seen:ResMut<Seen>) {
+fn hear(mut asks:MessageReader<FastTravelAsk>,mut go:MessageReader<FastTravelConfirmed>,mut pip:MessageReader<PipBoyInput>,mut seen:ResMut<Seen>) {
     seen.asks.extend(asks.read().map(|m|m.0));seen.go.extend(go.read().map(|m|m.0));seen.pip.extend(pip.read().copied());
 }
 #[derive(Resource,Default)]struct TestGate {blocked:bool,layout:u64,consumed:usize}
@@ -32,7 +32,7 @@ pub(crate) fn scene(tab:usize,density:f32,zoom:f32)->(App,Entity) {
         .init_resource::<TouchMap>().init_resource::<TestGate>().init_resource::<Seen>()
         .init_resource::<crate::touch_safe_area::SafeInsets>()
         .add_message::<TouchInput>().add_message::<MenuInput>().add_message::<PipBoyInput>()
-        .add_message::<FastTravelAsk>().add_message::<FastTravelGo>()
+        .add_message::<FastTravelAsk>().add_message::<FastTravelConfirmed>()
         .add_message::<crate::pipboy::data::SummonCompanions>()
         .add_systems(PreUpdate,ingress.before(bevy::input::InputSystems))
         .add_systems(Update,(crate::pipboy::flat_screen,crate::pipboy::flat_pointer,draw,hear).chain())

@@ -512,7 +512,7 @@ impl<'t, 'h> Vm<'t, 'h> {
         };
         let Some((b, is_else)) = body else { return Ok(Flow::Normal) };
         match self.list_resume(b, is_else, &at[1..])? {
-            Flow::GoTo(n) => match label_at(stmts, n) {
+            Flow::GoTo(n) => match resolve_label(stmts, &[], i, n) {
                 Some(to) => return self.list_from(stmts, in_else, to),
                 None => return Ok(Flow::GoTo(n)),
             },
@@ -658,6 +658,7 @@ impl<'t, 'h> Vm<'t, 'h> {
     /// [`Vm::list`] from the statement at `start`.
     fn list_from(&mut self, stmts: &[Stmt], in_else: bool, start: usize) -> Result<Flow, VmError> {
         let mut i = start;
+        let mut seen_labels: Vec<(i32, usize)> = Vec::new();
         while i < stmts.len() {
             self.step()?;
             let mark = self.skips;
@@ -690,7 +691,7 @@ impl<'t, 'h> Vm<'t, 'h> {
                     let body = taken.or(otherwise.as_ref().map(|o| (o, true, arms.len())));
                     if let Some((b, is_else, k)) = body {
                         match self.list(b, is_else)? {
-                            Flow::GoTo(n) => match label_at(stmts, n) {
+                            Flow::GoTo(n) => match resolve_label(stmts, &seen_labels, i, n) {
                                 Some(at) => {
                                     i = at;
                                     continue;
@@ -737,42 +738,63 @@ impl<'t, 'h> Vm<'t, 'h> {
                 // Each round counts against the step budget, so a loop that never ends
                 // stops the script there [decision: what the original does is to be
                 // observed, extender-core-tasks.md B4].
-                Stmt::While { cond, body } => loop {
-                    self.step()?;
-                    let go = match self.xeval_truthy(cond) {
-                        Ok((_, truthy)) => truthy,
-                        Err(err @ (VmError::Type(_) | VmError::MissingElement(_) | VmError::NotBuilt(_) | VmError::Expression(_) | VmError::Host(_))) if !self.opts.strict => {
-                            self.skip(&err);
-                            false
+                Stmt::While { cond, body } => {
+                    let mut goto_target = None;
+                    loop {
+                        self.step()?;
+                        let go = match self.xeval_truthy(cond) {
+                            Ok((_, truthy)) => truthy,
+                            Err(err @ (VmError::Type(_) | VmError::MissingElement(_) | VmError::NotBuilt(_) | VmError::Expression(_) | VmError::Host(_))) if !self.opts.strict => {
+                                self.skip(&err);
+                                false
+                            }
+                            Err(err) => return Err(err),
+                        };
+                        if self.host.take_return() {
+                            return Ok(Flow::Return);
                         }
-                        Err(err) => return Err(err),
-                    };
-                    if self.host.take_return() {
-                        return Ok(Flow::Return);
+                        if !go {
+                            break;
+                        }
+                        self.no_wait += 1;
+                        let f = self.list(body, false);
+                        self.no_wait -= 1;
+                        match f? {
+                            Flow::Return => return Ok(Flow::Return),
+                            Flow::Break => break,
+                            Flow::GoTo(n) => match resolve_label(stmts, &seen_labels, i, n) {
+                                Some(at) => {
+                                    goto_target = Some(at);
+                                    break;
+                                }
+                                None => return Ok(Flow::GoTo(n)),
+                            },
+                            Flow::Normal | Flow::Leave | Flow::Continue | Flow::Wait => {}
+                        }
                     }
-                    if !go {
-                        break;
+                    if let Some(at) = goto_target {
+                        i = at;
+                        continue;
                     }
-                    self.no_wait += 1;
-                    let f = self.list(body, false);
-                    self.no_wait -= 1;
-                    match f? {
-                        Flow::Return => return Ok(Flow::Return),
-                        Flow::Break => break,
-                        f @ Flow::GoTo(_) => return Ok(f),
-                        Flow::Normal | Flow::Leave | Flow::Continue | Flow::Wait => {}
-                    }
-                },
+                }
                 Stmt::ForEach { head, body } => {
                     self.no_wait += 1;
                     let f = self.foreach(head, body);
                     self.no_wait -= 1;
-                    if let f @ (Flow::Return | Flow::GoTo(_)) = f? {
-                        return Ok(f);
+                    match f? {
+                        Flow::Return => return Ok(Flow::Return),
+                        Flow::GoTo(n) => match resolve_label(stmts, &seen_labels, i, n) {
+                            Some(at) => {
+                                i = at;
+                                continue;
+                            }
+                            None => return Ok(Flow::GoTo(n)),
+                        },
+                        _ => {}
                     }
                 }
-                Stmt::Label { .. } => {}
-                Stmt::GoTo { n } => match label_at(stmts, *n) {
+                Stmt::Label { n } => record_label(&mut seen_labels, *n, i),
+                Stmt::GoTo { n } => match resolve_label(stmts, &seen_labels, i, *n) {
                     Some(at) => {
                         i = at;
                         continue;
@@ -1696,6 +1718,13 @@ impl Vm<'_, '_> {
                 match op {
                     XUnary::Neg => XVal::Num(-v.num()?),
                     XUnary::Not => unreachable!(),
+                    // [design] 64-bit signed truncating complement alongside `&`, `|`, `<<`, `>>`,
+                    // mapping non-finite (`NaN`/`±Inf`) operands to `0` (`~0 = -1`).
+                    XUnary::BitNot => {
+                        let n = v.num()?;
+                        let bits = if n.is_finite() { n.trunc() as i64 } else { 0 };
+                        XVal::Num((!bits) as f64)
+                    }
                     XUnary::Stringize => XVal::Str(match v {
                         XVal::Array(id) => self.stringize_array(id)?,
                         other => self.text_of(&other)?,
@@ -1801,6 +1830,15 @@ impl Vm<'_, '_> {
                 xbinary(*op, a, b)?
             }
             XExpr::Assign { op, target, value } if !matches!(target.as_ref(), XExpr::Var { .. }) => {
+                // `let s[i] := v` / `let s[a:b] := v` on a `string_var`
+                // [documented: NVSE Expressions, Subscript / Slice].
+                if let XExpr::Binary { op: XOp::Subscript, l, r } = target.as_ref() {
+                    if let XExpr::Var { var, .. } = l.as_ref() {
+                        if self.host.var_kind(var) == VarKind::String {
+                            return self.assign_string_subscript(var, r, *op, value);
+                        }
+                    }
+                }
                 // `let a[k] := v`, `let m->key := v` [documented: Let; NVSE Expressions].
                 let (holder, key) = match target.as_ref() {
                     XExpr::Binary { op: XOp::Subscript, l, r } => (self.xeval(l)?, self.xeval(r)?),
@@ -2084,6 +2122,60 @@ impl Vm<'_, '_> {
         Ok(())
     }
 
+    /// `let s[i] := v` and `let s[a:b] := v` on a `string_var` [documented: NVSE
+    /// Expressions, Subscript / Slice]: positive and negative character indices match the
+    /// read path (`position` / inclusive clamped slice); empty string deletes the indexed
+    /// span, multi-character string splices in place, and out-of-bounds indices leave the
+    /// string unchanged without panicking [hypothesis: splice and out-of-bounds no-op].
+    fn assign_string_subscript(
+        &mut self,
+        var: &VarRef,
+        index: &XExpr,
+        op: XAssign,
+        value: &XExpr,
+    ) -> Result<XVal, VmError> {
+        let XVal::Str(cur) = self.read_var(var)? else {
+            return Err(VmError::Type("a string variable takes a string (use $)".into()));
+        };
+        let mut chars: Vec<char> = cur.chars().collect();
+        let range = if let XExpr::Binary { op: XOp::Slice, l: lo, r: hi } = index {
+            let (a, b) = (self.xeval(lo)?.num()?, self.xeval(hi)?.num()?);
+            let n = chars.len() as i64;
+            let resolve = |x: f64| {
+                let idx = x.trunc() as i64;
+                if idx < 0 { n + idx } else { idx }
+            };
+            let (a, b) = (resolve(a), resolve(b));
+            if n == 0 || b < 0 || a >= n {
+                None
+            } else {
+                let lo = a.max(0) as usize;
+                let hi = b.min(n - 1) as usize;
+                (lo <= hi).then_some(lo..hi + 1)
+            }
+        } else {
+            let i = self.xeval(index)?.num()?;
+            position(i, chars.len()).map(|p| p..p + 1)
+        };
+        let rhs = self.xeval(value)?;
+        let v = match op {
+            XAssign::Set => rhs,
+            other => {
+                let slice: String = range.as_ref().map(|r| chars[r.clone()].iter().collect()).unwrap_or_default();
+                xbinary(assign_op(other), XVal::Str(slice), rhs)?
+            }
+        };
+        let XVal::Str(ref rep) = v else {
+            return Err(VmError::Type("a string variable takes a string (use $)".into()));
+        };
+        if let Some(rng) = range {
+            chars.splice(rng, rep.chars());
+            let updated: String = chars.into_iter().collect();
+            self.write_var(var, XVal::Str(updated))?;
+        }
+        Ok(v)
+    }
+
     /// `a[i:j]`: a copy of the elements from key i to key j, both included [documented:
     /// NVSE Expressions]; of the same kind [hypothesis].
     fn slice(&mut self, id: u32, lo: &XVal, hi: &XVal) -> Result<XVal, VmError> {
@@ -2210,6 +2302,7 @@ impl Vm<'_, '_> {
             }
         };
         let array_of = |v: &XVal| -> Option<u32> { if let XVal::Array(id) = v { Some(*id).filter(|&i| i != 0) } else { None } };
+        let is_null_array = |v: &XVal| matches!(v, XVal::Array(0)) || matches!(v, XVal::Num(x) if *x == 0.0);
         let num = |x: f64| Ok(XVal::Num(x));
         match n {
             "ar_construct" => {
@@ -2327,18 +2420,28 @@ impl Vm<'_, '_> {
                 num(if ok { 1.0 } else { 0.0 })
             }
             // [documented: Ar Erase] the key, a range `i:j`, or everything; a missing key
-            // erases nothing.
+            // erases nothing. An uninitialized (`Ar_Null` / `0`) array variable erases 0
+            // elements without aborting [design].
             "ar_erase" => {
                 let a = val(self, 0)?;
-                let id = array_of(&a).ok_or_else(|| VmError::Type("Ar_Erase of an empty array variable".into()))?;
-                let range = match c.args.get(1) {
+                let arg1 = match c.args.get(1) {
                     None => None,
-                    Some(XExpr::Binary { op: XOp::Slice, l, r }) => {
-                        let (lo, hi) = (self.xeval(l)?, self.xeval(r)?);
-                        Some((self.key_for(id, &lo)?, self.key_for(id, &hi)?))
+                    Some(XExpr::Binary { op: XOp::Slice, l, r }) => Some((self.xeval(l)?, Some(self.xeval(r)?))),
+                    Some(k) => Some((self.xeval(k)?, None)),
+                };
+                let Some(id) = array_of(&a) else {
+                    if is_null_array(&a) {
+                        return num(0.0);
                     }
-                    Some(k) => {
-                        let k = self.xeval(k)?;
+                    return Err(VmError::Type("Ar_Erase of something that is not an array".into()));
+                };
+                if self.store()?.array(id).is_none() {
+                    return num(0.0);
+                }
+                let range = match arg1 {
+                    None => None,
+                    Some((lo, Some(hi))) => Some((self.key_for(id, &lo)?, self.key_for(id, &hi)?)),
+                    Some((k, None)) => {
                         let k = self.key_for(id, &k)?;
                         Some((k.clone(), k))
                     }
@@ -2389,19 +2492,30 @@ impl Vm<'_, '_> {
                 let id = array_of(&a).ok_or_else(|| VmError::Type(format!("{n} of an empty array variable")))?;
                 Ok(XVal::Array(copy_array(self.store()?, id, n == "ar_deepcopy")))
             }
-            // [documented: Ar Find] optionally within a range of keys.
+            // [documented: Ar Find] optionally within a range of keys; an uninitialized
+            // (`Ar_Null` / `0`) array variable returns `Ar_BadNumericIndex` (`-99999.0`)
+            // [design].
             "ar_find" => {
                 let (v, a) = (val(self, 0)?, val(self, 1)?);
-                let id = array_of(&a).ok_or_else(|| VmError::Type("Ar_Find in an empty array variable".into()))?;
-                let range = match c.args.get(2) {
-                    Some(XExpr::Binary { op: XOp::Slice, l, r }) => {
-                        let (lo, hi) = (self.xeval(l)?, self.xeval(r)?);
-                        Some((self.key_for(id, &lo)?, self.key_for(id, &hi)?))
-                    }
+                let slice_vals = match c.args.get(2) {
+                    Some(XExpr::Binary { op: XOp::Slice, l, r }) => Some((self.xeval(l)?, self.xeval(r)?)),
                     _ => None,
                 };
+                let Some(id) = array_of(&a) else {
+                    if is_null_array(&a) {
+                        return num(BAD_NUMERIC_INDEX);
+                    }
+                    return Err(VmError::Type("Ar_Find in something that is not an array".into()));
+                };
+                if self.store()?.array(id).is_none() {
+                    return num(BAD_NUMERIC_INDEX);
+                }
+                let range = match slice_vals {
+                    Some((lo, hi)) => Some((self.key_for(id, &lo)?, self.key_for(id, &hi)?)),
+                    None => None,
+                };
                 let store = self.store()?;
-                let arr = store.array(id).ok_or_else(|| VmError::Type("Ar_Find in an empty array".into()))?;
+                let Some(arr) = store.array(id) else { return num(BAD_NUMERIC_INDEX) };
                 let inside = |k: &XKey| range.as_ref().is_none_or(|(lo, hi)| k.cmp(lo) != std::cmp::Ordering::Less && k.cmp(hi) != std::cmp::Ordering::Greater);
                 Ok(arr.entries.iter().find(|e| inside(&e.0) && same(&e.1, &v)).map(|e| e.0.value()).unwrap_or_else(|| arr.bad_index()))
             }
@@ -2523,12 +2637,18 @@ impl Vm<'_, '_> {
                 let es = (0..count.min(MAX_ELEMENTS)).map(|i| (XKey::Num(i as f64), v.clone())).collect();
                 Ok(XVal::Array(self.store()?.new_array(ArrayKind::List, es)))
             }
-            // [documented: Ar Unique] the first of each value, in its place.
+            // [documented: Ar Unique] the first of each value, in its place; an
+            // uninitialized (`Ar_Null` / `0`) array variable returns `Ar_Null` [design].
             "ar_unique" => {
                 let a = val(self, 0)?;
-                let id = array_of(&a).ok_or_else(|| VmError::Type("Ar_Unique of an empty array variable".into()))?;
+                let Some(id) = array_of(&a) else {
+                    if is_null_array(&a) {
+                        return Ok(XVal::Array(0));
+                    }
+                    return Err(VmError::Type("Ar_Unique of something that is not an array".into()));
+                };
                 let store = self.store()?;
-                let arr = store.array(id).cloned().ok_or_else(|| VmError::Type("Ar_Unique of an empty array".into()))?;
+                let Some(arr) = store.array(id).cloned() else { return Ok(XVal::Array(0)) };
                 let mut kept: Vec<(XKey, XVal)> = Vec::new();
                 for e in arr.entries {
                     if !kept.iter().any(|k| same(&k.1, &e.1)) {
@@ -3277,17 +3397,27 @@ impl Vm<'_, '_> {
             }
             // The extender's math [documented: each page; the trigonometric functions in
             // degrees, observed: `Sin 90 > 0.5` is 1 in the original game].
-            "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "log" | "log10" | "exp" | "floor" | "ceil"
-            | "squareroot" | "sqrt" => {
+            // `dSin`/`dCos`/`dTan`/`dASin`/`dACos`/`dATan` follow OBSE degree-mode
+            // aliases [documented: https://obse.silverlock.org/obse_command_doc.html
+            // (`(sin:float) dsin arg:float`, `dcos`, `dtan`, `dasin`, `dacos`, `datan`,
+            // "All of the trig functions now use degrees")]; 1-arg degree-only
+            // signatures, unprobed `|x| > 1` / `NaN` returning `NaN` (matching
+            // `asin`/`acos` rather than JIP `fasin`/`facos` clamping), and xNVSE
+            // runtime presence are [hypothesis]/[design].
+            "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "dsin" | "dcos" | "dtan" | "dasin" | "dacos" | "datan" | "sinh" | "cosh"
+            | "tanh" | "log" | "log10" | "exp" | "floor" | "ceil" | "squareroot" | "sqrt" => {
                 let x = val(self, 0)?.num()?;
                 let d = x.to_radians();
                 XVal::Num(match n {
                     "sin" => if opt(self, 1)?.is_some_and(|v| v.truthy()) { x.asin().to_degrees() } else { d.sin() },
                     "cos" => if opt(self, 1)?.is_some_and(|v| v.truthy()) { x.acos().to_degrees() } else { d.cos() },
                     "tan" => if opt(self, 1)?.is_some_and(|v| v.truthy()) { x.atan().to_degrees() } else { d.tan() },
-                    "asin" => x.asin().to_degrees(),
-                    "acos" => x.acos().to_degrees(),
-                    "atan" => x.atan().to_degrees(),
+                    "dsin" => d.sin(),
+                    "dcos" => d.cos(),
+                    "dtan" => d.tan(),
+                    "asin" | "dasin" => x.asin().to_degrees(),
+                    "acos" | "dacos" => x.acos().to_degrees(),
+                    "atan" | "datan" => x.atan().to_degrees(),
                     "sinh" => x.sinh(),
                     "cosh" => x.cosh(),
                     "tanh" => x.tanh(),
@@ -3912,6 +4042,8 @@ impl Vm<'_, '_> {
                 self.host.no_reference_call(lname, on, c);
                 Err(VmError::NoReference(lname.to_string()))
             },
+            // A missing or null GetCurrentDialogue receiver aborts the script [observed].
+            Some(Err(e)) if lname == "getcurrentdialogue" => Err(VmError::RuntimeAbort(e)),
             Some(r) => r.map(Some).map_err(VmError::Host),
             None => Ok(None),
         }
@@ -3973,9 +4105,35 @@ fn out_params(lname: &str) -> Option<&'static [usize]> {
     })
 }
 
-/// Where `Label n` stands in a statement list.
-fn label_at(stmts: &[Stmt], n: i32) -> Option<usize> {
-    stmts.iter().position(|s| matches!(s, Stmt::Label { n: m } if *m == n))
+/// Record the statement index where `Label n` just executed in the current statement list,
+/// overwriting any earlier occurrence of the same label number.
+fn record_label(seen: &mut Vec<(i32, usize)>, n: i32, at: usize) {
+    if let Some(entry) = seen.iter_mut().find(|(m, _)| *m == n) {
+        entry.1 = at;
+    } else {
+        seen.push((n, at));
+    }
+}
+
+/// Resolve `GoTo n` from statement index `ip` in `stmts`:
+/// 1. If `Label n` has already executed in this statement list, jump to its most recently
+///    executed index (so consecutive loops reusing the same label number each jump to their
+///    own `Label`).
+/// 2. Otherwise search backward (`stmts[..ip]`) for the nearest preceding `Label n` (e.g.
+///    when resuming after `ScriptWait`, where `seen` starts empty).
+/// 3. Finally fall back to searching forward (`stmts[ip + 1..]`) for a not-yet-executed
+///    `Label n` when no preceding `Label n` exists.
+fn resolve_label(stmts: &[Stmt], seen: &[(i32, usize)], ip: usize, n: i32) -> Option<usize> {
+    if let Some(&(_, at)) = seen.iter().find(|(m, _)| *m == n) {
+        return Some(at);
+    }
+    if let Some(at) = stmts.get(..ip).and_then(|head| head.iter().rposition(|s| matches!(s, Stmt::Label { n: m } if *m == n))) {
+        return Some(at);
+    }
+    stmts
+        .get(ip + 1..)
+        .and_then(|tail| tail.iter().position(|s| matches!(s, Stmt::Label { n: m } if *m == n)))
+        .map(|k| ip + 1 + k)
 }
 
 /// The binary operator of a compound assignment.

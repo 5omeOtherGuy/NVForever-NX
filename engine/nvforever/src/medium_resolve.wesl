@@ -299,7 +299,8 @@ fn medium_resolve(in: FullscreenVertexOutput) -> ResolveOutput {
             spread += ray_w[i] * d * d;
         }
         let sd = sqrt(spread / weight_sum);
-        let ramp = smoothstep(resolve.params.y, resolve.params.z, motion);
+        let flash_boost = clamp(resolve.clamp_mode.w, 0.0, 1.0);
+        let ramp = max(smoothstep(resolve.params.y, resolve.params.z, motion), flash_boost);
         hist = medium_clip(h, lo, hi, mean, sd, ramp, resolve.clamp_mode);
         moved = length(hist - h);
         // Last frame's distance in this frame's camera's terms: the point on

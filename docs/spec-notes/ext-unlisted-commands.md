@@ -236,15 +236,56 @@ CCCSavedForm gives no form without the mod [observed: cmd1.savedform.0-9]. CCCSe
 CCCSetString, CCCSetTrait, CCCSetEquipped, CCCSetNCCS, CCCSMS, CCCSetFollowState, CCCSayTo
 and CCCRunResultScripts answer 0 [observed: cmd2.setfloat … runresult]. The mod's scripts
 pass them its HUD settings by index and its orders to the companions (its HUD file
-`cccHUD.xml` has traits such as `_NumHired` and `_Layout` that match the variables passed
-[hypothesis]). CCCLoadNCCS and CCCOnLoad were not called (they may expect the mod's data).
-NVForever answers 0 and changes nothing [decision: until the mod's plugin can be loaded in
-the original, see §6].
+`cccHUD.xml` has traits such as `_NumHired` and `_Layout` that match the variables passed).
+CCCLoadNCCS and CCCOnLoad were not called in those unmodded runs (they expect the mod's
+data). Previously, NVForever answered 0 and changed nothing [decision: until the mod's
+plugin can be loaded in the original, see §6]; that placeholder decision is now superseded
+for the HUD bridge by live observation with the mod loaded below.
+
+NVForever implements a clean-room `CCC*` HUD bridge in `crates/fnv-game/src/nvse_jip_ccc.rs`
+(JIP LN and JIP CC&C DLLs and C++ source were not consulted):
+
+- `CCCOnLoad`, `CCCSetFloat`, `CCCSetString`, and `CCCSetTrait` map all
+  119 trait indices (`0..=118`: 92 float traits and 27 string traits) onto
+  `HUDMainMenu\JIPCCCHUDDisplay` and plain `HUDMainMenu` tiles (`SneakMeter\y`,
+  `QuestReminder\x`, `XPMeter\x`, `Info\y`, `EnemyHealth\y` — no `*Wrap` tiles in vanilla
+  `HUDMainMenu`), resolve companion portraits from `config\ccc_avatars.ini` as
+  `jazzisparis\ccc\avatar_<stem>.dds` (fallback `jazzisparis\ccc\avatar_male.dds`), scale
+  `_HealthFill` as `(cur / max) * 64.0` (`0.0` when dead), set `_Distance` (`0` in the same
+  cell, `1` in another cell), and update `_Action` for `JIPCCCCurrentTask` rank `7..=13` or
+  combat (`5`) while leaving `_Action` unchanged otherwise [observed: 2026-12-07,
+  *Fallout: New Vegas* `1.4.0.525` (`040020D0`), `xNVSE 6.4.9`, `JIP LN NVSE 57.30`
+  (`5730`), `UI Organizer Plugin 230`, *JIP Companions Command and Control* v2.60 (Nexus
+  mod 50468); 10 official base masters (`FalloutNV.esm`, `DeadMoney.esm`,
+  `HonestHearts.esm`, `OldWorldBlues.esm`, `LonesomeRoad.esm`, `GunRunnersArsenal.esm`,
+  `CaravanPack.esm`, `ClassicPack.esm`, `MercenaryPack.esm`, `TribalPack.esm`) +
+  `JIP Companions Command & Control.esp`; start point `GSDocMitchellHouse` (`0x00103DF9`);
+  isolated hardlinked staging copy (`bUseMyGamesDirectory=0`; zero writes to the live game
+  install or real Saves/My Games folders); committed catalog
+  `tools/capture/nvse/catalogs/wave6d14_jip_ccc_hud.json`:
+  - `PROBE|w6d14_jip_ccc_indices|mod=1|f=92/92(bad=sFbad)|s=27/27(bad=)`
+  - `PROBE|w6d14_jip_ccc_wrap_115_118|plain=2115,2116,2117,2118|wrap=-999,-999,-999,-999`
+  - `PROBE|w6d14_jip_ccc_dynamic|bav=[jazzisparis\ccc\avatar_boone.dds]|bnm=[Boone]|gav=[jazzisparis\ccc\avatar_male.dds]|cmd=7|hp(100,50,25,dead)=64.00,32.00,16.00,0.00|dist(near,4000,4200,diff)=0,0,0,1|act(def,w0,w1,f0,f1,t7,t13,cbt,icbt)=99,99,99,99,99,7,13,5,1`].
+- On cold save loads directly into gameplay (bypassing the Main Menu startup stage that
+  injects the prefab), NVForever lazily injects `data\menus\prefabs\jazzisparis\cccHUD.xml`
+  when `HUDMainMenu\JIPCCCHUDDisplay` is absent and loads `config\ccc_avatars.ini` once per
+  session on the first `CCC*` bridge call, leaving unmodded vanilla sessions untouched
+  [design].
+- `CCCSavedForm` still answers 0, and `CCCSetFollowState`, `CCCSetEquipped`, `CCCSetNCCS`,
+  `CCCSMS`, `CCCSayTo`, `CCCRunResultScripts`, and `CCCLoadNCCS` remain no-ops answering 0
+  until probed with the mod loaded in the original game (see §6). For `CCCSetFollowState`,
+  `w6d14_jip_ccc_dynamic` observed that calling `CCCSetFollowState 0` or `1` before
+  `CCCSetTrait 0 0` leaves `AvatarBox0\_Action` unchanged at `99`, and its own state effect
+  has not been separately probed.
 
 ## 6. Left open
 
-- The CCC functions with the mod loaded (§5.5): needs the mod in the original's load
-  order. The next step is an observer check on a game whose load order has the mod.
+- The remaining CCC order/persistence commands with the mod loaded (§5.5): the HUD bridge
+  (`CCCOnLoad`, `CCCSetFloat`, `CCCSetString`, `CCCSetTrait`) is now `[observed]`, while
+  `CCCSetFollowState` (observed not to change `AvatarBox0\_Action` via `CCCSetTrait 0 0`;
+  its own state effect has not been separately probed), `CCCSetEquipped`, `CCCSetNCCS`,
+  `CCCSMS`, `CCCSayTo`, `CCCRunResultScripts`, `CCCLoadNCCS`, and `CCCSavedForm` still
+  answer 0 and need probes on a game whose load order has the mod.
 - LockEquipment's reach beyond EquipItem, MoveAwayFromPlayer's move, KillActorAlt against
   KillActor, GetHitNode after a hit, DisableScriptedActivate, ToggleDetectionFix and
   ToggleIgnoreLockedDoors's effects.

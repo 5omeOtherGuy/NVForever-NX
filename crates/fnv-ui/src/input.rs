@@ -543,6 +543,25 @@ impl Pointer {
         self.over.filter(|&t| ui.is_live(t))
     }
 
+    /// Move `mouseover` focus directly onto `tile` (for example when keyboard or script list
+    /// navigation changes the selected row outside `<xdown>`/`<xup>`). Returns `true` if the
+    /// active tile changed [design: syncing list navigation into `mouseover` focus without
+    /// stealing active pointer hover is gated by callers; hypothesis: `mouseover` and `keyed`
+    /// match `<xdown>`/`<xup>` focus state].
+    pub fn focus_tile(&mut self, ui: &mut Ui, tile: TileId, keyed: bool) -> bool {
+        if !ui.is_live(tile) || self.over == Some(tile) {
+            return false;
+        }
+        if let Some(old) = self.over.filter(|&t| ui.is_live(t)) {
+            ui.set_trait(old, "mouseover", Value::Num(0.0));
+        }
+        ui.set_trait(tile, "mouseover", Value::Num(1.0));
+        self.over = Some(tile);
+        self.keyed = keyed;
+        ui.update();
+        true
+    }
+
     /// Whether a step has work left over from the last: `clicked` pulses to end or the
     /// scripts' clicks to report. The engine steps for these even with no menu taking
     /// input, so a script's click lasts one frame and fires its event once [design: the
@@ -1382,5 +1401,45 @@ mod tests {
         let standard = hit_candidates(&ui, menu, &measure);
         assert_eq!(top_hit(&ui, &standard, (50.0, 66.0)), None);
         assert_eq!(top_hit(&ui, &standard, (365.0, 38.0)), None);
+    }
+
+    #[test]
+    fn focus_tile_moves_mouseover_and_ignores_unchanged_or_dead_tiles() {
+        let src = MemSource::default().with(
+            "focus_tile.xml",
+            r#"<menu name="ListMenu">
+              <id>1002</id>
+              <rect name="RowA"><id>10</id><target>1</target><string>Row A</string></rect>
+              <rect name="RowB"><id>11</id><target>1</target><string>Row B</string></rect>
+            </menu>"#,
+        );
+        let mut ui = Ui::new();
+        ui.load_menu(&src, "focus_tile.xml").unwrap();
+        ui.update();
+        let row_a = ui.find_tile("ListMenu/RowA").unwrap();
+        let row_b = ui.find_tile("ListMenu/RowB").unwrap();
+        let mut ptr = Pointer::default();
+
+        // Focusing RowA sets mouseover=1, records active tile, and sets keyed.
+        assert!(ptr.focus_tile(&mut ui, row_a, true));
+        assert_eq!(ptr.active(&ui), Some(row_a));
+        assert!(ptr.keyed);
+        assert_eq!(ui.tile(row_a).get("mouseover").map(Value::num), Some(1.0));
+
+        // Focusing the already-active tile is a no-op.
+        assert!(!ptr.focus_tile(&mut ui, row_a, false));
+        assert!(ptr.keyed);
+
+        // Moving focus to RowB clears RowA's mouseover and updates keyed.
+        assert!(ptr.focus_tile(&mut ui, row_b, false));
+        assert_eq!(ptr.active(&ui), Some(row_b));
+        assert!(!ptr.keyed);
+        assert_eq!(ui.tile(row_a).get("mouseover").map(Value::num), Some(0.0));
+        assert_eq!(ui.tile(row_b).get("mouseover").map(Value::num), Some(1.0));
+
+        // Focusing a removed (dead) tile returns false and leaves active focus unchanged.
+        ui.unload_tile(row_a);
+        assert!(!ptr.focus_tile(&mut ui, row_a, true));
+        assert_eq!(ptr.active(&ui), Some(row_b));
     }
 }

@@ -174,6 +174,13 @@ pub fn close(game: &mut fnv_game::Game<'_>, page: &mut ModsPage) {
     *page = ModsPage::default();
 }
 
+/// Whether a `StartMenu` mod overlay has taken over Pause on `Page::Main` by disabling
+/// the main menu column (`StartMenu/NOGLOW_BRANCH/main_container/_enabled == 0`) [design].
+pub fn pause_overlay_active(ui: &Ui) -> bool {
+    ui.menu(START_MENU).is_some()
+        && ui.get_float(&format!("{COLUMN}/_enabled")).is_some_and(|v| v == 0.0)
+}
+
 /// Drive the input to MCM's XML expression, which applies its own one-frame mask.
 fn set_trigger_click(ui: &mut Ui, pressed: bool) {
     if let Some(trigger) = ui.find_tile(MCM_TRIGGER) {

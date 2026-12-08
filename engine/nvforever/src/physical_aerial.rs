@@ -92,9 +92,12 @@ pub struct PhysicalAerialUniform {
     pub preset: Vec4,
 }
 
+/// The main world's side of the LUT: `active` outdoors under Physical lighting with the
+/// atmosphere LUT and the camera's atmospheric fog (cloud_archetypes.rs `CloudMarch` reads it:
+/// without the LUT the trace has no `NVF_AERIAL_LUT` variant, so no archetype march).
 #[derive(Resource, Default, Clone)]
-struct MainPhysicalAerial {
-    active: bool,
+pub(crate) struct MainPhysicalAerial {
+    pub(crate) active: bool,
     uniform: PhysicalAerialUniform,
     atmo_lut: Option<Handle<Image>>,
 }
@@ -205,7 +208,7 @@ pub fn mist_params(clearness: f32, mean_cover: f32, classification: u8, rainy: b
 }
 
 #[allow(clippy::too_many_arguments)]
-fn update_physical_aerial(
+pub(crate) fn update_physical_aerial(
     sky: Option<Res<SkyState>>,
     atmo_lut: Option<Res<AtmoLutState>>,
     cover: Option<Res<crate::cloud_shadows::CloudCoverPublished>>,

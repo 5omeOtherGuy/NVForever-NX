@@ -83,7 +83,7 @@ folder that becomes the mod. Nothing is copied until OK, and it is not copied
 into Data. The install runs in the background with a progress bar and a **Stop**
 button; the rest of the Mods page and Play wait until it ends. After an install, a copy of the archive (or of a single file installed by
 itself, such as a plugin) is kept in the launcher's `downloads` folder (the **Downloads**
-tab).
+tab). **Saves** is a tab on the right of the Mods page.
 
 Script extenders (xNVSE, JIP LN, JohnnyGuitar and several smaller ones) are built into the
 engine: their script functions run without the plugin `.dll` files, which NVForever never

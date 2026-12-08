@@ -17,20 +17,36 @@ use crate::reflection::ReflectionCamera;
 use crate::scope_view::LensCamera;
 use crate::sky::{AMBIENT_SHARE, INTERIOR_AMBIENT_SHARE, SkyState, interior_light_from, light_unit};
 use crate::world::game_to_bevy;
-use bevy::asset::RenderAssetUsages;
+use bevy::asset::{RenderAssetUsages, load_internal_asset, uuid_handle};
+use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::EnvironmentMapLight;
 use bevy::prelude::*;
+use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_resource::{
-    Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect, TextureDataOrder,
-    TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor, TextureViewDimension,
+use bevy::render::render_resource::binding_types::{
+    sampler, texture_cube, texture_storage_2d_array, uniform_buffer,
 };
-use bevy::render::renderer::RenderQueue;
+use bevy::render::render_resource::{
+    AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
+    CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor, Extent3d,
+    FilterMode, Origin3d, PipelineCache, Sampler, SamplerBindingType, SamplerDescriptor,
+    ShaderStages, ShaderType, StorageTextureAccess, TexelCopyBufferLayout, TexelCopyTextureInfo,
+    TextureAspect, TextureDataOrder, TextureDescriptor, TextureDimension, TextureFormat,
+    TextureId, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
+    TextureViewDimension, UniformBuffer,
+};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
-use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
+use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::shader::Shader;
 use fnv_world::sky::{ColorType, smoothstep};
 use std::f32::consts::TAU;
+
+const CLOUD_IBL_SHADER_HANDLE: Handle<Shader> =
+    uuid_handle!("5d1a9e3c-74b8-4c1f-9a2e-8b3d6f40c1e7");
+/// Frames between periodic GPU cloud-IBL refreshes while outdoors (~5 Hz at 60 fps).
+const CLOUD_IBL_REFRESH_INTERVAL: u32 = 12;
 
 const DIFFUSE_SIZE: u32 = 16;
 const SPECULAR_SIZE: u32 = 32;
@@ -46,6 +62,9 @@ pub struct PhysicalIblPlugin;
 
 impl Plugin for PhysicalIblPlugin {
     fn build(&self, app: &mut App) {
+        load_internal_asset!(app, CLOUD_IBL_SHADER_HANDLE, "cloud_ibl.wesl", |s, _| {
+            Shader::from_wgsl(s, "embedded://nvforever/cloud_ibl.wesl")
+        });
         if !nvf_assets::authored::physical_pbr() {
             return;
         }
@@ -59,8 +78,21 @@ impl Plugin for PhysicalIblPlugin {
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render
                 .init_resource::<PhysicalIblUpload>()
+                .add_systems(RenderStartup, init_cloud_ibl_gpu)
                 .add_systems(ExtractSchedule, extract_physical_ibl)
-                .add_systems(Render, write_physical_ibl.in_set(RenderSystems::PrepareResources));
+                .add_systems(
+                    Render,
+                    write_physical_ibl
+                        .in_set(RenderSystems::PrepareResources)
+                        .after(crate::cloud_archetypes::prepare_cloud_archetype),
+                )
+                .add_systems(
+                    Core3d,
+                    compute_cloud_ibl
+                        .after(Core3dSystems::Prepass)
+                        .after(crate::cloud_archetypes::compute_cloud_shadow_field)
+                        .before(Core3dSystems::MainPass),
+                );
         }
     }
 }
@@ -72,8 +104,17 @@ struct PhysicalIblState {
     specular: Option<Handle<Image>>,
     diff_bytes: Vec<u8>,
     spec_bytes: Vec<u8>,
+    /// Unfiltered clear-sky + ground cubemap (`32×32×6`, no sun disc) used by the GPU
+    /// cloud-aware sky IBL pass (`cloud_ibl.wesl`, Bauer 2019 slides 66-68).
+    base_sky_bytes: Vec<u8>,
+    sun_color: Vec4,
+    sun_dir: Vec4,
+    cam_pos: Vec3,
+    outdoors: bool,
     /// Incremented on every in-place rebuild after initial `Image` asset creation.
     sent: u64,
+    /// Incremented on every rebuild including initial creation (drives `base_sky_tex` upload).
+    base_sent: u64,
     /// The first camera given the sky's light was logged (once a run).
     attached_logged: bool,
 }
@@ -578,7 +619,8 @@ fn cubemap_image(size: u32, mips: u32, data: Vec<u8>, label: &'static str) -> Im
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
     img.texture_descriptor.mip_level_count = mips;
-    img.texture_descriptor.usage |= TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+    img.texture_descriptor.usage |=
+        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST | TextureUsages::STORAGE_BINDING;
     img.texture_descriptor.label = Some(label);
     img.data_order = TextureDataOrder::LayerMajor;
     img.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::Cube), ..default() });
@@ -591,8 +633,30 @@ fn cubemap_image(size: u32, mips: u32, data: Vec<u8>, label: &'static str) -> Im
     img
 }
 
-fn write_cubemap_bytes(params: IblParams, diff_bytes: &mut Vec<u8>, spec_bytes: &mut Vec<u8>) {
+fn write_cubemap_bytes_with_base(
+    params: IblParams,
+    diff_bytes: &mut Vec<u8>,
+    spec_bytes: &mut Vec<u8>,
+    base_sky_bytes: Option<&mut Vec<u8>>,
+) -> (Vec4, Vec4, bool) {
     let env = CompiledEnvironment::new(params);
+    let diff_boost = if env.sky_lut.is_some() { 0.85 } else { 1.0 };
+
+    if let Some(base_bytes) = base_sky_bytes {
+        base_bytes.clear();
+        base_bytes.reserve(cubemap_total_bytes(SPECULAR_SIZE, 1));
+        let inv = 1.0 / SPECULAR_SIZE as f32;
+        for face in 0..6 {
+            for y in 0..SPECULAR_SIZE {
+                let v = (y as f32 + 0.5) * inv;
+                for x in 0..SPECULAR_SIZE {
+                    let u = (x as f32 + 0.5) * inv;
+                    let dir = cube_to_world(sample_cube_dir(u, v, face));
+                    push_rgba16f(base_bytes, env.eval_sky_with_boost(dir, 1.0));
+                }
+            }
+        }
+    }
 
     diff_bytes.clear();
     diff_bytes.reserve(cubemap_total_bytes(DIFFUSE_SIZE, 1));
@@ -624,6 +688,17 @@ fn write_cubemap_bytes(params: IblParams, diff_bytes: &mut Vec<u8>, spec_bytes: 
             }
         }
     }
+
+    (
+        env.sun_color.extend(diff_boost),
+        env.sun_dir.extend(if env.outdoors { 1.0 } else { 0.0 }),
+        env.outdoors,
+    )
+}
+
+#[cfg(test)]
+fn write_cubemap_bytes(params: IblParams, diff_bytes: &mut Vec<u8>, spec_bytes: &mut Vec<u8>) {
+    write_cubemap_bytes_with_base(params, diff_bytes, spec_bytes, None);
 }
 
 #[cfg(test)]
@@ -738,11 +813,17 @@ fn cubemap_subresources(size: u32, mips: u32) -> impl Iterator<Item = CubemapSub
     })
 }
 
-fn write_cubemap_texture(queue: &RenderQueue, gpu: &GpuImage, bytes: &[u8], size: u32, mips: u32) {
+fn write_raw_cubemap_texture(
+    queue: &RenderQueue,
+    texture: &bevy::render::render_resource::Texture,
+    bytes: &[u8],
+    size: u32,
+    mips: u32,
+) {
     for sub in cubemap_subresources(size, mips) {
         queue.write_texture(
             TexelCopyTextureInfo {
-                texture: &gpu.texture,
+                texture,
                 mip_level: sub.mip,
                 origin: Origin3d { x: 0, y: 0, z: sub.face },
                 aspect: TextureAspect::All,
@@ -758,14 +839,203 @@ fn write_cubemap_texture(queue: &RenderQueue, gpu: &GpuImage, bytes: &[u8], size
     }
 }
 
+fn write_cubemap_texture(queue: &RenderQueue, gpu: &GpuImage, bytes: &[u8], size: u32, mips: u32) {
+    write_raw_cubemap_texture(queue, &gpu.texture, bytes, size, mips);
+}
+
+#[derive(ShaderType, Clone, Copy, Debug, Default)]
+struct CloudIblUniform {
+    sun_color: Vec4,
+    sun_dir: Vec4,
+    cam_mip: Vec4,
+}
+
+#[derive(Resource)]
+struct CloudIblGpu {
+    compose_uniform: UniformBuffer<CloudIblUniform>,
+    spec_mip_uniforms: [UniformBuffer<CloudIblUniform>; 4],
+    base_sky_tex: bevy::render::render_resource::Texture,
+    base_sky_cube_view: TextureView,
+    env_diff_array_view: TextureView,
+    env_diff_cube_view: TextureView,
+    env_spec_array_view: TextureView,
+    env_spec_cube_view: TextureView,
+    cube_sampler: Sampler,
+    compose_layout: BindGroupLayoutDescriptor,
+    conv_layout: BindGroupLayoutDescriptor,
+    compose_pipeline: CachedComputePipelineId,
+    diffuse_pipeline: CachedComputePipelineId,
+    specular_pipeline: CachedComputePipelineId,
+    /// Cached `D2Array` storage views for the persistent `EnvironmentMapLight` textures.
+    cached_targets: Option<(TextureId, TextureId, TextureView, [TextureView; 5])>,
+    base_ready: bool,
+    dirty: bool,
+    was_gpu_active: bool,
+    was_flashing: bool,
+    frames_since_refresh: u32,
+    last_cam_xz: Vec2,
+    last_amount: f32,
+}
+
+fn init_cloud_ibl_gpu(
+    mut commands: Commands,
+    device: Res<RenderDevice>,
+    cache: Res<PipelineCache>,
+) {
+    let make_cube_tex = |label: &'static str, extra: TextureUsages| {
+        device.create_texture(&TextureDescriptor {
+            label: Some(label),
+            size: Extent3d { width: SPECULAR_SIZE, height: SPECULAR_SIZE, depth_or_array_layers: 6 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::TEXTURE_BINDING | extra,
+            view_formats: &[],
+        })
+    };
+    let cube_view_desc = TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        base_mip_level: 0,
+        mip_level_count: Some(1),
+        base_array_layer: 0,
+        array_layer_count: Some(6),
+        ..default()
+    };
+    let array_view_desc = TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2Array),
+        base_mip_level: 0,
+        mip_level_count: Some(1),
+        base_array_layer: 0,
+        array_layer_count: Some(6),
+        ..default()
+    };
+    let base_sky_tex = make_cube_tex("nvf_cloud_ibl_base_sky", TextureUsages::COPY_DST);
+    let base_sky_cube_view = base_sky_tex.create_view(&cube_view_desc);
+    let env_diff_tex = make_cube_tex("nvf_cloud_ibl_env_diff", TextureUsages::STORAGE_BINDING);
+    let env_diff_array_view = env_diff_tex.create_view(&array_view_desc);
+    let env_diff_cube_view = env_diff_tex.create_view(&cube_view_desc);
+    let env_spec_tex = make_cube_tex("nvf_cloud_ibl_env_spec", TextureUsages::STORAGE_BINDING);
+    let env_spec_array_view = env_spec_tex.create_view(&array_view_desc);
+    let env_spec_cube_view = env_spec_tex.create_view(&cube_view_desc);
+
+    let cube_sampler = device.create_sampler(&SamplerDescriptor {
+        label: Some("nvf_cloud_ibl_cube_sampler"),
+        address_mode_u: AddressMode::ClampToEdge,
+        address_mode_v: AddressMode::ClampToEdge,
+        address_mode_w: AddressMode::ClampToEdge,
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        mipmap_filter: bevy::render::render_resource::MipmapFilterMode::Linear,
+        ..default()
+    });
+
+    let compose_layout = BindGroupLayoutDescriptor::new(
+        "nvf_cloud_ibl_compose_layout",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::COMPUTE,
+            (
+                uniform_buffer::<CloudIblUniform>(false),
+                texture_cube(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
+                texture_storage_2d_array(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                texture_storage_2d_array(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                texture_storage_2d_array(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+            ),
+        ),
+    );
+    let conv_layout = BindGroupLayoutDescriptor::new(
+        "nvf_cloud_ibl_conv_layout",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::COMPUTE,
+            (
+                (0, uniform_buffer::<CloudIblUniform>(false)),
+                (2, sampler(SamplerBindingType::Filtering)),
+                (6, texture_cube(TextureSampleType::Float { filterable: true })),
+                (7, texture_storage_2d_array(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly)),
+            ),
+        ),
+    );
+
+    let compose_pipeline = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("nvf_cloud_ibl_compose_pipeline".into()),
+        layout: vec![compose_layout.clone(), crate::cloud_archetypes::cloud_archetype_layout()],
+        shader: CLOUD_IBL_SHADER_HANDLE,
+        entry_point: Some("cloud_ibl_compose".into()),
+        zero_initialize_workgroup_memory: false,
+        ..default()
+    });
+    let diffuse_pipeline = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("nvf_cloud_ibl_diffuse_pipeline".into()),
+        layout: vec![conv_layout.clone()],
+        shader: CLOUD_IBL_SHADER_HANDLE,
+        entry_point: Some("cloud_ibl_diffuse".into()),
+        zero_initialize_workgroup_memory: false,
+        ..default()
+    });
+    let specular_pipeline = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("nvf_cloud_ibl_specular_pipeline".into()),
+        layout: vec![conv_layout.clone()],
+        shader: CLOUD_IBL_SHADER_HANDLE,
+        entry_point: Some("cloud_ibl_specular".into()),
+        zero_initialize_workgroup_memory: false,
+        ..default()
+    });
+
+    let mut compose_uniform = UniformBuffer::from(CloudIblUniform::default());
+    compose_uniform.set_label(Some("nvf_cloud_ibl_compose_uniform"));
+    let spec_mip_uniforms = std::array::from_fn(|i| {
+        let mut b = UniformBuffer::from(CloudIblUniform::default());
+        b.set_label(Some(match i {
+            0 => "nvf_cloud_ibl_spec_mip1_uniform",
+            1 => "nvf_cloud_ibl_spec_mip2_uniform",
+            2 => "nvf_cloud_ibl_spec_mip3_uniform",
+            _ => "nvf_cloud_ibl_spec_mip4_uniform",
+        }));
+        b
+    });
+
+    commands.insert_resource(CloudIblGpu {
+        compose_uniform,
+        spec_mip_uniforms,
+        base_sky_tex,
+        base_sky_cube_view,
+        env_diff_array_view,
+        env_diff_cube_view,
+        env_spec_array_view,
+        env_spec_cube_view,
+        cube_sampler,
+        compose_layout,
+        conv_layout,
+        compose_pipeline,
+        diffuse_pipeline,
+        specular_pipeline,
+        cached_targets: None,
+        base_ready: false,
+        dirty: false,
+        was_gpu_active: false,
+        was_flashing: false,
+        frames_since_refresh: CLOUD_IBL_REFRESH_INTERVAL,
+        last_cam_xz: Vec2::ZERO,
+        last_amount: -1.0,
+    });
+}
+
 #[derive(Resource, Default)]
 struct PhysicalIblUpload {
     diffuse: Option<AssetId<Image>>,
     specular: Option<AssetId<Image>>,
     seen: u64,
+    base_seen: u64,
     diff_bytes: Vec<u8>,
     spec_bytes: Vec<u8>,
+    base_sky_bytes: Vec<u8>,
+    sun_color: Vec4,
+    sun_dir: Vec4,
+    cam_pos: Vec3,
+    outdoors: bool,
     pending: bool,
+    base_pending: bool,
 }
 
 impl PhysicalIblUpload {
@@ -773,11 +1043,20 @@ impl PhysicalIblUpload {
     fn receive(&mut self, state: &PhysicalIblState) {
         self.diffuse = state.diffuse.as_ref().map(Handle::id);
         self.specular = state.specular.as_ref().map(Handle::id);
+        self.sun_color = state.sun_color;
+        self.sun_dir = state.sun_dir;
+        self.cam_pos = state.cam_pos;
+        self.outdoors = state.outdoors;
         if state.sent != self.seen {
             self.seen = state.sent;
             self.diff_bytes.clone_from(&state.diff_bytes);
             self.spec_bytes.clone_from(&state.spec_bytes);
             self.pending = true;
+        }
+        if state.base_sent != self.base_seen {
+            self.base_seen = state.base_sent;
+            self.base_sky_bytes.clone_from(&state.base_sky_bytes);
+            self.base_pending = true;
         }
     }
 
@@ -807,17 +1086,237 @@ fn extract_physical_ibl(state: Extract<Option<Res<PhysicalIblState>>>, mut uploa
 /// `prepare_assets::<GpuImage>` and before rendering. Keeping the `Handle<Image>` assets
 /// constant prevents `LightProbePlugin` from dropping `view_cubemap_index` to `-1` while
 /// rebuilt handles wait behind `RenderAssetBytesPerFrame`.
-fn write_physical_ibl(mut upload: ResMut<PhysicalIblUpload>, images: Res<RenderAssets<GpuImage>>, queue: Res<RenderQueue>) {
+#[allow(clippy::too_many_arguments)]
+fn write_physical_ibl(
+    mut upload: ResMut<PhysicalIblUpload>,
+    mut cloud_ibl: Option<ResMut<CloudIblGpu>>,
+    arch_extracted: Option<Res<crate::cloud_archetypes::ExtractedCloudArchetype>>,
+    arch_gpu: Option<Res<crate::cloud_archetypes::CloudArchetypeGpu>>,
+    images: Res<RenderAssets<GpuImage>>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+) {
     let diff_gpu = upload.diffuse.and_then(|id| images.get(id));
     let spec_gpu = upload.specular.and_then(|id| images.get(id));
-    let Some((diff_bytes, spec_bytes)) = upload.take_write(diff_gpu.is_some() && spec_gpu.is_some()) else {
+    let textures_ready = diff_gpu.is_some() && spec_gpu.is_some();
+
+    let mut cpu_wrote = false;
+    if let Some((diff_bytes, spec_bytes)) = upload.take_write(textures_ready) {
+        if let (Some(diff_gpu), Some(spec_gpu)) = (diff_gpu, spec_gpu) {
+            write_cubemap_texture(&queue, diff_gpu, diff_bytes, DIFFUSE_SIZE, 1);
+            write_cubemap_texture(&queue, spec_gpu, spec_bytes, SPECULAR_SIZE, SPECULAR_MIPS);
+            cpu_wrote = true;
+        }
+    }
+
+    let Some(gpu) = cloud_ibl.as_deref_mut() else { return };
+    let mut base_wrote = false;
+    if upload.base_pending && upload.base_sky_bytes.len() == cubemap_total_bytes(SPECULAR_SIZE, 1) {
+        write_raw_cubemap_texture(&queue, &gpu.base_sky_tex, &upload.base_sky_bytes, SPECULAR_SIZE, 1);
+        upload.base_pending = false;
+        gpu.base_ready = true;
+        base_wrote = true;
+    }
+
+    let arch_ready = arch_extracted.as_deref().is_some_and(|a| a.active && a.uniform.map_xform.w > 0.002)
+        && arch_gpu.as_deref().and_then(|g| g.trace_bind_group()).is_some();
+    let want_gpu = textures_ready && upload.outdoors && gpu.base_ready && arch_ready;
+
+    if !want_gpu {
+        // Restore CPU clear-sky cubemaps if clouds were just disabled while outdoors.
+        if gpu.was_gpu_active && !cpu_wrote && textures_ready && upload.outdoors {
+            if let (Some(diff_gpu), Some(spec_gpu)) = (diff_gpu, spec_gpu) {
+                if upload.diff_bytes.len() == cubemap_total_bytes(DIFFUSE_SIZE, 1)
+                    && upload.spec_bytes.len() == cubemap_total_bytes(SPECULAR_SIZE, SPECULAR_MIPS)
+                {
+                    write_cubemap_texture(&queue, diff_gpu, &upload.diff_bytes, DIFFUSE_SIZE, 1);
+                    write_cubemap_texture(&queue, spec_gpu, &upload.spec_bytes, SPECULAR_SIZE, SPECULAR_MIPS);
+                }
+            }
+        }
+        gpu.was_gpu_active = false;
+        gpu.dirty = false;
+        return;
+    }
+
+    let amount = arch_extracted.as_deref().map_or(0.0, |a| a.uniform.map_xform.w);
+    let flashing_now = arch_extracted
+        .as_deref()
+        .is_some_and(|a| a.uniform.flash.truncate().max_element() > 1e-4);
+    let cam_xz = Vec2::new(upload.cam_pos.x, upload.cam_pos.z);
+    gpu.frames_since_refresh = gpu.frames_since_refresh.saturating_add(1);
+    let moved_far = (cam_xz - gpu.last_cam_xz).length_squared() > 2_500.0 * 2_500.0;
+    let amount_moved = (amount - gpu.last_amount).abs() > 0.015;
+    let should_refresh = cpu_wrote
+        || base_wrote
+        || !gpu.was_gpu_active
+        || flashing_now
+        || gpu.was_flashing
+        || moved_far
+        || amount_moved
+        || gpu.frames_since_refresh >= CLOUD_IBL_REFRESH_INTERVAL;
+
+    if should_refresh {
+        gpu.compose_uniform.set(CloudIblUniform {
+            sun_color: upload.sun_color,
+            sun_dir: upload.sun_dir,
+            cam_mip: upload.cam_pos.extend(0.0),
+        });
+        gpu.compose_uniform.write_buffer(&device, &queue);
+        for (i, buf) in gpu.spec_mip_uniforms.iter_mut().enumerate() {
+            buf.set(CloudIblUniform {
+                sun_color: upload.sun_color,
+                sun_dir: upload.sun_dir,
+                cam_mip: upload.cam_pos.extend((i + 1) as f32),
+            });
+            buf.write_buffer(&device, &queue);
+        }
+        gpu.dirty = true;
+        gpu.frames_since_refresh = 0;
+        gpu.last_cam_xz = cam_xz;
+        gpu.last_amount = amount;
+    }
+    gpu.was_gpu_active = true;
+    gpu.was_flashing = flashing_now;
+}
+
+/// GPU compute pass updating the persistent `EnvironmentMapLight` cubemaps in-place with the
+/// live overhead volumetric clouds + 8 km cirrus (Bauer 2019 slides 66-68). Runs at most once
+/// per refresh (~5 Hz amortized, or immediately on weather/sun/lightning/teleport changes).
+#[allow(clippy::too_many_arguments)]
+fn compute_cloud_ibl(
+    upload: Res<PhysicalIblUpload>,
+    mut cloud_ibl: Option<ResMut<CloudIblGpu>>,
+    arch_gpu: Option<Res<crate::cloud_archetypes::CloudArchetypeGpu>>,
+    images: Res<RenderAssets<GpuImage>>,
+    cache: Res<PipelineCache>,
+    device: Res<RenderDevice>,
+    mut ctx: RenderContext,
+) {
+    let Some(gpu) = cloud_ibl.as_deref_mut() else { return };
+    if !gpu.dirty {
+        return;
+    }
+    let Some(arch_bg) = arch_gpu.as_deref().and_then(|g| g.trace_bind_group()) else {
         return;
     };
-    let (Some(diff_gpu), Some(spec_gpu)) = (diff_gpu, spec_gpu) else {
+    let (Some(diff_gpu), Some(spec_gpu)) = (
+        upload.diffuse.and_then(|id| images.get(id)),
+        upload.specular.and_then(|id| images.get(id)),
+    ) else {
         return;
     };
-    write_cubemap_texture(&queue, diff_gpu, diff_bytes, DIFFUSE_SIZE, 1);
-    write_cubemap_texture(&queue, spec_gpu, spec_bytes, SPECULAR_SIZE, SPECULAR_MIPS);
+    let (Some(p_compose), Some(p_diff), Some(p_spec)) = (
+        cache.get_compute_pipeline(gpu.compose_pipeline),
+        cache.get_compute_pipeline(gpu.diffuse_pipeline),
+        cache.get_compute_pipeline(gpu.specular_pipeline),
+    ) else {
+        return;
+    };
+    let Some(compose_u) = gpu.compose_uniform.binding() else { return };
+
+    let diff_id = diff_gpu.texture.id();
+    let spec_id = spec_gpu.texture.id();
+    if gpu.cached_targets.as_ref().is_none_or(|(d, s, _, _)| *d != diff_id || *s != spec_id) {
+        let diff_view = diff_gpu.texture.create_view(&TextureViewDescriptor {
+            label: Some("nvf_cloud_ibl_diff_storage"),
+            dimension: Some(TextureViewDimension::D2Array),
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            base_array_layer: 0,
+            array_layer_count: Some(6),
+            ..default()
+        });
+        let spec_views: [TextureView; 5] = std::array::from_fn(|mip| {
+            spec_gpu.texture.create_view(&TextureViewDescriptor {
+                label: Some("nvf_cloud_ibl_spec_mip_storage"),
+                dimension: Some(TextureViewDimension::D2Array),
+                base_mip_level: mip as u32,
+                mip_level_count: Some(1),
+                base_array_layer: 0,
+                array_layer_count: Some(6),
+                ..default()
+            })
+        });
+        gpu.cached_targets = Some((diff_id, spec_id, diff_view, spec_views));
+    }
+    let Some((_, _, diff_view, spec_views)) = gpu.cached_targets.as_ref() else { return };
+
+    let compose_layout = cache.get_bind_group_layout(&gpu.compose_layout);
+    let compose_bg = device.create_bind_group(
+        "nvf_cloud_ibl_compose_bg",
+        &compose_layout,
+        &BindGroupEntries::sequential((
+            compose_u,
+            &gpu.base_sky_cube_view,
+            &gpu.cube_sampler,
+            &gpu.env_diff_array_view,
+            &gpu.env_spec_array_view,
+            &spec_views[0],
+        )),
+    );
+    let conv_layout = cache.get_bind_group_layout(&gpu.conv_layout);
+    let diff_bg = device.create_bind_group(
+        "nvf_cloud_ibl_diff_bg",
+        &conv_layout,
+        &BindGroupEntries::with_indices((
+            (0, gpu.compose_uniform.binding().unwrap()),
+            (2, &gpu.cube_sampler),
+            (6, &gpu.env_diff_cube_view),
+            (7, diff_view),
+        )),
+    );
+    let mut spec_bgs = Vec::with_capacity(4);
+    for m in 0..4usize {
+        let Some(u) = gpu.spec_mip_uniforms[m].binding() else { return };
+        spec_bgs.push(device.create_bind_group(
+            "nvf_cloud_ibl_spec_bg",
+            &conv_layout,
+            &BindGroupEntries::with_indices((
+                (0, u),
+                (2, &gpu.cube_sampler),
+                (6, &gpu.env_spec_cube_view),
+                (7, &spec_views[m + 1]),
+            )),
+        ));
+    }
+
+    gpu.dirty = false;
+
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(ctx.command_encoder(), "nvf_cloud_ibl");
+    {
+        let mut pass = ctx.command_encoder().begin_compute_pass(&ComputePassDescriptor {
+            label: Some("nvf_cloud_ibl_compose"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(p_compose);
+        pass.set_bind_group(0, &compose_bg, &[]);
+        pass.set_bind_group(1, arch_bg, &[]);
+        pass.dispatch_workgroups(SPECULAR_SIZE.div_ceil(8), SPECULAR_SIZE.div_ceil(8), 6);
+    }
+    {
+        let mut pass = ctx.command_encoder().begin_compute_pass(&ComputePassDescriptor {
+            label: Some("nvf_cloud_ibl_diffuse"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(p_diff);
+        pass.set_bind_group(0, &diff_bg, &[]);
+        pass.dispatch_workgroups(DIFFUSE_SIZE.div_ceil(8), DIFFUSE_SIZE.div_ceil(8), 6);
+    }
+    for (m, bg) in spec_bgs.iter().enumerate() {
+        let side = (SPECULAR_SIZE >> (m + 1)).max(1);
+        let wg = side.div_ceil(8);
+        let mut pass = ctx.command_encoder().begin_compute_pass(&ComputePassDescriptor {
+            label: Some("nvf_cloud_ibl_specular"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(p_spec);
+        pass.set_bind_group(0, bg, &[]);
+        pass.dispatch_workgroups(wg, wg, 6);
+    }
+    span.end(ctx.command_encoder());
 }
 
 /// Choose the specular cubemap handle for a world camera under Physical lighting: when the
@@ -897,6 +1396,8 @@ fn update_physical_ibl(
         (
             Entity,
             Option<&mut EnvironmentMapLight>,
+            &GlobalTransform,
+            Has<FlyCam>,
             Option<&nvf_assets::reflection_cube::ReflectionCube>,
         ),
         (With<Camera3d>, Or<(With<FlyCam>, With<ReflectionCamera>, With<LensCamera>)>),
@@ -904,10 +1405,22 @@ fn update_physical_ibl(
 ) {
     let daylight = emittance.as_deref().map_or(0.0, |e| e.weather_daylight_luma);
     let params = IblParams::from_sky_with_daylight(&sky, daylight);
+    if let Some((_, _, tf, _, _)) = cameras.iter().find(|(_, _, _, is_fly, _)| *is_fly) {
+        state.cam_pos = tf.translation();
+    }
     if params.needs_rebuild(state.last) {
         let state = &mut *state;
         let initial = state.diffuse.is_none() || state.specular.is_none();
-        write_cubemap_bytes(params, &mut state.diff_bytes, &mut state.spec_bytes);
+        let (sun_color, sun_dir, outdoors) = write_cubemap_bytes_with_base(
+            params,
+            &mut state.diff_bytes,
+            &mut state.spec_bytes,
+            Some(&mut state.base_sky_bytes),
+        );
+        state.sun_color = sun_color;
+        state.sun_dir = sun_dir;
+        state.outdoors = outdoors;
+        state.base_sent += 1;
         if initial {
             state.diffuse = Some(images.add(cubemap_image(
                 DIFFUSE_SIZE,
@@ -938,7 +1451,7 @@ fn update_physical_ibl(
 
     let gate_installed = nvf_assets::reflection_cube::gate_state() == nvf_assets::reflection_cube::GateState::Installed;
     let mut attached = false;
-    for (entity, existing, cube) in &mut cameras {
+    for (entity, existing, _, _, cube) in &mut cameras {
         let want_spec = select_specular_map(specular_map, cube, gate_installed);
         let (intensity, exact) = view_ibl_intensity(scale, paired_cube(cube, gate_installed).is_some());
         if let Some(mut env) = existing {
@@ -1118,13 +1631,11 @@ mod tests {
         let diff_len = cubemap_total_bytes(DIFFUSE_SIZE, 1);
         let spec_len = cubemap_total_bytes(SPECULAR_SIZE, SPECULAR_MIPS);
         let mut state = PhysicalIblState {
-            last: None,
             diffuse: Some(images.add(cubemap_image(DIFFUSE_SIZE, 1, vec![0; diff_len], "d"))),
             specular: Some(images.add(cubemap_image(SPECULAR_SIZE, SPECULAR_MIPS, vec![0; spec_len], "s"))),
             diff_bytes: vec![0; diff_len],
             spec_bytes: vec![0; spec_len],
-            sent: 0,
-            attached_logged: false,
+            ..default()
         };
         let mut upload = PhysicalIblUpload::default();
 
@@ -1453,6 +1964,36 @@ mod tests {
             );
             assert!(r.ratio.is_finite() && r.ratio > 0.0, "{elevation} deg: {r:?}");
         }
+    }
+
+    #[test]
+    fn cloud_ibl_shader_is_valid_wgsl_and_cubemaps_allow_storage() {
+        use bevy::render::render_resource::ShaderSize;
+        use wgpu::naga;
+        assert_eq!(CloudIblUniform::SHADER_SIZE.get(), 3 * 16);
+        let source = include_str!("cloud_ibl.wesl");
+        let module = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|e| panic!("cloud_ibl.wesl: {}", e.emit_to_string(source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("cloud_ibl.wesl: {e:?}"));
+
+        let (diff, spec) = build_cubemaps(IblParams::from_sky(&SkyState::default()));
+        assert!(diff.texture_descriptor.usage.contains(TextureUsages::STORAGE_BINDING));
+        assert!(spec.texture_descriptor.usage.contains(TextureUsages::STORAGE_BINDING));
+
+        let (mut d, mut s, mut base) = (Vec::new(), Vec::new(), Vec::new());
+        let (_, sun_dir, outdoors) = write_cubemap_bytes_with_base(
+            IblParams::from_sky(&SkyState::default()),
+            &mut d,
+            &mut s,
+            Some(&mut base),
+        );
+        assert!(outdoors && sun_dir.w > 0.5);
+        assert_eq!(base.len(), cubemap_total_bytes(SPECULAR_SIZE, 1));
     }
 
     #[test]

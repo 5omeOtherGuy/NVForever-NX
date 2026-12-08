@@ -51,6 +51,7 @@ mod dialogue_data;
 mod dialogue_hold_data;
 mod dialogue;
 mod coop_encounters;
+mod unaggressive_creatures_coop;
 mod coop_kills;
 mod difficulty;
 mod drivables_status_queries;

@@ -74,9 +74,24 @@ use fnv_script::vm::Value;
 use fnv_sim::FormId;
 
 /// Lines kept in the scrollback.
-const SCROLLBACK: usize = 400;
-/// Lines shown at once.
-const SHOWN: usize = 18;
+const SCROLLBACK: usize = 2000;
+/// Default visible lines at startup (~18 lines) [design].
+const DEFAULT_SHOWN: usize = 18;
+/// Logical pixel height of one scrollback line (14px font + leading) [design].
+const SCROLL_LINE_PX: f32 = 17.5;
+/// Vertical chrome inside `ConsoleRoot` outside the scrollback text (resize handle,
+/// selected header, input row, padding, gaps) [design].
+const PANEL_CHROME_PX: f32 = 76.0;
+/// Default console panel height in logical pixels (fits `DEFAULT_SHOWN` lines) [design].
+const DEFAULT_PANEL_HEIGHT_PX: f32 = PANEL_CHROME_PX + DEFAULT_SHOWN as f32 * SCROLL_LINE_PX;
+/// Minimum console panel height in logical pixels [design].
+const PANEL_MIN_PX: f32 = 120.0;
+/// Maximum console panel height as a fraction of window height [design].
+const PANEL_MAX_FRAC: f32 = 0.85;
+/// Top-edge resize handle thickness in logical pixels [design].
+const RESIZE_HANDLE_PX: f32 = 6.0;
+/// Scrollback lines moved per mouse-wheel notch when hovering the console panel [design].
+const WHEEL_SCROLL_LINES: usize = 3;
 /// How far a click picks, game units [design: about a large interior or a town block].
 const CLICK_REACH: f32 = 20_000.0;
 /// Pixels of a touchpad scroll that make one wheel step [design].
@@ -273,6 +288,27 @@ impl OutputSelection {
 enum DragTarget {
     Input,
     Output,
+    Resize { start_y_bits: u32, start_height_bits: u32 },
+    Scrollbar,
+}
+
+impl DragTarget {
+    fn resize(start_y: f32, start_height: f32) -> Self {
+        Self::Resize { start_y_bits: start_y.to_bits(), start_height_bits: start_height.to_bits() }
+    }
+}
+
+/// Scrollbar thumb `(top_percent, height_percent)` inside its track, or `None` when all
+/// scrollback lines fit on screen.
+fn scrollbar_geometry(total_lines: usize, visible_lines: usize, scroll: usize) -> Option<(f32, f32)> {
+    if total_lines <= visible_lines || visible_lines == 0 {
+        return None;
+    }
+    let max_scroll = total_lines - visible_lines;
+    let thumb_frac = (visible_lines as f32 / total_lines as f32).clamp(0.08, 1.0);
+    let scroll_frac = 1.0 - (scroll.min(max_scroll) as f32 / max_scroll as f32);
+    let top_frac = scroll_frac * (1.0 - thumb_frac);
+    Some((top_frac * 100.0, thumb_frac * 100.0))
 }
 
 trait ClipboardIo {
@@ -314,6 +350,10 @@ pub struct Console {
     last_click_secs: f64,
     last_click_pos: Vec2,
     click_streak: u8,
+    /// Dynamic console panel height in logical pixels (`0.0` uses `DEFAULT_PANEL_HEIGHT_PX`) [design].
+    panel_height_px: f32,
+    /// Whether the top-edge resize handle is currently hovered [design].
+    resize_hovered: bool,
     history: Vec<String>,
     /// The history line being shown (Up/Down), counted from the newest.
     recall: Option<usize>,
@@ -406,9 +446,66 @@ impl Console {
         }
     }
 
+    fn panel_height(&self) -> f32 {
+        if !self.panel_height_px.is_finite() || self.panel_height_px <= 0.0 {
+            DEFAULT_PANEL_HEIGHT_PX
+        } else {
+            self.panel_height_px
+        }
+    }
+
+    fn set_panel_height(&mut self, height_px: f32, window_height_px: f32) {
+        if !height_px.is_finite() {
+            return;
+        }
+        let max_h = if window_height_px.is_finite() {
+            (window_height_px * PANEL_MAX_FRAC).max(PANEL_MIN_PX)
+        } else {
+            DEFAULT_PANEL_HEIGHT_PX.max(PANEL_MIN_PX)
+        };
+        self.panel_height_px = height_px.clamp(PANEL_MIN_PX, max_h);
+        self.scroll = self.scroll.min(self.max_scroll());
+    }
+
+    fn visible_lines(&self) -> usize {
+        let avail = (self.panel_height() - PANEL_CHROME_PX).max(SCROLL_LINE_PX);
+        ((avail / SCROLL_LINE_PX).floor() as usize).max(3)
+    }
+
+    fn max_scroll(&self) -> usize {
+        self.lines.len().saturating_sub(self.visible_lines())
+    }
+
+    fn scroll_by_wheel(&mut self, steps: i32) {
+        if steps == 0 {
+            return;
+        }
+        let delta = steps.unsigned_abs() as usize * WHEEL_SCROLL_LINES;
+        if steps > 0 {
+            self.scroll = self.scroll.saturating_add(delta).min(self.max_scroll());
+        } else {
+            self.scroll = self.scroll.saturating_sub(delta);
+        }
+    }
+
+    fn scroll_to_track_fraction(&mut self, frac: f32) {
+        let max = self.max_scroll();
+        if max == 0 || !frac.is_finite() {
+            if max == 0 {
+                self.scroll = 0;
+            }
+            return;
+        }
+        let clamped = frac.clamp(0.0, 1.0);
+        self.scroll = ((1.0 - clamped) * max as f32).round() as usize;
+        self.scroll = self.scroll.min(max);
+    }
+
     fn visible_range(&self) -> std::ops::Range<usize> {
-        let end = self.lines.len().saturating_sub(self.scroll);
-        let start = end.saturating_sub(SHOWN);
+        let vis = self.visible_lines();
+        let scroll = self.scroll.min(self.lines.len().saturating_sub(vis));
+        let end = self.lines.len().saturating_sub(scroll);
+        let start = end.saturating_sub(vis);
         start..end
     }
 
@@ -800,8 +897,14 @@ impl Console {
                 self.input = self.recall.map(|i| self.history[n - 1 - i].clone()).unwrap_or_default();
                 self.cursor = Some(self.input.len());
             }
-            Key::PageUp => self.scroll = (self.scroll + SHOWN / 2).min(self.lines.len().saturating_sub(SHOWN)),
-            Key::PageDown => self.scroll = self.scroll.saturating_sub(SHOWN / 2),
+            Key::PageUp => {
+                let page = (self.visible_lines() / 2).max(1);
+                self.scroll = self.scroll.saturating_add(page).min(self.max_scroll());
+            }
+            Key::PageDown => {
+                let page = (self.visible_lines() / 2).max(1);
+                self.scroll = self.scroll.saturating_sub(page);
+            }
             _ if !ctrl && !alt_or_super => {
                 if let Some(t) = text.filter(|t| !t.is_empty() && t.chars().all(|ch| !ch.is_control() && ch != '`') && fnv_util::text::encodable(t)) {
                     self.recall = None;
@@ -1096,6 +1199,12 @@ fn parse_aid(v: &str) -> Result<Vec<(f32, String)>, String> {
 
 #[derive(Component)]
 struct ConsoleRoot;
+#[derive(Component)]
+struct ResizeHandle;
+#[derive(Component)]
+struct ScrollbarTrack;
+#[derive(Component)]
+struct ScrollbarThumb;
 /// A text of the console: the scrollback, the line being typed, the selected reference.
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -1185,7 +1294,7 @@ fn toggle(
             c.open_asked = false;
             // Already `Menu` under the free camera: no change of state, which would close it.
             NextState::set_if_different(&mut *next, PlayState::Menu);
-            spawn(&mut commands, tweaks.as_ref().is_some_and(|t| t.console_text_shadow));
+            spawn(&mut commands, tweaks.as_ref().is_some_and(|t| t.console_text_shadow), c.panel_height());
             info!("console: open");
         }
         return;
@@ -1203,6 +1312,7 @@ fn close(c: &mut Console, next: &mut NextState<PlayState>, commands: &mut Comman
     c.output_sel = None;
     c.output_focused = false;
     c.drag = None;
+    c.resize_hovered = false;
     c.click_streak = 0;
     c.recall = None;
     next.set(PlayState::Playing);
@@ -1229,6 +1339,7 @@ fn close_on_exit(mut c: ResMut<Console>, mut commands: Commands, roots: Query<En
         c.output_sel = None;
         c.output_focused = false;
         c.drag = None;
+        c.resize_hovered = false;
         c.click_streak = 0;
         info!("console: closed by a change of state");
     }
@@ -1955,9 +2066,14 @@ fn local_in_node(cursor_phys: Vec2, node: &ComputedNode, tf: &UiGlobalTransform)
     cursor_phys - top_left
 }
 
-/// Mouse click, double-click, triple-click, and drag selection inside the console's
-/// input line and scrollback output [design]. Runs before [`click`] so panel interactions
-/// never fall through to 3D world picking.
+/// Resize handle colors (idle vs hovered/dragging) [design].
+const RESIZE_IDLE_BG: Color = Color::srgba(1.0, 1.0, 1.0, 0.14);
+const RESIZE_ACTIVE_BG: Color = Color::srgba(0.55, 0.85, 1.0, 0.55);
+
+/// Mouse click, double-click, triple-click, drag selection, top-edge resize, and
+/// scrollbar drag inside the console panel [design]. Runs before [`click`] so panel
+/// interactions never fall through to 3D world picking.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn panel_pointer(
     mouse: crate::pad::ActionButtons<MouseButton>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -1965,10 +2081,17 @@ fn panel_pointer(
     mut c: ResMut<Console>,
     windows: Query<&Window, With<PrimaryWindow>>,
     parts: Query<(&Part, &ComputedNode, &UiGlobalTransform, Option<&TextLayoutInfo>)>,
+    resize_bar: Query<(&ComputedNode, &UiGlobalTransform), (With<ResizeHandle>, Without<Part>, Without<ScrollbarTrack>)>,
+    scrollbar: Query<(&ComputedNode, &UiGlobalTransform), (With<ScrollbarTrack>, Without<Part>, Without<ResizeHandle>)>,
 ) {
     if !c.open {
         return;
     }
+    let Ok(window) = windows.single() else { return };
+    let cursor_phys = window.physical_cursor_position();
+    let over_resize = cursor_phys.is_some_and(|p| resize_bar.iter().any(|(n, tf)| n.contains_point(*tf, p)));
+    c.resize_hovered = over_resize || matches!(c.drag, Some(DragTarget::Resize { .. }));
+
     let mouse = mouse.snapshot();
     if !mouse.pressed(MouseButton::Left) && !mouse.just_pressed(MouseButton::Left) {
         if c.drag.is_some() {
@@ -1976,8 +2099,8 @@ fn panel_pointer(
         }
         return;
     }
-    let Ok(window) = windows.single() else { return };
-    let Some(cursor_phys) = window.physical_cursor_position() else { return };
+    let Some(cursor_phys) = cursor_phys else { return };
+    let pos_logical = window.cursor_position().unwrap_or(cursor_phys / window.scale_factor().max(1.0));
 
     let mut input_node = None;
     let mut scroll_node = None;
@@ -1999,8 +2122,19 @@ fn panel_pointer(
         });
 
     if mouse.just_pressed(MouseButton::Left) {
+        if over_resize {
+            c.drag = Some(DragTarget::resize(pos_logical.y, c.panel_height()));
+            return;
+        }
+        if let Some((node, tf)) = scrollbar.iter().find(|(n, tf)| n.contains_point(**tf, cursor_phys)) {
+            let local = local_in_node(cursor_phys, node, tf);
+            let frac = local.y / node.size().y.max(1.0);
+            c.scroll_to_track_fraction(frac);
+            c.drag = Some(DragTarget::Scrollbar);
+            return;
+        }
+
         let now = time.elapsed_secs_f64();
-        let pos_logical = window.cursor_position().unwrap_or(cursor_phys / window.scale_factor().max(1.0));
         let same_spot = (pos_logical - c.last_click_pos).length() <= MULTI_CLICK_PX;
         let in_window = now - c.last_click_secs <= MULTI_CLICK_SECS;
         c.click_streak = if in_window && same_spot { (c.click_streak % 3) + 1 } else { 1 };
@@ -2027,6 +2161,19 @@ fn panel_pointer(
         }
     } else if mouse.pressed(MouseButton::Left) {
         match c.drag {
+            Some(DragTarget::Resize { start_y_bits, start_height_bits }) => {
+                let start_y = f32::from_bits(start_y_bits);
+                let start_height = f32::from_bits(start_height_bits);
+                let desired = start_height + (start_y - pos_logical.y);
+                c.set_panel_height(desired, window.height());
+            }
+            Some(DragTarget::Scrollbar) => {
+                if let Some((node, tf)) = scrollbar.iter().next() {
+                    let local = local_in_node(cursor_phys, node, tf);
+                    let frac = local.y / node.size().y.max(1.0);
+                    c.scroll_to_track_fraction(frac);
+                }
+            }
             Some(DragTarget::Input) => {
                 if let Some((node, tf, layout)) = input_node {
                     let local = local_in_node(cursor_phys, node, tf);
@@ -2073,15 +2220,15 @@ fn click(
     let skip_player = tweaks.is_some_and(|t| t.console_skips_player);
     let pickable = move |id: u32| !(skip_player && id == FormId::PLAYER_REF.0);
     // Read every frame so a turn made while the console is shut does not count later.
-    let mut steps = 0i32;
+    let mut user_wheel = 0i32;
     for w in wheel.read() {
         match w.unit {
-            MouseScrollUnit::Line => steps += w.y.round() as i32,
+            MouseScrollUnit::Line => user_wheel += w.y.round() as i32,
             MouseScrollUnit::Pixel => {
                 *wheel_px += w.y;
                 let n = (*wheel_px / WHEEL_PX).trunc();
                 *wheel_px -= n * WHEEL_PX;
-                steps += n as i32;
+                user_wheel += n as i32;
             }
         }
     }
@@ -2090,14 +2237,20 @@ fn click(
     }
     let Ok(window) = windows.single() else { return };
     // A click on the console's own panel (or an active console drag) is never a 3D pick.
+    // Over the panel, mouse wheel scrolls the console buffer; above it, wheel steps 3D refs.
     let cursor_phys = window.physical_cursor_position();
     let over_panel = c.drag.is_some()
         || panel.iter().any(|(ps, node, tf)| {
             *ps != PointerState::None || cursor_phys.is_some_and(|p| node.contains_point(*tf, p))
         });
-    if over_panel {
-        steps = 0;
-    }
+    let mut steps = if over_panel {
+        if user_wheel != 0 {
+            c.scroll_by_wheel(user_wheel);
+        }
+        0
+    } else {
+        user_wheel
+    };
     let mut at: Vec<Vec2> = Vec::new();
     if let Some(a) = aid {
         at.extend(a.0.iter().map(|f| Vec2::new(f.x * window.width(), f.y * window.height())));
@@ -2243,58 +2396,117 @@ fn step_along(along: &[u32], current: u32, by: i32) -> Option<u32> {
     Some(along[(i as i64 + by as i64).rem_euclid(n) as usize])
 }
 
-fn console_root_node(soft_keyboard: bool) -> Node {
+fn console_root_node(soft_keyboard: bool, panel_height_px: f32) -> Node {
     let mut node = Node {
         position_type: PositionType::Absolute,
         left: Val::Px(0.0),
         width: Val::Percent(100.0),
         flex_direction: FlexDirection::Column,
-        padding: UiRect::all(Val::Px(8.0)),
+        padding: UiRect {
+            top: Val::Px(0.0),
+            left: Val::Px(8.0),
+            right: Val::Px(8.0),
+            bottom: Val::Px(8.0),
+        },
         row_gap: Val::Px(4.0),
+        overflow: Overflow::clip(),
         ..default()
     };
     if soft_keyboard {
         // Keep the console input clear of the bottom ~50% on-screen keyboard on Android.
         node.top = Val::Percent(4.0);
         node.max_height = Val::Percent(42.0);
-        node.overflow = Overflow::clip();
     } else {
         node.bottom = Val::Px(0.0);
+        node.height = Val::Px(panel_height_px);
     }
     node
 }
 
-fn spawn(commands: &mut Commands, shadow: bool) {
+fn spawn(commands: &mut Commands, shadow: bool, panel_height_px: f32) {
     let font = |size: f32| TextFont { font_size: FontSize::Px(size), ..default() };
     // The player's tweak: the scrollback a darker green over a faint shadow [design: docs/design/tweaks.md].
     let green = if shadow { Color::srgb(0.6, 0.85, 0.6) } else { Color::srgb(0.75, 1.0, 0.75) };
     let shade = TextShadow { offset: Vec2::splat(1.5), color: Color::srgba(0.0, 0.0, 0.0, if shadow { 0.8 } else { 0.0 }) };
-    let full_width = || Node { width: Val::Percent(100.0), ..default() };
+    let fixed_row = || Node { width: Val::Percent(100.0), flex_shrink: 0.0, ..default() };
     commands.spawn((
         ConsoleRoot,
         PointerState::None,
-        console_root_node(cfg!(target_os = "android")),
+        console_root_node(cfg!(target_os = "android"), panel_height_px),
         BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.72)),
         GlobalZIndex(120),
         children![
-            // The details of the selected reference, over the scrollback.
-            (Part::Selected, full_width(), Text::new(""), font(15.0), TextColor(Color::srgb(1.0, 0.95, 0.6))),
+            // Top-edge drag handle to resize the console panel smoothly.
             (
-                Part::Scroll,
-                full_width(),
-                Text::new(""),
-                font(SCROLL_FONT_PX),
-                TextColor(green),
-                shade,
+                ResizeHandle,
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(RESIZE_HANDLE_PX),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                BackgroundColor(RESIZE_IDLE_BG),
+            ),
+            // The details of the selected reference, over the scrollback.
+            (Part::Selected, fixed_row(), Text::new(""), font(15.0), TextColor(Color::srgb(1.0, 0.95, 0.6))),
+            // Scrollback buffer alongside its right-edge scroll indicator / scrollbar.
+            (
+                Node {
+                    width: Val::Percent(100.0),
+                    flex_grow: 1.0,
+                    min_height: Val::Px(0.0),
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(6.0),
+                    overflow: Overflow::clip(),
+                    ..default()
+                },
                 children![
-                    (ScrollSpan::Before, TextSpan::new(""), font(SCROLL_FONT_PX), TextColor(green), shade),
-                    (ScrollSpan::Selected, TextSpan::new(""), font(SCROLL_FONT_PX), TextColor(SEL_FG), TextBackgroundColor(SEL_BG)),
-                    (ScrollSpan::After, TextSpan::new(""), font(SCROLL_FONT_PX), TextColor(green), shade),
+                    (
+                        Part::Scroll,
+                        Node {
+                            flex_grow: 1.0,
+                            flex_shrink: 1.0,
+                            min_width: Val::Px(0.0),
+                            ..default()
+                        },
+                        Text::new(""),
+                        font(SCROLL_FONT_PX),
+                        TextColor(green),
+                        shade,
+                        children![
+                            (ScrollSpan::Before, TextSpan::new(""), font(SCROLL_FONT_PX), TextColor(green), shade),
+                            (ScrollSpan::Selected, TextSpan::new(""), font(SCROLL_FONT_PX), TextColor(SEL_FG), TextBackgroundColor(SEL_BG)),
+                            (ScrollSpan::After, TextSpan::new(""), font(SCROLL_FONT_PX), TextColor(green), shade),
+                        ],
+                    ),
+                    (
+                        ScrollbarTrack,
+                        Node {
+                            width: Val::Px(8.0),
+                            height: Val::Percent(100.0),
+                            flex_shrink: 0.0,
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.08)),
+                        children![(
+                            ScrollbarThumb,
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(0.0),
+                                width: Val::Percent(100.0),
+                                top: Val::Percent(0.0),
+                                height: Val::Percent(100.0),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgba(0.75, 0.9, 0.75, 0.45)),
+                            Visibility::Hidden,
+                        )],
+                    ),
                 ],
             ),
             (
                 Part::Input,
-                full_width(),
+                fixed_row(),
                 Text::new(""),
                 font(INPUT_FONT_PX),
                 TextColor(Color::WHITE),
@@ -2310,8 +2522,13 @@ fn spawn(commands: &mut Commands, shadow: bool) {
     ));
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw(
     c: Res<Console>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut roots: Query<&mut Node, (With<ConsoleRoot>, Without<ScrollbarThumb>)>,
+    mut resize_bars: Query<&mut BackgroundColor, With<ResizeHandle>>,
+    mut thumbs: Query<(&mut Node, &mut Visibility), (With<ScrollbarThumb>, Without<ConsoleRoot>)>,
     mut selected_texts: Query<(&Part, &mut Text)>,
     mut input_spans: Query<(&InputSpan, &mut TextSpan, &mut TextColor), Without<ScrollSpan>>,
     mut scroll_spans: Query<(&ScrollSpan, &mut TextSpan), Without<InputSpan>>,
@@ -2320,6 +2537,51 @@ fn draw(
     if !c.open {
         return;
     }
+    if !cfg!(target_os = "android") {
+        let mut h = c.panel_height();
+        if let Ok(w) = windows.single() {
+            if w.height().is_finite() {
+                let max_h = (w.height() * PANEL_MAX_FRAC).max(PANEL_MIN_PX);
+                h = h.clamp(PANEL_MIN_PX, max_h);
+            }
+        }
+        for mut node in &mut roots {
+            let want = Val::Px(h);
+            if node.height != want {
+                node.height = want;
+            }
+        }
+    }
+    let handle_color = if c.resize_hovered { RESIZE_ACTIVE_BG } else { RESIZE_IDLE_BG };
+    for mut bg in &mut resize_bars {
+        if bg.0 != handle_color {
+            bg.0 = handle_color;
+        }
+    }
+    let geom = scrollbar_geometry(c.lines.len(), c.visible_lines(), c.scroll);
+    for (mut node, mut vis) in &mut thumbs {
+        match geom {
+            Some((top_pct, height_pct)) => {
+                if *vis != Visibility::Inherited {
+                    *vis = Visibility::Inherited;
+                }
+                let want_top = Val::Percent(top_pct);
+                let want_h = Val::Percent(height_pct);
+                if node.top != want_top {
+                    node.top = want_top;
+                }
+                if node.height != want_h {
+                    node.height = want_h;
+                }
+            }
+            None => {
+                if *vis != Visibility::Hidden {
+                    *vis = Visibility::Hidden;
+                }
+            }
+        }
+    }
+
     let blink_on = time.elapsed_secs().fract() < 0.5;
     for (part, mut t) in &mut selected_texts {
         if *part == Part::Selected {
@@ -3073,5 +3335,62 @@ mod tests {
         let mut clip = MockClipboard::default();
         altgr_console.type_keys_with_clipboard(&[lbracket], &altgr_keys, &mut Vec::new(), &mut clip);
         assert_eq!(altgr_console.input, "a[");
+    }
+
+    #[test]
+    fn scrollback_2000_dynamic_panel_height_wheel_and_scrollbar_geometry() {
+        let mut c = Console::default();
+        assert_eq!(c.visible_lines(), DEFAULT_SHOWN);
+        assert_eq!(scrollbar_geometry(10, c.visible_lines(), 0), None);
+
+        // Buffer retains up to SCROLLBACK (2000) newest lines and adjusts/clears output_sel cleanly.
+        for i in 0..(SCROLLBACK + 50) {
+            c.print(format!("line {i}"));
+        }
+        assert_eq!(c.lines.len(), SCROLLBACK);
+        assert_eq!(c.lines.first().map(String::as_str), Some("line 50"));
+        assert_eq!(c.lines.last().map(String::as_str), Some("line 2049"));
+
+        // Wheel scroll moves 3 lines per notch and clamps to max_scroll.
+        c.scroll_by_wheel(2);
+        assert_eq!(c.scroll, 6);
+        c.scroll_by_wheel(-1);
+        assert_eq!(c.scroll, 3);
+        c.scroll_by_wheel(10_000);
+        assert_eq!(c.scroll, c.max_scroll());
+        let (top_at_oldest, thumb_h) = scrollbar_geometry(c.lines.len(), c.visible_lines(), c.scroll).unwrap();
+        assert!(top_at_oldest.abs() < 0.01);
+        assert!(thumb_h >= 8.0);
+
+        // Scrollbar track click/drag maps 1.0 -> bottom (scroll 0) and 0.0 -> top (max_scroll).
+        c.scroll_to_track_fraction(1.0);
+        assert_eq!(c.scroll, 0);
+        let (top_at_newest, thumb_h2) = scrollbar_geometry(c.lines.len(), c.visible_lines(), c.scroll).unwrap();
+        assert!(((top_at_newest + thumb_h2) - 100.0).abs() < 0.01);
+        c.scroll_to_track_fraction(0.0);
+        assert_eq!(c.scroll, c.max_scroll());
+
+        // Dynamic resize clamps to [120, 0.85 * window_height], recomputes visible_lines, and clamps scroll.
+        c.set_panel_height(50.0, 1000.0);
+        assert_eq!(c.panel_height(), PANEL_MIN_PX);
+        assert_eq!(c.visible_lines(), 3);
+
+        c.set_panel_height(2000.0, 1000.0);
+        assert_eq!(c.panel_height(), 850.0);
+        assert!(c.visible_lines() > DEFAULT_SHOWN);
+        assert!(c.scroll <= c.max_scroll());
+
+        // Non-finite or zero heights never poison panel_height_px or scroll.
+        c.set_panel_height(f32::NAN, 1000.0);
+        assert_eq!(c.panel_height(), 850.0);
+        c.set_panel_height(f32::INFINITY, f32::INFINITY);
+        assert_eq!(c.panel_height(), 850.0);
+        c.set_panel_height(300.0, 0.0);
+        assert_eq!(c.panel_height(), PANEL_MIN_PX);
+        c.panel_height_px = f32::NAN;
+        assert_eq!(c.panel_height(), DEFAULT_PANEL_HEIGHT_PX);
+        c.scroll = 5;
+        c.scroll_to_track_fraction(f32::NAN);
+        assert_eq!(c.scroll, 5);
     }
 }

@@ -371,9 +371,7 @@ fn rads(script: Option<Mut<ScriptState>>) -> Option<f64> {
     let mut script = script?;
     // Reading needs the game mutably; nothing is changed.
     let game = &mut script.bypass_change_detection().rt.as_mut()?.game;
-    let [base, modifier, damage] = fnv_game::functions::actor_value_parts(game, FormId::PLAYER_REF, RADS).ok()?;
-    let temporary = fnv_game::functions::actor_value_temporary(game, FormId::PLAYER_REF, RADS);
-    Some((base + modifier + temporary - damage).max(0.0))
+    Some(fnv_game::functions::actor_value(game, FormId::PLAYER_REF, RADS).ok()?.max(0.0))
 }
 
 /// The needle and knobs: read the game while the Pip-Boy shows on the arm, then pose.
@@ -625,5 +623,23 @@ mod tests {
             assert!(app.world().get::<ControlBind>(e).unwrap().0.is_none());
         }
         assert_eq!(app.world().resource::<ControlAngles>().skips_said, [true, true, false], "said once for each control");
+    }
+
+    #[test]
+    fn rads_reads_positive_growing_av_from_damage_pool() {
+        let mut world = World::new();
+        let mut script = ScriptState::over_plugins(&[]);
+        {
+            let game = &mut script.rt.as_mut().unwrap().game;
+            fnv_game::functions::add_actor_value_damage(game, FormId::PLAYER_REF, RADS, 420.0);
+        }
+        world.insert_resource(script);
+        assert_eq!(rads(world.get_resource_mut::<ScriptState>()), Some(420.0));
+        {
+            let mut s = world.resource_mut::<ScriptState>();
+            let game = &mut s.rt.as_mut().unwrap().game;
+            fnv_game::functions::restore_actor_value_damage(game, FormId::PLAYER_REF, RADS, 420.0);
+        }
+        assert_eq!(rads(world.get_resource_mut::<ScriptState>()), Some(0.0));
     }
 }

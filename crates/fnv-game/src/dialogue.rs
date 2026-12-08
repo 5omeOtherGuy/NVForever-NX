@@ -912,7 +912,7 @@ impl<'a> Game<'a> {
         if first_line {
             self.jip_menu_event("menuopen", crate::game::menus::DIALOGUE);
         }
-        self.emit_response(actor, def, info, skip);
+        self.emit_response(actor, def, topic, info, skip);
         self.run_line_result(actor, def, info, false);
         if def.has(info_flag::RUN_IMMEDIATELY) {
             self.run_line_result(actor, def, info, true);
@@ -920,15 +920,43 @@ impl<'a> Game<'a> {
         self.jip_dialog_topic(actor, topic, info);
     }
 
-    fn emit_response(&mut self, actor: FormId, def: &InfoDef, info: FormId, position: usize) {
+    fn emit_response(&mut self, actor: FormId, def: &InfoDef, topic: FormId, info: FormId, position: usize) {
         let Some(&r) = def.response_order().get(position) else { return };
         let resp = &def.responses[r];
         let seconds = self.response_seconds(actor, info, r);
         self.emit(EventKind::ResponseSaid { speaker: actor, info, number: resp.number, chars: def.response_chars[r], emotion: resp.emotion, seconds });
         // JohnnyGuitar's NPC response handlers (`crate::nvse_jg8`).
         self.jg8_npc_response(actor, info, r, resp);
-        // The listener of a conversation's line is the player.
-        self.ask_response_idles(actor, Some(FormId::PLAYER_REF), info, r);
+        self.start_spoken_response(actor, Some(FormId::PLAYER_REF), Some(topic), info, r);
+    }
+
+    /// One response beginning in a conversation or as world speech. Remote world
+    /// speech keeps its idles but does not dispatch local script events.
+    pub(crate) fn start_spoken_response(&mut self, speaker: FormId, listener: Option<FormId>, topic: Option<FormId>, info: FormId, response: usize) {
+        self.ask_response_idles(speaker, listener, info, response);
+        let Some(topic) = topic.filter(|_| self.handled("itr:ondialoguetext")) else { return };
+        let dv = self.dialogue_view();
+        let Some(def) = dv.info(&info) else { return };
+        let Some(line) = def.responses.get(response) else { return };
+        // A response's SOUN substitutes for recorded dialogue. Otherwise mirror
+        // playback's own-then-fixed-speaker lookup, including the voice override.
+        let voice_path = self.voice.as_ref().filter(|_| line.sound.is_none()).and_then(|voice| {
+            let placed = crate::functions::base_of(self, speaker);
+            let base = self.speaker_voice_base(speaker);
+            let own = match self.voice_override(base) {
+                Some(vt) => voice.response_path_in_voice(info, response, vt),
+                None => voice.response_path(info, response, base),
+            };
+            own.or_else(|| {
+                let fixed = def.speaker.filter(|f| Some(*f) != placed && Some(*f) != base)?;
+                voice.response_path(info, response, Some(fixed))
+            })
+        }).unwrap_or_default();
+        use fnv_script::vm::XVal;
+        self.dispatch_event("ITR:OnDialogueText", vec![
+            XVal::Ref(speaker.0), XVal::Ref(topic.0), XVal::Ref(info.0),
+            XVal::Str(line.text.clone()), XVal::Str(voice_path),
+        ], None);
     }
 
     fn run_line_result(&mut self, actor: FormId, def: &InfoDef, info: FormId, end: bool) {
@@ -989,12 +1017,25 @@ impl<'a> Game<'a> {
             }
             return;
         }
+        if line.remaining > 1e-9 {
+            if let Some(c) = self.dialogue.as_mut() {
+                c.line = Some(line);
+            }
+            return;
+        }
         while line.remaining <= 1e-9 {
             line.response += 1;
             match order.get(line.response) {
                 Some(&r) => {
                     line.remaining += self.response_seconds(actor, line.info, r);
-                    self.emit_response(actor, def, line.info, line.response);
+                    // Response callbacks can query or change the active line.
+                    if let Some(c) = self.dialogue.as_mut() {
+                        c.line = Some(line.clone());
+                    }
+                    self.emit_response(actor, def, line.topic, line.info, line.response);
+                    if !self.dialogue.as_ref().is_some_and(|c| c.actor == actor && c.line.as_ref() == Some(&line)) {
+                        return;
+                    }
                 }
                 None => {
                     self.finish_line(actor, line.topic, line.info);
@@ -1002,13 +1043,7 @@ impl<'a> Game<'a> {
                 }
             }
         }
-        let moved = self.dialogue.as_ref().and_then(|c| c.line.as_ref()).is_some_and(|l| l.response != line.response);
-        if let Some(c) = self.dialogue.as_mut() {
-            c.line = Some(line);
-        }
-        if moved {
-            self.dialogue_transition();
-        }
+        self.dialogue_transition();
     }
 
     /// Tell [`Game::ui_dialogue_hook`] of a conversation that has moved on: the line or

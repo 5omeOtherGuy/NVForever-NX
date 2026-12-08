@@ -16,8 +16,9 @@
 //!   ([`refusal`]).
 //!
 //! Files live in `<NVForever home>\Photos\Paths\<name>.toml` ([`paths_dir`]) and are
-//! read and written only there. Nothing here touches Photo Mode's state: `photo_mode.rs`
-//! adds the keys, plays the path and saves it (the stages of #6182).
+//! read and written only there. Nothing here touches Photo Mode's state: Photo Mode's Path
+//! tab (`photo_mode.rs`, [`crate::photo_path_tab`]) adds the keys and plays the path;
+//! saving it from the tab is a later stage of #6182.
 
 use crate::camera_path::{self, Motion, Waypoint};
 use serde::{Deserialize, Serialize};
@@ -292,14 +293,23 @@ pub struct Here<'a> {
     pub player: [f32; 3],
 }
 
-/// Why `path` cannot be played from `here`; `None` when it can. The names compare without
-/// regard to case, as editor IDs do.
-pub fn refusal(path: &PathFile, here: Here) -> Option<String> {
+/// `path` was made where the player is: the worldspace outside, the cell inside (the
+/// place alone; [`refusal`] also checks the reach). The names compare without regard to
+/// case, as editor IDs do. A path that names no place is taken as made here.
+pub fn made_here(path: &PathFile, here: Here) -> bool {
     let same = |a: &str, b: Option<&str>| b.is_some_and(|b| a.eq_ignore_ascii_case(b));
     match (&path.world, &path.cell) {
-        (Some(w), _) if !same(w, here.world) => return Some(format!("the path was made in {w}")),
-        (None, Some(c)) if here.world.is_some() || !same(c, here.cell) => return Some(format!("the path was made in {c}")),
-        _ => {}
+        (Some(w), _) => same(w, here.world),
+        (None, Some(c)) => here.world.is_none() && same(c, here.cell),
+        (None, None) => true,
+    }
+}
+
+/// Why `path` cannot be played from `here`; `None` when it can.
+pub fn refusal(path: &PathFile, here: Here) -> Option<String> {
+    if !made_here(path, here) {
+        let place = path.world.as_deref().or(path.cell.as_deref()).unwrap_or_default();
+        return Some(format!("the path was made in {place}"));
     }
     let far = path.keys.iter().position(|k| {
         let d = [k.x - here.player[0], k.y - here.player[1], k.z - here.player[2]];
@@ -520,6 +530,18 @@ mod tests {
         assert_eq!(refusal(&inside, saloon), None);
         assert!(refusal(&inside, Here { cell: Some("GSDocMitchellHouse"), ..saloon }).is_some());
         assert!(refusal(&inside, HERE).is_some());
+    }
+
+    #[test]
+    fn made_here_checks_the_place_alone() {
+        // Out of reach, but made here.
+        let far = Here { player: [-9000.0, 0.0, 100.0], ..HERE };
+        assert!(made_here(&three(), far) && refusal(&three(), far).is_some());
+        assert!(!made_here(&three(), Here { world: Some("Strip"), ..HERE }));
+        let inside = PathFile::new(None, Some("GSProspectorSaloon".into()), three().keys);
+        assert!(made_here(&inside, Here { world: None, cell: Some("gsprospectorsaloon"), ..HERE }));
+        assert!(!made_here(&inside, HERE));
+        assert!(made_here(&PathFile::new(None, None, three().keys), HERE));
     }
 
     #[test]

@@ -86,6 +86,7 @@ mod jg_nif;
 mod jg10;
 mod jg3;
 mod jip_animaction_playgroup;
+mod drivables_horses;
 mod jip_combat_events;
 mod jip_fast_travel_event;
 mod itr_pre_fast_travel;

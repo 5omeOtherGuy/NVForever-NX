@@ -222,3 +222,105 @@ fn redeclaration_errors_and_new_game_or_reload_reset_console_locals() {
     assert!(!restored.has_console_local("tempLocal"));
     assert!(restored.run_console_line("tempLocal", RunCtx::default()).is_err());
 }
+
+#[test]
+fn implicit_let_bindings_compound_ops_ar_sv_construct_vars_and_reset() {
+    let f = fixture();
+    let mut g = game(&f);
+    let run = |g: &mut Game<'_>, line: &str| g.run_console_line_with_repl(line, RunCtx::default(), true).unwrap().value;
+
+    let arrays_before = g.ext.arrays.len();
+    let strings_before = g.ext.strings.len();
+
+    // Outside REPL mode (both 2-arg `run_console_line` and `run_console_line_with_repl(..., false)`),
+    // undeclared `let` / `:=` must NOT bind a local.
+    assert!(g.run_console_line("let count := 10", RunCtx::default()).is_err());
+    assert!(!g.has_console_local("count"));
+    assert!(g.run_console_line("bare_x := 10", RunCtx::default()).is_err());
+    assert!(!g.has_console_local("bare_x"));
+    assert!(g.run_console_line_with_repl("let count := 10", RunCtx::default(), false).is_err());
+    assert!(!g.has_console_local("count"));
+    assert!(g.run_console_line_with_repl("bare_x := 10", RunCtx::default(), false).is_err());
+    assert!(!g.has_console_local("bare_x"));
+
+    // Implicit `let` infers numeric, ref, string_var, and array_var types from the RHS value.
+    assert_eq!(run(&mut g, "let n := 20"), Some("20".into()));
+    assert!(g.has_console_local("n"));
+    assert_eq!(run(&mut g, "let n += 5"), Some("25".into()));
+    assert_eq!(run(&mut g, "let n -= 4"), Some("21".into()));
+    assert_eq!(run(&mut g, "let n *= 2"), Some("42".into()));
+    assert_eq!(run(&mut g, "let n /= 3"), Some("14".into()));
+    assert_eq!(run(&mut g, "let n %= 5"), Some("4".into()));
+    assert_eq!(run(&mut g, "let n |= 3"), Some("7".into()));
+    assert_eq!(run(&mut g, "let n &= 5"), Some("5".into()));
+    assert_eq!(run(&mut g, "n"), Some("5".into()));
+
+    // Bare `:=` also binds an undeclared REPL local.
+    assert_eq!(run(&mut g, "half := 1.5"), Some("1.5".into()));
+    assert_eq!(run(&mut g, "(n + half) * 2"), Some("13".into()));
+
+    // Implicit `ref` binding works as a calling reference.
+    assert_eq!(run(&mut g, "let who := player"), Some("0x00000014 0x00000014".into()));
+    assert_eq!(g.console_local_ref("who"), Some(FormId::PLAYER_REF));
+    assert_eq!(run(&mut g, "who.SetAV Health 80"), Some("0".into()));
+    assert_eq!(run(&mut g, "who.GetAV Health + n"), Some("85".into()));
+
+    // Implicit `string_var` via `sv_Construct` persists and supports concatenation.
+    assert_eq!(run(&mut g, r#"let msg := sv_Construct "hello %g" 42"#), Some("\"hello 42\"".into()));
+    assert_eq!(run(&mut g, r#"let msg += "!""#), Some("\"hello 42!\"".into()));
+    assert_eq!(run(&mut g, "msg"), Some("\"hello 42!\"".into()));
+
+    // Implicit `array_var` via `ar_Construct` stays retained across lines and supports indexing.
+    assert_eq!(run(&mut g, r#"let arr := ar_Construct "array""#), Some("[]".into()));
+    assert_eq!(g.ext.arrays.len(), arrays_before + 1);
+    assert_eq!(run(&mut g, "ar_Append arr 11"), Some("0".into()));
+    assert_eq!(run(&mut g, "ar_Append arr 31"), Some("0".into()));
+    assert_eq!(run(&mut g, "arr[0] + arr[1]"), Some("42".into()));
+
+    assert_eq!(run(&mut g, r#"let smap := ar_Construct "stringmap""#), Some("[]".into()));
+    assert_eq!(run(&mut g, r#"let smap["hp"] := who.GetAV Health + 10"#), Some("90".into()));
+    assert_eq!(run(&mut g, r#"smap["hp"]"#), Some("90".into()));
+
+    // Inline function call (`GetInventoryWeight` on player).
+    let on_player = RunCtx { self_ref: Some(FormId::PLAYER_REF), ..Default::default() };
+    assert!(g.run_console_line_with_repl("GetInventoryWeight", on_player, true).unwrap().value.is_some());
+
+    // Existing global is updated in place rather than shadowed by an implicit local.
+    assert_eq!(run(&mut g, "let ConsoleTestGlobal := 25"), Some("25".into()));
+    assert!(!g.has_console_local("ConsoleTestGlobal"));
+    assert_eq!(run(&mut g, "ConsoleTestGlobal"), Some("25".into()));
+
+    // Failing implicit `let` leaves REPL locals clean and sweeps temporary arrays on error.
+    let arrays_now = g.ext.arrays.len();
+    assert!(g.run_console_line_with_repl("let bad_rt := 1 / 0", RunCtx::default(), true).is_err());
+    assert!(!g.has_console_local("bad_rt"));
+    assert!(g.run_console_line_with_repl("let bad_arr := (ar_Size (ar_List 1, 2)) / 0", RunCtx::default(), true).is_err());
+    assert!(!g.has_console_local("bad_arr"));
+    assert!(g.run_console_line_with_repl("let bad_syn := 1 +", RunCtx::default(), true).is_err());
+    assert!(!g.has_console_local("bad_syn"));
+    assert_eq!(g.ext.arrays.len(), arrays_now);
+
+    // Multi-byte UTF-8 input across byte 3 never panics in `parse_implicit_let`, and OBScript
+    // keywords cannot be implicitly bound as REPL locals.
+    assert!(g.run_console_line_with_repl("ab\u{00e9}", RunCtx::default(), true).is_err());
+    assert!(g.run_console_line_with_repl("\u{00e9}\u{00e9}", RunCtx::default(), true).is_err());
+    assert!(g.run_console_line_with_repl("let return := 1", RunCtx::default(), true).is_err());
+    assert!(!g.has_console_local("return"));
+
+    // `console_repl_vars` lists all persistent locals with types and formatted values.
+    let vars = g.console_repl_vars();
+    assert_eq!(vars.len(), g.console_repl_count());
+    assert!(vars.iter().any(|v| v == "float n = 5"), "{vars:?}");
+    assert!(vars.iter().any(|v| v == "ref who = 0x00000014 0x00000014"), "{vars:?}");
+    assert!(vars.iter().any(|v| v == "string_var msg = \"hello 42!\""), "{vars:?}");
+    assert!(vars.iter().any(|v| v == "array_var arr = [0: 11, 1: 31]"), "{vars:?}");
+    assert!(vars.iter().any(|v| v == "array_var smap = [\"hp\": 90]"), "{vars:?}");
+
+    // `reset_console_repl` clears every local and frees all owned ExtStore handles.
+    let cleared = g.reset_console_repl();
+    assert_eq!(cleared, 6);
+    assert_eq!(g.console_repl_count(), 0);
+    assert!(g.console_repl_vars().is_empty());
+    assert_eq!(g.ext.arrays.len(), arrays_before);
+    assert_eq!(g.ext.strings.len(), strings_before);
+}

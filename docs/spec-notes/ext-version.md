@@ -170,7 +170,16 @@ low.
   implements that plugin's functions (C2's per-plugin modules), with the version that
   module claims; otherwise 0 and -1 [decision: claiming a plugin whose functions are
   missing would let mods take paths that then fail]. The names in §2 are the keys.
-  Reported (`fnv_script::vm::jip::PLUGINS`): JIP LN 57.3, ShowOff 184, kNVSE 37,
+  Reported (`fnv_script::vm::jip::PLUGINS`): JIP LN 57.3 (and its legacy `"lutana_nvse"`
+  alias at `19.0` [design: any version above 12 passes the JIP Selective-Fire gate; 19 is
+  NVForever's pick]; Lutana NVSE was merged into JIP LN NVSE in v40.00 on 2017-03-21
+  [documented: JIP LN NVSE Nexus mod 58277 changelog, v40.00], and [observed: JIP
+  Selective-Fire.esm v1.21 (Nexus mod 49478), QUST JIPSFMain (0x01000ADE) stage 0 result
+  script, read with fnvtool esm decode] checks `IsPluginInstalled "lutana_nvse"` before
+  checking `GetLNVersion > 12`; what original FNV with current standalone JIP LN NVSE and
+  no `lutana_nvse.dll` returns for `IsPluginInstalled "lutana_nvse"` is unobserved here
+  [hypothesis], so reporting `1` / `19.0` alongside JIP LN is an explicit [design]
+  compatibility choice for legacy Lutana-gating mods), ShowOff 184, kNVSE 37,
   JohnnyGuitar 528, MCM Extensions 1 [observed: the owner's install], and since
   2026-11-08 `"lStewieAl's Tweaks"` 941 and `"ttw_nvse"` 1 [design, owner: "technically
   the dll is present, just in engine"]: Tale of Two Wastelands' start-up checks
@@ -221,6 +230,9 @@ low.
     speed-ups, a sharper local map) is the engine's own here, as UIO's lists are. Nuclear
     Sunset's start-up Script Runner check shows "Outdated xNVSE plugins detected!" without
     them.
+  - `"Plugins+"` (listed in §2a; correspondence with `ppNVSE` is [hypothesis]), at
+    `UNOBSERVED_VERSION` (`9999`) [design, #6411: exact original registered version
+    remains to be observed in §6].
   - Still not reported: `"yUI"` (its two ySI trait functions are built, its menus are
     not; a mod that finds it goes on to read its tiles [observed: JustAssortedMods.esp
     4.6 asks `IsPluginInstalled "yUI"` and then reads `HUDMainMenu/ySI/_ySI`]), and the
@@ -293,5 +305,5 @@ testing beyond the synthetic clean-room E2E suite.
 
 The version/revision/beta split of 6.4.9; GetPluginVersion's name matching (case,
 spaces); plugins newer than the wiki's list; the versions of SUP, JIP PP LN, AnhNVSE, NX,
-UIO, CacheUI and hNVSE, the registered names and versions of ITR, One111, ppNVSE and
-vheyes-nvse, and IsDLLLoaded's file names for all of them (observer check 118).
+UIO, CacheUI, hNVSE and Plugins+, the registered names and versions of ITR, One111,
+ppNVSE and vheyes-nvse, and IsDLLLoaded's file names for all of them (observer check 118).

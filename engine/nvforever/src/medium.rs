@@ -291,10 +291,24 @@ pub fn debug_scale(value: Option<&str>) -> Option<f64> {
     (text.parse::<f64>() == Ok(2.5)).then_some(2.5)
 }
 
+/// Under Physical lighting, High quality uses half resolution (`2.0`) for crisper overhead
+/// billow edges and fine wisps (Bauer 2019 slide 51), while Default / Enhanced keeps `2.5`
+/// unchanged and Normal / Performance stay at `3.0` / `4.0`.
+pub const PHYSICAL_HIGH_BUFFER_SCALE: f64 = 2.0;
+
+/// Effective buffer scale for a quality `level` and lighting mode (`physical` vs Display/Enhanced).
+pub fn scale_for_level(level: CloudLevel, physical: bool) -> f64 {
+    if physical && level == CloudLevel::High {
+        PHYSICAL_HIGH_BUFFER_SCALE
+    } else {
+        level.buffer_scale()
+    }
+}
+
 /// The scale the far buffer is made at: the debug aid's, else the level's
-/// ([`CloudLevel::buffer_scale`]).
+/// ([`scale_for_level`]).
 pub fn scale_in_force(level: CloudLevel) -> f64 {
-    SCALE_AID.unwrap_or_else(|| level.buffer_scale())
+    SCALE_AID.unwrap_or_else(|| scale_for_level(level, nvf_assets::authored::physical_pbr()))
 }
 
 /// The same bounds for direct callers of the size and description helpers.
@@ -350,11 +364,21 @@ static CLAMP_K_SET: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| debug
 #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
 static TURN: std::sync::LazyLock<Option<f32>> = std::sync::LazyLock::new(|| debug_turn(crate::dev_aids::var("NVF_PLAY_DEBUG_MEDIUM_TURN").as_deref()));
 static SCALE_AID: std::sync::LazyLock<Option<f64>> = std::sync::LazyLock::new(|| debug_scale(crate::dev_aids::var("NVF_PLAY_DEBUG_MEDIUM_SCALE").as_deref()));
-static TILE: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| debug_tile(crate::dev_aids::var("NVF_PLAY_DEBUG_MEDIUM_TILE").as_deref()));
+static TILE_AID: std::sync::LazyLock<Option<u32>> = std::sync::LazyLock::new(|| {
+    let raw = crate::dev_aids::var("NVF_PLAY_DEBUG_MEDIUM_TILE");
+    raw.as_deref().map(|s| debug_tile(Some(s)))
+});
 
-/// The default mode's tile side for this run (`NVF_PLAY_DEBUG_MEDIUM_TILE`).
+/// The default mode's tile side for this run (`NVF_PLAY_DEBUG_MEDIUM_TILE`, else 2x2 under
+/// Physical lighting for faster camera-pan convergence and `TILE_SIDE` otherwise).
 pub fn medium_tile() -> u32 {
-    *TILE
+    if let Some(side) = *TILE_AID {
+        side
+    } else if nvf_assets::authored::physical_pbr() {
+        2
+    } else {
+        TILE_SIDE
+    }
 }
 
 /// The size the published image has for a render size: the render size in the reference mode,
@@ -1122,7 +1146,7 @@ fn hold_loading_screen(loading: Option<ResMut<nvf_play::loading::Loading>>, requ
         // A jump of the sky the history has not seen yet: the next frame's cut.
         let casts = if run.sky_cuts == request.sky_cuts { run.casts } else { 0 };
         let now = CloudsNow { wanted: request.wanted, tracing: request.trace.is_some(), pending: request.pending, drawn: output.ready, casts, failed: run.failed };
-        clouds_wait(&now, casts_needed(*MODE, *TILE))
+        clouds_wait(&now, casts_needed(*MODE, medium_tile()))
     } else {
         CloudsWait::Nothing
     };
@@ -1462,8 +1486,10 @@ pub(crate) fn follow_medium(
         if let Some(scale) = *SCALE_AID {
             info!("debug switch NVF_PLAY_DEBUG_MEDIUM_SCALE: the far buffer is the main pass's render size divided by {scale} whatever the row's level (rounded up; not in the reference mode)");
         }
-        if *TILE != TILE_SIDE {
-            info!("debug switch NVF_PLAY_DEBUG_MEDIUM_TILE: {} every frame, still blended with the history (not in the reference mode)", tile_words(*TILE));
+        if let Some(side) = *TILE_AID {
+            if side != TILE_SIDE {
+                info!("debug switch NVF_PLAY_DEBUG_MEDIUM_TILE: {} every frame, still blended with the history (not in the reference mode)", tile_words(side));
+            }
         }
     }
     let (wanted, written) = link.read();
@@ -1477,7 +1503,7 @@ pub(crate) fn follow_medium(
     if let Some(size) = p.alloc {
         // The old image goes when the material lets go of it (show_volume swaps it this frame).
         output.image = Some(images.add(far_image(size)));
-        info!("volumetric medium: far buffer {}", describe_buffer(size, *MODE, scale_in_force(request.level), *TILE));
+        info!("volumetric medium: far buffer {}", describe_buffer(size, *MODE, scale_in_force(request.level), medium_tile()));
     }
     let ready = p.ready && output.image.is_some();
     // The hand-back lines: each hand-back from a drawn volume and each take-over
@@ -2101,6 +2127,8 @@ fn prepare_medium(
     (images, materials, specialized): (Res<RenderAssets<GpuImage>>, Option<Res<ErasedRenderAssets<PreparedMaterial>>>, Option<Res<SpecializedMaterialPipelineCache>>),
     mut textures: ResMut<TextureCache>,
     frame_count: Res<FrameCount>,
+    arch_extracted: Option<Res<crate::cloud_archetypes::ExtractedCloudArchetype>>,
+    mut prev_flash: Local<bool>,
     views: Query<(Entity, &MainEntity, &ExtractedView, Option<&MainPassResolutionOverride>, &Msaa, Has<TemporalJitter>), With<MediumView>>,
 ) {
     let Some(trace) = frame.0.as_ref() else {
@@ -2170,7 +2198,8 @@ fn prepare_medium(
         let Some(image) = images.get(image_id).filter(|g| g.texture_descriptor.format == FAR_FORMAT) else { continue };
         let extent = image.texture_descriptor.size;
         let size = UVec2::new(extent.width, extent.height);
-        let mut uniform = prepared_trace_uniform(view.world_from_view.to_matrix(), view.clip_from_view, size, now, mode, *TILE);
+        let tile = medium_tile();
+        let mut uniform = prepared_trace_uniform(view.world_from_view.to_matrix(), view.clip_from_view, size, now, mode, tile);
         // Once per activation, level, settled weather and live edit until one is found: whether these
         // settings make the march cap a ray's work (probes from the camera at its real spread, so once
         // the buffer has the wanted size, volumetric_clouds.rs). Its fine cells grow together (#3032
@@ -2208,19 +2237,25 @@ fn prepare_medium(
                     info!("{line}");
                 }
                 let Some(set) = history.set.as_ref() else { continue };
-                uniform.tiles = Vec4::new(phase_upload(set.phase, *TILE), OFFSETS.code(), *TILE as f32, 0.0);
+                uniform.tiles = Vec4::new(phase_upload(set.phase, tile), OFFSETS.code(), tile as f32, 0.0);
                 let origin = view.world_from_view.translation();
                 let prev = set.prev.unwrap_or(PrevView { clip_from_rel: Mat4::IDENTITY, world_from_clip: Mat4::IDENTITY, origin });
                 let delta = origin - prev.origin;
+                let flashing_now = arch_extracted
+                    .as_deref()
+                    .is_some_and(|a| a.active && a.uniform.flash.truncate().max_element() > 1e-4);
+                let flash_boost = if flashing_now || *prev_flash { 1.0 } else { 0.0 };
+                *prev_flash = flashing_now;
+                let fresh_floor = if flash_boost > 0.5 { (*FRESH).max(0.75) } else { *FRESH };
                 let resolve = MediumResolveUniform {
                     world_from_clip: uniform.world_from_clip,
                     prev_clip_from_rel: prev.clip_from_rel,
                     prev_world_from_clip: prev.world_from_clip,
                     delta: delta.extend(if reset || !delta.is_finite() { 0.0 } else { 1.0 }),
-                    grid: Vec4::new(size.x as f32, size.y as f32, phase_upload(set.phase, *TILE), *FRESH),
+                    grid: Vec4::new(size.x as f32, size.y as f32, phase_upload(set.phase, tile), fresh_floor),
                     params: Vec4::new(VIEW.code(), MOTION_FROM, MOTION_FULL, *FRESH_MOVING),
-                    clamp_mode: Vec4::new(CLAMP.code(), *CLAMP_K_SET, *HISTORY_FILTER as u32 as f32, 0.0),
-                    pattern: Vec4::new(*TILE as f32, if trace.distance_scale.is_finite() { trace.distance_scale.max(1.0) } else { 1.0 }, 0.0, 0.0),
+                    clamp_mode: Vec4::new(CLAMP.code(), *CLAMP_K_SET, *HISTORY_FILTER as u32 as f32, flash_boost),
+                    pattern: Vec4::new(tile as f32, if trace.distance_scale.is_finite() { trace.distance_scale.max(1.0) } else { 1.0 }, 0.0, 0.0),
                 };
                 let buffer = gpu.resolve.get_or_insert_with(|| {
                     let mut b = UniformBuffer::from(resolve);
@@ -2229,7 +2264,7 @@ fn prepare_medium(
                 });
                 buffer.set(resolve);
                 buffer.write_buffer(&device, &queue);
-                let at = trace_size(size, *TILE);
+                let at = trace_size(size, tile);
                 let next = NextHistory {
                     frame: now,
                     prev: clip_from_rel(view.world_from_view.to_matrix(), view.clip_from_view).map(|clip_from_rel| PrevView { clip_from_rel, world_from_clip: uniform.world_from_clip, origin }),
@@ -2258,7 +2293,7 @@ fn prepare_medium(
         let mut lv_clouds = crate::volumetric_clouds_lightvol::gpu::lv_prepare(
             &mut lv,
             &trace.clouds,
-            &crate::volumetric_clouds_lightvol::gpu::LvPrepare { device: &device, queue: &queue, cache: &cache, assets: &assets, fullscreen: &fullscreen, entry: trace_entry(mode), cam: uniform.origin.truncate(), noise: noise.is_some() },
+            &crate::volumetric_clouds_lightvol::gpu::LvPrepare { device: &device, queue: &queue, cache: &cache, assets: &assets, fullscreen: &fullscreen, entry: trace_entry(mode), cam: uniform.origin.truncate(), noise: noise.is_some(), archetype: arch_extracted.as_deref().is_some_and(|a| a.march_draws) },
         );
         // A cast covers the tile this frame, but the history reconstructs its individual texels.
         // The view filters cloud placement and material at that width. Reference mode casts every texel.
@@ -2438,6 +2473,7 @@ fn resolve_pipeline(layout: &BindGroupLayoutDescriptor, shader: Handle<Shader>, 
 /// Add `@group(1)` physical aerial LUT layout and `NVF_AERIAL_LUT` shader def to a trace pipeline.
 pub(crate) fn with_aerial_trace(mut desc: RenderPipelineDescriptor, aerial_layout: &BindGroupLayoutDescriptor) -> RenderPipelineDescriptor {
     desc.layout.push(aerial_layout.clone());
+    desc.layout.push(crate::cloud_archetypes::cloud_archetype_layout());
     if let Some(label) = desc.label.as_deref() {
         desc.label = Some(format!("{label}_aerial").into());
     }
@@ -2462,14 +2498,14 @@ fn aerial_trace_pipeline(
 /// A full-screen pass into up to three `targets` (each cleared to its colour), kept in a fixed
 /// array (no allocation per pass).
 fn fullscreen_pass(ctx: &mut RenderContext, label: &'static str, targets: &[(&TextureView, wgpu::Color)], draw: Option<(&RenderPipeline, &BindGroup)>) {
-    fullscreen_pass_with_group1(ctx, label, targets, draw.map(|(p, g)| (p, g, None)));
+    fullscreen_pass_with_groups(ctx, label, targets, draw.map(|(p, g)| (p, g, None, None)));
 }
 
-fn fullscreen_pass_with_group1(
+fn fullscreen_pass_with_groups(
     ctx: &mut RenderContext,
     label: &'static str,
     targets: &[(&TextureView, wgpu::Color)],
-    draw: Option<(&RenderPipeline, &BindGroup, Option<&BindGroup>)>,
+    draw: Option<(&RenderPipeline, &BindGroup, Option<&BindGroup>, Option<&BindGroup>)>,
 ) {
     let mut attachments: [Option<RenderPassColorAttachment>; 3] = [None, None, None];
     for (slot, (view, clear)) in attachments.iter_mut().zip(targets) {
@@ -2483,11 +2519,14 @@ fn fullscreen_pass_with_group1(
         occlusion_query_set: None,
         multiview_mask: None,
     });
-    if let Some((pipeline, bind_group, group1)) = draw {
+    if let Some((pipeline, bind_group, group1, group2)) = draw {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, bind_group, &[]);
         if let Some(g1) = group1 {
             pass.set_bind_group(1, g1, &[]);
+        }
+        if let Some(g2) = group2 {
+            pass.set_bind_group(2, g2, &[]);
         }
         pass.draw(0..3, 0..1);
     }
@@ -2509,17 +2548,23 @@ fn pick_trace_draw<'a>(
     views: bool,
     group: &'a BindGroup,
     aerial_bg: Option<&'a BindGroup>,
+    arch_bg: Option<&'a BindGroup>,
     cache: &'a PipelineCache,
-) -> Option<(&'a RenderPipeline, &'a BindGroup, Option<&'a BindGroup>)> {
+) -> Option<(&'a RenderPipeline, &'a BindGroup, Option<&'a BindGroup>, Option<&'a BindGroup>)> {
     if let Some((p, g, used_aerial)) = lv_draw {
-        return Some((p, g, if *used_aerial { aerial_bg } else { None }));
+        return Some((
+            p,
+            g,
+            if *used_aerial { aerial_bg } else { None },
+            if *used_aerial { arch_bg } else { None },
+        ));
     }
-    if let Some(bg) = aerial_bg {
+    if let (Some(bg1), Some(bg2)) = (aerial_bg, arch_bg) {
         if let Some(pipe) = ids_aerial[usize::from(views)].and_then(|id| cache.get_render_pipeline(id)) {
-            return Some((pipe, group, Some(bg)));
+            return Some((pipe, group, Some(bg1), Some(bg2)));
         }
     }
-    legacy.map(|pipe| (pipe, group, None))
+    legacy.map(|pipe| (pipe, group, None, None))
 }
 
 /// Between the depth prepass and the main pass. The image's extent is checked first: at a size
@@ -2540,6 +2585,7 @@ pub(crate) fn medium_trace_pass(
     mut history: ResMut<MediumHistory>,
     mut lv: ResMut<crate::volumetric_clouds_lightvol::gpu::LvGpu>,
     aerial_gpu: Option<Res<crate::physical_aerial::PhysicalAerialGpu>>,
+    arch_gpu: Option<Res<crate::cloud_archetypes::CloudArchetypeGpu>>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
@@ -2560,6 +2606,8 @@ pub(crate) fn medium_trace_pass(
     };
     let inputs = sweep_inputs.filter(|_| p.size == p.wanted);
     let aerial_bg = aerial_gpu.as_deref().and_then(|g| g.cloud_trace_bind_group());
+    let arch_bg = arch_gpu.as_deref().and_then(|g| g.trace_bind_group());
+    let physical_ready = aerial_bg.is_some() && arch_bg.is_some();
     // The trace's bind group, kept while its buffers, the noise textures' views and their sampler
     // stay the same (the sampler lives as long as the activation).
     let trace_group = inputs.and_then(|(t, c, [nb, ne], ns)| {
@@ -2575,13 +2623,22 @@ pub(crate) fn medium_trace_pass(
     // variant and group when it drew, else the legacy ones (a pipeline compiling, the volume off).
     // It sweeps whether or not the trace draws this frame.
     let lv_draw = sweep_inputs.and_then(|(t, c, [nb, ne], ns)| {
-        crate::volumetric_clouds_lightvol::gpu::lv_encode(&mut lv, &mut ctx, (&cache, &device), (t, c, nb, ns, ne), diagnostics, aerial_bg.is_some())
+        crate::volumetric_clouds_lightvol::gpu::lv_encode(&mut lv, &mut ctx, (&cache, &device), (t, c, nb, ns, ne), diagnostics, physical_ready)
     });
     let drawn = match (p.mode, trace_group) {
-        (MediumMode::Reference, Some(group)) => match pick_trace_draw(lv_draw.as_ref(), pl.reference[usize::from(p.views)].and_then(|id| cache.get_render_pipeline(id)), &pl.reference_aerial, p.views, &group, aerial_bg, &cache) {
+        (MediumMode::Reference, Some(group)) => match pick_trace_draw(
+            lv_draw.as_ref(),
+            pl.reference[usize::from(p.views)].and_then(|id| cache.get_render_pipeline(id)),
+            &pl.reference_aerial,
+            p.views,
+            &group,
+            aerial_bg,
+            arch_bg,
+            &cache,
+        ) {
             Some(draw) => {
                 let span = diagnostics.time_span(ctx.command_encoder(), "nvf_medium_trace");
-                fullscreen_pass_with_group1(&mut ctx, "medium_trace_pass", &[(&p.far, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_DISTANCE)], Some(draw));
+                fullscreen_pass_with_groups(&mut ctx, "medium_trace_pass", &[(&p.far, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_DISTANCE)], Some(draw));
                 span.end(ctx.command_encoder());
                 true
             }
@@ -2589,7 +2646,16 @@ pub(crate) fn medium_trace_pass(
         },
         (MediumMode::Default, Some(group)) => {
             let ready = (
-                pick_trace_draw(lv_draw.as_ref(), pl.tiles[usize::from(p.views)].and_then(|id| cache.get_render_pipeline(id)), &pl.tiles_aerial, p.views, &group, aerial_bg, &cache),
+                pick_trace_draw(
+                    lv_draw.as_ref(),
+                    pl.tiles[usize::from(p.views)].and_then(|id| cache.get_render_pipeline(id)),
+                    &pl.tiles_aerial,
+                    p.views,
+                    &group,
+                    aerial_bg,
+                    arch_bg,
+                    &cache,
+                ),
                 pl.resolve.and_then(|id| cache.get_render_pipeline(id)),
                 gpu.resolve.as_ref(),
                 p.trace_light.as_ref(),
@@ -2617,7 +2683,7 @@ pub(crate) fn medium_trace_pass(
                     match (resolve_found, history.set.as_ref()) {
                         (Some(resolve_group), Some(set)) => {
                             let span = diagnostics.time_span(ctx.command_encoder(), "nvf_medium_trace");
-                            fullscreen_pass_with_group1(&mut ctx, "medium_trace_tiles_pass", &[(&trace_light.default_view, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_DISTANCE)], Some(draw));
+                            fullscreen_pass_with_groups(&mut ctx, "medium_trace_tiles_pass", &[(&trace_light.default_view, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_DISTANCE)], Some(draw));
                             span.end(ctx.command_encoder());
                             let span = diagnostics.time_span(ctx.command_encoder(), "nvf_medium_reconstruct");
                             let aux_clear = wgpu::Color { r: EMPTY_DISTANCE as f64, g: 0.0, b: 0.0, a: 0.0 };
@@ -2669,8 +2735,9 @@ pub(crate) fn medium_trace_pass(
             match p.mode {
                 MediumMode::Reference => "reference: every pixel each frame".to_string(),
                 MediumMode::Default => {
-                    let t = trace_size(p.size, *TILE);
-                    format!("{} into {}x{}, reconstructed", tile_words(*TILE), t.x, t.y)
+                    let tile = medium_tile();
+                    let t = trace_size(p.size, tile);
+                    format!("{} into {}x{}, reconstructed", tile_words(tile), t.x, t.y)
                 }
             },
             p.samples,
@@ -3220,6 +3287,10 @@ mod tests {
         // The march with its one import (the light's leaf, #3032 stage 2e) resolved.
         out.push_str(&crate::volumetric_clouds_lightvol::lv_resolve_variant(&crate::volumetric_clouds_light::plain_march_wgsl(), false, views));
         out.push('\n');
+        if aerial {
+            out.push_str(&include_str!("cloud_archetype_march.wesl").replace("\r\n", "\n"));
+            out.push('\n');
+        }
         let mut lines = shader.lines().peekable();
         while let Some(line) = lines.next() {
             if line.starts_with("import ") {
@@ -3228,6 +3299,9 @@ mod tests {
             if line.trim() == "@if(NVF_AERIAL_LUT)" {
                 // Skip or include the single annotated declaration/statement or brace block.
                 if let Some(next_line) = lines.next() {
+                    if next_line.starts_with("import ") {
+                        continue;
+                    }
                     let mut depth = next_line.matches('{').count() as i32 - next_line.matches('}').count() as i32;
                     if aerial {
                         out.push_str(next_line);
@@ -3412,6 +3486,12 @@ mod tests {
             let line = describe_buffer(buffer_size(render, MediumMode::Default, scale), MediumMode::Default, scale, TILE_SIDE);
             assert!(line.starts_with(words), "{line}");
         }
+        // Physical lighting High preset upgrades to half resolution (2.0) while leaving Default/Enhanced and lower tiers untouched.
+        assert_eq!(scale_for_level(CloudLevel::High, true), 2.0);
+        assert_eq!(scale_for_level(CloudLevel::High, false), BUFFER_SCALE);
+        assert_eq!(scale_for_level(CloudLevel::Normal, true), 3.0);
+        assert_eq!(scale_for_level(CloudLevel::Performance, true), 4.0);
+        assert_eq!(buffer_size(UVec2::new(1280, 720), MediumMode::Default, scale_for_level(CloudLevel::High, true)), UVec2::new(640, 360));
     }
 
     /// A live change of the row's level is a change of the view's key (its buffer scale) and of the size

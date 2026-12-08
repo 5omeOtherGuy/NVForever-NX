@@ -337,6 +337,62 @@ fn in_memory_mod_files_session_writes_apply_modular_inis_and_game_settings() {
 }
 
 #[test]
+fn player_pipboy_light_timer_default_and_stewie_modular_gmst_override() {
+    let roots = TempDataRoots::new("pipboy-light-timer");
+    let mut f = fixture();
+
+    // 1. Default without any modular INI: GetGameSetting "fPlayerPipBoyLightTimer" returns 1.0.
+    let mut g_default = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    let default_val = match eval_expr(&mut g_default, r#"GetGameSetting "fPlayerPipBoyLightTimer""#) {
+        XVal::Num(n) => n,
+        other => panic!("expected numeric fPlayerPipBoyLightTimer default, got {other:?}"),
+    };
+    assert!((default_val - 1.0).abs() < 1e-5, "expected default 1.0, got {default_val}");
+
+    // 2. With a modular GameSettings INI override:
+    //    both FormStore (SimState::new path) and Game::new apply 1 override and report 0.3.
+    roots.write(
+        "NVSE/Plugins/Tweaks/GameSettings/pipboy_light_timer.ini",
+        "[GameSettings]\n;Override default Pip-Boy light hold timer\nfPlayerPipBoyLightTimer=0.3\n",
+    );
+
+    let (files, applied) = fnv_game::stewie_inis::apply_modular_game_settings_to_forms_from_roots(&mut f.forms, std::slice::from_ref(&roots.data));
+    assert_eq!((files, applied), (1, 1), "modular GameSettings INI must apply 1 built-in GMST override");
+    assert_eq!(f.forms.setting_f32("fPlayerPipBoyLightTimer"), Some(0.3));
+
+    let mut g_mod = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    let mod_val = match eval_expr(&mut g_mod, r#"GetGameSetting "fPlayerPipBoyLightTimer""#) {
+        XVal::Num(n) => n,
+        other => panic!("expected numeric fPlayerPipBoyLightTimer override, got {other:?}"),
+    };
+    assert!((mod_val - 0.3).abs() < 1e-5, "expected overridden 0.3, got {mod_val}");
+}
+
+#[test]
+fn esm_record_overrides_builtin_player_pipboy_light_timer_default() {
+    let gmsts = gmst_float(0x106, "fPlayerPipBoyLightTimer", 1.25);
+    let npc = record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player"))]);
+    let bytes = [tes4(), top(b"GMST", &gmsts), top(b"NPC_", &npc)].concat();
+    let plugins = [Plugin::parse(&bytes, "PipBoyTimerOverride.esm".into()).unwrap()];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+    let schema = Schema::load_dir(root.join("fnv")).unwrap();
+    let funcs = root.join("script/functions.json");
+    let json: Json = serde_json::from_str(&std::fs::read_to_string(&funcs).unwrap()).unwrap();
+    let forms = FormStore::build(&lo, &schema);
+    let refs = RefTable::build(&lo, &schema);
+    let data = GameData::build(&lo, &schema, FunctionTable::load(&funcs).unwrap(), &json, &refs);
+
+    assert_eq!(forms.setting_f32("fPlayerPipBoyLightTimer"), Some(1.25));
+    let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+    let val = match eval_expr(&mut g, r#"GetGameSetting "fPlayerPipBoyLightTimer""#) {
+        XVal::Num(n) => n,
+        other => panic!("expected numeric fPlayerPipBoyLightTimer from ESM, got {other:?}"),
+    };
+    assert!((val - 1.25).abs() < 1e-5, "ESM record must override built-in 1.0 default, got {val}");
+}
+
+#[test]
 fn builtin_gmst_defaults_support_setting_override_and_stewie_modular_ini() {
     let roots = TempDataRoots::new("builtin_gmst_override");
     let mut f = fixture();

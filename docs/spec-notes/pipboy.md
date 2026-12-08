@@ -1901,8 +1901,8 @@ Quests where nothing is said:
 |---|---|---|
 | The stations the Pip-Boy receives here (`crate::radio`'s list) | `MM_ListMarkerTemplate` rows under `MM_RadioStationList`, kept by the station's base FormID: `string`, `_selected` (the one playing: filled square), `_ShowEmptyMarker` 0, `_TextAlpha` 255; the list's `_enabled` 1 | The hand-built rows' words and square. Which template the original's code makes the stations from is not known [hypothesis: the marker template, as the playing station's square shows on the original's screenshots]. A click (`UseRecord`) or Enter tunes to the station, or turns the radio off on the one playing, the hand-built page's rule (`use_row`). |
 | The list's scroll | its own (`list::ListView`), as Quests' | The wheel over the page moves it. |
-| The waveform panel | `MM_WaveformRect/visible` 1 on Radio, 0 on the other tabs; `MM_Waveform/visible` 0 | Put right on every pass, as the lists' `visible`. The file's frame draws: its two tick meters and its centre line. `MM_DataRect` is hidden (`visible` 0, `_ItemType` 0). |
-| The trace while the radio plays (`data::WaveScope`) | none: painted over the tiles (`data::trace_over_tiles`), inside `MM_WaveformRect`'s box as laid out, cut to it | The hand-built trace (§5.3), its proportions scaled from the 350 square to the box measured (at 350 exactly the hand-built numbers: the line 5 short and 8 over the middle, 110 high at the loudest), in the hand-built line's colour, above the page's tiles in the Pip-Boy's image, as the hotkey panel over ITEMS (§5.2.1). No flat line of its own: the file's centre line stands under it, and alone while the radio is off. |
+| The waveform panel | `MM_WaveformRect/visible` 1 on Radio, 0 on the other tabs; `MM_Waveform/visible` 0; `MM_WaveformCenterLine/visible` 0 while playing (`Pane::Wave { on: true }`), 1 when off (`on: false`) | Put right on every pass, as the lists' `visible`. The file's frame draws its two tick meters, and its centre line only when the radio is off. `MM_DataRect` is hidden (`visible` 0, `_ItemType` 0). |
+| The trace while the radio plays (`data::WaveScope`) | none: painted over the tiles (`data::trace_over_tiles`), inside `MM_WaveformRect`'s box as laid out, cut to it | The hand-built trace (§5.3), its proportions scaled from the 350 square to the box measured (at 350 exactly the hand-built numbers: the line 5 short and 8 over the middle, 110 high at the loudest), in the hand-built line's colour, above the page's tiles in the Pip-Boy's image, as the hotkey panel over ITEMS (§5.2.1). While the radio plays, `MM_WaveformCenterLine` is hidden so the trace is the single line in the panel; when the radio is off, the file's centre line shows alone. |
 | The hints | A Tune with a controller, none with the keyboard | `tab_buttons`. |
 
 **What the code writes on the World Map** [design]: the model's (`pipboy::data::world_map`,
@@ -2070,8 +2070,10 @@ and hits on the real file; their logs cannot prove pixels, only their shots can.
 on mouseover), which the hand-built page does not draw; the file's own hint rules are not used.
 Radio's waveform: the original animates `MM_Waveform` (which animation, and whether its centre line
 shows under it, is not known); here `MM_Waveform` stays hidden and the hand-built trace is painted
-over the file's frame, its centre line standing under the trace while the radio plays (the
-hand-built panel draws no flat line then). The World Map: the picture is a piece the page paints from
+over the file's frame, while `MM_WaveformCenterLine` is hidden whenever a station plays
+(`Pane::Wave { on: true }`) so the hand-built trace is the single line in the panel (avoiding two
+parallel horizontal lines where the trace's baseline differs from the file line's `y = 166`) and
+shown again when no station plays (`on: false`). The World Map: the picture is a piece the page paints from
 the file's hotrect's traits, outside the tree; the markers are kept, not made every update; the
 arrow and the dotted lines turn by `rotateangle` as the tile painter reads it (radians, clockwise
 with y down, about the file's `rotateaxisx`/`rotateaxisy` [hypothesis: the sense]); the question boxes are

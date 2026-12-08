@@ -21,7 +21,7 @@ use crate::interface::{at, face, line_anchor, plain_font, set_line, set_marked, 
 use bevy::prelude::*;
 use fnv_font::{Font, Line};
 use fnv_sim::FormId;
-use fnv_game::data::NoteDef;
+use fnv_game::data::{terminal_flag, NoteDef};
 use fnv_game::hacking::{Puzzle, Target, ROWS, ROW_CHARS};
 use nvf_assets::GameData;
 
@@ -725,7 +725,8 @@ pub fn spawn_scanlines(c: &mut ChildSpawnerCommands, faces: &Faces, canvas: Rect
 /// `typed_for`: the seconds since the page came up, how far its text has typed out
 /// ([`Typed`]).
 #[allow(clippy::too_many_arguments)]
-pub fn spawn(commands: &mut Commands, camera: Entity, faces: &Faces, session: &Session, game: &fnv_game::Game, cursor_on: bool, read: Option<&super::ReadEntries>, typed_for: f32) -> Drawn {
+/// `picture`: an open image note's picture and its size ([`note_picture`]), when it could be read.
+pub fn spawn(commands: &mut Commands, camera: Entity, faces: &Faces, session: &Session, game: &fnv_game::Game, cursor_on: bool, read: Option<&super::ReadEntries>, typed_for: f32, picture: Option<&(Handle<Image>, Vec2)>) -> Drawn {
     TYPING.with(|t| t.set((typed_for, 0.0)));
     let mut rows = Drawn::default();
     let root = Node { overflow: Overflow::clip(), ..at(0.0, 0.0, CANVAS.x, CANVAS.y) };
@@ -734,7 +735,7 @@ pub fn spawn(commands: &mut Commands, camera: Entity, faces: &Faces, session: &S
         match &session.page {
             Page::Hacking(h) => hacking_page(c, &faces.text, &faces.lit, h, cursor_on),
             Page::LockedOut(lines) => lockout_page(c, &faces.text, lines),
-            Page::Menu(m) => menu_page(c, &faces.text, &faces.lit, m, game, cursor_on, &mut rows, read),
+            Page::Menu(m) => menu_page(c, &faces.text, &faces.lit, m, game, cursor_on, &mut rows, read, picture),
         }
         spawn_scanlines(c, faces, Rect::from_corners(Vec2::ZERO, CANVAS));
     });
@@ -819,6 +820,37 @@ pub fn note_text(n: Option<&NoteDef>) -> String {
     }
 }
 
+/// The texture an image note shows on the screen: its XNAM under `textures\`, for a note
+/// whose DATA is 2 "Image" [documented: xEdit wbDefinitionsFNV.pas NOTE]; `None` for any
+/// other note, which shows its text ([`note_text`]). The original shows the picture on the
+/// terminal [documented: the TERM DNAM flag "Hide Welcome Text when displaying Image",
+/// docs/spec-notes/hacking.md].
+pub fn note_picture(n: Option<&NoteDef>) -> Option<String> {
+    let n = n.filter(|n| n.kind == 2)?;
+    let path = n.texture.as_deref()?.trim().trim_start_matches(['\\', '/']);
+    (!path.is_empty()).then(|| format!("textures\\{}", path.to_ascii_lowercase()))
+}
+
+/// Where an image note's picture of `size` stands on the canvas: in the room under
+/// `body_y` and above the result line, as large as fits with its shape kept, centred
+/// across the screen [design; hypothesis: the original's size and place, observer check
+/// #6147].
+pub fn picture_rect(size: Vec2, body_y: f32) -> Rect {
+    let top = body_y + 10.0;
+    let bottom = CANVAS.y - LINE - RESULT_GAP - 10.0;
+    let room = Vec2::new(CANVAS.x - 2.0 * MENU_X, (bottom - top).max(1.0));
+    let scale = (room.x / size.x.max(1.0)).min(room.y / size.y.max(1.0));
+    let shown = size.max(Vec2::ONE) * scale;
+    let min = Vec2::new((CANVAS.x - shown.x) / 2.0, top);
+    Rect::from_corners(min, min + shown)
+}
+
+/// Whether the welcome text and its separator are left off: the terminal's flag says so
+/// and a picture is shown [documented: TERM DNAM "Hide Welcome Text when displaying Image"].
+pub fn welcome_hidden(flags: u8, picture: bool) -> bool {
+    picture && flags & terminal_flag::HIDE_WELCOME_WITH_IMAGE != 0
+}
+
 /// Menu choices and the result prompt have a single row. Keep long CJK text within it.
 fn fit_cjk_line<'a>(font: &Font, text: &'a str, room: f32) -> std::borrow::Cow<'a, str> {
     if crate::cjk_font::enabled() && text.chars().any(fnv_font::is_cjk) {
@@ -878,7 +910,7 @@ pub(crate) fn note_layout(font: &Font, note: FormId, text: &str, scroll: usize, 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn menu_page(c: &mut ChildSpawnerCommands, face: &Face, lit_face: &Face, m: &MenuView, game: &fnv_game::Game, cursor_on: bool, drawn: &mut Drawn, read: Option<&super::ReadEntries>) {
+fn menu_page(c: &mut ChildSpawnerCommands, face: &Face, lit_face: &Face, m: &MenuView, game: &fnv_game::Game, cursor_on: bool, drawn: &mut Drawn, read: Option<&super::ReadEntries>, picture: Option<&(Handle<Image>, Vec2)>) {
     let rows = &mut drawn.rows;
     let bright = bright();
     let data = game.data;
@@ -893,16 +925,30 @@ fn menu_page(c: &mut ChildSpawnerCommands, face: &Face, lit_face: &Face, m: &Men
     let own = game.expand_codes(&t.welcome);
     let welcome = if t.welcome.trim().is_empty() { &m.welcome } else { &own };
     let (welcome_lines, layout) = welcome_layout(&face.font, welcome);
-    for (i, line) in welcome_lines.iter().enumerate() {
-        if !line.glyphs.is_empty() {
-            typed_set_line(c, face, line, MENU_X, layout.top + i as f32 * LINE + BASE, bright);
+    let picture = picture.filter(|_| m.note.is_some());
+    let hidden = welcome_hidden(t.flags, picture.is_some());
+    if !hidden {
+        for (i, line) in welcome_lines.iter().enumerate() {
+            if !line.glyphs.is_empty() {
+                typed_set_line(c, face, line, MENU_X, layout.top + i as f32 * LINE + BASE, bright);
+            }
         }
+        // [documented] The separator 10 under the welcome text, as long as it is wide.
+        c.spawn((at(MENU_X, layout.separator_y, layout.widest.max(1.0), 2.0), BackgroundColor(bright), OVER_LINES));
     }
-    // [documented] The separator 10 under the welcome text, as long as it is wide.
-    c.spawn((at(MENU_X, layout.separator_y, layout.widest.max(1.0), 2.0), BackgroundColor(bright), OVER_LINES));
-    let y = layout.body_y;
-    match m.note {
-        Some(n) => {
+    let y = if hidden { layout.top } else { layout.body_y };
+    match (m.note, picture) {
+        // An image note: its picture, in the screen's colour as the Pip-Boy shows one
+        // [hypothesis: the tint, observer check #6147]; nothing to page through.
+        (Some(_), Some((image, size))) => {
+            let r = picture_rect(*size, y);
+            c.spawn((
+                at(r.min.x, r.min.y, r.width(), r.height()),
+                ImageNode { color: bright, image_mode: NodeImageMode::Stretch, ..ImageNode::new(image.clone()) },
+                OVER_LINES,
+            ));
+        }
+        (Some(n), None) => {
             let text = game.expand_codes(&note_text(data.notes.get(&n)));
             let (lines, window) = note_layout(&face.font, n, &text, m.scroll, y);
             drawn.note = Some(window);
@@ -912,7 +958,7 @@ fn menu_page(c: &mut ChildSpawnerCommands, face: &Face, lit_face: &Face, m: &Men
                 }
             }
         }
-        None => {
+        (None, _) => {
             let first = m.selected.saturating_sub(LIST_ROWS - 1);
             for (row, label) in m.labels.iter().enumerate().skip(first).take(LIST_ROWS) {
                 let top = y + (row - first) as f32 * LIST_ROW;
@@ -958,6 +1004,38 @@ pub fn lit(p: &Puzzle, cursor: usize, index: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_note_shows_its_xnam_picture_and_a_text_note_its_text() {
+        let image = NoteDef { name: Some("The settlement of Megaton".into()), kind: 2, texture: Some("Interface\\Notes\\CG04ReconNote.dds".into()), ..Default::default() };
+        assert_eq!(note_picture(Some(&image)).as_deref(), Some("textures\\interface\\notes\\cg04reconnote.dds"));
+        let text = NoteDef { name: Some("Log".into()), kind: 1, text: Some("Day one.\r\nDay two.".into()), ..Default::default() };
+        assert_eq!(note_picture(Some(&text)), None);
+        assert_eq!(note_text(Some(&text)), "Day one.\nDay two.", "a text note is unchanged");
+        let no_path = NoteDef { kind: 2, texture: Some("  ".into()), ..Default::default() };
+        assert_eq!(note_picture(Some(&no_path)), None, "an image note without a picture shows its name");
+        assert_eq!(note_picture(None), None);
+    }
+
+    #[test]
+    fn the_picture_fills_the_room_above_the_result_line_centred_with_its_shape() {
+        let body = 200.0;
+        let r = picture_rect(Vec2::new(256.0, 256.0), body);
+        assert_eq!(r.min.y, body + 10.0);
+        assert!((r.width() - r.height()).abs() < 1e-3, "square stays square: {r:?}");
+        assert!((r.min.x + r.max.x - CANVAS.x).abs() < 1e-3, "centred across: {r:?}");
+        assert!(r.max.y <= CANVAS.y - LINE - RESULT_GAP, "above the result line: {r:?}");
+        assert!(r.min.x >= MENU_X && r.max.x <= CANVAS.x - MENU_X);
+        let wide = picture_rect(Vec2::new(2000.0, 100.0), body);
+        assert!((wide.width() - (CANVAS.x - 2.0 * MENU_X)).abs() < 1e-3 && (wide.width() / wide.height() - 20.0).abs() < 1e-3, "{wide:?}");
+    }
+
+    #[test]
+    fn the_welcome_text_hides_only_with_the_flag_and_a_picture() {
+        assert!(welcome_hidden(terminal_flag::HIDE_WELCOME_WITH_IMAGE, true));
+        assert!(!welcome_hidden(terminal_flag::HIDE_WELCOME_WITH_IMAGE, false));
+        assert!(!welcome_hidden(terminal_flag::UNLOCKED, true));
+    }
 
     /// #3327: a page's lines type out one after another in the order drawn, each widening
     /// to its whole width; a page drawn again (the selection moved) types on from where it was.
@@ -1505,7 +1583,7 @@ mod tests {
         };
         let drawn_note = {
             let mut commands = world.commands();
-            spawn(&mut commands, camera, &faces, &note_session, &game, true, None, f32::INFINITY)
+            spawn(&mut commands, camera, &faces, &note_session, &game, true, None, f32::INFINITY, None)
         };
         assert_eq!(drawn_note.note, Some(NoteWindow { note: note_id, first: 0, shown: 13, total: 20 }));
 
@@ -1529,7 +1607,7 @@ mod tests {
         };
         let drawn_list = {
             let mut commands = world.commands();
-            spawn(&mut commands, camera, &faces, &list_session, &game, true, None, f32::INFINITY)
+            spawn(&mut commands, camera, &faces, &list_session, &game, true, None, f32::INFINITY, None)
         };
         assert_eq!(drawn_list.rows.len(), 2);
         assert_eq!(drawn_list.rows[0].1.min.y, expected_welcome.body_y);

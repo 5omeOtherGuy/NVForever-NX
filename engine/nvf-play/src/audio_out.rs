@@ -620,6 +620,19 @@ pub fn register_settings(app: &mut App) {
                 slider: None,
             },
         );
+        add_setting(
+            app,
+            Setting {
+                key: "sound-occlusion",
+                group: GROUP_SOUND,
+                label: "Sound occlusion",
+                note: "Sounds behind walls, floors and closed doors are quieter and duller, as if heard through them. Off: every sound is heard as if in plain view.",
+                switches: "--sound-occlusion",
+                get: |w| w.resource::<crate::sfx::SfxSettings>().occlusion,
+                set: |w, on| w.resource_mut::<crate::sfx::SfxSettings>().occlusion = on,
+                slider: None,
+            },
+        );
     }
     if app.world().contains_resource::<crate::voice::VoiceSettings>() {
         add_setting(

@@ -259,11 +259,14 @@ fn json_cache_utf8_bom_data_paths_and_showoff_cache_gating() {
     assert_eq!(n(&mut g, r#"WriteToJSON 1 "..\outside.json" "/a" 0 1 0"#), 0.0);
 }
 
+#[path = "sup5/dump_load_order.rs"]
+mod dump_load_order;
+
 #[test]
-fn file_sizes_times_and_the_load_order() {
+fn file_sizes_and_times() {
     let f = fixture();
     let mut g = game(&f);
-    let (game_dir, layer) = folders();
+    let (game_dir, _) = folders();
     // [documented: GetFileSize, in bytes from the game folder]; missing -1 (see docs/spec-notes/ext-sup5.md §3).
     assert_eq!(n(&mut g, "GetFileSize \"nvac.log\""), 10.0);
     assert_eq!(n(&mut g, "GetFileSize \"none.log\""), -1.0);
@@ -306,11 +309,6 @@ fn file_sizes_times_and_the_load_order() {
     // A request outside 0-2 gives nothing [design].
     assert_eq!(n(&mut g, "ar_Size (GetFileTime \"nvac.log\" 3)"), 0.0);
     assert_eq!(s(&mut g, "GetFileTimeSTR \"nvac.log\" 3 0"), "");
-    // The load order into NVForever's SUPNVSE.log [documented: DumpLoadOrder].
-    q(&mut g, "DumpLoadOrder");
-    let log = std::fs::read_to_string(layer.join("GameRoot").join("SUPNVSE.log")).unwrap();
-    assert!(log.contains("00 Sup5.esm"), "{log}");
-    assert!(!game_dir.join("SUPNVSE.log").exists());
 }
 
 #[test]

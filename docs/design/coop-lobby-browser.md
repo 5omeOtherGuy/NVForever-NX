@@ -252,6 +252,8 @@ lobby is locked) and **Browse**.
   A favourite host's new lobby is found again whatever its code. Favourites sort first.
 - **Empty list:** "No public lobbies right now. Host one, or join a friend's by code."
 
+**A full page scrolls** [design]: the host's page lists up to six players and a Kick and Ban for each guest, which is taller than the view. The title stays and the rest is a window that fits the view, with a dim line above and below counting what is out of sight (as the Browse list's and the Questlines menu's); a thin marker down the panel's right edge shows where the window stands. The mouse wheel moves it, and choosing a button (Up and Down, the pad) scrolls to it, so every button can be reached. A page that fits is shown whole. Test aid: `NVF_COOP_TEST_FAKE_GUESTS=<n>` lists n made-up guests on the host's page; scenario `lobby-page-scrolls-with-many-guests`.
+
 **Settings:** none new. A host's choices belong to its lobby, kept in `[Coop]` (`Visibility=`,
 `Title=`).
 

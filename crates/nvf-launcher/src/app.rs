@@ -411,6 +411,8 @@ pub struct App {
     upd_auto: bool,
     // Starting the game.
     newest: Option<NewestSave>,
+    /// Saves in the home, newest first. Continue loads `newest`.
+    saves: Vec<NewestSave>,
     exe: Option<PathBuf>,
     /// The INI's `[Launcher] Exe` is inside the game folder and so not used
     /// ([`launch::find_game`]).
@@ -498,6 +500,7 @@ type ModRow = fnv_install::mod_order::ModLine;
 const TAB_PLUGINS: u8 = 0;
 const TAB_CONFLICTS: u8 = 1;
 const TAB_OVERWRITE: u8 = 2;
+const TAB_SAVES: u8 = 4;
 const TAB_PROFILE: u8 = 6;
 const TAB_FAQ: u8 = 7;
 const TAB_RESOURCES: u8 = 8;
@@ -507,6 +510,7 @@ const MOD_TABS: &[(u8, &str, &str)] = &[
     (TAB_PLUGINS, "Plugins", "Load order. An ESM should sit above the plugins that need it."),
     (TAB_CONFLICTS, "Conflicts", "Which mod wins each file two enabled mods both have."),
     (TAB_OVERWRITE, "Overwrite", "Files written outside any mod."),
+    (TAB_SAVES, "Saves", "Pick the save Continue uses."),
     (TAB_PROFILE, "Profile", "Switch, add, duplicate and back up profiles."),
     (TAB_FAQ, "FAQ", "Short answers."),
     (TAB_RESOURCES, "Resources", "Guides and tools."),
@@ -918,6 +922,7 @@ impl App {
             upd_open: false,
             upd_auto: auto_update(std::env::var("NVF_LAUNCHER_UPDATE").ok().as_deref(), update::test_aids(), std::env::args().skip(1)),
             newest: None,
+            saves: Vec::new(),
             exe: None,
             exe_in_game_folder: false,
             child: None,
@@ -1121,7 +1126,8 @@ impl App {
 
     fn find_newest_save(&mut self) {
         let Some(h) = &self.home else { return };
-        self.newest = fnv_save::list(&h.saves()).into_iter().next().map(|(path, hd)| {
+        let keep = self.newest.as_ref().map(|s| s.path.clone());
+        self.saves = fnv_save::list(&h.saves()).into_iter().map(|(path, hd)| {
             let shot = fnv_save::read_header(&path).ok().map(|s| s.shot).filter(|s| !s.is_empty()).map(Arc::from);
             let name = if hd.player_name.is_empty() { path.file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { hd.player_name.clone() };
             let hours = hd.play_seconds / 3600.0;
@@ -1130,7 +1136,8 @@ impl App {
             parts.push(format!("{hours:.0} h played"));
             let detail = parts.join(" · ");
             NewestSave { path, name, detail, shot }
-        });
+        }).collect();
+        self.newest = keep.and_then(|p| self.saves.iter().find(|s| s.path == p).cloned()).or_else(|| self.saves.first().cloned());
     }
 
     fn fetch_news(&mut self, ctx: &egui::Context) {
@@ -3697,6 +3704,7 @@ impl App {
         ui.separator();
         match self.right_tab {
             TAB_CONFLICTS => self.conflicts_tab(ui),
+            TAB_SAVES => self.saves_tab(ui),
             TAB_LOG => self.log_tab(ui),
             TAB_OVERWRITE => self.overwrite_tab(ui),
             TAB_PROFILE => {
@@ -6558,6 +6566,27 @@ impl App {
     }
 
 
+
+    fn saves_tab(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Saves").small().color(GOLD)).on_hover_text("The save Continue uses.");
+        if self.saves.is_empty() {
+            ui.label(RichText::new("No saves found.").small().color(WEAK));
+            return;
+        }
+        let current = self.newest.as_ref().map(|n| n.path.clone());
+        let mut pick = None;
+        egui::ScrollArea::both().id_salt("save-rows").auto_shrink([false, false]).show(ui, |ui| {
+            for (i, save) in self.saves.iter().enumerate() {
+                let on = current.as_ref().is_some_and(|p| p == &save.path);
+                if ui.selectable_label(on, format!("{} · {}", save.name, save.detail)).clicked() {
+                    pick = Some(i);
+                }
+            }
+        });
+        if let Some(i) = pick {
+            self.newest = self.saves.get(i).cloned();
+        }
+    }
 
     fn pick_root(&mut self, index: usize) {
         let Some(ask) = self.root_ask.take() else { return };

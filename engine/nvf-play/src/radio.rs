@@ -676,6 +676,7 @@ fn pipboy_controls(
     mut radio: ResMut<Radio>,
     places: Option<Res<RadioPlaces>>,
     mut script: ResMut<ScriptState>,
+    (capture, live_tool): (Option<Res<crate::bindings::KeyboardCapture>>, Option<Res<crate::live_tool::LiveTool>>),
 ) {
     let keys = keys.snapshot();
     let (Some(places), Some(rt)) = (places, script.rt.as_mut()) else { return };
@@ -698,7 +699,9 @@ fn pipboy_controls(
     }
     let radio = &mut *radio;
     let mut steps: Vec<(RadioAid, &str)> = Vec::new();
-    if *state.get() == PlayState::Playing && !locks.is_some_and(|l| l.pipboy) {
+    // Not while a text field has the keys or a live tool holds the controls.
+    let held = capture.is_some_and(|c| c.0) || live_tool.is_some_and(|t| t.holds());
+    if *state.get() == PlayState::Playing && !locks.is_some_and(|l| l.pipboy) && !held {
         if keys.just_pressed(KeyCode::BracketRight) {
             steps.push((RadioAid::Next, "key"));
         }

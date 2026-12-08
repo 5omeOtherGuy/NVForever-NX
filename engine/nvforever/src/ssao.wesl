@@ -53,6 +53,10 @@ struct Ao {
     up_view: vec4<f32>,
     // View-space direction toward primary shadow-casting light (xyz) and sun contact strength (w: 0..1).
     sun_view: vec4<f32>,
+    // Camera world-space right basis (xyz); w = 1 when Physical GTAO bent normals are enabled.
+    cam_right_world: vec4<f32>,
+    // Camera world-space up basis (xyz); w unused.
+    cam_up_world: vec4<f32>,
 }
 
 @if(MULTISAMPLED) @group(0) @binding(0) var depth: texture_depth_multisampled_2d;
@@ -66,6 +70,23 @@ struct Ao {
 // Half/quarter/eighth-resolution reverse-Z depth pyramid (`R32Float`), used by
 // `occlusion` (all mips) and `downsample_depth_mip` (source mip view).
 @group(0) @binding(5) var depth_pyramid: texture_2d<f32>;
+// Half resolution world-space bent normal (xyz in [-1, 1], w confidence in [0, 1]),
+// used by Physical MRT `denoise_bent` and `denoise_wide_bent`.
+@group(0) @binding(6) var bent_in: texture_2d<f32>;
+
+struct OcclusionBentOut {
+    @location(0) ao: vec4<f32>,
+    @location(1) bent: vec4<f32>,
+}
+
+fn view_dir_to_world(d: vec3<f32>) -> vec3<f32> {
+    let right = ao.cam_right_world.xyz;
+    let up = ao.cam_up_world.xyz;
+    let back = cross(right, up);
+    let w = d.x * right + d.y * up + d.z * back;
+    let len2 = dot(w, w);
+    return select(vec3(0.0, 1.0, 0.0), w * inverseSqrt(len2), len2 > 1e-8);
+}
 
 // The distance written for depth 0, and the most any texel holds: half floats end at
 // 65,504, and the sky dome lies in the depth prepass at 175,000 units or more. Far beyond
@@ -394,6 +415,62 @@ fn occlusion(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return vec4(local_ao, min(dist, SKY), sky_safe, contact_safe);
 }
 
+// Physical lighting MRT occlusion pass: computes the exact same AO / sky-vis / sun-contact
+// channels as `occlusion` while also outputting the world-space GTAO bent normal (.xyz) and
+// fade confidence (.w) to attachment 1 for diffuse IBL steering.
+@fragment
+fn occlusion_bent(in: FullscreenVertexOutput) -> OcclusionBentOut {
+    let half = vec2<i32>(floor(in.position.xy));
+    let px = half * 2;
+    let d = depth_at(px);
+    if d <= 0.0 {
+        return OcclusionBentOut(texel(1.0, SKY), vec4(0.0));
+    }
+    let c = vec2<f32>(px) + 0.5;
+    let p = view_pos(c, d);
+    let dist = -p.z;
+    let fade = 1.0 - smoothstep(ao.proj.w, ao.params.w, dist);
+    if fade <= 0.0 {
+        return OcclusionBentOut(texel(1.0, dist), vec4(0.0));
+    }
+    let n = normal_at(px, d);
+    let radius = ao.params.x;
+    let size = vec2<f32>(dims());
+    let on_screen = min(radius * ao.proj.y * 0.5 * size.y / dist, ao.proj.z * size.y);
+    if on_screen < 1.0 {
+        return OcclusionBentOut(texel(1.0, dist), vec4(view_dir_to_world(n), fade));
+    }
+    let centre = view_pos(texel_centre(drawn_texel(c)), d);
+    let gtao = gtao_visibility_and_bent(half, c, centre, n, on_screen);
+    let vis = gtao.w;
+    var bent_v = gtao.xyz;
+    let open = 1.0 - ao.params.y * (1.0 - vis);
+    let safe = select(1.0, clamp(open, 0.0, 1.0), vis >= 0.0);
+    let local_ao = mix(1.0, safe, fade);
+    var sky_vis = 1.0;
+    var contact = 1.0;
+    if ao.up_view.w > 0.001 {
+        sky_vis = macro_sky_visibility(half, c, centre, n, dist);
+    }
+    if ao.sun_view.w > 0.001 {
+        contact = sun_contact_shadow(half, centre, n, dist);
+    }
+    let sky_safe = select(1.0, clamp(sky_vis, 0.0, 1.0), sky_vis >= 0.0);
+    let contact_safe = select(1.0, clamp(contact, 0.0, 1.0), contact >= 0.0);
+    // Under overhangs/porches (low macro sky visibility), bias the bent normal subtly away
+    // from the occluded overhead ceiling toward the open horizon / warm ground bounce. The
+    // 0.35 is a look choice of ours [design].
+    if ao.up_view.w > 0.001 {
+        let tilt = bent_v - ao.up_view.xyz * ((1.0 - sky_safe) * 0.35);
+        let t_len2 = dot(tilt, tilt);
+        if t_len2 > 1e-6 {
+            bent_v = tilt * inverseSqrt(t_len2);
+        }
+    }
+    let bent_w = view_dir_to_world(bent_v);
+    return OcclusionBentOut(vec4(local_ao, min(dist, SKY), sky_safe, contact_safe), vec4(bent_w, fade));
+}
+
 // Ground-truth ambient occlusion [documented: Jimenez, Wu, Pesce, Jarabo, "Practical
 // Real-Time Strategies for Accurate Indirect Occlusion", SIGGRAPH 2016 course, the
 // horizon-based visibility integral; written from the paper's maths, no code copied]: the
@@ -410,6 +487,12 @@ fn occlusion(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 // a grain on open ground. The ratio is exactly 1 there with any slice count and tends to
 // the same integral as the slices increase.
 fn gtao_visibility(half: vec2<i32>, c: vec2<f32>, p: vec3<f32>, n: vec3<f32>, on_screen: f32) -> f32 {
+    return gtao_visibility_and_bent(half, c, p, n, on_screen).w;
+}
+
+// Same GTAO horizon integral as `gtao_visibility`, also returning the view-space average
+// unoccluded direction (bent normal) in `.xyz` alongside visibility in `.w`.
+fn gtao_visibility_and_bent(half: vec2<i32>, c: vec2<f32>, p: vec3<f32>, n: vec3<f32>, on_screen: f32) -> vec4<f32> {
     let size = vec2<f32>(dims());
     let radius = ao.params.x;
     let p_len = length(p);
@@ -419,6 +502,7 @@ fn gtao_visibility(half: vec2<i32>, c: vec2<f32>, p: vec3<f32>, n: vec3<f32>, on
     let offset = step_offset(half + frame_shift());
     var visible = 0.0;
     var unblocked = 0.0;
+    var bent_acc = vec3(0.0);
     // The variants' slice and step counts (NVF_PLAY_DEBUG_AO_VARIANT); SLICES and STEPS
     // otherwise. The slices stay evenly spread over the half turn: slice k of n at
     // (k + turn) pi / n, the sixteen turns between them.
@@ -468,14 +552,25 @@ fn gtao_visibility(half: vec2<i32>, c: vec2<f32>, p: vec3<f32>, n: vec3<f32>, on
         }
         let h_neg = max(-acos(clamp(c_neg, -1.0, 1.0)), gamma - HALF_PI);
         let h_pos = min(acos(clamp(c_pos, -1.0, 1.0)), gamma + HALF_PI);
-        visible += np_len * (visible_arc(h_neg, gamma, cos_g, sin_g) + visible_arc(h_pos, gamma, cos_g, sin_g));
+        let slice_vis = np_len * (visible_arc(h_neg, gamma, cos_g, sin_g) + visible_arc(h_pos, gamma, cos_g, sin_g));
+        visible += slice_vis;
         // The same with nothing in the way (h = gamma -/+ pi/2): cos g + g sin g.
         unblocked += np_len * (cos_g + gamma * sin_g);
+        // Slice bent direction: midpoint between the two horizons in the slice plane,
+        // recombined with the out-of-slice normal component (identically `n` when unoccluded),
+        // the slices weighted by their visible arc (at least 0.02). Our own construction on
+        // the paper's horizon angles, not its bent-normal formula [design].
+        let h_mid = 0.5 * (h_neg + h_pos);
+        let n_perp = n - (nt * tangent + nv * v);
+        let slice_bent = n_perp + np_len * (sin(h_mid) * tangent + cos(h_mid) * v);
+        bent_acc += slice_bent * max(slice_vis, 0.02);
     }
+    let b_len2 = dot(bent_acc, bent_acc);
+    let bent_v = select(n, bent_acc * inverseSqrt(b_len2), b_len2 > 1e-6);
     if unblocked <= 1e-5 {
-        return 1.0;
+        return vec4(bent_v, 1.0);
     }
-    return clamp(visible / unblocked, 0.0, 1.0);
+    return vec4(bent_v, clamp(visible / unblocked, 0.0, 1.0));
 }
 
 // Variant `thin`: the horizon `h` (a cosine from the view vector) after `sample`
@@ -1031,6 +1126,192 @@ fn denoise_wide(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let res = select(vec3(c.r, c.b, c.a), sum / w_sum, w_sum > 1e-4);
     let safe_res = select(vec3(1.0), clamp(res, vec3(0.0), vec3(1.0)), res >= vec3(0.0));
     return vec4(safe_res.x, min(z, SKY), safe_res.y, safe_res.z);
+}
+
+// Stage 1 Physical MRT denoise: identical bilateral weights to `denoise_physical_channels`,
+// jointly filtering both AO/sky-vis/sun-contact and the world-space GTAO bent normal.
+@fragment
+fn denoise_bent(in: FullscreenVertexOutput) -> OcclusionBentOut {
+    let half = vec2<i32>(floor(in.position.xy));
+    let px = half * 2;
+    let d = depth_at(px);
+    if d <= 0.0 {
+        return OcclusionBentOut(texel(1.0, SKY), vec4(0.0));
+    }
+    let dist = ao.params.z / d;
+    if dist >= ao.params.w {
+        return OcclusionBentOut(texel(1.0, dist), vec4(0.0));
+    }
+    let open = openness_at(px, d);
+    let safe = select(1.0, clamp(open, 0.0, 1.0), open >= 0.0);
+    let near = ao.params.z;
+    let z = dist;
+    let grad = depth_gradient(px, d);
+    let size = vec2<i32>(textureDimensions(openness));
+    let odd = px & vec2(1);
+    let dist_blur = smoothstep(110.0, 420.0, z);
+    let soft_tol = (0.45 + 0.35 * dist_blur) * z + 85.0;
+    var plane_sum = vec3(0.0);
+    var plane_w = 0.0;
+    var dist_sum = vec3(0.0);
+    var dist_w = 0.0;
+    var soft_sum = vec3(0.0);
+    var soft_count = 0.0;
+    var bent_plane = vec4(0.0);
+    var bent_dist = vec4(0.0);
+    var bent_soft = vec4(0.0);
+    var nearest = vec3(1.0);
+    var nearest_bent = vec4(0.0);
+    var nearest_gap = 3.4e38;
+    var min_v = vec3(1.0);
+    var max_v = vec3(0.0);
+    var valid_minmax = false;
+    for (var dy = -2; dy <= 2; dy++) {
+        let sy = select(select(1.0, 0.5, dy == -2 || dy == 2), select(1.0, 0.0, dy == -2), odd.y == 1);
+        if sy <= 0.0 {
+            continue;
+        }
+        for (var dx = -2; dx <= 2; dx++) {
+            let sx = select(select(1.0, 0.5, dx == -2 || dx == 2), select(1.0, 0.0, dx == -2), odd.x == 1);
+            if sx <= 0.0 {
+                continue;
+            }
+            let spatial = sx * sy;
+            let q = clamp(half + vec2(dx, dy), vec2(0), size - 1);
+            let t = textureLoad(openness, q, 0);
+            let b = textureLoad(bent_in, q, 0);
+            let v = vec3(t.r, t.b, t.a);
+            let expected = d + dot(grad, vec2<f32>(q * 2 - px));
+            let plane = near / max(expected, 1e-7);
+            let gap = select(3.4e38, abs(t.g - plane), expected > 0.0);
+            let w = spatial * max(1.0 - gap / (DENOISE_TOLERANCE * plane + 1.0), 0.0);
+            plane_sum += v * w;
+            plane_w += w;
+            bent_plane += b * w;
+            let own_gap = abs(t.g - z);
+            let wd = spatial * max(1.0 - own_gap / (FALLBACK_TOLERANCE * z + 1.0), 0.0);
+            dist_sum += v * wd;
+            dist_w += wd;
+            bent_dist += b * wd;
+            if wd > 0.0 {
+                min_v = min(min_v, v);
+                max_v = max(max_v, v);
+                valid_minmax = true;
+            }
+            if own_gap < nearest_gap {
+                nearest_gap = own_gap;
+                nearest = v;
+                nearest_bent = b;
+            }
+            if t.g > 0.0 && t.g < SKY * 0.99 && own_gap <= soft_tol {
+                soft_sum += v * spatial;
+                bent_soft += b * spatial;
+                soft_count += spatial;
+            }
+        }
+    }
+    for (var dy = -2; dy <= 2; dy++) {
+        for (var dx = -2; dx <= 2; dx++) {
+            if abs(dx) <= 1 && abs(dy) <= 1 {
+                continue;
+            }
+            let q = clamp(half + vec2(dx, dy) * 2, vec2(0), size - 1);
+            let t = textureLoad(openness, q, 0);
+            if t.g > 0.0 && t.g < SKY * 0.99 && abs(t.g - z) <= soft_tol {
+                soft_sum += vec3(t.r, t.b, t.a);
+                bent_soft += textureLoad(bent_in, q, 0);
+                soft_count += 1.0;
+            }
+        }
+    }
+    let planar = smoothstep(PLANE_WEIGHT_FEW, PLANE_WEIGHT_FEW + PLANE_WEIGHT_BLEND, plane_w);
+    let plane_mean = select(nearest, plane_sum / plane_w, plane_w > 0.0);
+    let dist_mean = select(nearest, dist_sum / dist_w, dist_w > 0.0);
+    let soft_mean = select(dist_mean, soft_sum / soft_count, soft_count > 0.0);
+    let b_plane_mean = select(nearest_bent, bent_plane / plane_w, plane_w > 0.0);
+    let b_dist_mean = select(nearest_bent, bent_dist / dist_w, dist_w > 0.0);
+    let b_soft_mean = select(b_dist_mean, bent_soft / soft_count, soft_count > 0.0);
+    let spread = select(0.0, max(max_v.x - min_v.x, max(max_v.y - min_v.y, max_v.z - min_v.z)), valid_minmax);
+    let var_pull = smoothstep(0.08, 0.25, spread);
+    let foliage_rough = 1.0 - smoothstep(3.0, 11.0, plane_w);
+    let heavy_blur = max(dist_blur, max(foliage_rough, var_pull));
+
+    var out = mix(dist_mean, plane_mean, planar * (1.0 - 0.65 * var_pull));
+    var b_out = mix(b_dist_mean, b_plane_mean, planar * (1.0 - 0.65 * var_pull));
+    out.x = mix(safe, out.x, max(heavy_blur, 1.0 - planar));
+
+    if soft_count > 0.0 {
+        let sparse = 1.0 - smoothstep(SPARSE_FULL, SPARSE_NONE, plane_w);
+        let pull = max(SOFT_PULL * sparse, clamp(0.45 + 0.50 * heavy_blur, 0.0, 0.95) * step(0.02, heavy_blur));
+        if pull > 0.0 {
+            out = mix(out, soft_mean, pull);
+            b_out = mix(b_out, b_soft_mean, pull * 0.65);
+        }
+        let isolated = 1.0 - smoothstep(1.5, 4.5, dist_w);
+        if isolated > 0.0 {
+            out = mix(out, max(soft_mean, vec3(0.84, 0.88, 0.96)), isolated * 0.70);
+        }
+    }
+    let phys = select(vec3(1.0), clamp(out, vec3(0.0), vec3(1.0)), out >= vec3(0.0));
+    let b_len2 = dot(b_out.xyz, b_out.xyz);
+    let b_norm = select(vec4(0.0), vec4(b_out.xyz * inverseSqrt(b_len2), clamp(b_out.w, 0.0, 1.0)), b_len2 > 1e-4 && b_out.w > 0.01);
+    return OcclusionBentOut(vec4(phys.x, min(dist, SKY), phys.y, phys.z), b_norm);
+}
+
+// Stage 2 Physical MRT wide denoise: identical 7x7 Gaussian a-trous bilateral weights to
+// `denoise_wide`, jointly smoothing both AO/sky-vis/sun-contact and the world-space bent normal.
+@fragment
+fn denoise_wide_bent(in: FullscreenVertexOutput) -> OcclusionBentOut {
+    let half = vec2<i32>(floor(in.position.xy));
+    let size = vec2<i32>(textureDimensions(openness));
+    let c = textureLoad(openness, clamp(half, vec2(0), size - 1), 0);
+    let cb = textureLoad(bent_in, clamp(half, vec2(0), size - 1), 0);
+    if ao.up_view.w <= 0.001 && ao.sun_view.w <= 0.001 {
+        return OcclusionBentOut(c, cb);
+    }
+    let z = c.g;
+    if z <= 0.0 || z >= SKY * 0.99 {
+        return OcclusionBentOut(c, vec4(0.0));
+    }
+    let zw = textureLoad(openness, clamp(half + vec2(-2, 0), vec2(0), size - 1), 0).g;
+    let ze = textureLoad(openness, clamp(half + vec2(2, 0), vec2(0), size - 1), 0).g;
+    let zn = textureLoad(openness, clamp(half + vec2(0, -2), vec2(0), size - 1), 0).g;
+    let zs = textureLoad(openness, clamp(half + vec2(0, 2), vec2(0), size - 1), 0).g;
+    let inv_z = 1.0 / max(z, 1.0);
+    let sky_edge = zw <= 0.0 || ze <= 0.0 || zn <= 0.0 || zs <= 0.0 || zw >= SKY * 0.99 || ze >= SKY * 0.99 || zn >= SKY * 0.99 || zs >= SKY * 0.99;
+    let err_x = abs(0.5 * (1.0 / max(zw, 1.0) + 1.0 / max(ze, 1.0)) - inv_z) * z;
+    let err_y = abs(0.5 * (1.0 / max(zn, 1.0) + 1.0 / max(zs, 1.0)) - inv_z) * z;
+    let foliage_rough = select(smoothstep(0.03, 0.20, max(err_x, err_y)), 1.0, sky_edge);
+    let dist_blur = smoothstep(110.0, 420.0, z);
+    let blur_amt = max(dist_blur, foliage_rough);
+    let stride = select(2, 3, dist_blur > 0.25 || foliage_rough > 0.35) + select(0, 1, dist_blur > 0.65);
+    let tol = (0.06 + 0.55 * blur_amt) * z + 2.0 + 95.0 * blur_amt;
+
+    var g_w = array<f32, 7>(1.0, 6.0, 15.0, 20.0, 15.0, 6.0, 1.0);
+    var sum = vec3(0.0);
+    var b_sum = vec4(0.0);
+    var w_sum = 0.0;
+    for (var dy = -3; dy <= 3; dy++) {
+        let wy = g_w[dy + 3];
+        for (var dx = -3; dx <= 3; dx++) {
+            let q = clamp(half + vec2(dx, dy) * stride, vec2(0), size - 1);
+            let t = textureLoad(openness, q, 0);
+            if t.g <= 0.0 || t.g >= SKY * 0.99 {
+                continue;
+            }
+            let w_depth = max(1.0 - abs(t.g - z) / tol, 0.0);
+            let w = wy * g_w[dx + 3] * w_depth;
+            sum += vec3(t.r, t.b, t.a) * w;
+            b_sum += textureLoad(bent_in, q, 0) * w;
+            w_sum += w;
+        }
+    }
+    let res = select(vec3(c.r, c.b, c.a), sum / w_sum, w_sum > 1e-4);
+    let b_res = select(cb, b_sum / w_sum, w_sum > 1e-4);
+    let safe_res = select(vec3(1.0), clamp(res, vec3(0.0), vec3(1.0)), res >= vec3(0.0));
+    let b_len2 = dot(b_res.xyz, b_res.xyz);
+    let b_norm = select(vec4(0.0), vec4(b_res.xyz * inverseSqrt(b_len2), clamp(b_res.w, 0.0, 1.0)), b_len2 > 1e-4 && b_res.w > 0.01);
+    return OcclusionBentOut(vec4(safe_res.x, min(z, SKY), safe_res.y, safe_res.z), b_norm);
 }
 
 // How open pixel `px` (depth value `d`, not the sky) is, from the half-resolution texels.

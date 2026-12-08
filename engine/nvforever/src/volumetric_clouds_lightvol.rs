@@ -1350,6 +1350,10 @@ pub(crate) mod gpu {
         /// Whether the trace pass has what a sweep reads this frame: the clouds' noise textures on
         /// the GPU (medium.rs `MediumPass::noise`). Without it the frame is held, not planned.
         pub noise: bool,
+        /// The archetype march draws the clouds (cloud_archetypes.rs `CloudMarch`, #6078): the
+        /// light volume holds the refined march's density, so it is dropped (fronts and all) and
+        /// not swept, and the cloud shadows take the archetype's ground map.
+        pub archetype: bool,
     }
 
     /// The producer's bindings 0-6 (volumetric_clouds_lightvol.wesl): the slice (dynamic offset),
@@ -1416,14 +1420,15 @@ pub(crate) mod gpu {
         b
     }
 
-    /// The frame's light volume, from the medium's prepare step: off (or no light) drops
+    /// The frame's light volume, from the medium's prepare step: off (or no light, or the archetype
+    /// march drawing, [`LvPrepare::archetype`]) drops
     /// everything and returns the uniform as it came (the trace's legacy variant, today's
     /// picture); on, the state made or kept, the pipelines asked for, the frame's plan made (the
     /// snapshot of a sweep that starts uploaded) and the trace's uniform with its light-volume
     /// block from the fronts.
     pub(crate) fn lv_prepare(gpu: &mut LvGpu, clouds: &CloudVolumeUniform, cx: &LvPrepare) -> CloudVolumeUniform {
         let cfg: LvConfig = lv_config();
-        if !lv_active(clouds, &cfg) {
+        if cx.archetype || !lv_active(clouds, &cfg) {
             gpu.clear();
             return *clouds;
         }

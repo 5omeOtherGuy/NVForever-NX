@@ -292,6 +292,32 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   (NVF_PLAY_DEBUG_AO=post)` (`old estimate (12-sample spiral, NVF_PLAY_DEBUG_AO)` with the
   old estimate, until #5170; smoke scenarios `ambient-occlusion-gtao`, `ambient-occlusion-gtao-fsr`, both
   with `NVF_PLAY_DEBUG_AO=post` since stage b).
+- **Bent normal output** (Physical lighting only, #6076; its use in the lighting is in
+  §3.25, "Bent normals"): under the row the occlusion pass and both denoise stages run as
+  variants with a second colour target (`occlusion_bent`, `denoise_bent`,
+  `denoise_wide_bent`; ssao.rs `AoPhysicalBent`, `depth_pass_mrt_pipeline`), which write
+  the same occlusion texture as their plain versions plus a half-resolution `Rgba8Snorm`
+  texture: a world-space bent normal in xyz and a confidence in w (the occlusion's far
+  fade, 0 on the sky, beyond the fade and where no texel was usable). Three such textures
+  are made (`ssao_bent_raw`, `ssao_bent_mid`, `ssao_bent_denoised`, each the occlusion
+  texture's size), the last bound to the main pass as view binding 56
+  (`nvf_bent_normal_texture`, an unfilterable float texture beside the occlusion's 43 and
+  44; vendored mesh_view_bindings.rs `NvfAmbientOcclusionBindings::bent_normal`), and the
+  denoise stages read the previous one at the pass's own binding 6 (`bent_in`). Without the
+  row none of it is made or compiled and binding 56 holds the zero texture (as 44 does
+  while the occlusion is off); `FULLEST_VIEW_TEXTURES` (sun_visibility.rs) counts it, 15 (with
+  the aerial perspective LUT's 54) + the reflection cube's 2. The bent normal comes from the same horizon march as the visibility
+  (`gtao_visibility_and_bent`; `gtao_visibility` now returns its `.w`): in each slice the
+  direction halfway between the two horizons, put back together with the normal's part out
+  of the slice (exactly the normal where nothing is in the way), the slices summed weighted
+  by their visible arc (at least 0.02) and normalised [design: our own construction on the
+  horizon angles above, not taken from the paper's bent-normal formula]. Under overhangs it
+  is then tilted away from the view's up by 0.35 × (1 − macro sky visibility) [design].
+  The camera's world right and up go into the pass's uniform (`cam_right_world`,
+  `cam_up_world`; its w flags the bent output) to turn it from view to world space. The
+  denoise stages filter it with the occlusion's own weights (the soft pull at 0.65 of the
+  occlusion's) and normalise it again; a result shorter than 0.01 or with a confidence
+  under 0.01 is written as 0 [design].
 
 **Not done** (in this stage; stage b, §3.1.2, did the first):
 
@@ -299,7 +325,8 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   picture (#2897 stage b): done in stage b (§3.1.2).
 - The paper's multi-bounce fit: it needs the surface colour, which a pass on the finished
   (tonemapped, or HDR before the upscaler) picture does not have.
-- A bent normal for the ambient lookup, a per-frame turn of the pattern accumulated by TAA or
+- A bent normal for the ambient lookup (done under Physical lighting only, #6076, above and
+  §3.25), a per-frame turn of the pattern accumulated by TAA or
   the upscalers (left fixed, see above), the paper's thickness heuristic of a slowly sinking
   horizon (the distance falloff stands in for it; stage b's `thin` remedy lets the horizon
   sink, §3.1.2).
@@ -4585,7 +4612,10 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     the volumetric sky is shown (the medium's buffer written whole with its composing material
     ready, so the flat sky is hidden), its clouds are asked of the medium and a level is readable;
     otherwise the layers' K whole (sun_visibility.rs `AutoGate`, test
-    `auto_source_follows_the_sky_the_player_sees`). A level that becomes readable fades in over one
+    `auto_source_follows_the_sky_the_player_sees`). Under Physical lighting, while the archetype march
+    draws the clouds (below, "the weather archetype clouds"), the light volume is not swept at all and
+    the automatic source takes the layers' slot, which then holds the archetype's ground map [design,
+    #6078]. A level that becomes readable fades in over one
     real second (`LVR_ARRIVAL_SECS`; counted in frames first, which at the few frames a second of a
     start took many seconds), so a front's arrival is no pop; a dropped front (a teleport, a
     weather jump) falls back at once. With the volume not in use the uniform is the packed one and
@@ -4792,9 +4822,213 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
   own scale outside it. Without the fair volume sky the sun is as on main.
   `NVF_PLAY_DEBUG_FAIR_SUN=size=..,glare=..,gain=..,lowsize=..,lowglare=..,lowgain=..,from=..,to=..,disc=..,halo=..`
   sets any of them, for pictures (a developer aid, as above).
+- **Under Physical lighting: the weather archetype clouds** [design, #6078] (cloud_archetypes.rs,
+  cloud_archetype_march.wesl, cloud_shadow_field.wesl, cloud_ibl.wesl, cloud_noise.rs `bake_volumes`).
+  With `physical-pbr` on and the row on, the medium's trace calls this march in place of the lean model
+  (medium_trace.wesl, `nvf_trace_archetype_clouds`) when three things hold: the archetype uniform is
+  active (the bake in, outdoors, a cover published), its cloud amount is over 0.002
+  (`MIN_DRAWN_AMOUNT`), and the physical aerial perspective LUT is active, for the march exists only in
+  the trace's `NVF_AERIAL_LUT` variant, which medium.rs draws only with both the aerial and the
+  archetype bind groups (`pick_trace_draw`). Otherwise the refined march of the lean model draws. The
+  Aerial perspective row plays no part, in play or the viewer. The choice is `CloudMarch`
+  (cloud_archetypes.rs, test `the_march_that_draws_decides_the_cloud_shadow_source`), logged when it
+  changes: `volumetric clouds: drawn by the archetype march (Physical lighting); ...`, `... drawn by the
+  refined march (...)`, or `... drawn by no march (...)` (the older line `volumetric clouds: march: the
+  refined march (...)` names the lean model's settings and appears with either march). Without
+  Physical lighting nothing below is built, bound or read (`CloudArchetypesPlugin` returns early). An
+  addition of NVForever's own like the rest of this section: the values below are looks tuned in
+  NVForever, not facts about the original. The form follows Bauer ("Creating the Atmospheric World of
+  Red Dead Redemption 2", SIGGRAPH 2019) as the code cites it: weather maps, a height gradient per cloud
+  type and a curl map [documented: Bauer 2019, slides 14-18 and 64, as cited in cloud_archetypes.rs];
+  the shape and detail volumes and the curl warp of the detail lookup follow Schneider [documented:
+  Schneider, "The Real-Time Volumetric Cloudscapes of Horizon Zero Dawn", SIGGRAPH 2015, as cited in
+  cloud_noise.rs; the curl of a noise potential: Bridson, Hourihan and Nordenstam, "Curl-Noise for
+  Procedural Fluid Flow", SIGGRAPH 2007]. Our own code from those descriptions.
+  - *Four weather archetype maps* [design]: a 512x512 RGBA8 array of four layers with ten levels each,
+    baked at the start on up to eight threads and repeating every 280,000 units (`ARCHETYPE_WORLD_SPAN`).
+    Layer 0 fair, 1 broken, 2 overcast, 3 storm. The fair and broken layers hold no picture of clouds:
+    R is a noise potential stored as its own percentile P (so the share of the map above a threshold t is
+    1 - t), G the vigour V (the column's top and cloud type, a percentile too), B a spatial regime that
+    mixes flat-bottomed and towering columns in one sky, A the cirrus. Both come from the same fields and
+    seeds, so a change of weather morphs one sky instead of fading between two. The overcast and storm
+    layers keep a baked coverage (R), top (G), cloud type (B: 0 stratus, 0.5 cumulus, 1 anvil) and the
+    cirrus (A).
+  - *How the weather picks them* [design] (`archetype_weights`): from the weather's cloud amount `a`
+    (the published mean cover) and its classification bits alone, never from an editor ID. Fair is
+    `1 - smoothstep(0.32, 0.58, a)`, overcast `smoothstep(0.56, 0.84, a)`, broken what is left. Pleasant
+    (not rainy) adds `0.20 (1 - smoothstep(0.45, 0.72, a))` to fair and takes overcast to 0.80 of itself;
+    cloudy (not rainy) adds `0.35 c` to overcast and `0.15 (1 - c)` to broken, `c = smoothstep(0.38, 0.72, a)`;
+    rainy adds `0.45 + 0.55 smoothstep(0.30, 0.75, a)` to storm and takes fair to 0.20 of itself. The four
+    are then normalised to a sum of 1. During a weather fade the two weathers' weights are mixed by the
+    smoothed fade. The march reads every layer whose weight is over 0.005 and mixes them by weight.
+  - *The cut* [design, starting values] (`shape_params`, shared with the ground shadows so the two
+    agree): `t = 1 - min(amount x k_loss, 0.5 + 0.5 amount)` with the amount held to 0.02..0.98 and
+    `k_loss` 1.18 fair, 1.62 broken (`K_LOSS`: what the 3D noise carves away again); a window of 0.30
+    (fair) to 0.32 (broken) of the map's range over which the coverage rises; the column's top 0.18 to 0.92
+    of the layer (fair; broken 0.24 to 0.96) and the height table's row 0.30 to 0.60 (broken 0.45 to 0.70)
+    from vigour 0 to 1; the shape noise's carve 0.85 (broken 0.75); 4.8 stops (broken 4.4) between the
+    thinnest density and the core. Values between fair and broken are mixed by their weights. The core's
+    extinction per unit is `0.00190 fair + 0.00178 broken + 0.00225 overcast + 0.0034 storm`, held to
+    0.0008..0.0100 [design: tuned by eye, lab t1, b5].
+  - *The height table* [design, starting values] (`bake_height_lut`): 128x8 RGBA8, 128 heights by eight
+    rows. Rows 0 to 3 are the overcast and storm layers' density profiles (stratus, humilis, mediocris,
+    storm anvil: R density, G erosion softness, B curl share, A ambient lift). Rows 4 to 7 are the fair
+    and broken layers' threshold profiles for the same four types (`cell_profile`): R how far the height
+    raises the threshold on the map (0 at the base, 1 at the column's top, so a cloud is the stack of the
+    map's contours, wide at the base and closing over the map's peaks; exponents 1, 1.5, 1.9 and 2.4, the
+    anvil with a dip under its crown for the overhang), G the softness, B the wisp share, A the ambient
+    lift (rising from 0.35, 0.28, 0.24 and 0.18 at the base to 1).
+  - *The curl map and the volumes* [design]: the curl map is 256x256 RGBA8 with nine levels, RG the curl
+    of a repeating stream function (divergence free), B an unrelated scalar that moves the detail lookup
+    vertically. The shape volume is 128^3 R8 repeating every 32,768 units (Worley cells across a repeat
+    4, 8 and 16 weighted 0.45, 0.35, 0.20; gradient noise 3, 6 and 12 weighted 0.57, 0.29, 0.14; warped by
+    a curl field). The detail volume is 64^3 RGBA8 repeating every 16,384 units: R and G two wisp values
+    (`|gradient noise|`, so a thin sheet survives), B and A two billow values (one minus a Worley sum).
+    Both store what is removed. They bake on a thread of their own after the start (cloud_noise.rs
+    `bake_volumes`); until they arrive this path draws nothing. A bake whose thread does not start or
+    fails is started again, up to three bakes a run (`BAKE_ATTEMPTS`), since without it the clouds keep
+    the refined march, and that without the aerial perspective LUT. Their means as the shader mixes them
+    (wisp 0.45 G, billow 0.40 A) are measured from the baked bytes and stand in for taps that skip the
+    detail lookup.
+  - *The thin-medium density* [design] (`arch_density_cells`, `arch_density_deck`): no surface. In the
+    fair and broken cells the map's percentile against the threshold gives the coverage, height raises
+    the threshold from the table, the shape noise is the floor of a rescale (the deep inside stays whole),
+    the detail noise erodes thin density only (wisps, their lookup moved by the curl map by up to 765
+    units, `ARCH_WISP_AMP` 1,700 times the `wispamp` gain 0.45, where the density is thin and low; billows where it is dense and high; detail gain 1.6
+    [design: tuned by eye, lab t4, w1]), and the result maps to extinction exponentially (`2^(-stops (1 -
+    s))`), so a ramp that is even in space is even in optical depth and the outer part of a cloud is
+    see-through. The share of that ramp over which a tuft reaches the core's extinction runs from 0.85
+    on small detached pieces to 0.72 at the base and 0.24 at the crown of thick bodies (`edgebot`,
+    `edgetop`); `ARCH_EDGE`, 0.45, is the ramp when those two are off [design: tuned by eye, lab f1 and
+    f2]. The fair core's mean free path is `1 / 0.00190`, about 530 units. The tops lean downwind by up to 4,200 units
+    over the layer and a slow curl field moves the map's lookup sideways with height (bulges and
+    overhangs). The overcast and storm deck uses the same volumes with a wider edge where the cover is
+    thin and a base the shape noise raises by up to 1,400 (overcast) to 2,400 (storm) units; the two paths are mixed by
+    the deck's share of the weights.
+  - *The domain and the march* [design]: the layer is `28,000 - 2,000 x fair weight` units thick, on the
+    weather's cloud plane lifted by `3,500 x fair weight` (`FAIR_ALTITUDE_LIFT`; the ground shadows take
+    the same lift), bent as a shell that meets the horizon at 420,000 units and traced to 620,000. A ray
+    takes 56 to 96 base steps by the length it crosses (44 to 96, at most 160 loop turns), 0.6 of the base
+    step inside cells and 0.34 inside the deck, skips after two empty samples with a step back on entry, and
+    stops at a transmittance of 0.018.
+  - *The light* [design, starting values; the octave form documented: Bauer 2019, slides 28-30, as cited
+    in cloud_archetype_march.wesl]: two octaves of direct light, the first by the full optical depth toward
+    the light with Draine's phase for 10 um droplets (Jendersie and d'Eon's fit, as the code cites it),
+    the second by 0.24 of the depth with a Henyey-Greenstein lobe of g 0.22 and weight 0.45 [design:
+    tuned by eye, lab w1, w2], a lobe peak capped at 12, a back-scatter floor of 0.55 on dense cloud, and a
+    third isotropic octave of weight 0.06 at 0.08 of the depth that keeps thick bellies from going black.
+    The depth toward the light is two short local taps (480 and 1,400 units along the light, the second
+    without the detail lookup) plus the blurred shadow field read past them [documented: Bauer 2019,
+    slides 33-36, as cited]. The sky's light is three lobes the uniform carries: the zenith under what the
+    shadow field leaves open above, the horizon's ring under the crowns, a little of the ground's bounce
+    (a fixed warm albedo 0.36, 0.27, 0.19). The sky's share grows from about 24 degrees of sun elevation
+    down [design: tuned by eye, lab g2, g4]; the light left under the thickest cloud is 0.22 with a high
+    sun, 0.50 low, 0.42 at night, 0.20 in the deck [design: tuned by eye, lab c1, k3, d2, n1]. The light's
+    colours come from the sky model (`physical_cloud_light`, the sun's transmittance taken at cloud height
+    near the horizon so the clouds keep the sunset's light to about 4 degrees below it); the light turns
+    from the sun to the moon at sun y -0.085, faded to nothing and back so the turn is never a jump; by
+    moonlight the direct light is the night's Sunlight colour scaled by the moon's lit share. A visual
+    preset's sky brightness and saturation (presets stage 2, #5593) grade the zenith and horizon colours
+    once, in the march (`arch_sky_grade`, the formula of sky.rs `apply_sky_color_preset`, the value
+    physical_aerial.rs passes in its uniform), as the plain volume grades its light from above; the
+    ground's bounce, the sun and moon and the uniform itself are not graded [design].
+  - *The 8 km cirrus* [design] (`arch_eval_cirrus`; the code names it so): one shell hit 20,000 units
+    above the top of the layer, out to 420,000 units, read from the archetype maps' A channel at 0.68 of
+    their scale, bent by the curl map and broken into patches; its opacity is held to at most 0.40, its
+    strength `0.52 + 0.42 (1 - clearness)` held to 0.24..0.98, times `0.55 + 0.45` by daylight. It is
+    layered behind the cloud layer while the cloud's transmittance is over 0.02.
+  - *The cloud shadow field* [documented: Bauer 2019, slides 33-36, as cited in cloud_shadow_field.wesl;
+    the values design]: a 256x256 RGBA16Float texture in map space (it moves with the clouds and repeats
+    with the maps; about 1,100 units a texel), made once a frame while the archetype clouds are active
+    and their amount is over 0.002 (under it the march and the sky IBL never read it), by one compute
+    pass in the first 3D camera's graph (`nvf_cloud_shadow_field`: a march dispatch and two blur
+    dispatches; it depends on no view, so the views after it read the same field). R, G and B are the
+    optical depth toward the light from 0.06, 0.36 and 0.68 of the layer up (16, 12 and 8 steps, the light
+    held to at least 0.10 up and the path to 150,000 units); A the depth straight up from 0.06 (10 steps)
+    for the sky's occlusion. The density is the maps and the height table with the noises at their means
+    (no 3D lookups). A separable 9-tap repeating Gaussian (sigma about 2 texels) smooths it. The march,
+    the sky IBL, the water mirror and the light shafts under the clouds read it; the ground shadow map does
+    not (below). Under broken and overcast skies with the sun up, eight shadow-field taps along the view
+    ray below the layer add light shafts in the air toward the sun [documented: Bauer 2019, slides 62-63,
+    as cited in cloud_archetype_march.wesl; the values design].
+  - *2x2 reprojection* [design] (medium.rs `TILE`): under Physical lighting the medium casts one ray per
+    2x2 texels a frame instead of 3x3 (`NVF_PLAY_DEBUG_MEDIUM_TILE` still overrides it), so the whole
+    buffer is new every four frames, and each cast of a texel goes through another point of it (the R2
+    sequence over 64 casts, turned per texel) so the history averages a cloud's edge over the texel. The
+    code cites Bauer for the cadence [documented: Bauer 2019, slides 53-54, as cited in medium.rs].
+    During a lightning flash and the frame after, the history's freshness floor is raised to 0.75 and the
+    resolve's motion ramp is forced to 1, so the flash is not smeared.
+  - *Half-resolution High* [design] (`PHYSICAL_HIGH_BUFFER_SCALE`): under Physical lighting the High
+    level draws the far buffer at half the render size (scale 2.0) instead of 2.5; Normal and Performance
+    keep 3 and 4 [documented: Bauer 2019, slide 51, as cited in medium.rs]. Under Physical lighting the
+    composition reads the far buffer with a four-tap cubic B-spline and lifts the difference from it by
+    0.08 (medium_upsample.wesl `medium_far_bicubic`); otherwise it stays bilinear.
+  - *Cloud-aware sky IBL* [documented: Bauer 2019, slides 66-68, as cited in cloud_ibl.wesl and
+    physical_ibl.rs; the values design]: outdoors, with the archetype clouds active, three compute passes
+    rewrite the Physical environment map in place (`nvf_cloud_ibl`): a 10-step march of the maps and the
+    height table with the shadow field plus the cirrus over the clear sky and ground cube (32x32 a face),
+    the sun's disc and aureole dimmed by the clouds' transmittance; a 32-tap diffuse convolution (16x16 a
+    face); a GGX prefilter of specular levels 1 to 4. It runs every 12 frames (`CLOUD_IBL_REFRESH_INTERVAL`)
+    and at once when the clear-sky cubes are rewritten, when the camera has moved over 2,500 units, when
+    the cloud amount has moved by over 0.015, and during a flash; when the clouds go, the CPU's clear-sky
+    cubes are written back. A visual preset reaches it only through the environment map's intensity
+    (physical_ibl.rs `ibl_preset_scale`), as it reaches the clear-sky cubes: the march's sky grade is not
+    applied here, so the clouds in the map are not graded twice [design].
+  - *The water mirror* [design; the code cites Bauer 2019, slides 71-72]: under Physical lighting the
+    mirror's cloud trace (medium/reflection.rs) runs the same archetype march, with the aerial LUT bind
+    group and the archetype bind group, after the shadow field; the main camera's aerial perspective does
+    not apply to mirrored rays, which fade toward the horizon colour by up to 0.45 between 100,000 and
+    440,000 units instead.
+  - *In-cloud lightning* [design; documented: Bauer 2019, slide 40, as cited in cloud_archetypes.rs]:
+    the flash is the weather's own (`SkyState::flash`). At the start of each flash a strike point is
+    placed in the layer 18,000 to 72,000 units from the camera, in a direction and at 0.28 to 0.72 of the
+    layer's height drawn from a seeded hash, and held for the main and return strokes. The cloud lit from
+    there falls off as `exp(-d / 34,000)` (`LIGHTNING_STRIKE_RADIUS`), with a small bounce on the deck; the
+    cirrus and the sky IBL take it too.
+  - *Weather changes, Wait and Fast Travel* [design] (`CloudAtmosphereState`, shared with the ground
+    shadows): the weights, the amount and the lift follow the weather's targets at a time constant of 9 s,
+    at most 0.045 a second for the weights and amount and 220 units a second for the lift, so a change
+    of region rolls in over about 20 s and turns back without a jump. They snap at once at the start, on
+    leaving an interior, with the frozen-drift aid, on a jump of the game clock, and on a weather change
+    without a fade (a forced weather). A jump of at least 0.05 game hours (3 game minutes) in one frame is
+    a Wait, Sleep or Fast Travel: the cloud clock moves on by 120 s for each game hour skipped
+    (`GAME_HOUR_TO_CLOUD_SECS`, one game hour at the default time scale of 30), so the clouds have moved
+    when the player looks up again. The maps drift with the weather's own drift plus a fixed 180 and 110
+    units a second (`FIXED_DRIFT_*`); the same drift feeds the ground shadows.
+  - *Ground shadows* [design, #6078] (cloud_shadows.rs `override_archetype_cloud_shadows`): while the
+    archetype march draws, the published cloud shadow is a 512x512 R8 map composed from the archetype
+    maps' level 0 R and G (kept on the CPU, 2 MiB) with the same cut, lift and drift, so the shadows sit
+    under the clouds; it is composed again only when a weight or the mean cover moves by 1/64 or more.
+    Every consumer follows the march that draws, one decision (`CloudMarch`):
+
+    | Drawn by | Light volume | Surfaces (sun_visibility, `Auto`) | Light in the air (medium_air_grid) | Shadow field, sky IBL, water mirror |
+    |---|---|---|---|---|
+    | archetype march | dropped, not swept | the archetype ground map (the layers' slot; log `cloud shadows: source the weather's layers (the archetype march draws the clouds ...)`) | the same as the surfaces | the archetype maps |
+    | refined march | swept from the lean model | the light volume where it has data, the weather's layers elsewhere | the same as the surfaces | not made; the mirror traces the refined march |
+    | no march (row off, indoors, no cover) | off | the weather's layers | the same as the surfaces | not made |
+
+    Before #6078's fix the light volume was swept from the lean model while the archetype march drew,
+    and `Auto` read it near the camera, so the ground's shadows were not those of the drawn clouds; and
+    the archetype map took the layers' slot whenever its bake was in, also while the refined march or
+    the flat layers drew. The aids `volume`, `share` and `depth` read the light volume, which has nothing
+    under the archetype march (no shadow); `weather` reads the slot.
+    The table is for the Cloud shadows row on. With it off the surfaces take no cloud shadow, and the
+    light in the air (#6130, medium_air_grid.rs `prepare_air_volume`) reads the light volume directly
+    under Physical lighting when it has a front; under the archetype march it has none, so the air
+    then takes no cloud shadow either, rather than the lean model's. medium_air_local.rs binds the
+    same published image as the grid (`AirState::cloud_view`), so it follows the same choice.
+  - *Developer aid*: `NVF_CLOUD_LAB="key=value,..."` sets the look's values without a rebuild (`dens`,
+    `light`, `shadow`, `phase`, the lobes and gains; cloud_archetypes.rs `CloudLab`). It is read only through
+    `dev_aids::var`, so like the aids above it exists in tests, debug builds and a build with the
+    `dev-aids` feature; a release build never reads it and draws with the values given here.
+  - Log: `cloud archetypes: cloud amount <a>, weights fair .. broken .. overcast .. storm .., threshold t ..
+    (map share above it ..), window ..` when the clouds first draw and whenever the amount moves by more
+    than 0.05; `volumetric clouds: drawn by ...` when the march that draws changes (above). GPU spans
+    `nvf_cloud_shadow_field`, `nvf_cloud_ibl` and the medium's `nvf_medium_trace` (under the archetype
+    march no `nvf_cloud_light_near` or `nvf_cloud_light_far`).
 - **Not done**: clouds in front of the world; the clouds' own texture colours (only their alpha reaches
   the CPU, so the PNAM colours alone colour the volume, as if the textures were white); the lightning
-  flash and the sun's glare on the clouds (the flat layers drew the glare; the dome still does). Which
+  flash (under Physical lighting the archetype clouds take it, above) and the sun's glare on the clouds (the flat layers drew the glare; the dome still does). Which
   layer is a cloud: every drawn cloud layer (a texture that loaded and a shape). The base game's one
   starfield layer (`sky\NVWastelandStarfieldSky.dds`, the night weather's layer 0) is in no archive and
   so never drawn (docs/spec-notes/world.md §6), but a mod that ships a starfield on a cloud layer would
@@ -5186,6 +5420,74 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   The bounce light volume (RTGI) still waits under the row: its hook is written for the
   display-value sum. Without the row the occlusion looks as before.
 
+- *Bent normals* (#6076; with Ambient occlusion on): the sky's image-based diffuse light is
+  looked up along the occlusion's bent normal (§3.1.1, "Bent normal output") instead of
+  the shading normal, so walls, overhangs, porches and boulders take the light of the open
+  part of the sky and ground (ssao_lighting/hook.rs `PHYSICAL_ENV_LIGHT_HOOKED`,
+  ssao_lighting.wesl `nvf_physical_bent_normal`; world views only, never first-person
+  shapes) [design]. The reflection vector R is left as it was, but the specular is not
+  wholly: the hook hands the bent normal to Bevy's whole environment lookup, whose specular
+  direction is the normal turned toward R by the smoothness (vendored environment_map.wesl
+  `radiance_sample_direction`), so rough reflections bend with it, the reflection cube's
+  on rough authored materials included; smooth ones keep R [documented: vendored bevy_pbr
+  light_probe/environment_map.wesl, `compute_radiances` and `radiance_sample_direction`].
+  Bending only the diffuse lookup needs a separate diffuse direction in that
+  lookup (not done). The
+  half-resolution texture is upsampled as the occlusion is (a 3 × 3 depth-aware tent with
+  the same near and soft depth tolerances, the soft one taken with distance and where few
+  texels share the surface); texels on the sky, beyond the distance cap or with a
+  confidence under 0.01 are left out. The normal is then turned toward the bent normal by
+  0.65 × confidence × alignment × occlusion, where confidence is the texel's own (the far
+  fade) times the share of the kernel that holds the surface (a smoothstep of the summed
+  weight up to 0.12), alignment is smoothstep(−0.15, 0.35) of the cosine between the two, so
+  a bent normal pointing away from the surface (a silhouette's depth mismatch) is not taken,
+  and occlusion is 1 − min(local occlusion, sky visibility) of the same texels (the
+  occlusion texture's .r and .b, already read there), upsampled with the bent normal's own
+  weights. An open surface (both 1) keeps its shading normal bit for bit, and so its normal
+  map in the sky's light; a closed one takes the whole 0.65 pull. The larger of the two
+  occlusions is taken because the bent normal leans for either: the local one is the
+  horizon march it is built from (creases, a rock's hollows), the sky one the macro horizon
+  that tilts it under overhangs and beside walls (and stays 1 where that horizon is off)
+  [design, #6076: the 0.65 keeps the normal map's fine relief in the light; the occlusion
+  weight answers #6128's review, where on open ground the shading normal was pulled about
+  65 % toward the depth normal; the numbers are look choices of ours]. Beyond the
+  occlusion's fade, or with the row off, the shading normal is used unchanged.
+- *Contact-hardening sun shadows* (#6076; with sun shadows on): under this row the sun's
+  and the moon's light outdoors carry a soft-shadow size (sky.rs `physical_sun_pcss_size`,
+  Bevy's `DirectionalLight::soft_shadow_size`, read by our shader as the tangent of the
+  light's angular radius): 0.032 with the light low, 0.018 high, a smoothstep of the
+  elevation's sine from 0.18 to 0.70, so noon shadows are crisp and golden-hour ones softer
+  [design]. Indoors the cell's directional light takes none, and without the row the size
+  stays unset, so the Default and Enhanced looks keep the shadow filter of §3.9. With a size
+  set, cascades 0 and 1 are sampled by `nvf_sample_directional_pcss` (vendored
+  shadow_sampling.wesl, called from shadows.wesl `sample_directional_cascade`), cascades 2
+  and on by the usual filter [design: cost; the far cascades' texels are too large for a
+  penumbra to read]. The Fast shadow filter (`shadow-filter-hardware`, Bevy's
+  `Hardware2x2`) keeps the usual filter on every cascade, size or not: the branch is
+  compiled out under that view's `SHADOW_FILTER_METHOD_HARDWARE_2X2` [design, #6076: the row
+  is the cheap choice; the soft path costs up to 25 taps a fragment]. The steps:
+  - *Blocker search*: a tap at the fragment and 8 on a Vogel disk (golden angle) turned by
+    the filter's interleaved gradient noise (per frame under temporal jitter or the Temporal
+    filter), point-sampled (`textureLoad`) with the uphill receiver-plane depth adjustment,
+    over a radius of 2.5 + 180 × size / texel size texels (a blocker 180
+    units away assumed), held to 2.5 up to the cascade's largest penumbra. A pixel whose
+    taps find no blocker takes the camera's plain filter (§3.9) at the fragment, as Bevy's
+    own PCSS still filters there: a thin caster (a wire, a fence rail, grass) falling between
+    the taps keeps its shadow instead of the pixel being lit at once [design, #6076].
+  - *Blocker distance in world units*: the cascade is an orthographic projection, so the
+    mean blocker depth's difference from the receiver's is divided by the projection's
+    depth change per world unit (the length of the depth row of the cascade's
+    `clip_from_world`), never by a view depth as a perspective light's estimate would.
+  - *Penumbra*: blocker distance × size / texel size, held to 0.75 texels up to 9.5 texels
+    on cascade 0 and 6 on cascade 1.
+  - *Filter*: a Vogel disk of 16 hardware-compared taps (12 under the Temporal filter):
+    tap i at radius √((i + 0.5) / n) of the penumbra and angle i × 2.39996 (the golden
+    angle), the whole disk turned by Bevy's interleaved gradient noise of the pixel (and of
+    the frame under the Temporal filter) [design].
+  The shader path needs Bevy's `experimental_pbr_pcss` feature (engine/Cargo.toml, on in
+  every build for the placed lights' soft shadows, §3.17); without its samplers the function
+  falls back to the plain filter.
+
 | Constant | Value | Tag and basis |
 |---|---|---|
 | `PHYSICAL_ATTENUATION` (display_shader.rs) | `w² · 0.22 / (u + 0.09)` | [design] core of 0.30 R, matched at 0.35 R |
@@ -5231,6 +5533,18 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | `MACRO_FADE_START`, `MACRO_FADE_END` | 3,200, 6,500 units | [design] |
 | `CONTACT_STEPS`, `CONTACT_LENGTH`, `CONTACT_FADE_START`, `CONTACT_FADE_END` | 12, 24 units (at most 24 px on screen), 160, 380 units | [design] |
 | sky visibility indoors (ssao.rs) | 0.25 | [design] |
+| bent normal texture (ssao.rs `BENT_NORMAL_FORMAT`) | `Rgba8Snorm`, the occlusion texture's half resolution, three of them (raw, between the stages, denoised); view binding 56 | [design, #6076] cost |
+| a slice's weight in the bent normal (ssao.wesl `gtao_visibility_and_bent`) | its visible arc, at least 0.02 | [design, #6076] built on §3.1.1's horizon integral [documented: Jimenez et al. 2016]; the bent-normal construction our own |
+| overhang tilt of the bent normal (ssao.wesl `occlusion_bent`) | 0.35 × (1 − macro sky visibility), away from the view's up | [design, #6076] |
+| the bent normal's soft pull in the first denoise stage (`denoise_bent`) | 0.65 of the occlusion's pull | [design, #6076] |
+| bent normal kept (both denoise stages, the lighting's upsample) | length over 0.01 and confidence over 0.01 | [design, #6076] |
+| the bent normal's upsample (ssao_lighting.wesl `nvf_physical_bent_normal`) | 3 × 3 tent; near tolerance (0.08 + 0.30 b) d + 10, soft 0.60 d + 110 units, b = smoothstep(110, 420, d); soft share at least 0.85 b, or as the near weights fall from 0.90 to 0.35 of the tent | [design, #6076] as `nvf_physical_occlusion`'s upsample |
+| the bent normal's blend into the shading normal | 0.65 × confidence × alignment × occlusion; confidence = the texel's × smoothstep(`NVF_AO_MIN_WEIGHT`, 0.12, summed weight); alignment = smoothstep(−0.15, 0.35, cos); occlusion = 1 − min(.r, .b) of the occlusion texture, upsampled with the bent normal's weights (0 open: normal untouched; 1 closed: the whole pull) | [design, #6076] the 0.65 keeps normal-map relief, the occlusion keeps it whole on open surfaces; R unchanged, but rough specular bends with it (Bevy's `radiance_sample_direction`) |
+| sun soft-shadow size (sky.rs `physical_sun_pcss_size`) | 0.032 (low) to 0.018 (high), smoothstep(0.18, 0.70) of the elevation's sine (its magnitude for the moon); outdoors and under this row only | [design, #6076] wider than the solar angular radius (~0.0047) for softer golden-hour penumbras |
+| cascades with contact-hardening shadows (shadows.wesl `sample_directional_cascade`) | 0 and 1; 2 and on the usual filter; none under the Fast shadow filter (`Hardware2x2`) | [design, #6076] cost |
+| blocker search (shadow_sampling.wesl `nvf_sample_directional_pcss`) | 1 centre tap + 8 rotated Vogel taps, point-sampled (`textureLoad`), with uphill receiver-plane depth adjustment (`max(n·l, 0.25)`); radius 2.5 + 180 × size / texel size texels, held to 2.5 up to the cascade's largest penumbra | [design, #6076] |
+| penumbra | blocker distance (world units, orthographic depth difference / depth per unit) × size / texel size, held to 0.75 up to the search radius (at most 9.5 texels on cascade 0, 6 on cascade 1) | [design, #6076] |
+| filter | Vogel disk, 16 hardware-compared taps (12 under temporal jitter or the Temporal filter), golden angle 2.39996, turned by interleaved gradient noise (per-frame seed under `TEMPORAL_JITTER` or Temporal filter, fixed otherwise), with uphill receiver-plane depth adjustment | [design, #6076]; the noise [documented: Jimenez 2014, "Next Generation Post Processing in Call of Duty: Advanced Warfare"] |
 
 - **Cost**: not measured yet (to be measured as in §5, the Goodsprings and Prospector
   Saloon frames, with the row on and off).

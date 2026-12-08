@@ -1483,6 +1483,8 @@ fn prepare_air_volume(
     }
     let Some(frame) = frame else { return };
     let physical_hdr = nvf_assets::authored::physical_pbr() && !crate::lights::display_clip();
+    // While the archetype march draws (cloud_archetypes.rs `CloudMarch`, #6078) the light volume is
+    // dropped, so the reader has no level and the air reads no lean-model shadow under it.
     let direct_reader = physical_hdr
         && frame.source == CloudSourceInUse::Off
         && reader.as_deref().is_some_and(|r| {
@@ -2018,7 +2020,7 @@ pub(crate) mod tests {
     #[test]
     fn the_airs_cloud_source_is_the_surfaces() {
         use crate::sun_visibility::{AutoGate, CloudSource, WeatherWhy};
-        let gate = AutoGate { row: true, sky_shown: true, traced: true };
+        let gate = AutoGate { row: true, sky_shown: true, traced: true, archetype: false };
         let decide = |on: bool, asked: CloudSource, gate: AutoGate| CloudSourceInUse::decide(on, asked, [true; 2], gate);
         let volume = decide(true, CloudSource::Auto, gate);
         assert!(air_cloud_source(volume, VolumePipelines::Ready).reads_volume());
@@ -2029,6 +2031,7 @@ pub(crate) mod tests {
             (decide(true, CloudSource::Auto, AutoGate { sky_shown: false, ..gate }), WeatherWhy::SkyNotShown),
             (decide(true, CloudSource::Auto, AutoGate { traced: false, ..gate }), WeatherWhy::SkyNotShown),
             (CloudSourceInUse::decide(true, CloudSource::Auto, [false; 2], gate), WeatherWhy::NoFront),
+            (decide(true, CloudSource::Auto, AutoGate { archetype: true, ..gate }), WeatherWhy::Archetype),
             (volume.without_room(), WeatherWhy::NoRoom),
         ] {
             assert_eq!(surfaces, CloudSourceInUse::Weather { why });

@@ -622,3 +622,14 @@ fn cell_water_height_loaded_vs_unloaded_exterior_and_interior() {
     q(&mut g, "SetCellWaterHeight 1234.5 TestExtNoXclw");
     assert_eq!(n(&mut g, "GetCellWaterHeight TestExtNoXclw"), 1234.5);
 }
+
+#[test]
+fn lutana_nvse_plugin_alias_and_get_ln_version_gate() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert_eq!(n(&mut g, r#"IsPluginInstalled "lutana_nvse""#), 1.0);
+    assert_eq!(n(&mut g, r#"IsPluginInstalled "LUTANA_NVSE""#), 1.0);
+    assert_eq!(n(&mut g, r#"GetPluginVersion "lutana_nvse""#), 19.0);
+    assert_eq!(n(&mut g, r#"GetPluginVersion "Lutana_NVSE""#), 19.0);
+    assert_eq!(n(&mut g, "GetLNVersion > 12"), 1.0);
+}

@@ -812,7 +812,11 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
      difference (`nif_material.wesl`, `nif_material::fogged_addition`). In a view without
      HDR (tonemapping in the shader) that is the tonemapped step the colour makes over the
      fog [engineering choice]. Every additive shape takes the rule; beyond the fog's end
-     one now adds nothing where it added the fog colour × alpha.
+     one now adds nothing where it added the fog colour × alpha. Where black through that
+     step stays exactly black (the shape's fog flag clear, no tonemapping in the shader, no
+     occlusion debug view) the run on black is skipped and the difference is the colour held
+     at 0, the same numbers; an added fragment with nothing to add is dropped before the
+     fog (nif_material.rs "Blended fragments that draw nothing") [design, #6502].
   2. The vertex colours were made linear at the vertices and blended linear
      ("Unlit vertex colours as display values").
 

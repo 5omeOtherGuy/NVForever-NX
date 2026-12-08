@@ -45,6 +45,8 @@ come from MO2; its code does not. Only this page changes.
 - **Tabs.**
   - Plugins: the load order and backups.
   - Conflicts: which mod wins each file.
+  - Overwrite: every file below the launcher home's `overwrite` folder, with its size and a
+    **Make a mod from it** button that moves them into a new mod at the top of the list.
   - Saves.
   - Profile: the name box and Add profile, then the profiles as a list: a left click picks
     one, a double click loads it, and Load, Open folder, Duplicate, Rename and Delete act on

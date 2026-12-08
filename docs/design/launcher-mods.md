@@ -67,6 +67,30 @@ come from MO2; its code does not. Only this page changes.
   A tab whose feature has not landed yet says so.
 - **Buttons.** Install mod…, Add staged mod… and Catch new files. Dropping a file on
   the list still installs it. No button reorders mods or plugins automatically.
+- **An install runs in the background** (#5396). Unpacking an archive (Quick Install's OK
+  or Manual) and copying a mod into the mods folder (OK, the wizard's Install, Manual's
+  OK, the loose-file question, the folder pick) run on a thread of their own. A strip
+  above the page names the archive or mod, the step (unpacking, the archive inside,
+  copying) and a bar: bytes against the total when it is known, a moving bar for an
+  outside unpacker (7z, unar, unrar, bsdtar) or a nested archive, and the file being
+  copied. Files are unpacked, and files of 64 MiB and up copied, 1 MiB at a time, so the
+  bar moves and **Stop** works inside one big archive file; smaller files keep the
+  system's fast copy.
+  - The rest of the page is off meanwhile, a second install is refused, and Play,
+    Co-Op and the benchmark wait (finishing an install writes the lists and
+    `plugins.txt`). An update of the launcher waits too.
+  - **Stop** ends the step at the next piece, file or entry, kills an outside unpacker,
+    removes the temporary folder (the wizard and Manual keep theirs for another try)
+    and what was copied into the mods folder, and puts back a mod of that name it was
+    replacing (it went to `recycle` first). When something cannot be removed or put
+    back, the message names it. An outside tool's listing is not stopped; it is short.
+  - Closing the window asks first, like a running copy into Downloads; the
+    launcher's own closes (update, roll back) wait the same way. Quit anyway stops the
+    install and closes once it has: an unpack waits at most 3 s, a copy until its undo
+    is done. A partly unpacked copy can stay in the system's temporary folder.
+  - A copy cut off by the process ending (a crash, a kill) can still leave a partly
+    copied folder in the mods folder; making that impossible is the second part of
+    #5396.
 
 The page is `mods_page` in `src/app.rs`; the tabs, the split and the log's line count are
 its constants there.

@@ -303,6 +303,11 @@ pub struct App {
     /// Why an install's archive was not copied into Downloads, shown after the install's own
     /// message (`keep_download` runs before `finish_import` writes that).
     keep_note: Option<String>,
+    /// The install step running off the UI thread, if any (#5396).
+    install_job: Option<InstallJob>,
+    /// Quit anyway was chosen while an install ran: when, so the window closes once the install
+    /// has stopped (an unpack waits at most `QUIT_UNPACK_WAIT`, a copy until its undo is done).
+    install_quitting: Option<std::time::Instant>,
     /// Apply is asking before it writes the lists.
     apply_ask: bool,
     /// The name typed for a profile. It is saved under the launcher's profiles folder, next to mods.
@@ -874,6 +879,8 @@ impl App {
             keep_quit_ok: false,
             own_close: None,
             keep_note: None,
+            install_job: None,
+            install_quitting: None,
             apply_ask: false,
             profile_name: String::new(),
             profile_choices: Vec::new(),
@@ -1307,6 +1314,11 @@ impl App {
         if self.bench.is_some() {
             return;
         }
+        // Finishing an install writes the lists and plugins.txt: the game does not start between.
+        if self.install_running() {
+            self.message = Some(("An install is running. Play when it ends.".into(), true));
+            return;
+        }
         let Some(exe) = self.ready_to_start(false) else { return };
         // Last, once the game folder and program are known and the lists are stored: ask
         // before a start the game would make without some plugins (their masters).
@@ -1393,6 +1405,10 @@ impl App {
     /// driver would leave its scene process running.
     fn start_benchmark(&mut self) {
         if self.bench.is_some() || self.child.is_some() {
+            return;
+        }
+        if self.install_running() {
+            self.message = Some(("An install is running. Start the benchmark when it ends.".into(), true));
             return;
         }
         let Some(exe) = self.ready_to_start(true) else { return };
@@ -1663,6 +1679,7 @@ impl eframe::App for App {
         let ctx = &ui.ctx().clone();
         self.poll_news();
         self.poll_keeps(ctx);
+        self.poll_install(ctx);
         #[cfg(windows)]
         self.poll_ffx();
         let running = self.running();
@@ -1675,13 +1692,15 @@ impl eframe::App for App {
             // benchmark runs.
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.message = Some((BENCH_NO_CLOSE.into(), true));
-        } else if !self.keep_jobs.is_empty() && !self.keep_quit_ok && ctx.input(|i| i.viewport().close_requested()) {
+        } else if self.jobs_busy() && !self.keep_quit_ok && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             // While the launcher's own close is held, its window already offers Close now.
-            if self.own_close.is_none() {
+            if self.install_quitting.is_some() {
+                self.message = Some(("Stopping the install: the launcher closes when it has stopped.".into(), false));
+            } else if self.own_close.is_none() {
                 self.keep_quit_ask = true;
             } else {
-                self.message = Some(("The launcher closes when the copy into Downloads ends; Close now closes it sooner.".into(), false));
+                self.message = Some(("The launcher closes when the work it is doing ends; Close now closes it sooner.".into(), false));
             }
         }
         if self.bench.as_ref().is_some_and(|b| b.run.ended.is_some()) {
@@ -1955,6 +1974,7 @@ impl App {
                         let (title, sub, start) = match &self.newest {
                             _ if running && self.bench.is_some() => ("Benchmarking…".to_string(), "the benchmark window is open".to_string(), None),
                             _ if running => ("Running…".to_string(), "the game is open".to_string(), None),
+                            _ if self.install_job.is_some() => ("Installing…".to_string(), "play when the install ends".to_string(), None),
                             Some(s) => ("Continue".to_string(), format!("{} · {}", s.name, s.detail), Some(Start::Load(s.path.clone()))),
                             None => ("Play".to_string(), "new game from the main menu".to_string(), Some(Start::MainMenu)),
                         };
@@ -1963,10 +1983,10 @@ impl App {
                                 self.start(ctx, s);
                             }
                         }
-                        if self.exe.is_some() && !running && big_button(ui, "Play Co-Op", "the main menu: then host or join", false, bar_h).clicked() {
+                        if self.exe.is_some() && !running && self.install_job.is_none() && big_button(ui, "Play Co-Op", "the main menu: then host or join", false, bar_h).clicked() {
                             self.start_coop(ctx);
                         }
-                        if self.newest.is_some() && !running && big_button(ui, "Main menu", "load or start a game", false, bar_h).clicked() {
+                        if self.newest.is_some() && !running && self.install_job.is_none() && big_button(ui, "Main menu", "load or start a game", false, bar_h).clicked() {
                             self.start(ctx, Start::MainMenu);
                         }
                         if let Some(s) = self.newest.clone() {
@@ -2161,6 +2181,74 @@ impl KeepJob {
             return 0.0;
         }
         (self.done.load(Ordering::Relaxed) as f64 / self.total as f64).clamp(0.0, 1.0) as f32
+    }
+}
+
+/// One install step running off the UI thread (#5396): an archive unpacked, or a mod copied into
+/// the mods folder. The thread only works out the result; what the page needs to go on with it
+/// stays here (`step`).
+struct InstallJob {
+    /// The archive or mod, for the strip above the list.
+    label: String,
+    /// How far it is, and its Stop.
+    progress: crate::fomod::Progress,
+    rx: Receiver<InstallDone>,
+    step: InstallStep,
+}
+
+/// What an install step was started from.
+enum InstallStep {
+    /// Quick Install's OK: the window comes back when the unpack fails.
+    Unpack { quick: QuickAsk },
+    /// Quick Install's Manual: unpacking so Manual can list the files.
+    Open { quick: QuickAsk },
+    /// A copy into the mods folder. `name` is the mod's folder name as asked for.
+    Place { from: PlaceFrom, source: PathBuf, name: String },
+}
+
+/// Which installer a copy into the mods folder came from: each takes a failure its own way.
+enum PlaceFrom {
+    /// Quick Install, the loose-file question, the folder pick: a message.
+    Quick,
+    /// The FOMOD wizard: its error line; the wizard and its files stay for another try.
+    Wizard,
+    /// Manual: the window comes back with its ticks. Boxed: the other two carry nothing.
+    Manual(Box<ManualAsk>),
+}
+
+/// An install step's result, sent by its thread. One a step, so its size does not matter
+/// (`fomod::Staged` allows the same).
+#[allow(clippy::large_enum_variant)]
+enum InstallDone {
+    Staged(Result<crate::fomod::Staged, String>),
+    Opened(Result<(Option<PathBuf>, PathBuf, crate::fomod::ManFile), String>),
+    /// The mod's folder name, or why not; and what removing the temporary folder left, if anything.
+    Placed(Result<String, String>, Option<String>),
+}
+
+/// How long Quit anyway waits for a stopped unpack to remove its temporary folder.
+const QUIT_UNPACK_WAIT: Duration = Duration::from_secs(3);
+
+/// An archive's file name, for the strip above the list.
+fn file_label(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
+}
+
+/// The temporary folder an unpacked archive is in.
+fn staged_temp(staged: &crate::fomod::Staged) -> Option<PathBuf> {
+    match staged {
+        crate::fomod::Staged::Tree { temp, .. } | crate::fomod::Staged::ChooseRoot { temp, .. } => temp.clone(),
+        crate::fomod::Staged::Plan(plan) => plan.temp.clone(),
+        crate::fomod::Staged::Wizard(w) => w.temp_path(),
+    }
+}
+
+/// The message for a stopped install: its own words when undoing it left something.
+fn stopped_text(error: &str) -> String {
+    if error == crate::fomod::STOPPED {
+        "Install stopped. Nothing was added.".into()
+    } else {
+        error.to_string()
     }
 }
 
@@ -3700,6 +3788,60 @@ impl App {
     }
 
     fn mods_page(&mut self, ui: &mut egui::Ui) {
+        // While an install runs, the strip shows it and the rest of the page waits.
+        self.install_strip(ui);
+        let busy = self.install_running();
+        ui.add_enabled_ui(!busy, |ui| self.mods_page_body(ui));
+    }
+
+    /// The strip above the Mods page while an install runs off the UI thread: what it is, how far
+    /// (a bar), and Stop.
+    fn install_strip(&mut self, ui: &mut egui::Ui) {
+        let Some(job) = &self.install_job else { return };
+        let p = &job.progress;
+        let stopping = p.stop.load(Ordering::Relaxed);
+        let phase = p.phase.load(Ordering::Relaxed);
+        let doing = if stopping {
+            "Stopping…"
+        } else {
+            match phase {
+                crate::fomod::PHASE_INNER => "Unpacking the archive inside",
+                crate::fomod::PHASE_COPY => "Copying into the mods folder",
+                _ => "Unpacking",
+            }
+        };
+        let done = p.done.load(Ordering::Relaxed);
+        let total = p.total.load(Ordering::Relaxed);
+        let file = if phase == crate::fomod::PHASE_COPY { p.file.lock().map(|f| f.clone()).unwrap_or_default() } else { String::new() };
+        let mut stop = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Installing {}", job.label)).strong());
+            ui.label(RichText::new(doing).small().color(WEAK));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add_enabled(!stopping, egui::Button::new("Stop")).on_hover_text("Ends the install. What it copied so far is removed, and a mod it was replacing is put back.").clicked() {
+                    stop = true;
+                }
+            });
+        });
+        let bar = if total > 0 {
+            let fraction = (done.min(total) as f64 / total as f64) as f32;
+            egui::ProgressBar::new(fraction).text(format!("{} of {}", byte_size(done.min(total)), byte_size(total)))
+        } else if done > 0 {
+            egui::ProgressBar::new(0.0).animate(true).text(format!("{} so far", byte_size(done)))
+        } else {
+            egui::ProgressBar::new(0.0).animate(true)
+        };
+        ui.add(bar.desired_width(ui.available_width()));
+        if !file.is_empty() {
+            ui.add(egui::Label::new(RichText::new(file).small().color(WEAK)).truncate());
+        }
+        ui.separator();
+        if stop {
+            p.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn mods_page_body(&mut self, ui: &mut egui::Ui) {
         // From the last folder scan and the rows as they are now: no file is read here.
         self.origins = plugin_origins(&self.mod_rows, &self.row_plugins, &self.loose_plugins);
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
@@ -4207,7 +4349,7 @@ impl App {
     /// ends. Without this the copy's question would cancel the launcher's own close (#3117).
     /// `other_open`: another launcher on this home is already running (update, roll back).
     fn close_self(&mut self, ctx: &egui::Context, why: &'static str, other_open: bool) {
-        if self.keep_jobs.is_empty() {
+        if !self.jobs_busy() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if !matches!(self.own_close, Some(OwnClose::Wait { .. })) {
             // Already waiting: the player chose, so a second own close keeps that choice.
@@ -4220,38 +4362,77 @@ impl App {
     /// itself is done; quitting only loses the kept copy. The player's question goes away by
     /// itself when the copies end; a held own close (`close_self`) then closes the window.
     fn keep_quit_window(&mut self, ctx: &egui::Context) {
-        if self.keep_jobs.is_empty() {
+        // Quit anyway during an install: the window closes once the install has stopped (an
+        // unpack waits at most QUIT_UNPACK_WAIT; a copy until its undo is done).
+        if let Some(at) = self.install_quitting {
+            let unpacking = self.install_job.as_ref().is_some_and(|job| !matches!(job.step, InstallStep::Place { .. }));
+            if self.install_job.is_none() || (unpacking && at.elapsed() >= QUIT_UNPACK_WAIT) {
+                self.install_quitting = None;
+                self.drop_pending_install();
+                self.keep_quit_ok = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            egui::Window::new("Stopping the install")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label("The launcher closes when the install has stopped and removed what it copied.");
+                });
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        if !self.jobs_busy() {
             self.keep_quit_ask = false;
             if self.own_close.take().is_some() {
+                // A question the install left open (wizard, folder pick) is dropped with its files.
+                self.drop_pending_install();
                 self.keep_quit_ok = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             return;
         }
-        let progress = |ui: &mut egui::Ui, jobs: &[KeepJob]| {
+        let installing = self.install_running();
+        let progress = |ui: &mut egui::Ui, jobs: &[KeepJob], install: Option<&InstallJob>| {
+            if let Some(job) = install {
+                let (done, total) = (job.progress.done.load(Ordering::Relaxed), job.progress.total.load(Ordering::Relaxed));
+                let how = if total > 0 { format!("{:.0}%", done.min(total) as f64 * 100.0 / total as f64) } else { "under way".into() };
+                ui.label(RichText::new(format!("Installing {}: {how}", job.label)).small().color(WEAK));
+            }
             for job in jobs {
                 ui.label(RichText::new(format!("{}: {:.0}%", job.name(), job.fraction() * 100.0)).small().color(WEAK));
             }
         };
-        let lost = "The mod stays installed. Its archive is not kept in Downloads, and a partly copied file is left in the downloads folder.";
+        let (title, running_text) = match (installing, self.keep_jobs.is_empty()) {
+            (true, true) => ("An install is still running", "An install is still running."),
+            (true, false) => ("An install is still running", "An install is still running. A copy of an archive into Downloads is too."),
+            _ => ("A copy is still running", "A copy into Downloads is still running."),
+        };
+        let lost = if installing {
+            "The install is stopped first: what it copied into the mods folder is removed, and a mod it was replacing is put back. A partly unpacked copy may stay in the system's temporary folder."
+        } else {
+            "The mod stays installed. Its archive is not kept in Downloads, and a partly copied file is left in the downloads folder."
+        };
+        let ends = if installing { "Close when it ends" } else { "Close when the copy ends" };
         let mut quit = false;
         match self.own_close {
             Some(OwnClose::Ask { why, other_open }) => {
                 let mut wait = false;
-                egui::Window::new("A copy is still running")
+                egui::Window::new(title)
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                     .show(ctx, |ui| {
                         ui.set_min_width(340.0);
                         ui.label(why);
-                        ui.label("A copy into Downloads is still running. If it ends before you choose, the launcher closes then.");
-                        progress(ui, &self.keep_jobs);
+                        ui.label(format!("{running_text} If it ends before you choose, the launcher closes then."));
+                        progress(ui, &self.keep_jobs, self.install_job.as_ref());
                         ui.horizontal(|ui| {
                             if ui.button("Close now").on_hover_text(lost).clicked() {
                                 quit = true;
                             }
-                            if ui.button("Close when the copy ends").on_hover_text("This window stays open until then.").clicked() {
+                            if ui.button(ends).on_hover_text("This window stays open until then.").clicked() {
                                 wait = true;
                             }
                         });
@@ -4261,16 +4442,16 @@ impl App {
                 }
             }
             Some(OwnClose::Wait { other_open }) => {
-                egui::Window::new("Closing when the copy ends")
+                egui::Window::new("Closing when the work ends")
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -12.0))
                     .show(ctx, |ui| {
-                        ui.label(RichText::new("The launcher closes when the copy into Downloads ends.").small());
+                        ui.label(RichText::new(if installing { "The launcher closes when the install ends." } else { "The launcher closes when the copy into Downloads ends." }).small());
                         if other_open {
                             ui.label(RichText::new("The other launcher is open on this home: change nothing here, or one may write over the other.").small().color(BAD));
                         }
-                        progress(ui, &self.keep_jobs);
+                        progress(ui, &self.keep_jobs, self.install_job.as_ref());
                         if ui.button("Close now").on_hover_text(lost).clicked() {
                             quit = true;
                         }
@@ -4278,16 +4459,16 @@ impl App {
             }
             None if self.keep_quit_ask => {
                 let mut open = true;
-                egui::Window::new("A copy is still running")
+                egui::Window::new(title)
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                     .open(&mut open)
                     .show(ctx, |ui| {
                         ui.set_min_width(340.0);
-                        ui.label("A copy into Downloads is still running. Quit anyway?");
+                        ui.label(format!("{running_text} Quit anyway?"));
                         ui.label(RichText::new(lost).small().color(WEAK));
-                        progress(ui, &self.keep_jobs);
+                        progress(ui, &self.keep_jobs, self.install_job.as_ref());
                         ui.horizontal(|ui| {
                             if ui.button("Quit anyway").clicked() {
                                 quit = true;
@@ -4306,8 +4487,33 @@ impl App {
         if quit {
             self.keep_quit_ask = false;
             self.own_close = None;
-            self.keep_quit_ok = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            match &self.install_job {
+                // The install is stopped first; the window closes once it has (see the top).
+                Some(job) => {
+                    job.progress.stop.store(true, Ordering::Relaxed);
+                    self.install_quitting = Some(std::time::Instant::now());
+                }
+                None => {
+                    self.keep_quit_ok = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
+    /// Drop an install that waits for the player (Quick Install, the wizard, Manual, the
+    /// loose-file question, the folder pick) with its temporary files: the window is closing.
+    fn drop_pending_install(&mut self) {
+        self.quick = None;
+        self.clear_held();
+        if let Some(ask) = self.root_ask.take() {
+            crate::fomod::discard(&ask.temp);
+        }
+        if let Some(w) = self.wizard.take() {
+            w.discard();
+        }
+        if let Some(manual) = self.manual.take() {
+            crate::fomod::discard(&manual.temp);
         }
     }
 
@@ -4967,6 +5173,11 @@ impl App {
 
     /// Add a folder, a loose plugin, or an archive. An installer that needs a choice opens a window.
     fn installer_window(&mut self, ctx: &egui::Context) {
+        // While the wizard's copy runs, the strip above the list shows it; the window comes back
+        // if the copy fails.
+        if self.install_running() {
+            return;
+        }
         let decision = {
             let Some(w) = self.wizard.as_mut() else { return };
             crate::fomod::draw(ctx, w)
@@ -4982,27 +5193,26 @@ impl App {
                 let Some(home) = self.home.clone() else { return };
                 let mods = home.mods().to_path_buf();
                 let recycle = self.recycle_dir().ok();
-                let result = self.wizard.as_mut().map(|w| w.install_over(&mods, recycle.as_deref()));
-                match result {
-                    Some(Ok(name)) => {
-                        if let Some(w) = self.wizard.take() {
-                            self.store_choices(&w);
-                            if let Some(src) = self.install_source.take() {
-                                self.note_install(&name, &src);
-                            }
-                            self.log_mod(&format!("installed {name}"));
-                            w.forget_images(ctx);
-                            w.discard();
-                        }
-                        self.finish_import(Ok(name));
+                let Some(w) = self.wizard.as_mut() else { return };
+                let plan = match w.take_plan() {
+                    Ok(plan) => plan,
+                    Err(e) => {
+                        w.error = Some(e);
+                        return;
                     }
-                    Some(Err(e)) => {
-                        if let Some(w) = self.wizard.as_mut() {
-                            w.error = Some(e);
-                        }
-                    }
-                    None => {}
-                }
+                };
+                w.error = None;
+                // The wizard and its files stay until the copy has worked: a failed one can be tried again.
+                let source = self.install_source.clone().unwrap_or_default();
+                let label = plan.name.clone();
+                let step = InstallStep::Place { from: PlaceFrom::Wizard, source, name: plan.name.clone() };
+                self.spawn_install(label, step, move || {
+                    let placed = match recycle {
+                        Some(recycle) => crate::fomod::replace_plan(&mods, &plan, &recycle),
+                        None => crate::fomod::place_plan(&mods, &plan),
+                    };
+                    InstallDone::Placed(placed, None)
+                });
             }
             None => {}
         }
@@ -5135,8 +5345,8 @@ impl App {
             }
             return;
         }
-        if self.wizard.is_some() {
-            self.message = Some(("Finish the open installer first.".into(), true));
+        if let Some(why) = self.install_refused() {
+            self.message = Some((why.into(), true));
             return;
         }
         let mut sources = Vec::new();
@@ -5185,8 +5395,8 @@ impl App {
     /// Opens Quick Install. OK and Manual are the only ways anything is copied; the archive is
     /// kept in Downloads only once its install succeeds (`note_install`).
     fn begin_install(&mut self, path: PathBuf) {
-        if self.wizard.is_some() || self.quick.is_some() || self.manual.is_some() {
-            self.message = Some(("Finish the open installer first.".into(), true));
+        if let Some(why) = self.install_refused() {
+            self.message = Some((why.into(), true));
             return;
         }
         if path.as_os_str().is_empty() || !path.exists() {
@@ -5260,34 +5470,218 @@ impl App {
         }
     }
 
+    /// Quick Install's OK: the checks here, then the archive is unpacked off the UI thread
+    /// (`after_stage` goes on with it).
     fn accept_quick(&mut self) {
         let Some(quick) = self.quick.take() else { return };
-        self.install_name = quick.name.clone();
-        match self.stage_one(&quick.source) {
-            Ok(Some(name)) => self.finish_import(Ok(name)),
-            Ok(None) => {
+        let facts = match self.prepare_stage(&quick.source, &quick.name) {
+            Ok(facts) => facts,
+            Err(e) => {
+                self.quick = Some(quick);
+                self.message = Some((e, true));
+                return;
+            }
+        };
+        let src = quick.source.clone();
+        let label = file_label(&src);
+        self.spawn_install(label, InstallStep::Unpack { quick }, move || InstallDone::Staged(crate::fomod::stage(&src, facts)));
+    }
+
+    /// Quick Install's Manual: the archive is unpacked off the UI thread, then Manual opens.
+    fn open_manual_from_quick(&mut self) {
+        let Some(quick) = self.quick.take() else { return };
+        let src = quick.source.clone();
+        let label = file_label(&src);
+        self.spawn_install(label, InstallStep::Open { quick }, move || InstallDone::Opened(crate::fomod::open_manual(&src)));
+    }
+
+    /// An install's work runs on a thread of its own; `poll_install` takes its result.
+    fn spawn_install(&mut self, label: String, step: InstallStep, work: impl FnOnce() -> InstallDone + Send + 'static) {
+        let progress = crate::fomod::Progress::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let theirs = progress.clone();
+        std::thread::spawn(move || {
+            let done = crate::fomod::with_progress(&theirs, work);
+            let _ = tx.send(done);
+        });
+        self.install_job = Some(InstallJob { label, progress, rx, step });
+    }
+
+    /// An install step running off the UI thread.
+    fn install_running(&self) -> bool {
+        self.install_job.is_some()
+    }
+
+    /// An install is under way: running, or waiting for the player (Quick Install, the wizard,
+    /// Manual, the loose-file question, the folder pick). A second one is not started meanwhile.
+    fn install_pending(&self) -> bool {
+        self.install_running() || self.quick.is_some() || self.manual.is_some() || self.wizard.is_some() || self.held.is_some() || self.root_ask.is_some()
+    }
+
+    /// Work off the UI thread that closing the window would cut short: an install, a Downloads copy.
+    fn jobs_busy(&self) -> bool {
+        !self.keep_jobs.is_empty() || self.install_running()
+    }
+
+    /// Why no install can start now, if one cannot.
+    fn install_refused(&self) -> Option<&'static str> {
+        if self.install_running() {
+            Some("An install is running. Wait for it to end.")
+        } else if self.install_pending() {
+            Some("Finish the open installer first.")
+        } else if self.upd.refuses_close() {
+            Some("The launcher is installing its update. Install the mod when it is done.")
+        } else {
+            None
+        }
+    }
+
+    /// Takes the result of the running install step, if it has ended, and goes on with it.
+    fn poll_install(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(job) = &self.install_job else {
+            self.install_quitting = None;
+            return;
+        };
+        let done = match job.rx.try_recv() {
+            Ok(done) => Some(done),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                let job = self.install_job.take().expect("checked above");
+                let what = match &job.step {
+                    InstallStep::Place { name, .. } => format!("The install stopped unexpectedly. Check the mods folder: {name} may be partly copied, and a mod of that name it was replacing may be in recycle."),
+                    _ => "The install stopped unexpectedly. Nothing was added.".into(),
+                };
+                self.log_mod(&format!("install of {} stopped unexpectedly", job.label));
+                self.message = Some((what, true));
+                return;
+            }
+        };
+        let Some(done) = done else {
+            // Nothing else wakes the window when the step ends; the bar moves meanwhile.
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        };
+        let job = self.install_job.take().expect("checked above");
+        // Quit anyway was chosen: an unpack that ended anyway starts nothing more (no copy, no
+        // wizard); its temporary folder goes and the window closes. A copy that ended is kept.
+        if self.install_quitting.is_some() {
+            match done {
+                InstallDone::Staged(Ok(staged)) => crate::fomod::discard(&staged_temp(&staged)),
+                InstallDone::Opened(Ok((temp, ..))) => crate::fomod::discard(&temp),
+                InstallDone::Placed(result, left) => {
+                    if let Some(left) = left {
+                        self.log_mod(&left);
+                    }
+                    if let (InstallStep::Place { from, source, .. }, Ok(name)) = (job.step, &result) {
+                        if let PlaceFrom::Manual(manual) = &from {
+                            crate::fomod::discard(&manual.temp);
+                        }
+                        self.placed(name, &source);
+                    }
+                }
+                InstallDone::Staged(Err(_)) | InstallDone::Opened(Err(_)) => {}
+            }
+            return;
+        }
+        match (job.step, done) {
+            (InstallStep::Unpack { quick }, InstallDone::Staged(result)) => self.after_stage(quick, result),
+            (InstallStep::Open { quick }, InstallDone::Opened(result)) => match result {
+                Ok((temp, top, tree)) => {
+                    self.manual = Some(ManualAsk { source: quick.source, temp, top, data_rel: PathBuf::new(), tree, name: quick.name });
+                }
+                Err(e) if crate::fomod::is_stopped(&e) => self.message = Some((stopped_text(&e), false)),
+                Err(e) => {
+                    self.quick = Some(quick);
+                    self.message = Some((e, true));
+                }
+            },
+            (InstallStep::Place { from, source, .. }, InstallDone::Placed(result, left)) => {
+                if let Some(left) = left {
+                    self.log_mod(&left);
+                }
+                self.after_place(ctx, from, source, result);
+            }
+            _ => self.message = Some(("The install ended in a way the launcher did not expect. Nothing was added.".into(), true)),
+        }
+    }
+
+    /// The unpack ended: go on as the archive asks (a copy, the wizard, a question), or say why not.
+    fn after_stage(&mut self, quick: QuickAsk, result: Result<crate::fomod::Staged, String>) {
+        let staged = match result {
+            Ok(staged) => staged,
+            Err(e) if crate::fomod::is_stopped(&e) => {
+                self.message = Some((stopped_text(&e), false));
+                return;
+            }
+            Err(e) => {
+                self.quick = Some(quick);
+                self.message = Some((e, true));
+                return;
+            }
+        };
+        // An empty name keeps the archive's own, as before the install ran off the UI thread.
+        let preferred = match quick.name.trim() {
+            "" => Ok(String::new()),
+            name => Self::one_name(name),
+        };
+        let preferred = match preferred {
+            Ok(name) => name,
+            Err(e) => {
+                self.message = Some((e, true));
+                crate::fomod::discard(&staged_temp(&staged));
+                return;
+            }
+        };
+        match self.use_staged(staged, preferred, quick.source) {
+            Ok(()) => {
                 if self.install_warn.is_empty() && self.root_ask.is_none() && self.wizard.is_some() {
                     self.message = Some(("Choose what to install.".into(), false));
                 }
             }
-            Err(e) => {
-                self.quick = Some(quick);
-                self.message = Some((e, true));
-            }
+            Err(e) => self.message = Some((e, true)),
         }
     }
 
-    fn open_manual_from_quick(&mut self) {
-        let Some(quick) = self.quick.take() else { return };
-        match crate::fomod::open_manual(&quick.source) {
-            Ok((temp, top, tree)) => {
-                self.manual = Some(ManualAsk { source: quick.source, temp, top, data_rel: PathBuf::new(), tree, name: quick.name });
+    /// A copy into the mods folder ended.
+    fn after_place(&mut self, ctx: &egui::Context, from: PlaceFrom, source: PathBuf, result: Result<String, String>) {
+        match (from, result) {
+            (PlaceFrom::Wizard, Ok(name)) => {
+                if let Some(w) = self.wizard.take() {
+                    self.store_choices(&w);
+                    w.forget_images(ctx);
+                    w.discard();
+                }
+                self.install_source = None;
+                self.placed(&name, &source);
             }
-            Err(e) => {
-                self.quick = Some(quick);
-                self.message = Some((e, true));
+            (PlaceFrom::Wizard, Err(e)) => match self.wizard.as_mut() {
+                Some(w) if crate::fomod::is_stopped(&e) => w.error = Some(stopped_text(&e)),
+                Some(w) => w.error = Some(e),
+                None => self.message = Some((e, true)),
+            },
+            (PlaceFrom::Manual(manual), Ok(name)) => {
+                crate::fomod::discard(&manual.temp);
+                self.placed(&name, &source);
             }
+            (PlaceFrom::Manual(manual), Err(e)) => {
+                let stopped = crate::fomod::is_stopped(&e);
+                self.message = Some((if stopped { stopped_text(&e) } else { e }, !stopped));
+                self.manual = Some(*manual);
+            }
+            (PlaceFrom::Quick, Ok(name)) => self.placed(&name, &source),
+            (PlaceFrom::Quick, Err(e)) if crate::fomod::is_stopped(&e) => self.message = Some((stopped_text(&e), false)),
+            (PlaceFrom::Quick, Err(e)) => self.message = Some((e, true)),
         }
+    }
+
+    /// A mod is in the mods folder: what every installer does then.
+    fn placed(&mut self, name: &str, source: &Path) {
+        if !source.as_os_str().is_empty() {
+            self.note_install(name, source);
+        }
+        self.log_mod(&format!("installed {name}"));
+        self.finish_import(Ok(name.to_string()));
     }
 
     fn manual_window(&mut self, ctx: &egui::Context) {
@@ -5411,27 +5805,25 @@ impl App {
             return;
         }
         let data = manual.top.join(&manual.data_rel);
-        if let Err(e) = crate::fomod::copy_checked(&data, &manual.tree, &dest) {
-            let _ = std::fs::remove_dir_all(&dest);
-            self.message = Some((e, true));
-            self.manual = Some(manual);
-            return;
-        }
-        let source_note = manual.source.clone();
-        crate::fomod::discard(&manual.temp);
-        self.note_install(&name, &source_note);
-        self.log_mod(&format!("installed {name}"));
-        self.finish_import(Ok(name));
+        let tree = manual.tree.clone();
+        let source = manual.source.clone();
+        let step = InstallStep::Place { from: PlaceFrom::Manual(Box::new(manual)), source, name: name.clone() };
+        self.spawn_install(name.clone(), step, move || {
+            // The folder must still be free: something may have made it since the check above.
+            let placed = if dest.exists() { Err("That folder is already in the mods folder.".to_string()) } else { crate::fomod::place_checked(&data, &tree, &dest).map(|()| name) };
+            InstallDone::Placed(placed, None)
+        });
     }
 
-    fn stage_one(&mut self, src: &Path) -> Result<Option<String>, String> {
+    /// The checks before an archive is unpacked (on the UI thread): the name, the path, not the
+    /// game folder or the mods folder; and what the installer's conditions read.
+    fn prepare_stage(&mut self, src: &Path, name: &str) -> Result<crate::fomod::FactsInput, String> {
         if self.wizard.is_some() || self.manual.is_some() {
             return Err("Finish the open installer first.".into());
         }
-        let preferred = match std::mem::take(&mut self.install_name) {
-            name if name.trim().is_empty() => String::new(),
-            name => Self::one_name(&name)?,
-        };
+        if !name.trim().is_empty() {
+            Self::one_name(name)?;
+        }
         self.clear_held();
         if let Some(ask) = self.root_ask.take() {
             crate::fomod::discard(&ask.temp);
@@ -5456,9 +5848,13 @@ impl App {
                 }
             }
         }
-        let facts = self.install_facts();
-        let source = src.to_path_buf();
-        match crate::fomod::stage(src, facts)? {
+        Ok(self.install_facts())
+    }
+
+    /// Go on with an unpacked archive: copy it (after the loose-file question, if it asks one),
+    /// open the wizard, or ask which folder is the mod. `preferred` is the name Quick Install had.
+    fn use_staged(&mut self, staged: crate::fomod::Staged, preferred: String, source: PathBuf) -> Result<(), String> {
+        match staged {
             crate::fomod::Staged::Tree { name, from, temp } => {
                 let name = if preferred.is_empty() { name } else { preferred };
                 self.offer_tree(name, from, temp, source)
@@ -5476,13 +5872,13 @@ impl App {
                 self.prime_wizard(&mut w);
                 self.install_source = Some(source);
                 self.wizard = Some(w);
-                Ok(None)
+                Ok(())
             }
             crate::fomod::Staged::ChooseRoot { name, roots, temp } => {
                 let name = if preferred.is_empty() { name } else { preferred };
                 self.root_ask = Some(RootAsk { name, roots, temp, source });
                 self.message = Some(("That archive has more than one folder that could be the mod. Pick one.".into(), false));
-                Ok(None)
+                Ok(())
             }
         }
     }
@@ -6781,29 +7177,29 @@ impl App {
         crate::modlist::clashes_with(incoming, &borrowed)
     }
 
-    fn offer_tree(&mut self, name: String, from: PathBuf, temp: Option<PathBuf>, source: PathBuf) -> Result<Option<String>, String> {
+    fn offer_tree(&mut self, name: String, from: PathBuf, temp: Option<PathBuf>, source: PathBuf) -> Result<(), String> {
         let warn = self.loose_clashes(&mod_file_keys(&from));
         if warn.is_empty() {
-            self.commit_tree(&name, &from, &temp, &source).map(Some)
+            self.commit_tree(name, from, temp, source)
         } else {
             self.install_warn = warn;
             self.install_ready = Some(source.clone());
             self.held = Some(HeldInstall::Tree { name, from, temp, source });
             self.message = Some(("Those loose files are already in a ticked mod. Install anyway to copy them, or cancel.".into(), true));
-            Ok(None)
+            Ok(())
         }
     }
 
-    fn offer_plan(&mut self, plan: crate::fomod::Plan, source: PathBuf) -> Result<Option<String>, String> {
+    fn offer_plan(&mut self, plan: crate::fomod::Plan, source: PathBuf) -> Result<(), String> {
         let warn = self.loose_clashes(&crate::fomod::plan_loose_files(&plan));
         if warn.is_empty() {
-            self.commit_plan(&plan, &source).map(Some)
+            self.commit_plan(plan, source)
         } else {
             self.install_warn = warn;
             self.install_ready = Some(source.clone());
             self.held = Some(HeldInstall::Plan { plan, source });
             self.message = Some(("Those loose files are already in a ticked mod. Install anyway to copy them, or cancel.".into(), true));
-            Ok(None)
+            Ok(())
         }
     }
 
@@ -6812,57 +7208,62 @@ impl App {
         self.install_warn.clear();
         let ready = self.install_ready.take();
         let result = match held {
-            HeldInstall::Tree { name, from, temp, source } => self.commit_tree(&name, &from, &temp, &source),
-            HeldInstall::Plan { plan, source } => self.commit_plan(&plan, &source),
+            HeldInstall::Tree { name, from, temp, source } => self.commit_tree(name, from, temp, source),
+            HeldInstall::Plan { plan, source } => self.commit_plan(plan, source),
         };
         let _ = ready;
-        match result {
-            Ok(name) => self.finish_import(Ok(name)),
-            Err(e) => self.message = Some((e, true)),
+        if let Err(e) = result {
+            self.message = Some((e, true));
         }
     }
 
-    fn commit_tree(&mut self, name: &str, from: &Path, temp: &Option<PathBuf>, source: &Path) -> Result<String, String> {
+    /// Copy an unpacked mod into the mods folder, off the UI thread. A folder of that name already
+    /// there is moved to recycle first and put back when the copy fails or is stopped. The
+    /// temporary folder goes either way.
+    fn commit_tree(&mut self, name: String, from: PathBuf, temp: Option<PathBuf>, source: PathBuf) -> Result<(), String> {
+        let (mods, recycle) = match self.place_dirs(&name) {
+            Ok(dirs) => dirs,
+            Err(e) => {
+                crate::fomod::discard(&temp);
+                return Err(e);
+            }
+        };
+        let label = name.clone();
+        let step = InstallStep::Place { from: PlaceFrom::Quick, source, name: name.clone() };
+        self.spawn_install(label, step, move || {
+            let placed = crate::fomod::replace_tree(&mods, &name, &from, &recycle);
+            InstallDone::Placed(placed, crate::fomod::discard_checked(&temp).err())
+        });
+        Ok(())
+    }
+
+    /// [`commit_tree`] for an installer's plan.
+    fn commit_plan(&mut self, plan: crate::fomod::Plan, source: PathBuf) -> Result<(), String> {
+        let (mods, recycle) = match self.place_dirs(&plan.name) {
+            Ok(dirs) => dirs,
+            Err(e) => {
+                crate::fomod::discard(&plan.temp);
+                return Err(e);
+            }
+        };
+        let label = plan.name.clone();
+        let step = InstallStep::Place { from: PlaceFrom::Quick, source, name: plan.name.clone() };
+        self.spawn_install(label, step, move || {
+            let placed = crate::fomod::replace_plan(&mods, &plan, &recycle);
+            InstallDone::Placed(placed, crate::fomod::discard_checked(&plan.temp).err())
+        });
+        Ok(())
+    }
+
+    /// The mods folder and recycle for a copy named `name`, checked before it starts.
+    fn place_dirs(&self, name: &str) -> Result<(PathBuf, PathBuf), String> {
         let home = self.home.clone().ok_or_else(|| "no home folder".to_string())?;
         let mods = home.mods();
         let dest = mods.join(name);
         if dest.exists() {
             Self::mod_dir_is_inside(&dest, &mods)?;
         }
-        let recycle = self.recycle_dir()?;
-        let placed = match crate::fomod::replace_tree(&mods, name, from, &recycle) {
-            Ok(name) => name,
-            Err(e) => {
-                crate::fomod::discard(temp);
-                return Err(e);
-            }
-        };
-        crate::fomod::discard(temp);
-        self.note_install(&placed, source);
-        self.log_mod(&format!("installed {placed}"));
-        Ok(placed)
-    }
-
-    fn commit_plan(&mut self, plan: &crate::fomod::Plan, source: &Path) -> Result<String, String> {
-        let home = self.home.clone().ok_or_else(|| "no home folder".to_string())?;
-        let mods = home.mods();
-        let dest = mods.join(&plan.name);
-        if dest.exists() {
-            Self::mod_dir_is_inside(&dest, &mods)?;
-        }
-        let recycle = self.recycle_dir()?;
-        let temp = plan.temp.clone();
-        let placed = match crate::fomod::replace_plan(&mods, plan, &recycle) {
-            Ok(name) => name,
-            Err(e) => {
-                crate::fomod::discard(&temp);
-                return Err(e);
-            }
-        };
-        crate::fomod::discard(&temp);
-        self.note_install(&placed, source);
-        self.log_mod(&format!("installed {placed}"));
-        Ok(placed)
+        Ok((mods, self.recycle_dir()?))
     }
 
     fn recycle_dir(&self) -> Result<PathBuf, String> {
@@ -7048,10 +7449,8 @@ impl App {
             crate::fomod::discard(&ask.temp);
             return;
         };
-        match self.offer_tree(ask.name, root, ask.temp, ask.source) {
-            Ok(Some(name)) => self.finish_import(Ok(name)),
-            Ok(None) => {}
-            Err(e) => self.message = Some((e, true)),
+        if let Err(e) = self.offer_tree(ask.name, root, ask.temp, ask.source) {
+            self.message = Some((e, true));
         }
     }
 
@@ -7995,7 +8394,8 @@ impl App {
                 Msg::Installed(Err(e)) => self.upd = Upd::Failed(e),
             }
         }
-        if matches!(self.upd, Upd::Ready(_)) && !running {
+        // The new launcher does not start while an install writes into the mods folder.
+        if matches!(self.upd, Upd::Ready(_)) && !running && !self.install_running() {
             if let Upd::Ready(r) = std::mem::replace(&mut self.upd, Upd::Idle) {
                 self.start_install(ctx, r);
             }

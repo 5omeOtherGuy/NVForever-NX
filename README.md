@@ -80,7 +80,8 @@ used. Reading another program's instance with `--mo2` stays read-only.
 You can still drop an archive onto the Mods page. **Quick Install** opens.
 OK uses the archive as it is. Manual lists the files, and `<data>` is the
 folder that becomes the mod. Nothing is copied until OK, and it is not copied
-into Data. After an install, a copy of the archive (or of a single file installed by
+into Data. The install runs in the background with a progress bar and a **Stop**
+button; the rest of the Mods page and Play wait until it ends. After an install, a copy of the archive (or of a single file installed by
 itself, such as a plugin) is kept in the launcher's `downloads` folder (the **Downloads**
 tab). **Saves** is a tab on the right of the Mods page.
 

@@ -451,6 +451,10 @@ fn spread_formula_cone_bloom_recoil() {
     assert!(close(spread::deviation_deg(1.0, 0.0), 5.955));
     // The deviation is a diameter: the cone's half-angle is half of it.
     assert!(close(spread::cone_deg(1.0, 0.0, &fnv_combat::data::WeaponStats::default(), &[]), 5.955 / 2.0));
+    // The aim's cone leaves the weapon's own spread out (a shotgun's pellets, #6663).
+    let wide = fnv_combat::data::WeaponStats { min_spread: 2.0, ..Default::default() };
+    assert!(spread::cone_deg(1.0, 0.5, &wide, &[]) > spread::aim_cone_deg(1.0, 0.5, &[]));
+    assert!(close(spread::aim_cone_deg(1.0, 0.5, &[]), spread::cone_deg(1.0, 0.5, &fnv_combat::data::WeaponStats::default(), &[])));
     assert_eq!(spread::spread_dir([1.0, 0.0, 0.0], 0.0, 0.5, 0.5), [1.0, 0.0, 0.0]);
     for k in 0..20 {
         let d = spread::spread_dir([1.0, 0.0, 0.0], 10.0, k as f32 / 20.0, 0.37);

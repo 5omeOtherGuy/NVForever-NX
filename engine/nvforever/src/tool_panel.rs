@@ -23,8 +23,10 @@
 //!   bundles (`nvf_play::vector_font::FONT_BYTES`, Roboto Condensed, Apache-2.0).
 //! - **Above the interface** [design]: egui draws after Bevy UI on the same camera
 //!   (`UiRenderOrder::EguiAboveBevyUi`, bevy_egui's default).
+//! - **Tools draw after it** [design]: a tool's own egui pass runs after [`draw`] and
+//!   only once [`ToolPanel::ready`] (the visual preset editor, `crate::preset_editor`).
 //! - Test aid `NVF_PLAY_TEST_TOOL_PANEL=<open>,<close>`: seconds on the aids' clock at
-//!   which the panel opens and closes. Logs `tool panel: open`, `tool panel: drawn` (the
+//!   which the panel opens and closes, with a placeholder window. Logs `tool panel: open`, `tool panel: drawn` (the
 //!   first frame egui laid the panel out) and `tool panel: closed`.
 
 use bevy::prelude::*;
@@ -48,9 +50,16 @@ pub struct ToolPanel {
     warned: bool,
 }
 
+impl ToolPanel {
+    /// The panel is on a camera and its font is in: a tool may lay out text.
+    pub fn ready(&self) -> bool {
+        self.on.is_some() && self.passes >= 2
+    }
+}
+
 /// `NVF_PLAY_TEST_TOOL_PANEL`: when to open and close, in seconds.
 #[derive(Resource)]
-struct PanelAid {
+pub(crate) struct PanelAid {
     open: f32,
     close: f32,
 }
@@ -98,7 +107,7 @@ fn run_aid(aid: Res<PanelAid>, time: nvf_play::pause::AidTime, mut panel: ResMut
 
 /// Puts the egui context on the player's camera while a panel is open and takes it off
 /// when it closes, so a game with no tool open runs no egui pass at all.
-fn attach(
+pub(crate) fn attach(
     mut commands: Commands,
     mut panel: ResMut<ToolPanel>,
     cams: Query<(Entity, RenderEntity), With<nvf_play::PlayerCamera>>,
@@ -171,7 +180,7 @@ fn fonts() -> egui::FontDefinitions {
     f
 }
 
-fn draw(mut contexts: EguiContexts, mut panel: ResMut<ToolPanel>) -> Result {
+pub(crate) fn draw(mut contexts: EguiContexts, mut panel: ResMut<ToolPanel>, aid: Option<Res<PanelAid>>) -> Result {
     let ctx = contexts.ctx_mut()?;
     panel.passes += 1;
     if panel.passes == 1 {
@@ -180,9 +189,12 @@ fn draw(mut contexts: EguiContexts, mut panel: ResMut<ToolPanel>) -> Result {
         ctx.set_fonts(fonts());
         return Ok(());
     }
-    egui::Window::new("NVForever tools").default_pos([40.0, 40.0]).show(ctx, |ui| {
-        ui.label("bevy_egui spike (#5831)");
-    });
+    // The placeholder only for the aid's own opening; a tool draws its own window.
+    if aid.is_some() {
+        egui::Window::new("NVForever tools").default_pos([40.0, 40.0]).show(ctx, |ui| {
+            ui.label("bevy_egui spike (#5831)");
+        });
+    }
     if panel.passes == 2 {
         info!("tool panel: drawn");
     }

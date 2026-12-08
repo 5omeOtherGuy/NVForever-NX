@@ -701,26 +701,6 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
   Off: the game's messages. Not in the original.
 - Registered in `engine/nvf-play/src/caravan.rs`
 
-### `dynamic-crosshair`: Dynamic crosshair
-
-- On the page: On: with a gun or thrown weapon drawn the crosshair opens with how wide your
-  shots spread now. Off: the arrows stay together.
-- In full: On: with a gun or thrown weapon drawn the crosshair opens to show how wide your
-  shots spread now (wider running, after shots, with crippled arms; narrower aimed or
-  crouched); Crosshair style below picks how it looks. Off: the arrows stay together
-  whatever is drawn.
-- Registered in `engine/nvf-play/src/reticle.rs`
-
-### `crosshair-style`: Crosshair style
-
-- On the page: With Dynamic crosshair on and a gun or thrown weapon drawn; otherwise the
-  arrows show. Cross: four bars that part with the spread. Arrows: the plain crosshair's two
-  arrows part instead.
-- In full: With Dynamic crosshair on and a gun or thrown weapon drawn; holstered, unarmed or
-  with a melee weapon the arrows show whatever the style. Cross: four bars that part with the
-  spread. Arrows: the plain crosshair's two arrows part instead.
-- Registered in `engine/nvf-play/src/reticle.rs`
-
 ### `location-load-screens`: Location-specific loading screens
 
 - On the page: On: prefer loading screens that match the destination cell or worldspace. Off: mix them with
@@ -755,6 +735,166 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice. Its choices: 50% to 100% in 10% steps.
 - Registered in `engine/nvf-play/src/menu_scale.rs`
+
+## Display › Crosshair
+
+The crosshair's own category (#6663). While one of its rows is chosen, a preview beside the
+note shows the crosshair as it is with a gun at the hip, at its size in play, opening and
+closing as a shot's spread would (at the chosen scale, limit and speed) while it parts with
+the spread. Rows that cannot apply are greyed: most need Dynamic crosshair on, and the drawn
+crosshair's own rows the Cross, Dot or Cross and dot style.
+
+### `dynamic-crosshair`: Dynamic crosshair
+
+- On the page: On: with a gun or thrown weapon drawn the crosshair opens with how wide your
+  shots spread now. Off: the arrows stay together.
+- In full: On: with a gun or thrown weapon drawn the crosshair opens to show how wide your
+  shots spread now (wider running, after shots, with crippled arms; narrower aimed or
+  crouched); Crosshair style below picks how it looks. Off: the arrows stay together
+  whatever is drawn.
+- Registered in `engine/nvf-play/src/reticle.rs`
+
+### `crosshair-style`: Crosshair style
+
+- On the page: With a gun or thrown weapon drawn; otherwise the arrows show. Cross: four bars
+  that part with the spread. Dot, Cross and dot, Circle. Arrows: the original's.
+- In full: With Dynamic crosshair on and a gun or thrown weapon drawn; holstered, unarmed or
+  with a melee weapon the arrows show whatever the style. Cross (the default): four thin bars
+  that part with the spread. Dot: a round dot in the middle. Cross and dot: both. Circle: four
+  arcs round the middle, gaps on the diagonals, that open with the spread. Arrows: the plain
+  crosshair's two arrows part instead. The engine draws the Cross, the Dot and the Circle
+  itself; Arrows is the game's picture.
+- Registered in `engine/nvf-play/src/reticle.rs`
+
+### `crosshair-size`: Size
+
+- On the page: How long the cross's bars are, and how big the Dot style's dot is.
+- In full: Small, Medium (the default) or Large: bars 8, 14 or 20 units long (960 units to
+  the screen's height) and the Dot style's dot 2, 3 or 5 across. Greyed with the Arrows
+  style.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-thickness`: Thickness
+
+- On the page: How wide the cross's bars are; also the size of the Cross and dot style's dot.
+- In full: Thin, Medium (the default) or Thick: 1, 2 or 3 units. Greyed unless the style is
+  Cross or Cross and dot.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-gap`: Gap
+
+- On the page: How far from the middle the cross's bars stand when your shots spread least.
+- In full: Tight, Normal (the default) or Wide: 2, 4 or 8 units; a wider spread opens them
+  further. Greyed unless the style is Cross or Cross and dot.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-colour`: Colour
+
+- On the page: The crosshair's colour; HUD colour follows the HUD. It still turns red over an
+  enemy.
+- In full: HUD colour (the default, the HUD colour row's), White, Green, Cyan, Yellow or
+  Pink, for every style, the arrows too. There is no red: red means a hostile is under the
+  crosshair.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-own-opacity`: Own opacity
+
+- On the page: On: the crosshair takes the Opacity row below. Off: it follows the HUD's opacity, as the rest of the HUD does.
+- In full: Off by default. NVForever has no HUD opacity setting yet (docs/spec-notes/hud.md §7), so off draws the crosshair solid; when the HUD gets one, the crosshair follows it unless this is on.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-opacity`: Opacity
+
+- On the page: How solid the crosshair is drawn, with Own opacity on.
+- In full: 25%, 40%, 55%, 70%, 85% or 100% (the default), for every style and the red over an enemy. Greyed with Own opacity off.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-first-person`: In first person
+
+- On the page: With a gun drawn in first person. Dynamic: the style opens with your spread. Fixed: it stays still. Arrows: the original's. Hidden: none.
+- In full: Dynamic by default. Fixed keeps the style at its gap whatever the spread; Arrows shows the original's arrows standing still; Hidden draws no crosshair at the hip (the box over something to use still shows, and so do the prompts).
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-third-person`: In third person
+
+- On the page: With a gun drawn in third person. Dynamic: the style opens with your spread. Fixed: it stays still. Arrows: the original's. Hidden: none.
+- In full: As In first person, for the third-person view. Dynamic by default.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-aim-first-person`: Down the sights
+
+- On the page: What shows while you aim down a gun's sights in first person. Hidden: the sights are the aim. Same as hip: the crosshair stays.
+- In full: Hidden (the default, true iron sights as before), Same as hip, Dot or Big dot. Hidden also takes the prompts away while the sights are up, as before. Applies to guns with sights to line up; Guns without sights too extends it to the others. The Tweaks tab's Crosshair when aiming keeps the hip crosshair whatever this row says.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-aim-third-person`: Aiming in third person
+
+- On the page: What shows while you aim a gun in third person. Same as hip: the crosshair as it is at the hip.
+- In full: Same as hip (the default), Dot, Big dot or Hidden.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-scoped`: Through a scope
+
+- On the page: Nothing: only the scope's own reticle. Dot or Big dot: a dot over it as well.
+- In full: Nothing by default (the crosshair and prompts go while a scope is up, as before).
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-no-gun`: Without a gun
+
+- On the page: Holstered, unarmed or with a melee weapon. Arrows: the original's. Style: the chosen style, standing still. Dot. Hidden: none.
+- In full: Arrows by default. The box over something to use and the prompts still show whatever this row says.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-spread-shows`: Spread shows as
+
+- On the page: Gap: the bars move apart as your shots spread. Size: the bars and the dot grow instead. Gap and size: both.
+- In full: Gap by default. With Size the bars stay at their gap and grow by half the spread, the dot by a quarter; Gap and size moves them apart and grows them by half as much. Greyed with the Arrows style.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-spread-limit`: Widest spread
+
+- On the page: How far from the middle the spread can take the crosshair.
+- In full: Narrow (80 units), Medium (160), Wide (240, the default) or Unlimited (480), 960 units to the screen's height.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-spread-speed`: Spread speed
+
+- On the page: How quickly the crosshair follows your spread as it widens and narrows. Normal is the original HUD's pace.
+- In full: Slow, Normal (the default: an eighth of the way each 60th of a second, the HUD file's spread speed), Fast or Instant.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-spread-scale`: Spread scale
+
+- On the page: How far the crosshair opens for a given spread. 100%: where your shots can land on the screen.
+- In full: 50% to 300%; 100% (the default) puts the crosshair's edge where the cone your shots leave in meets the screen. Widest spread still holds it.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-shotguns`: Shotguns
+
+- On the page: Pellets: a shotgun's crosshair opens to the pellets' spread. Aim: only to your own aim's, the middle of the shot.
+- In full: Pellets by default. For a weapon that fires several projectiles a shot, Aim leaves the weapon's own spread out of the crosshair (`fnv_combat::spread::aim_cone_deg`).
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-shotgun-style`: Shotgun style
+
+- On the page: The crosshair's style with a shotgun drawn; Same: Crosshair style's. Circle: four arcs that open with the spread.
+- In full: Same (the default), Cross, Dot, Cross and dot, Circle or Arrows, for a weapon that
+  fires several projectiles a shot; every other gun keeps Crosshair style's.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-outline`: Outline
+
+- On the page: On: a thin dark edge round the drawn crosshair, to see it against bright
+  ground.
+- In full: Off by default. A one-unit dark edge round the Cross and Dot styles' pieces.
+  Greyed with the Arrows style.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-aim-no-sights`: Guns without sights too
+
+- On the page: On: Down the sights also applies to guns with no sights to line up (laser rifle, minigun). Off: their crosshair stays.
+- In full: Off by default: aiming a gun whose model has no sighting node zooms the view and keeps the crosshair, as the original.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
 
 ## Display › Colours
 

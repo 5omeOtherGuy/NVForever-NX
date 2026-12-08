@@ -1276,6 +1276,9 @@ fn view_key(s: &Session) -> String {
     }
 }
 
+/// The page last drawn and when it came up ([`page_key`], seconds).
+type PageShown = (String, f32);
+
 #[allow(clippy::too_many_arguments)]
 fn draw(
     mut commands: Commands,
@@ -1293,7 +1296,7 @@ fn draw(
     (mut rows, read): (ResMut<MenuRows>, Res<ReadEntries>),
     mut faces: Local<Option<screen::Faces>>,
     mut shown: Local<Option<(String, u32)>>,
-    mut page: Local<Option<(String, f32)>>,
+    (mut page, mut logged): (Local<Option<PageShown>>, Local<Option<String>>),
 ) {
     // The screen is laid out in its own texture, at its size whatever the UI scale; the
     // picture of it on the window scales (`screen::spawn_backdrop`, #1631).
@@ -1338,7 +1341,25 @@ fn draw(
     rows.0 = screen::Drawn::default();
     let (Some(s), Some(rt), Some(image)) = (screen.0.as_ref(), script.as_ref().and_then(|s| s.rt.as_ref()), image) else { return };
     let faces = faces.get_or_insert_with(|| screen::load_faces(data.as_deref(), &mut images, bc_supported(formats.as_deref())));
-    rows.0 = screen::spawn(&mut commands, image.camera, faces, s, &rt.game, on, grey.then_some(&*read), typed_for);
+    // An open image note's picture (#6147): read when the page is drawn.
+    let bc = bc_supported(formats.as_deref());
+    let picture = match &s.page {
+        Page::Menu(m) => m.note.and_then(|n| screen::note_picture(rt.game.data.notes.get(&n)).map(|p| (n, p))),
+        _ => None,
+    };
+    let picture = picture.and_then(|(n, path)| {
+        let loaded = data.as_deref().and_then(|d| crate::interface::texture(&path, d, &mut images, bc));
+        let key = Some(page_key(s));
+        if *logged != key {
+            *logged = key;
+            match &loaded {
+                Some(_) => info!("terminal: note {} shows its picture {path}", rt.game.data.name(n)),
+                None => warn!("terminal: note {}: its picture {path} could not be read; its name is shown", rt.game.data.name(n)),
+            }
+        }
+        loaded
+    });
+    rows.0 = screen::spawn(&mut commands, image.camera, faces, s, &rt.game, on, grey.then_some(&*read), typed_for, picture.as_ref());
 }
 
 /// How long the screen fades out as it closes, seconds [documented:

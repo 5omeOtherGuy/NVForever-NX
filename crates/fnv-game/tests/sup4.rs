@@ -3,6 +3,8 @@
 //! frames later, the save names and sizes (the engine's part played by the test), the
 //! cells near the player, the caught-pickpocketing flag and transliteration.
 
+mod get_save_name;
+
 use crate::common;
 
 use common::*;
@@ -179,12 +181,12 @@ fn saves_cells_and_the_rest() {
     assert_eq!(n(&mut g, "GetSavedSaveSize 0"), 12345.0);
     assert_eq!(n(&mut g, "GetLoadedSaveSize 0"), 999.0);
     assert_eq!(n(&mut g, "GetLoadedSaveSize 1"), 0.0);
-    assert_eq!(s(&mut g, "GetSaveName 0"), "Save 3");
-    assert_eq!(s(&mut g, "GetSaveName 1"), "quicksave");
+    assert_eq!(s(&mut g, "GetSaveName 0"), "Save 3.fos");
+    assert_eq!(s(&mut g, "GetSaveName 1"), "quicksave.fos");
     // A load keeps them.
     let session = g.take_session();
     g.put_session(session);
-    assert_eq!(s(&mut g, "GetSaveName 1"), "quicksave");
+    assert_eq!(s(&mut g, "GetSaveName 1"), "quicksave.fos");
     // Indoors the player's cell alone; no map markers.
     assert_eq!(n(&mut g, "let aR := GetNearCells 2\nSetFunctionValue aR[0]"), f64::from(CELL));
     assert_eq!(n(&mut g, "let aR := GetNearMapMarkers -1\nSetFunctionValue (Ar_Size aR)"), 0.0);

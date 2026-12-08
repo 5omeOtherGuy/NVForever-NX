@@ -363,7 +363,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             XVal::Num(1.0)
         }
-        "spawntempparticle" | "getswitchnodeindex" | "setweapadditionalfloat"
+        "getswitchnodeindex" | "setweapadditionalfloat"
         | "setweapadditionalflag" | "setondamagecalcflag" | "addperkentry" | "istemporaryreference" | "getlevelupmenuunspentpoints"
         | "setlevelupmenupoints" | "getnoequipshowoff" | "setnoequipshowoff" | "getliveeffectbasetrait" | "setliveeffectmagnitudemodifier"
         | "showingoffdisable" | "showingoffenable" | "setfactioncombatreactiontemp" | "getniftypebyid"

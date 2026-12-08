@@ -484,7 +484,8 @@ pub struct SkyLight {
     /// middle (0: none), y that middle's radius in the texture (uv), z the factor on the rest.
     pub disc: Vec4,
     /// Physical lighting only (zero otherwise): rgb the twilight glow's horizon band colour
-    /// ([`SkyState::twilight_colours`] `horizon`, sky.wesl `twilight_glow`); w unused.
+    /// ([`SkyState::twilight_colours`] `horizon`, sky.wesl `twilight_glow`); w the physical
+    /// night's lunar scatter strength (`update_sky`; 0 by day and without a moon).
     pub twilight: Vec4,
     /// Physical lighting only (zero otherwise): rgb the twilight glow's arch colour
     /// ([`SkyState::twilight_colours`] `upper`); w unused.
@@ -3123,6 +3124,9 @@ pub fn update_sky(
             let base_display = PI * unit * l.directional_fade.clamp(0.0, 1.0) * INTERIOR_DIRECTIONAL_SHARE;
             let display = if preset_light.sun == 1.0 { base_display } else { base_display * preset_light.sun };
             light.illuminance = display * gain;
+            if light.soft_shadow_size.is_some() {
+                light.soft_shadow_size = None;
+            }
             (sky.display_lights.sun_color, sky.display_lights.sun_illuminance) = (display_color, display);
         }
         apply_cell_fog_scaled(&sky, &mut fog, emissive_mod, tweaks.as_ref().is_some_and(|t| t.no_interior_fog), preset_atmo.fog_density, 1.0, 1.0);
@@ -3186,6 +3190,18 @@ pub fn update_sky(
     let mut light = sky.light(fair_sun, fair_disc);
     let flash = Vec3::from_array(sky.flash);
     light.glow += flash.extend(0.0);
+    // Physical lighting night lunar scatter strength (0 by day, on new/absent moon, or outside
+    // Physical lighting), packed into `twilight.w` so SkyLight keeps its 11-vec4 std140 layout.
+    let phys_moon = if nvf_assets::authored::physical_pbr() && !crate::lights::display_clip() && sky.climate.has_moon() {
+        let moon_y = (-sky.sun_dir().y).max(0.0);
+        let moon_vis = sky.night_visibility().1;
+        let lit = crate::night_sky::lit_share(sky.moon_phase());
+        let elev = smoothstep(0.0, 0.22, moon_y);
+        (moon_vis * (0.15 + 0.85 * lit) * elev * sky.moon_brightness_multiplier()).clamp(0.0, 2.0)
+    } else {
+        0.0
+    };
+    light.twilight.w = phys_moon;
     light.preset = Vec4::new(preset_light.sky, preset_atmo.sky_saturation, 0.0, 0.0);
     // Written only when the light moved noticeably: each write remakes the material's
     // uniform buffer on the GPU, and writing every frame (the sun creeps a little each
@@ -3205,7 +3221,7 @@ pub fn update_sky(
                 a.abs_diff_eq(b, 1e-3)
             }
         };
-        if same(old.params, new.params) && same(old.glow, new.glow) && same(old.sun_dir, new.sun_dir) && same(old.sun, new.sun) && same(old.glare, new.glare) && same(old.disc, new.disc) && same(old.twilight, new.twilight) && same(old.twilight_upper, new.twilight_upper) && same_preset(old.preset, new.preset) {
+        if same(old.params, new.params) && same(old.glow, new.glow) && same(old.sun_dir, new.sun_dir) && same(old.sun, new.sun) && same(old.glare, new.glare) && same(old.disc, new.disc) && same(old.twilight, new.twilight) && (old.twilight.w == 0.0) == (new.twilight.w == 0.0) && same(old.twilight_upper, new.twilight_upper) && same_preset(old.preset, new.preset) {
             continue;
         }
         if let Some(mut m) = materials.get_mut(id) {
@@ -3305,10 +3321,35 @@ pub(crate) fn aim_sun(light: &mut Mut<DirectionalLight>, t: &mut Mut<Transform>,
     // weather's night "sunlight") [hypothesis].
     let from = if sun_dir.y >= 0.0 { sun_dir } else { -sun_dir };
     t.set_if_neq(Transform::IDENTITY.looking_to(-from, axis));
-    let illuminance = sun_illuminance(sun_dir.y, full, moon_mult, nvf_assets::authored::physical_pbr());
+    let physical = nvf_assets::authored::physical_pbr();
+    let illuminance = sun_illuminance(sun_dir.y, full, moon_mult, physical);
     if light.illuminance != illuminance {
         light.illuminance = illuminance;
     }
+    let pcss = physical_sun_pcss_size(sun_dir.y, physical);
+    let pcss_changed = match (light.soft_shadow_size, pcss) {
+        (Some(a), Some(b)) => (a - b).abs() > 1e-4,
+        (None, None) => false,
+        _ => true,
+    };
+    if pcss_changed {
+        light.soft_shadow_size = pcss;
+    }
+}
+
+/// Physical lighting contact-hardening PCSS penumbra slope (`tan(angular_radius)`) for the
+/// outdoor sun/moon directional light: crisp at high noon (`0.018`), softer and more velvety
+/// at low golden-hour elevations (`0.032`), a smoothstep of the elevation's sine from 0.18 to
+/// 0.70 [design: look choices of ours, fitted by picture; docs/design/graphics-enhanced.md
+/// §3.25]. Returns `None` outside Physical lighting so Default/Enhanced shadow filtering
+/// stays bit-identical.
+pub(crate) fn physical_sun_pcss_size(sun_y: f32, physical: bool) -> Option<f32> {
+    if !physical {
+        return None;
+    }
+    let elev = sun_y.abs().clamp(0.0, 1.0);
+    let t = smoothstep(0.18, 0.70, elev);
+    Some(0.032 + (0.018 - 0.032) * t)
 }
 
 /// The outdoor sun (or moon) light's illuminance for a direction toward the sun of height
@@ -4686,6 +4727,64 @@ mod tests {
         apply_cell_fog(&sky, &mut fog, 1.0, true);
         assert_eq!(fog.color.alpha(), 1.0);
         assert_fog_falloff(&fog.falloff, &crate::fog::falloff(27.0, NO_FOG_FAR, 1.7, false, 1.0));
+    }
+    #[test]
+    fn physical_sun_pcss_size_is_none_off_physical_and_softens_at_golden_hour() {
+        assert_eq!(physical_sun_pcss_size(0.5, false), None);
+        assert_eq!(physical_sun_pcss_size(0.1, false), None);
+        let low = physical_sun_pcss_size(0.15, true).expect("physical low sun");
+        let mid = physical_sun_pcss_size(0.45, true).expect("physical mid sun");
+        let high = physical_sun_pcss_size(0.85, true).expect("physical noon sun");
+        assert!(low > mid && mid > high, "golden hour penumbra softens smoothly: {low} > {mid} > {high}");
+        assert!((low - 0.032).abs() < 1e-5 && (high - 0.018).abs() < 1e-5);
+        // Moon (negative sun_y) uses symmetric elevation magnitude.
+        assert_eq!(physical_sun_pcss_size(-0.5, true), physical_sun_pcss_size(0.5, true));
+    }
+
+    /// #6076: the Fast shadow filter row takes the plain filter under Physical lighting, not the
+    /// soft (contact-hardening) sun shadow path, though the sun keeps its soft size. The row is
+    /// `Hardware2x2`, whose view key gives the shader `SHADOW_FILTER_METHOD_HARDWARE_2X2`, which
+    /// compiles the soft branch of `sample_directional_cascade` out.
+    #[test]
+    fn fast_shadow_filter_row_removes_the_soft_sun_shadow_path() {
+        let fast = crate::graphics::SHADOW_FILTERS.iter().find(|(name, _)| *name == "Fast").expect("the Fast row");
+        assert_eq!(fast.1, bevy::light::ShadowFilteringMethod::Hardware2x2);
+        assert!(physical_sun_pcss_size(0.5, true).is_some(), "the sun keeps its soft size; the shader drops the path");
+
+        let mesh = include_str!("../../vendor/bevy_pbr/src/render/mesh.rs");
+        assert!(
+            mesh.contains("if shadow_filter_method == MeshPipelineKey::SHADOW_FILTER_METHOD_HARDWARE_2X2 {\n            shader_defs.push(\"SHADOW_FILTER_METHOD_HARDWARE_2X2\".into());")
+                || mesh.contains("if shadow_filter_method == MeshPipelineKey::SHADOW_FILTER_METHOD_HARDWARE_2X2 {\r\n            shader_defs.push(\"SHADOW_FILTER_METHOD_HARDWARE_2X2\".into());"),
+            "Hardware2x2 views get the SHADOW_FILTER_METHOD_HARDWARE_2X2 shader def"
+        );
+
+        let shadows = include_str!("../../vendor/bevy_pbr/src/render/shadows.wesl");
+        let start = shadows.find("fn sample_directional_cascade(").expect("sample_directional_cascade");
+        let body = &shadows[start..];
+        let body = &body[..body.find("\nfn ").unwrap_or(body.len())];
+        let soft = body.find("if ((*light).soft_shadow_size > 0.0 && cascade_index < 2u)").expect("the soft sun shadow branch");
+        let guard = body[..soft].trim_end().lines().last().map(str::trim);
+        assert_eq!(guard, Some("@if(!SHADOW_FILTER_METHOD_HARDWARE_2X2)"), "the soft branch is compiled out under the Fast filter");
+        assert_eq!(body.matches("nvf_sample_directional_pcss(").count(), 1, "the guarded branch is the only soft path");
+    }
+
+    /// #6076 review: where the soft sun shadow's search taps find no blocker the fragment takes
+    /// the camera's plain filter, never lit at once, so thin casters between the taps keep
+    /// their shadow (as Bevy's own PCSS still filters there).
+    #[test]
+    fn soft_sun_shadow_without_a_blocker_takes_the_plain_filter() {
+        let src = include_str!("../../vendor/bevy_pbr/src/render/shadow_sampling.wesl");
+        let start = src.find("fn nvf_sample_directional_pcss(").expect("nvf_sample_directional_pcss");
+        let body = &src[start..];
+        let body = &body[..body.find("\nfn ").unwrap_or(body.len())];
+        let no_blocker = body.find("if (blocker_count <= 0.0) {").expect("the no-blocker branch");
+        let branch = &body[no_blocker..];
+        let branch = &branch[..branch.find('}').expect("the branch's end")];
+        assert!(
+            branch.contains("return sample_shadow_map(light_local, depth, array_index, frag_coord_xy, texel_size);"),
+            "the no-blocker branch filters: {branch}"
+        );
+        assert!(!branch.contains("return 1.0"), "never lit at once: {branch}");
     }
 
     #[test]

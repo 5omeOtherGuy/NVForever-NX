@@ -244,7 +244,9 @@ fn text_zoom(tile: &Tile) -> f64 {
 fn kind(tile: &Tile) -> Kind {
     match tile.kind.as_str() {
         "image" => Kind::Image(Image {
-            filename: tile.get("filename").map(Value::text).unwrap_or_default(),
+            // [design] Strip surrounding double quotes that menu XML or script trait
+            // writes sometimes include around `<filename>` paths.
+            filename: tile.get("filename").map(Value::text).map(|s| s.trim_matches('"').to_string()).unwrap_or_default(),
             zoom: number(tile, "zoom", 100.0),
             tile: optional(tile, "tile"),
             cropx: optional(tile, "cropx"),
@@ -265,7 +267,7 @@ fn kind(tile: &Tile) -> Kind {
         }),
         "hotrect" => Kind::Hotrect,
         "nif" => Kind::Nif(Nif {
-            filename: tile.get("filename").map(Value::text).unwrap_or_default(),
+            filename: tile.get("filename").map(Value::text).map(|s| s.trim_matches('"').to_string()).unwrap_or_default(),
             animation: tile.get("animation").map(|v| v.text().trim().to_string()).filter(|a| !a.is_empty()),
         }),
         "radial" => Kind::Radial,
@@ -953,5 +955,25 @@ mod tests {
             assert_eq!(at("RowTitle").clip, self_row_clip);
             assert_eq!(at("DirectClips").clip, None);
         }
+    }
+
+    #[test]
+    fn image_and_nif_filenames_trim_surrounding_double_quotes() {
+        let (ui, root) = tree(
+            r#"<menu name="M">
+              <image name="QuotedImg"><filename>"Interface\Icons\PipboyImages\sample.dds"</filename></image>
+              <image name="PlainImg"><filename>Interface\Icons\PipboyImages\plain.dds</filename></image>
+              <nif name="QuotedNif"><filename>"Meshes\Interface\sample.nif"</filename></nif>
+              <nif name="PlainNif"><filename>Meshes\Interface\plain.nif</filename></nif>
+            </menu>"#,
+        );
+        let measure = |_: f64, _: &str, _: Option<f64>| (0.0, 0.0);
+        let items = layout(&ui, root, &measure, true);
+        let at = |name: &str| items.iter().find(|i| ui.tile(i.tile).name == name).unwrap();
+
+        assert!(matches!(&at("QuotedImg").kind, Kind::Image(img) if img.filename == r"Interface\Icons\PipboyImages\sample.dds"));
+        assert!(matches!(&at("PlainImg").kind, Kind::Image(img) if img.filename == r"Interface\Icons\PipboyImages\plain.dds"));
+        assert!(matches!(&at("QuotedNif").kind, Kind::Nif(nif) if nif.filename == r"Meshes\Interface\sample.nif"));
+        assert!(matches!(&at("PlainNif").kind, Kind::Nif(nif) if nif.filename == r"Meshes\Interface\plain.nif"));
     }
 }

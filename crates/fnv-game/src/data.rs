@@ -248,14 +248,14 @@ impl InfoDef {
         self.flags & flag != 0
     }
 
-    /// Indices into [`InfoDef::responses`] in the order they are said: by response
-    /// number, record order among equal numbers [documented: xEdit "Response number";
-    /// hypothesis that the number, not the record order, decides where the two differ,
-    /// dialogue.md §2].
+    /// Indices into [`InfoDef::responses`] in the order they are said: the order the
+    /// TRDT subrecords are stored in the record, whatever their response numbers
+    /// [observed: issue #6461, INFO 0x00129324 stores numbers 1, 4, 2, 3 and its texts
+    /// read in that stored order; spec-notes/dialogue.md §2]. The response number names
+    /// the voice and lip files only (`fnv_voice`, spec-notes/voice.md §2.3), which go by
+    /// the record index and so by each response's own number.
     pub fn response_order(&self) -> Vec<usize> {
-        let mut ix: Vec<usize> = (0..self.responses.len()).collect();
-        ix.sort_by_key(|&i| self.responses[i].number);
-        ix
+        (0..self.responses.len()).collect()
     }
 }
 

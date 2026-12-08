@@ -56,6 +56,7 @@ come from MO2; its code does not. Only this page changes.
     when the copy ends. Nothing is downloaded from the internet. **Install…** opens the
     installer with it again, and **Remove** deletes the kept copy after a second click (the
     mods it made stay).
+  - Saves.
   - Profile: the name box and Add profile, then the profiles as a list: a left click picks
     one, a double click loads it, and Load, Open folder, Duplicate, Rename and Delete act on
     the picked one (right-click a profile for the same menu).

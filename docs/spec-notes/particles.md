@@ -497,6 +497,16 @@ particle crossing its surface either way dies when `die_on_collide`, else is put
 the surface with the part of its velocity along the normal turned round and multiplied
 by `bounce`: the flakes stay in the globe.
 
+Put back how far (2026-12-07, #6192): particles move in world coordinates, so far from
+the world's origin an `f32` step is coarse (about 0.004 units at the Goodsprings globe,
+x about -62,552). Put back a thousandth of a unit from the glass, a flake could round
+onto the wrong side, then leave the globe with no crossing to bounce it; a planar
+collider put it back exactly on its plane. Both now put a bounced particle back on the
+side it came from by a thousandth of a unit or four `f32` steps at its place,
+whichever is larger (`put_back`) [observed: a logged run at that globe, every escape
+began on the glass's surface; after the change a placed globe tipped on its side keeps
+its snow]. A test runs flakes in a globe placed there, upright and tilted.
+
 ### 7.4 References a script enables (97 references; fixed)
 
 References disabled at the start are drawn by nvf-play when a script enables them

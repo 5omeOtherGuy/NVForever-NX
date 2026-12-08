@@ -763,3 +763,25 @@ fn oversized_component_cannot_replace_the_installed_version() {
     assert_eq!(fs::read(target.join("mod.wasm")).unwrap(), WASM);
     assert_eq!(fs::read_to_string(home.0.config_file()).unwrap(), ini);
 }
+
+#[test]
+fn dropping_home_lock_releases_it_even_with_a_duplicated_handle() {
+    let home = Home::new();
+    let guard = lock(&home.0).unwrap();
+    let busy = lock(&home.0).err().expect("second lock must fail while held");
+    assert!(busy.contains("busy"), "unexpected error: {busy}");
+
+    // Model a concurrently spawned child process transiently inheriting a
+    // duplicated descriptor before execve (O_CLOEXEC).
+    let inherited = guard.0.try_clone().unwrap();
+    drop(guard);
+
+    let reacquired = lock(&home.0);
+    assert!(
+        reacquired.is_ok(),
+        "lock should release on Drop even while a duplicated handle is alive: {:?}",
+        reacquired.err()
+    );
+    drop(reacquired);
+    drop(inherited);
+}

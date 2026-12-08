@@ -31,6 +31,29 @@ fn default_binding(c: usize) -> (Option<u16>, Option<u16>) {
     ((k != 0xFF).then_some(k as u16), (m != 0xFF).then_some(MOUSE_BASE + m as u16))
 }
 
+/// Host-injected OS keyboard-layout query for `ToANSIChar` (`nvse_showoff5`).
+/// Maps a DirectX keyboard scancode (`1..=255`) and `ignore_shift` flag to the
+/// character produced by the user's active OS keyboard layout, or `None` when
+/// unmapped, dead-key, or unsupported [design].
+#[derive(Clone)]
+pub struct KeyLayoutQuery(std::sync::Arc<dyn Fn(u16, bool) -> Option<String> + Send + Sync>);
+
+impl KeyLayoutQuery {
+    pub fn new(f: impl Fn(u16, bool) -> Option<String> + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(f))
+    }
+
+    pub fn to_ansi_char(&self, scancode: u16, ignore_shift: bool) -> Option<String> {
+        (self.0)(scancode, ignore_shift)
+    }
+}
+
+impl std::fmt::Debug for KeyLayoutQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyLayoutQuery(..)")
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ScriptInput {
     /// Keys and mouse buttons held this frame, as the player pressed them.
@@ -57,6 +80,9 @@ pub struct ScriptInput {
     pub control_holds: Vec<(u16, bool)>,
     /// SetControl's changes for the engine to take: (control, mouse, the new code).
     pub rebinds: Vec<(usize, bool, Option<u16>)>,
+    /// Host-injected OS keyboard-layout query (`ToANSIChar`). `None` in headless runs,
+    /// preserving the empty-string default [design].
+    pub key_layout: Option<KeyLayoutQuery>,
 }
 
 

@@ -3388,6 +3388,7 @@ dependencies = [
 name = "fnv-dds"
 version = "0.9.2"
 dependencies = [
+ "png",
  "thiserror 2.0.21",
 ]
 

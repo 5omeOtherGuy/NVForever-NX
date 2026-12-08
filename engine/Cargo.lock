@@ -1155,6 +1155,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "bevy_horizon"
+version = "0.1.0"
+dependencies = [
+ "bevy_app",
+ "bevy_asset",
+ "bevy_ecs",
+ "bevy_input",
+ "bevy_mesh",
+ "bevy_render",
+ "bevy_tasks",
+ "bevy_window",
+ "raw-window-handle",
+ "tracing",
+ "wgpu_deko3d",
+]
+
+[[package]]
 name = "bevy_image"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5513,6 +5530,7 @@ dependencies = [
  "ash",
  "bevy",
  "bevy_egui",
+ "bevy_horizon",
  "clap",
  "core-foundation-sys",
  "flate2",
@@ -8423,6 +8441,7 @@ dependencies = [
  "js-sys",
  "log",
  "naga",
+ "parking_lot",
  "portable-atomic",
  "profiling",
  "raw-window-handle",
@@ -8589,6 +8608,18 @@ dependencies = [
  "serde",
  "static_assertions",
  "web-sys",
+]
+
+[[package]]
+name = "wgpu_deko3d"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "naga",
+ "raw-window-handle",
+ "wgpu",
+ "wgpu-hal",
+ "wgpu-types",
 ]
 
 [[package]]

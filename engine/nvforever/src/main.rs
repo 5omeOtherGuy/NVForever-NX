@@ -162,7 +162,11 @@ mod physical_aerial_hook;
 mod physical_ibl;
 mod lut;
 mod tone_presets;
+// The live tool panels and the preset editor draw with bevy_egui, which needs bevy_winit:
+// not on Horizon, whose window and input are bevy_horizon's.
+#[cfg(not(target_os = "horizon"))]
 mod tool_panel;
+#[cfg(not(target_os = "horizon"))]
 mod preset_editor;
 mod limbs;
 mod lips;
@@ -3146,6 +3150,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // The console's render toggles (`tll` and the like): the game's own state.
         console_toggles::register(&mut app);
     }
+    #[cfg(not(target_os = "horizon"))]
     if args.play {
         // Panels of live in-game tools (#5831); idle until a tool opens one.
         app.add_plugins(tool_panel::ToolPanelPlugin);

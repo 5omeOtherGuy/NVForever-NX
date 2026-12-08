@@ -18,7 +18,7 @@ const SHADOW_FILTER_KEY: &str = "shadow-filter";
 /// Desktop smoke runs opt in only to the shared settings routes, not Android runtime.
 pub(crate) const TEST_ENV: &str = "NVF_PLAY_TEST_ANDROID_PERFORMANCE";
 pub fn enabled() -> bool {
-    cfg!(target_os = "android") || std::env::var(TEST_ENV).is_ok_and(|v| v == "1")
+    cfg!(any(target_os = "android", target_os = "horizon")) || std::env::var(TEST_ENV).is_ok_and(|v| v == "1")
 }
 
 const FSR_UNAVAILABLE: &str =

@@ -16,7 +16,6 @@ name = "nvforever"
 path = "src/bin/nvforever.rs"
 
 [dependencies]
-bevy_egui.workspace = true
 nvf-assets.workspace = true
 fnv-nif.workspace = true
 fnv-esm.workspace = true
@@ -89,6 +88,8 @@ tracy-client = { version = "0.19", optional = true, default-features = false, fe
 # de ventana/entrada lo pone bevy_horizon.
 [target.'cfg(not(target_os = "horizon"))'.dependencies]
 bevy.workspace = true
+# The live tool panels (tool_panel.rs, preset_editor/): bevy_egui needs bevy_winit.
+bevy_egui.workspace = true
 # Only for the window icon type (window_icon.rs); the version Bevy already uses.
 winit = { version = "0.30", default-features = false }
 

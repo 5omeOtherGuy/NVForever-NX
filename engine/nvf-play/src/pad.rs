@@ -179,11 +179,26 @@ pub const PLAYSTATION_NAMES: &[(GamepadButton, &str)] = {
     ]
 };
 
+/// The Nintendo Switch controller's names of the buttons whose Xbox names differ, shown on
+/// Horizon in place of the Xbox ones. bevy_horizon gives each Switch button the Xbox button
+/// of the same letter (A confirms, B goes back), so A, B, X and Y keep their names and the
+/// screen matches the letters printed on the controller.
+pub const NINTENDO_NAMES: &[(GamepadButton, &str)] = {
+    use GamepadButton::*;
+    &[
+        (LeftTrigger, "L"), (RightTrigger, "R"), (LeftTrigger2, "ZL"), (RightTrigger2, "ZR"),
+        (Select, "-"), (Start, "+"),
+    ]
+};
+
 /// The input's name on screen with the labels `l`: the PlayStation name of a button that
-/// has one, else [`pad_name`] (the Xbox names, the D-pad's and the stick's).
+/// has one, else [`pad_name`] (the Xbox names, the D-pad's and the stick's). On Horizon the
+/// Xbox labels take the Switch controller's names ([`NINTENDO_NAMES`]); the INI keeps the
+/// Xbox names on every platform.
 pub fn pad_label(p: PadInput, l: Labels) -> &'static str {
     match (p, l) {
         (PadInput::Button(b), Labels::PlayStation) => PLAYSTATION_NAMES.iter().find(|(x, _)| *x == b).map_or_else(|| pad_name(p), |(_, n)| n),
+        (PadInput::Button(b), Labels::Xbox) if cfg!(target_os = "horizon") => NINTENDO_NAMES.iter().find(|(x, _)| *x == b).map_or_else(|| pad_name(p), |(_, n)| n),
         _ => pad_name(p),
     }
 }

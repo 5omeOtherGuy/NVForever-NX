@@ -323,7 +323,11 @@ says `console: unselected <FormID>`.
 
 ## Keys
 
-Enter runs the line, Up/Down recall earlier lines, Page Up/Down scroll the scrollback. Ctrl+V pastes the system clipboard's text into the line [design]: text only, read on Windows and Linux (X11 and Wayland; nothing on macOS), the first non-blank line of a multi-line paste, control characters and backquotes dropped, the line held to 1000 characters; the console keeps no cursor inside the line, so the text goes at its end, and Ctrl+V is one edit (nvf-play `clipboard`). Shift+Insert is not handled: the console reads no Shift keys.
+Enter runs the line, Up/Down recall earlier lines, Page Up/Down scroll the scrollback.
+
+The input line keeps a cursor and selection [design]: Left/Right move by character (or collapse an active selection to its left/right edge), Home/End move to the start/end of the line, Ctrl+Left/Right move by word, Shift with Left/Right/Home/End (and Ctrl+Shift+Left/Right) extends the selection, Backspace/Delete remove the selection or the previous/next character, Ctrl+Backspace/Delete remove the previous/next word, and typed characters insert at the cursor (replacing any active selection, held to 1000 characters). Mouse selection is also supported inside the console panel [design]: left-click and drag in the input line or scrollback selects text, double-click selects a word, triple-click selects a line, and Shift+click extends the selection.
+
+Clipboard shortcuts [design] (nvf-play `clipboard`): Ctrl+A selects the input line (or the visible scrollback when the output is focused and the input is empty), Ctrl+C copies the active input or scrollback selection to the system clipboard, Ctrl+X cuts the input selection to the system clipboard, and Ctrl+V pastes the system clipboard's text at the cursor (replacing any active selection) as one edit: text only, the first non-blank line of a multi-line paste, control characters and backquotes dropped, the line held to 1000 characters. The console reads and writes the system clipboard on Windows (Win32 `GetClipboardData` / `SetClipboardData` with `GlobalAlloc`) and Linux (X11 and Wayland via `arboard` `get_text` / `set_text`); macOS reads and writes nothing. Shift+Insert is not handled.
 
 ## Log and test aid
 

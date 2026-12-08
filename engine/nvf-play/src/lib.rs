@@ -88,8 +88,12 @@ pub mod swing_traps;
 pub mod flashlight;
 pub mod free_cam;
 pub mod script_camera;
+pub mod camera_path;
 pub mod photo_lights;
+pub mod photo_path;
+pub mod photo_path_tab;
 pub mod photo_mode;
+pub mod live_tool;
 pub mod shake;
 pub mod sprint;
 pub mod game_start;
@@ -117,6 +121,7 @@ pub mod knockouts;
 pub mod loading;
 pub mod loading_look;
 pub mod lobby;
+pub mod lobby_settings;
 pub mod split_screen;
 pub mod main_menu;
 pub mod menu_scale;
@@ -147,6 +152,8 @@ pub mod perk_marks;
 pub mod message_menu;
 pub mod moved;
 pub mod music;
+pub mod occlusion;
+pub mod os_key_layout;
 pub mod pad;
 pub mod full_screen_key;
 pub mod pause;
@@ -584,15 +591,19 @@ impl Plugin for PlayPlugin {
             .add_plugins(free_cam::FreeCamPlugin)
             .add_plugins(script_camera::ScriptCameraPlugin)
             .add_plugins(photo_mode::PhotoModePlugin)
+            // Which live in-game tool (nvforever's visual preset editor) has the screen.
+            .init_resource::<live_tool::LiveTool>()
+            .add_systems(PreUpdate, live_tool::settle)
             .add_plugins(aim_zoom::AimZoomPlugin)
             .add_plugins(save::SavePlugin)
             .add_plugins(main_menu::MainMenuPlugin)
             .add_plugins(lobby::LobbyPlugin)
             // Co-op's social layer: the interaction wheel, one conversation per NPC, name
             // tags and pings, emotes (nothing runs outside a session but the emote wheel).
-            .add_plugins((coop_social::CoopSocialPlugin, coop_companions::CoopCompanionsPlugin, coop_talk::CoopTalkPlugin, extra_games::ExtraGamesPlugin, world_marks::WorldMarksPlugin, emotes::EmotesPlugin, safe_zone::SafeZonePlugin))
+            .add_plugins((coop_social::CoopSocialPlugin, coop_companions::CoopCompanionsPlugin, coop_talk::CoopTalkPlugin, extra_games::ExtraGamesPlugin, lobby_settings::LobbySettingsPlugin, world_marks::WorldMarksPlugin, emotes::EmotesPlugin, safe_zone::SafeZonePlugin))
             // Co-op matches: darts, pool, Five Finger Fillet (extra games, sessions only).
             .add_plugins((coop_tables::matches::MatchViewsPlugin, minigames::MinigamesPlugin, pool::PoolPlugin, match_lobby::MatchLobbyPlugin, table_spots::TableSpotsPlugin))
+
             .add_plugins(ui_pointer::UiPointerPlugin)
             .add_plugins(intro::IntroPlugin)
             .add_plugins(screen_splatter::ScreenSplatterPlugin)

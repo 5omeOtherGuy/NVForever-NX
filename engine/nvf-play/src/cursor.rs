@@ -114,6 +114,7 @@ fn set_pointer(mut commands: Commands, data: Option<Res<GameData>>, window: Quer
     let hud_rgb = crate::interface::hud_rgb();
     let tint = pointer_tint_for(matching, hud_rgb);
     let decoded = data.read(POINTER).ok_or_else(|| "not in the game's files".to_string()).and_then(|bytes| {
+        let bytes = fnv_dds::normalize_dds(&bytes).map_err(|e| e.to_string())?;
         let dds = fnv_dds::Dds::parse(&bytes).map_err(|e| e.to_string())?;
         let (w, h) = (dds.header.width as usize, dds.header.height as usize);
         let rgba = fnv_dds::decode_blocks(dds.format, w as u32, h as u32, dds.levels[0][0]).or_else(|| fnv_dds::to_rgba8(dds.format, dds.levels[0][0])).ok_or("its format is not decoded")?;

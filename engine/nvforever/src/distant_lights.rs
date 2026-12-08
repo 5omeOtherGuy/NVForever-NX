@@ -50,12 +50,17 @@
 //!   ([`reach_fade`]) and by the view's fog. Colours are display values (the record's
 //!   bytes / 255), peaking at [`PEAK`], added to the frame in display values as the NIF
 //!   materials' additive shapes are (nvf_assets `add_display`).
+//! - **Physical lighting.** Under Physical lighting (`nvf_assets::authored::physical_pbr`,
+//!   fixed at the start) the reach, cap, peak and listing budget are [`Limits::PHYSICAL`] in
+//!   place of the constants above ([`Limits::active`]), and the shader adds the glows as
+//!   linear radiance to the HDR frame (distant_lights.wesl, `NVF_PHYSICAL_PBR`) [design].
 //! - **Daylight.** The world view's exposure only ever brightens (eye_adapt.rs), so an
 //!   additive dot would show on a sunlit hillside; the glows are scaled by the sun's
 //!   elevation instead ([`night_share`]) [design: a fitted choice, not the original's]. While
 //!   the share is 0 nothing is listed, checked or built, and the mesh is hidden.
 //!
-//! Log: `distant lights: on (reach 12 cells, cap 400)` when the switch turns on, `distant
+//! Log: `distant lights: on (reach 12 cells, cap 400)` (Physical lighting: `reach 24 cells,
+//! cap 600`) when the switch turns on, `distant
 //! lights: off` when it is turned off again, and at the exit `distant lights summary: …`
 //! ([`Stats::summary`]) if it was ever on. Nothing with the switch off.
 
@@ -154,18 +159,67 @@ pub const MODELS_PER_SCAN: usize = 1024;
 /// the running pass) [design: a few hundred microseconds at worst].
 pub const CHECKS_PER_FRAME: usize = 2048;
 
-/// The reach in game units.
-pub fn reach_units() -> f32 {
-    REACH_CELLS as f32 * CELL_SIZE
+/// Cells beyond the reach whose lists (and listed cells) are kept when the camera moves, so
+/// stepping back and forth across a cell edge does not list them again [design].
+pub const KEEP_BEYOND_CELLS: i32 = 3;
+
+/// The run's reach, budget and peak: one set for display-value lighting, one for Physical
+/// lighting ([`Limits::active`]). Every pure function takes them as data, so the tests run
+/// the same code the game runs with either set.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limits {
+    /// Cells around the camera's whose lights are drawn.
+    pub reach_cells: i32,
+    /// Glows drawn at most.
+    pub cap: usize,
+    /// The brightest a glow's core is, as a share of its colour.
+    pub peak: f32,
+    /// Cells a listing job reads at most.
+    pub cells_per_job: usize,
+    /// Models one scan reads at most.
+    pub models_per_scan: usize,
 }
 
-/// The cells whose glows can lie within [`reach_units`] from any camera position inside
-/// cell `c`, nearest first (#5038): `c`'s centre plus half a cell's diagonal so walking
-/// across `c` from one edge to the opposite edge never brings a cell into the shader's
-/// fade band before it is wanted.
-pub fn wanted_cells(c: Grid) -> Vec<Grid> {
-    let centre = Vec2::new((c.0 as f32 + 0.5) * CELL_SIZE, (c.1 as f32 + 0.5) * CELL_SIZE);
-    crate::treelod::cells_within(centre, reach_units() + CELL_SIZE * std::f32::consts::FRAC_1_SQRT_2)
+impl Limits {
+    /// Display-value lighting: [`REACH_CELLS`], [`CAP`], [`PEAK`], [`CELLS_PER_JOB`] and
+    /// [`MODELS_PER_SCAN`].
+    pub const DISPLAY: Limits = Limits { reach_cells: REACH_CELLS, cap: CAP, peak: PEAK, cells_per_job: CELLS_PER_JOB, models_per_scan: MODELS_PER_SCAN };
+
+    /// Physical lighting (`nvf_assets::authored::physical_pbr`): twice the reach (24 cells) so
+    /// far landmarks such as the Strip still glow across the basin at dusk, a cap of 600, a
+    /// peak of 1.95 (the glows are added as linear radiance there, feeding the HDR bloom, not
+    /// in display values), and twice the listing budget (64 cells per job, 2048 models per
+    /// scan) to list the about four times larger area in fewer jobs. All five are look and budget
+    /// choices of ours, fitted by picture, not taken from the original [design].
+    pub const PHYSICAL: Limits = Limits { reach_cells: 24, cap: 600, peak: 1.95, cells_per_job: 64, models_per_scan: 2048 };
+
+    /// The run's set: [`Self::PHYSICAL`] under Physical lighting, else [`Self::DISPLAY`]. The
+    /// one place the budget reads the lighting mode (fixed at the start of the run); the
+    /// material's shader definition reads it in `GlowMaterial::specialize`.
+    pub fn active() -> &'static Limits {
+        if nvf_assets::authored::physical_pbr() { &Self::PHYSICAL } else { &Self::DISPLAY }
+    }
+
+    /// The reach in game units.
+    pub fn reach_units(&self) -> f32 {
+        self.reach_cells as f32 * CELL_SIZE
+    }
+
+    /// The cells whose glows can lie within [`Self::reach_units`] from any camera position
+    /// inside cell `c`, nearest first (#5038): `c`'s centre plus half a cell's diagonal so
+    /// walking across `c` from one edge to the opposite edge never brings a cell into the
+    /// shader's fade band before it is wanted.
+    pub fn wanted_cells(&self, c: Grid) -> Vec<Grid> {
+        let centre = Vec2::new((c.0 as f32 + 0.5) * CELL_SIZE, (c.1 as f32 + 0.5) * CELL_SIZE);
+        crate::treelod::cells_within(centre, self.reach_units() + CELL_SIZE * std::f32::consts::FRAC_1_SQRT_2)
+    }
+
+    /// Whether cell `g`'s lists are kept with the camera in cell `c`: within the reach plus
+    /// [`KEEP_BEYOND_CELLS`] on both axes.
+    pub fn keeps(&self, c: Grid, g: Grid) -> bool {
+        let r = self.reach_cells + KEEP_BEYOND_CELLS;
+        (g.0 - c.0).abs() <= r && (g.1 - c.1).abs() <= r
+    }
 }
 
 /// One placed light as listed from the records (game space).
@@ -960,9 +1014,9 @@ pub struct GlowParams {
 }
 
 impl GlowParams {
-    fn at(night: f32) -> GlowParams {
-        let reach = reach_units();
-        GlowParams { shape: Vec4::new(night * PEAK, reach - FADE_CELLS * CELL_SIZE, reach, MIN_PIXELS), extra: Vec4::new(FAR_FLOOR, SHIMMER, MIN_RENDER_PIXELS, HALO_SHARE) }
+    fn at(night: f32, limits: &Limits) -> GlowParams {
+        let reach = limits.reach_units();
+        GlowParams { shape: Vec4::new(night * limits.peak, reach - FADE_CELLS * CELL_SIZE, reach, MIN_PIXELS), extra: Vec4::new(FAR_FLOOR, SHIMMER, MIN_RENDER_PIXELS, HALO_SHARE) }
     }
 }
 
@@ -997,10 +1051,16 @@ impl Material for GlowMaterial {
     }
     fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.primitive.cull_mode = None;
+        if nvf_assets::authored::physical_pbr() {
+            descriptor.vertex.shader_defs.push("NVF_PHYSICAL_PBR".into());
+        }
         // A mark for the pipeline log (pipeline_gate.rs `distant lights pipeline <n> ready`);
         // the shader does not read it.
         if let Some(f) = descriptor.fragment.as_mut() {
             f.shader_defs.push(DISTANT_LIGHTS_DEF.into());
+            if nvf_assets::authored::physical_pbr() {
+                f.shader_defs.push("NVF_PHYSICAL_PBR".into());
+            }
         }
         Ok(())
     }
@@ -1322,14 +1382,14 @@ impl DistantLights {
     }
 
     /// The next job of the scan, if any: the nearest cells not listed yet, a few at a time,
-    /// then the models they asked for, a few at a time, at most [`MODELS_PER_SCAN`] in this
-    /// scan. `cell_refs` gives a cell's references (copied on this thread).
-    fn next_job(&mut self, cell_refs: impl Fn(Grid) -> Vec<u32>) -> Option<NextJob> {
-        let missing: Vec<Grid> = self.want.iter().filter(|g| !self.cells.contains_key(g)).take(CELLS_PER_JOB).copied().collect();
+    /// then the models they asked for, a few at a time, at most [`Limits::models_per_scan`] in
+    /// this scan. `cell_refs` gives a cell's references (copied on this thread).
+    fn next_job(&mut self, limits: &Limits, cell_refs: impl Fn(Grid) -> Vec<u32>) -> Option<NextJob> {
+        let missing: Vec<Grid> = self.want.iter().filter(|g| !self.cells.contains_key(g)).take(limits.cells_per_job).copied().collect();
         if !missing.is_empty() {
             return Some(NextJob::Cells(missing.into_iter().map(|g| (g, cell_refs(g))).collect()));
         }
-        let room = MODELS_PER_SCAN.saturating_sub(self.scan_models).min(MODELS_PER_JOB);
+        let room = limits.models_per_scan.saturating_sub(self.scan_models).min(MODELS_PER_JOB);
         let models = self.models.next_batch(room);
         (!models.is_empty()).then_some(NextJob::Models(models))
     }
@@ -1370,12 +1430,13 @@ fn update(
     mut materials: ResMut<Assets<GlowMaterial>>,
 ) {
     let st = &mut *state;
+    let limits = Limits::active();
     let wanted = graphics.as_deref().is_some_and(|g| g.distant_lights);
     if wanted != st.on {
         st.on = wanted;
         if wanted {
             st.ever_on = true;
-            info!("distant lights: on (reach {REACH_CELLS} cells, cap {CAP})");
+            info!("distant lights: on (reach {} cells, cap {})", limits.reach_cells, limits.cap);
         } else {
             st.clear(&mut commands);
             st.stop_scan();
@@ -1425,11 +1486,10 @@ fn update(
     let c = cell_of(eye.x, eye.y);
     if st.centre != Some(c) {
         st.centre = Some(c);
-        st.want = wanted_cells(c);
+        st.want = limits.wanted_cells(c);
         let keep: HashSet<Grid> = st.want.iter().copied().collect();
         // Keep the lists of cells a little beyond the reach.
-        let r = REACH_CELLS + 3;
-        let near = |g: &Grid| (g.0 - c.0).abs() <= r && (g.1 - c.1).abs() <= r;
+        let near = |g: &Grid| limits.keeps(c, *g);
         st.cells.retain(|g, _| near(g));
         st.lists.retain(|g, _| near(g));
         st.prune_model_cells();
@@ -1453,7 +1513,7 @@ fn update(
     if st.job.is_none() && !st.busy.running() {
         // A stopped job may have put its last read in and ended since the drain above.
         st.drain_models();
-        let next = st.next_job(|g| cell_refs(&world, g));
+        let next = st.next_job(limits, |g| cell_refs(&world, g));
         let (epoch, busy, started, at) = (st.epoch.clone(), st.busy.clone(), st.epoch.now(), world.world);
         st.job = match next {
             Some(NextJob::Cells(cells)) => {
@@ -1494,7 +1554,7 @@ fn update(
     let material = match &st.material {
         Some(h) => h.clone(),
         None => {
-            let h = materials.add(GlowMaterial { params: GlowParams::at(night) });
+            let h = materials.add(GlowMaterial { params: GlowParams::at(night, limits) });
             st.night = night;
             st.material = Some(h.clone());
             h
@@ -1503,7 +1563,7 @@ fn update(
     if (night - st.night).abs() > 0.002 {
         st.night = night;
         if let Some(mut m) = materials.get_mut(&material) {
-            m.params = GlowParams::at(night);
+            m.params = GlowParams::at(night, limits);
         }
     }
     // The mesh again when the centre, a cell's share or its present lights changed.
@@ -1518,7 +1578,7 @@ fn update(
     if st.built != Some(key) {
         st.built = Some(key);
         let cells = st.want.iter().filter_map(|g| st.glows.get(g).map(|cg| (*g, cg.glows.as_slice(), share(*g))));
-        let chosen = select(cells, eye, CAP);
+        let chosen = select(cells, eye, limits.cap);
         st.stats.most_drawn = st.stats.most_drawn.max(chosen.len());
         let origin = Vec3::new(c.0 as f32 * CELL_SIZE, c.1 as f32 * CELL_SIZE, 0.0);
         if chosen.is_empty() {
@@ -1738,21 +1798,95 @@ mod tests {
     }
 
     /// #5038: walking across a cell from one edge to the opposite edge never brings a cell
-    /// inside `reach_units()` before it is already listed in `wanted_cells(c)`.
+    /// inside `reach_units()` before it is already listed in `wanted_cells(c)`, with either
+    /// set of limits.
     #[test]
     fn wanted_cells_covers_reach_from_every_corner_of_the_camera_cell() {
-        for c in [(0, 0), (-17, 5)] {
-            let want: HashSet<Grid> = wanted_cells(c).into_iter().collect();
-            let base = Vec2::new(c.0 as f32 * CELL_SIZE, c.1 as f32 * CELL_SIZE);
-            for fx in [0.001, 0.5, 0.999] {
-                for fy in [0.001, 0.5, 0.999] {
-                    let eye = base + Vec2::new(fx * CELL_SIZE, fy * CELL_SIZE);
-                    for g in crate::treelod::cells_within(eye, reach_units()) {
-                        assert!(want.contains(&g), "cell {g:?} within reach from {eye:?} inside {c:?} missing from wanted_cells");
+        for limits in [Limits::DISPLAY, Limits::PHYSICAL] {
+            for c in [(0, 0), (-17, 5)] {
+                let want: HashSet<Grid> = limits.wanted_cells(c).into_iter().collect();
+                let base = Vec2::new(c.0 as f32 * CELL_SIZE, c.1 as f32 * CELL_SIZE);
+                for fx in [0.001, 0.5, 0.999] {
+                    for fy in [0.001, 0.5, 0.999] {
+                        let eye = base + Vec2::new(fx * CELL_SIZE, fy * CELL_SIZE);
+                        for g in crate::treelod::cells_within(eye, limits.reach_units()) {
+                            assert!(want.contains(&g), "cell {g:?} within reach from {eye:?} inside {c:?} missing from wanted_cells ({limits:?})");
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// The two sets of limits: the display values are the module's constants, the Physical
+    /// set doubles the reach; the wanted cells reach as far as each set says and no farther.
+    #[test]
+    fn limits_sets_and_their_wanted_cells() {
+        assert_eq!(Limits::DISPLAY, Limits { reach_cells: REACH_CELLS, cap: CAP, peak: PEAK, cells_per_job: CELLS_PER_JOB, models_per_scan: MODELS_PER_SCAN });
+        assert_eq!((Limits::DISPLAY.reach_cells, Limits::DISPLAY.cap), (12, 400));
+        assert_eq!(Limits::PHYSICAL, Limits { reach_cells: 24, cap: 600, peak: 1.95, cells_per_job: 64, models_per_scan: 2048 });
+        // The tests run without Physical lighting fixed for the run.
+        assert_eq!(*Limits::active(), Limits::DISPLAY);
+        let mut counts = Vec::new();
+        for limits in [Limits::DISPLAY, Limits::PHYSICAL] {
+            let c = (3, -4);
+            let want = limits.wanted_cells(c);
+            assert_eq!(want[0], c, "nearest first: the camera's own cell");
+            let unique: HashSet<Grid> = want.iter().copied().collect();
+            assert_eq!(unique.len(), want.len(), "no cell twice");
+            let farthest = want.iter().map(|g| (g.0 - c.0).abs().max((g.1 - c.1).abs())).max().unwrap();
+            // Reach plus half a cell's diagonal from the cell's centre: one cell more on an axis.
+            assert_eq!(farthest, limits.reach_cells + 1, "{limits:?}");
+            // About the disc's area in cells (r = reach + 0.707 cells, plus the cells it cuts).
+            let r = limits.reach_cells as f32 + std::f32::consts::FRAC_1_SQRT_2;
+            let area = std::f32::consts::PI * r * r;
+            assert!((want.len() as f32) > area && (want.len() as f32) < area * 1.35, "{} cells for {limits:?}", want.len());
+            counts.push(want.len());
+        }
+        assert!(counts[1] > counts[0] * 3, "the Physical reach lists about four times the cells: {counts:?}");
+    }
+
+    /// The lists kept around the camera reach three cells beyond each set's reach.
+    #[test]
+    fn lists_are_kept_three_cells_beyond_the_reach() {
+        for limits in [Limits::DISPLAY, Limits::PHYSICAL] {
+            let c = (-5, 7);
+            let r = limits.reach_cells + KEEP_BEYOND_CELLS;
+            assert!(limits.keeps(c, c));
+            assert!(limits.keeps(c, (c.0 + r, c.1 - r)), "the corner of the kept square");
+            assert!(!limits.keeps(c, (c.0 + r + 1, c.1)), "one beyond on x");
+            assert!(!limits.keeps(c, (c.0, c.1 - r - 1)), "one beyond on y");
+        }
+        assert!(Limits::PHYSICAL.keeps((0, 0), (27, 0)) && !Limits::DISPLAY.keeps((0, 0), (27, 0)));
+        assert!(Limits::DISPLAY.keeps((0, 0), (15, 0)) && !Limits::DISPLAY.keeps((0, 0), (16, 0)));
+    }
+
+    /// Each set's cap holds: of more glows than the cap, the cap are drawn.
+    #[test]
+    fn select_honours_each_cap() {
+        let many: Vec<Glow> = (0..700).map(|i| glow(1_000.0 + i as f32 * 10.0, 1.0)).collect();
+        for limits in [Limits::DISPLAY, Limits::PHYSICAL] {
+            let chosen = select([((0, 0), many.as_slice(), (1.0, 1.0))], Vec3::ZERO, limits.cap);
+            assert_eq!(chosen.len(), limits.cap, "{limits:?}");
+            // The nearest are the ones kept.
+            assert_eq!(chosen[0].pos[0], 1_000.0);
+            assert!(chosen.iter().all(|g| g.pos[0] < 1_000.0 + limits.cap as f32 * 10.0));
+        }
+    }
+
+    /// The shader's fade band follows each set's reach: the last FADE_CELLS cells before it.
+    #[test]
+    fn glow_params_fade_band_follows_the_reach() {
+        for limits in [Limits::DISPLAY, Limits::PHYSICAL] {
+            let p = GlowParams::at(0.5, &limits);
+            let reach = limits.reach_units();
+            assert_eq!(p.shape.z, reach, "{limits:?}");
+            assert!(p.shape.y < p.shape.z);
+            assert_eq!(p.shape.z - p.shape.y, FADE_CELLS * CELL_SIZE);
+            assert_eq!(p.shape.x, 0.5 * limits.peak);
+        }
+        assert_eq!(GlowParams::at(1.0, &Limits::PHYSICAL).shape.z, 24.0 * CELL_SIZE);
+        assert_eq!(GlowParams::at(1.0, &Limits::DISPLAY).shape.z, 12.0 * CELL_SIZE);
     }
 
     /// Review #3013: one light disabled and another enabled between two checks leaves the
@@ -1897,7 +2031,7 @@ mod tests {
         assert_eq!(half_size(512.0), 256.0);
         assert_eq!(half_size(10.0), MIN_HALF);
         assert_eq!(half_size(4096.0), MAX_HALF);
-        let reach = reach_units();
+        let reach = Limits::DISPLAY.reach_units();
         assert_eq!(reach_fade(0.0, reach), 1.0);
         assert_eq!(reach_fade(reach - FADE_CELLS * CELL_SIZE, reach), 1.0);
         assert_eq!(reach_fade(reach, reach), 0.0);
@@ -1918,7 +2052,7 @@ mod tests {
         assert_eq!(night_share(45.0), 0.0);
         let dusk = night_share(1.0);
         assert!(dusk > 0.0 && dusk < 1.0);
-        let p = GlowParams::at(1.0);
+        let p = GlowParams::at(1.0, &Limits::DISPLAY);
         assert_eq!((p.shape.x, p.shape.z, p.extra.x, p.extra.z), (PEAK, reach, FAR_FLOOR, MIN_RENDER_PIXELS));
     }
 
@@ -2115,13 +2249,13 @@ mod tests {
         st.lists.insert((14, 0), Arc::new(vec![light(2, [0.0; 3], 1.0)]));
         st.check_present(&|_: &SourceLight| true, usize::MAX);
         assert!(st.glows.contains_key(&(0, 0)));
-        assert!(st.next_job(|_| Vec::new()).is_none(), "all listed");
+        assert!(st.next_job(&Limits::DISPLAY, |_| Vec::new()).is_none(), "all listed");
         st.relist_for_markers(1);
         assert_eq!(st.markers, 1);
         assert!(st.cells.is_empty() && st.job.is_none());
         assert!(st.lists.contains_key(&(0, 0)) && !st.lists.contains_key(&(14, 0)), "only the lists in reach stay");
         assert!(st.glows.contains_key(&(0, 0)), "drawn until listed again");
-        assert!(matches!(st.next_job(|_| Vec::new()), Some(NextJob::Cells(c)) if c.len() == 1 && c[0].0 == (0, 0)));
+        assert!(matches!(st.next_job(&Limits::DISPLAY, |_| Vec::new()), Some(NextJob::Cells(c)) if c.len() == 1 && c[0].0 == (0, 0)));
         // Listed again with a different source: the old glows go.
         st.add_cell((0, 0), CellList { lights: vec![light(3, [0.0; 3], 1.0)], statics: Vec::new() });
         assert!(!st.glows.contains_key(&(0, 0)));
@@ -2289,15 +2423,35 @@ mod tests {
             st.models.ask(&Arc::from(format!("m{i}").as_str()));
         }
         st.scan_models = MODELS_PER_SCAN - 3;
-        let Some(NextJob::Models(m)) = st.next_job(|_| Vec::new()) else { panic!("a model job") };
+        let Some(NextJob::Models(m)) = st.next_job(&Limits::DISPLAY, |_| Vec::new()) else { panic!("a model job") };
         assert_eq!(m.len(), 3);
         st.scan_models = MODELS_PER_SCAN;
-        assert!(st.next_job(|_| Vec::new()).is_none(), "the rest wait for the next scan");
+        assert!(st.next_job(&Limits::DISPLAY, |_| Vec::new()).is_none(), "the rest wait for the next scan");
         // Cells come first, a few at a time.
         st.want = (0..40).map(|i| (i, 0)).collect();
-        let Some(NextJob::Cells(c)) = st.next_job(|g| vec![g.0 as u32]) else { panic!("a cell job") };
+        let Some(NextJob::Cells(c)) = st.next_job(&Limits::DISPLAY, |g| vec![g.0 as u32]) else { panic!("a cell job") };
         assert_eq!(c.len(), CELLS_PER_JOB);
         assert_eq!(c[1], ((1, 0), vec![1]));
+    }
+
+    /// The Physical set's listing budget: more cells per job and models per scan.
+    #[test]
+    fn a_scan_follows_the_physical_budget() {
+        let limits = Limits::PHYSICAL;
+        let mut st = DistantLights::default();
+        for i in 0..limits.models_per_scan + 20 {
+            st.models.ask(&Arc::from(format!("m{i}").as_str()));
+        }
+        st.scan_models = limits.models_per_scan - 3;
+        let Some(NextJob::Models(m)) = st.next_job(&limits, |_| Vec::new()) else { panic!("a model job") };
+        assert_eq!(m.len(), 3);
+        st.scan_models = MODELS_PER_SCAN;
+        assert!(matches!(st.next_job(&limits, |_| Vec::new()), Some(NextJob::Models(_))), "the display budget's end is not the Physical one's");
+        st.scan_models = limits.models_per_scan;
+        assert!(st.next_job(&limits, |_| Vec::new()).is_none());
+        st.want = (0..100).map(|i| (i, 0)).collect();
+        let Some(NextJob::Cells(c)) = st.next_job(&limits, |g| vec![g.0 as u32]) else { panic!("a cell job") };
+        assert_eq!(c.len(), limits.cells_per_job);
     }
 
     #[test]

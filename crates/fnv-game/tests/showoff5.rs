@@ -493,3 +493,40 @@ fn calculated_ap_cost_applies_action_point_cost_perks_without_rounding() {
     }
     assert!((n(&mut g, "GetCalculatedAPCost 0 TestPistol") - 15.3).abs() < 1e-4);
 }
+
+#[test]
+fn to_ansi_char_queries_injected_os_keyboard_layout_and_sanitizes_edges() {
+    use fnv_game::script_input::KeyLayoutQuery;
+
+    let f = fixture();
+    let mut g = game(&f);
+
+    // Without a host layout channel (headless), ToANSIChar returns "" for any scancode.
+    assert!(g.input.key_layout.is_none());
+    assert_eq!(s(&mut g, "string_var t\nlet t := ToANSIChar 21\nSetFunctionValue t"), "");
+    assert_eq!(s(&mut g, "string_var t\nlet t := ToANSIChar 44 1\nSetFunctionValue t"), "");
+
+    // Install a mock German QWERTZ layout where DIK 21 (physical Y) -> Z and DIK 44 (physical Z) -> Y,
+    // with simulated Shift held unless ignoreShift is non-zero.
+    g.input.key_layout = Some(KeyLayoutQuery::new(|scancode, ignore_shift| match scancode {
+        16 => Some(if ignore_shift { "q" } else { "Q" }.into()),
+        21 => Some(if ignore_shift { "z" } else { "Z" }.into()),
+        44 => Some(if ignore_shift { "y" } else { "Y" }.into()),
+        1 => Some("\x01".into()), // control char must be sanitized to ""
+        2 => Some(String::new()), // empty / dead-key result must stay ""
+        _ => None,
+    }));
+
+    assert_eq!(s(&mut g, "string_var t\nlet t := ToANSIChar 21 0\nSetFunctionValue t"), "Z");
+    assert_eq!(s(&mut g, "string_var t\nlet t := ToANSIChar 21 1\nSetFunctionValue t"), "z");
+    assert_eq!(s(&mut g, "string_var t\nlet t := ToANSIChar 44 0\nSetFunctionValue t"), "Y");
+    assert_eq!(s(&mut g, "string_var t\nlet t := ToANSIChar 44 1\nSetFunctionValue t"), "y");
+    assert_eq!(s(&mut g, "string_var t\nlet t := ToANSIChar 16\nSetFunctionValue t"), "Q");
+    assert_eq!(s(&mut g, "string_var t\nlet t := ToANSIChar 16 1\nSetFunctionValue t"), "q");
+    // Control chars, empty strings, unmapped keys, and out-of-range codes (0, mouse 256) return "".
+    assert_eq!(s(&mut g, "string_var t\nlet t := ToANSIChar 1 1\nSetFunctionValue t"), "");
+    assert_eq!(s(&mut g, "string_var t\nlet t := ToANSIChar 2 1\nSetFunctionValue t"), "");
+    assert_eq!(s(&mut g, "string_var t\nlet t := ToANSIChar 99 1\nSetFunctionValue t"), "");
+    assert_eq!(s(&mut g, "string_var t\nlet t := ToANSIChar 0 1\nSetFunctionValue t"), "");
+    assert_eq!(s(&mut g, "string_var t\nlet t := ToANSIChar 256 1\nSetFunctionValue t"), "");
+}

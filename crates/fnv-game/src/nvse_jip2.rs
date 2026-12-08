@@ -356,7 +356,12 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         "isidleplayingex" => {
             let a = subject.unwrap_or(FormId(0));
-            yes(form(args, 0).is_some_and(|i| g.idle_playing(a) == Some(i)))
+            yes(form(args, 0).is_some_and(|i| {
+                g.pending_idle_request(a)
+                    .or_else(|| g.waiting_script_idle(a))
+                    .or_else(|| g.idle_playing(a))
+                    == Some(i)
+            }))
         }
         "getcurrentweather" => XVal::Ref(g.weather.request.map(|r| r.weather).or(g.weather.shown).map_or(0, |w| w.0)),
         // ---- N7: actors and the game ----

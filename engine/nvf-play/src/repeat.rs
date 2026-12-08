@@ -118,6 +118,15 @@ impl Repeats {
             self.decoded.insert(path.to_string(), Decoded::Failed);
             return None;
         };
+        let bytes = match fnv_dds::normalize_dds(&bytes) {
+            Ok(std::borrow::Cow::Borrowed(_)) => bytes,
+            Ok(std::borrow::Cow::Owned(v)) => v,
+            Err(e) => {
+                warn_once(&mut self.warned, path, &e.to_string());
+                self.decoded.insert(path.to_string(), Decoded::Failed);
+                return None;
+            }
+        };
         let dds = match fnv_dds::Dds::parse(&bytes) {
             Ok(d) => d,
             Err(e) => {

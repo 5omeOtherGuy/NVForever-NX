@@ -415,14 +415,18 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         "ccclocationname" => XVal::Str(subject.map(|r| location_text(g, r)).unwrap_or_default()),
         "cccgetreputation" => XVal::Ref(subject.map_or(0, |r| reputation_of(g, r).0)),
-        // Forms the CCC plugin keeps; none without it [observed: cmd1.savedform.0-9 and
-        // cmdload, with the plugin not loaded] (§5.5).
-        "cccsavedform" => XVal::Ref(0),
-        // The CCC mod's HUD and orders: answer 0 [observed: cmd2.setfloat … runresult];
-        // what they change needs the CCC plugin loaded in the original, which the probes
-        // could not (§5.5).
-        "cccsetfloat" | "cccsetstring" | "cccsettrait" | "cccsetequipped" | "cccsetnccs" | "cccsms" | "cccsetfollowstate" | "cccsayto"
-        | "cccrunresultscripts" | "cccloadnccs" | "ccconload" => zero,
+        "cccsavedform"
+        | "cccsetfloat"
+        | "cccsetstring"
+        | "cccsettrait"
+        | "cccsetequipped"
+        | "cccsetnccs"
+        | "cccsms"
+        | "cccsetfollowstate"
+        | "cccsayto"
+        | "cccrunresultscripts"
+        | "cccloadnccs"
+        | "ccconload" => return crate::nvse_jip_ccc::call(g, name, subject, args),
         _ => return None,
     };
     Some(Ok(v))

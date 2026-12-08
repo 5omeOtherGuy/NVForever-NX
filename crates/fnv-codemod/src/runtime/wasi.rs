@@ -13,13 +13,21 @@ use wasmtime::component::{HasSelf, Linker, Resource, ResourceTable};
 use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
 use wasmtime_wasi::clocks::HostWallClock;
 use wasmtime_wasi::p2::{
-    bindings::clocks::monotonic_clock, DynPollable, OutputStream, Pollable, StreamResult,
+    bindings::{
+        clocks::monotonic_clock,
+        random::{insecure, insecure_seed as seed, random},
+    },
+    DynPollable, OutputStream, Pollable, StreamResult,
 };
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 pub(super) struct State {
     ctx: WasiCtx,
     table: ResourceTable,
+}
+
+pub(super) fn insecure_seed(rng: &mut super::RandomState) -> u128 {
+    u128::from(rng.next_u64()) << 64 | u128::from(rng.next_u64())
 }
 
 impl State {
@@ -29,10 +37,7 @@ impl State {
         rng: SharedRng,
         visual_log: Option<SharedLog>,
     ) -> Self {
-        let insecure_seed = {
-            let mut rng = rng.lock().unwrap();
-            u128::from(rng.next_u64()) << 64 | u128::from(rng.next_u64())
-        };
+        let insecure_seed = insecure_seed(&mut rng.lock().unwrap());
         let mut builder = WasiCtx::builder();
         let sink = |is_err| LogOutput {
             id: id.to_owned(),
@@ -72,8 +77,42 @@ pub(super) fn link(linker: &mut Linker<Data>) -> wasmtime::Result<()> {
     // guest must never wait on wall time inside a host import.
     linker.allow_shadowing(true);
     monotonic_clock::add_to_linker::<_, HasSelf<_>>(linker, |data| data)?;
+    random::add_to_linker::<_, HasSelf<_>>(linker, |data| data)?;
+    insecure::add_to_linker::<_, HasSelf<_>>(linker, |data| data)?;
+    seed::add_to_linker::<_, HasSelf<_>>(linker, |data| data)?;
     linker.allow_shadowing(false);
     Ok(())
+}
+
+impl random::Host for Data {
+    fn get_random_bytes(&mut self, len: u64) -> wasmtime::Result<Vec<u8>> {
+        self.check_random_stage()?;
+        random::Host::get_random_bytes(self.wasi.ctx.random(), len)
+    }
+
+    fn get_random_u64(&mut self) -> wasmtime::Result<u64> {
+        self.check_random_stage()?;
+        random::Host::get_random_u64(self.wasi.ctx.random())
+    }
+}
+
+impl insecure::Host for Data {
+    fn get_insecure_random_bytes(&mut self, len: u64) -> wasmtime::Result<Vec<u8>> {
+        self.check_random_stage()?;
+        insecure::Host::get_insecure_random_bytes(self.wasi.ctx.random(), len)
+    }
+
+    fn get_insecure_random_u64(&mut self) -> wasmtime::Result<u64> {
+        self.check_random_stage()?;
+        insecure::Host::get_insecure_random_u64(self.wasi.ctx.random())
+    }
+}
+
+impl seed::Host for Data {
+    fn insecure_seed(&mut self) -> wasmtime::Result<(u64, u64)> {
+        self.check_random_stage()?;
+        seed::Host::insecure_seed(self.wasi.ctx.random())
+    }
 }
 
 impl monotonic_clock::Host for Data {

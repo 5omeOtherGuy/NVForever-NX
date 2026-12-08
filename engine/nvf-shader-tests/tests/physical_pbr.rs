@@ -29,6 +29,7 @@ fn every_world_material_compiles_with_physical_pbr() {
     let mut compiler = Compiler::with_physical_pbr();
     for (shader, extra) in [
         ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR"][..]),
+        ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NIF_SURFACE_BLEND"][..]),
         ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "MAY_DISCARD"][..]),
         ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "FIRST_PERSON_DEPTH"][..]),
         (
@@ -180,69 +181,54 @@ fn blend_multiply_decals_attenuate_with_fog_transmittance() {
     }
 }
 
-/// Physical lighting with authored reflections: the gated light loop compiles for an authored
-/// material (NVF_PBR_REFLECT, the cube) and any other (the flat ambient), with and without
-/// an environment map in the view.
+/// #5367: Physical lighting keeps the sky's diffuse light ungated (`ENVIRONMENT_MAP`) on every
+/// surface, in a run without the reflection cube (the physical loop as it is) and in one with
+/// it (the reflection pairing after the loop, nvforever lights/reflection_gate.rs
+/// `PHYSICAL_PAIR_EDITS`: the cube's specular for an opted-in fragment with a weight, the
+/// sky's diffuse cube along the reflection for every other). Both compile for a NIF with the
+/// opt-in (authored or not; authoredness is a uniform), one without it, and terrain, with
+/// and without the ambient occlusion's def.
 #[test]
-fn the_gated_physical_light_loop_compiles_with_and_without_the_opt_in() {
-    let mut compiler = support::Compiler::with_physical_pbr_and_gate();
-    for reflect in [false, true] {
-        for env_map in [false, true] {
-            let mut defs = vec!["NVF_PHYSICAL_PBR", "DISTANCE_FOG"];
-            if env_map {
-                defs.push("ENVIRONMENT_MAP");
+fn physical_lighting_with_authored_reflections_keeps_decoupled_ibl() {
+    for (pairing, mut compiler) in [(false, Compiler::with_physical_pbr()), (true, Compiler::with_physical_pbr_and_pairing())] {
+        for (shader, extra) in [
+            ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT"][..]),
+            ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT", "NVF_PBR_METAL"][..]),
+            ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR"][..]),
+            ("nvforever/terrain.wesl", &["NVF_PHYSICAL_PBR"][..]),
+        ] {
+            for env_map in [false, true] {
+                let mut defs = extra.to_vec();
+                defs.extend(["DISTANCE_FOG", "NVF_AMBIENT_OCCLUSION"]);
+                if env_map {
+                    defs.push("ENVIRONMENT_MAP");
+                }
+                let compiled = compiler.compile(shader, &defs);
+                assert!(
+                    compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
+                    "pairing={pairing} {shader} {defs:?}: a fragment entry point"
+                );
+                assert_eq!(
+                    has_fn(&compiled, "nvf_specular_ao"),
+                    env_map,
+                    "pairing={pairing} {shader} {defs:?}: physical IBL specular AO active iff ENVIRONMENT_MAP"
+                );
+                assert_eq!(
+                    has_fn(&compiled, "nvf_ambient_ratio"),
+                    !env_map,
+                    "pairing={pairing} {shader} {defs:?}: flat ambient fallback compiled only without ENVIRONMENT_MAP"
+                );
+                // Without the ambient occlusion's def the pairing's stand-in takes the plain
+                // occlusion: it compiles as well.
+                defs.retain(|d| *d != "NVF_AMBIENT_OCCLUSION");
+                let compiled = compiler.compile(shader, &defs);
+                assert!(
+                    compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
+                    "pairing={pairing} {shader} {defs:?}: a fragment entry point"
+                );
             }
-            if reflect {
-                defs.push("NVF_PBR_REFLECT");
-            }
-            let compiled = compiler.compile("nvf_assets/nif_material.wesl", &defs);
-            assert!(
-                compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
-                "{defs:?}: a fragment entry point"
-            );
         }
     }
-}
-
-/// #5131: Physical lighting with the reflection cube on the view (the gate after the physical
-/// light loop). The cube's diffuse light is black, so every fragment keeps the flat ambient:
-/// a NIF fragment with the opt-in (every NIF main pass has NVF_PBR_REFLECT in such a run,
-/// authored or not; authoredness is a uniform) as well as one without it and terrain, with
-/// and without ENVIRONMENT_MAP. The ambient call's display-ambient ratio (`nvf_ambient_ratio`,
-/// called only from the flat ambient path) is in the composed module in every case, and in
-/// the patched source the display weights' flat diffuse ambient is under no environment-map
-/// condition.
-#[test]
-fn the_gated_physical_light_loop_keeps_the_flat_ambient_for_every_fragment() {
-    let mut compiler = Compiler::with_physical_pbr_and_gate();
-    for (shader, extra) in [
-        ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT"][..]),
-        ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NVF_PBR_REFLECT", "NVF_PBR_METAL"][..]),
-        ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR"][..]),
-        ("nvforever/terrain.wesl", &["NVF_PHYSICAL_PBR"][..]),
-    ] {
-        for env_map in [false, true] {
-            let mut defs = extra.to_vec();
-            defs.push("DISTANCE_FOG");
-            if env_map {
-                defs.push("ENVIRONMENT_MAP");
-            }
-            let compiled = compiler.compile(shader, &defs);
-            assert!(
-                has_fn(&compiled, "nvf_ambient_ratio"),
-                "{shader} {defs:?}: the flat ambient path (nvf_ambient_ratio) is compiled in"
-            );
-        }
-    }
-
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../vendor/bevy_pbr/src/render/pbr_functions.wesl");
-    let source = support::production_display_shader::unix_lines(&std::fs::read_to_string(path).expect("pbr_functions.wesl"));
-    let physical = support::production_display_shader::physical_patched(&source).expect("physical patch");
-    let gated = support::production_reflection_gate::gate_patched(&physical).expect("gate after the physical patch");
-    let body = &gated[gated.find("fn nvf_apply_pbr_lighting(").expect("the physical light loop")..];
-    let body = &body[..body.find("\nfn ").unwrap_or(body.len())];
-    assert!(!body.contains("@if(ENVIRONMENT_MAP)") && !body.contains("@if(!ENVIRONMENT_MAP"), "no ambient path depends on the environment map");
-    assert_eq!(body.matches("// nvf_physical_fallback_ambient").count(), 1, "the flat diffuse ambient, once");
 }
 
 /// #5131: Physical lighting with reflections off (no gate, the sky's image-based light on the
@@ -408,4 +394,113 @@ fn count_calls_to(compiled: &Compiled, caller_part: &str, callee_part: &str) -> 
         .filter(|(_, f)| f.name.as_deref().is_some_and(|n| n.contains(caller_part)))
         .map(|(_, f)| walk(&f.body, &callees))
         .sum()
+}
+
+/// Physical directional PCSS (`nvf_sample_directional_pcss`) compiles and validates under
+/// Naga with point-sampled depth loads (`nvf_load_directional_depth`), receiver-plane bias,
+/// and all combinations of `PCSS_SAMPLERS_AVAILABLE`, `TEMPORAL_JITTER`,
+/// `SHADOW_FILTER_METHOD_TEMPORAL`, and `NO_ARRAY_TEXTURES_SUPPORT` (#6076).
+#[test]
+fn directional_pcss_compiles_across_temporal_and_array_variants() {
+    let mut compiler = Compiler::with_physical_pbr();
+    for pcss in [false, true] {
+        for temporal_jitter in [false, true] {
+            for shadow_temporal in [false, true] {
+                for no_array in [false, true] {
+                    let mut defs = vec!["NVF_PHYSICAL_PBR"];
+                    if pcss {
+                        defs.push("PCSS_SAMPLERS_AVAILABLE");
+                    }
+                    if temporal_jitter {
+                        defs.push("TEMPORAL_JITTER");
+                    }
+                    if shadow_temporal {
+                        defs.push("SHADOW_FILTER_METHOD_TEMPORAL");
+                    }
+                    if no_array {
+                        defs.push("NO_ARRAY_TEXTURES_SUPPORT");
+                    }
+                    let compiled = compiler.compile("bevy_pbr/render/pbr.wesl", &defs);
+                    assert!(
+                        has_fn(&compiled, "nvf_sample_directional_pcss"),
+                        "{defs:?}: nvf_sample_directional_pcss present"
+                    );
+                    assert_eq!(
+                        has_fn(&compiled, "nvf_load_directional_depth"),
+                        pcss,
+                        "{defs:?}: nvf_load_directional_depth called iff PCSS_SAMPLERS_AVAILABLE"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_world_material_compiles_with_physical_aerial_lut() {
+    let mut compiler = Compiler::with_physical_pbr();
+    for (shader, extra) in [
+        ("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR"][..]),
+        ("nvforever/terrain.wesl", &["NVF_PHYSICAL_PBR"][..]),
+        ("nvforever/grass.wesl", &["NVF_PHYSICAL_PBR"][..]),
+        ("nvforever/tree.wesl", &["TREE_LEAVES", "NVF_PHYSICAL_PBR"][..]),
+        ("bevy_pbr/render/pbr.wesl", &[][..]),
+    ] {
+        for aerial in [false, true] {
+            let mut defs = extra.to_vec();
+            defs.push("DISTANCE_FOG");
+            if aerial {
+                defs.push("NVF_AERIAL_LUT");
+            }
+            let compiled = compiler.compile(shader, &defs);
+            for binding in [53u32, 54, 55] {
+                assert_eq!(
+                    binds(&compiled, binding),
+                    aerial,
+                    "{shader} {defs:?}: physical aerial binding {binding}"
+                );
+            }
+            assert_eq!(
+                has_fn(&compiled, "nvf_apply_physical_aerial"),
+                aerial,
+                "{shader} {defs:?}: nvf_apply_physical_aerial present iff NVF_AERIAL_LUT"
+            );
+            assert!(
+                compiled
+                    .module
+                    .entry_points
+                    .iter()
+                    .any(|e| e.stage == naga::ShaderStage::Fragment),
+                "{shader} {defs:?}: a fragment entry point"
+            );
+        }
+    }
+}
+
+/// #6075: grass.wesl's backlit-scrub fallback (Physical lighting, subsurface scattering off)
+/// takes the sun as the surface's own light loop does: the contact shadow where the view has
+/// it, and the sun visibility (clouds K, terrain T) where the view has it. Each combination
+/// composes and validates, and the fallback reads the combiner only with its def.
+#[test]
+fn grass_scrub_translucency_reads_the_combined_sun_visibility() {
+    let mut compiler = Compiler::with_physical_pbr();
+    for sun in [false, true] {
+        for contact in [false, true] {
+            let mut defs = vec!["NVF_PHYSICAL_PBR", "NVF_CANOPY", "DISTANCE_FOG"];
+            if sun {
+                defs.extend(["NVF_SUN_VISIBILITY", "NVF_CLOUD_VISIBILITY", "NVF_TERRAIN_VISIBILITY"]);
+            }
+            if contact {
+                defs.extend(["CONTACT_SHADOWS", "DEPTH_PREPASS"]);
+            }
+            let compiled = compiler.compile("nvforever/grass.wesl", &defs);
+            assert_eq!(has_fn(&compiled, "nvf_sun_visibility"), sun, "{defs:?}: the sun visibility combiner");
+            assert_eq!(has_fn(&compiled, "nvf_terrain_visibility"), sun, "{defs:?}: the terrain term");
+            assert_eq!(has_fn(&compiled, "calculate_contact_shadow"), contact, "{defs:?}: the contact shadow");
+            assert!(
+                compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
+                "{defs:?}: a fragment entry point"
+            );
+        }
+    }
 }

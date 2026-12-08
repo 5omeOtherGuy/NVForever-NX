@@ -700,7 +700,10 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
                 };
                 match pov {
                     Some(p) => g.gaps.idle_stop_pov.push((a, p)),
-                    None => g.gaps.idle_stops.push(a),
+                    None => {
+                        g.clear_pending_idle_requests(a);
+                        g.gaps.idle_stops.push(a);
+                    }
                 }
             }
             zero
@@ -754,10 +757,13 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             XVal::Num(w.and_then(|w| crate::nvse::record_value(g, w, "DNAM", "animation_type")).and_then(|v| v.num().ok()).unwrap_or(0.0))
         }
         "isaiming" | "isblockingoraiming" => yes(subject.is_none_or(|a| a == FormId::PLAYER_REF) && g.jip2.told.aiming),
-        // Carrying more than the capacity [observed: plugins1, 0].
+        // Carrying more than the player's effective carry capacity, including
+        // `GET_MAX_CARRY_WEIGHT` perk entry points [documented: GetIsPlayerOverencumbered /
+        // IsPCOverencumbered; design: matches `functions::actor::carry_capacity`].
         "getisplayeroverencumbered" => {
             let w = g.world.carried_weight(FormId::PLAYER_REF).unwrap_or(0.0);
-            let cap = crate::functions::actor::actor_value(g, FormId::PLAYER_REF, crate::actor_values::CARRY_WEIGHT).unwrap_or(0.0);
+            let base_cap = crate::functions::actor::actor_value(g, FormId::PLAYER_REF, crate::actor_values::CARRY_WEIGHT).unwrap_or(0.0);
+            let cap = g.entry_point(FormId::PLAYER_REF, crate::perks::GET_MAX_CARRY_WEIGHT, base_cap).0;
             yes(w > cap)
         }
         // A weapon of a gun skill [observed: plugins1, the pistol 1, the knife 0].

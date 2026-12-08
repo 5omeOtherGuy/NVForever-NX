@@ -194,12 +194,14 @@ fn produce(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let own = vec2<i32>(id.xy);
-    var result = vec4<f32>(NO_SHADOW, 0.0, 0.0, 0.0);
-    // An invalid receiver texel gets no shadow and no relief; every texel gets no shadow
-    // when there is no light to march towards (steps 0).
+    var result = vec4<f32>(NO_SHADOW, 0.0, 0.0, NO_SHADOW);
+    // An invalid receiver texel gets no shadow, no relief, and NO_SHADOW height; every texel
+    // gets no shadow when there is no light to march towards (steps 0), while keeping ground
+    // elevation in `.w` for volumetric ground-hugging dust and valley mist.
     let h0 = textureLoad(heights, own, 0);
     if h0.g > 0.5 {
         result.z = relief(own, h0.r);
+        result.w = h0.r;
         if params.steps > 0u {
             let m = march(own);
             result.x = m.x;

@@ -341,6 +341,11 @@ pub fn snapshot(forms: &mut Forms, sim: &mut SimState, script: Option<&mut Scrip
                     t = Text { name: p.name.clone(), description: p.description.clone(), icon: p.icon.clone(), short: None };
                 }
             }
+            // Skip unnamed helper perks (empty/whitespace FULL) so they never sort to row 0
+            // and trigger a blank-row tile readiness fallback in StatsMenu [design].
+            if t.name.trim().is_empty() {
+                continue;
+            }
             perks.push(Row { key: RowKey::Perk(perk), name: t.name, value: (d.ranks > 1).then(|| rank.to_string()), mark: None, description: t.description, icon: t.icon, badge: None, bold: false });
         }
         perks.sort_by(|a, b| a.name.cmp(&b.name));
@@ -484,7 +489,8 @@ pub fn hint_item(sim: &SimState, hint: usize) -> Option<FormId> {
 fn shown_and_permanent(g: &mut fnv_game::Game<'_>, code: u16) -> Option<(f64, f64)> {
     let [b, m, d] = gf::actor_value_parts(g, FormId::PLAYER_REF, code).ok()?;
     let t = gf::actor_value_temporary(g, FormId::PLAYER_REF, code);
-    Some((b + m + t - d, b + m))
+    let signed_d = if fnv_game::aid::grows(code) { d } else { -d };
+    Some((b + m + t + signed_d, b + m))
 }
 
 /// The worn apparel's enchantments taking effect on the player now, as the game holds

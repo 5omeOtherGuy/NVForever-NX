@@ -111,6 +111,11 @@ pub fn write_has_controller(ui: &mut fnv_ui::Ui, connected: bool) {
 }
 
 impl MenuFiles<'_, '_> {
+    /// Whether the main menu is currently open.
+    pub(crate) fn main_menu_open(&self) -> bool {
+        self.main_menu.as_ref().is_some_and(|m| m.open)
+    }
+
     /// Install before startup/load scripts, and retry if GameData arrived later.
     /// Game::restore creates fresh UiExtra, so every new game gets its own cache [design].
     pub(crate) fn install_measure(&self, game: &mut fnv_game::Game<'_>) {
@@ -590,6 +595,8 @@ struct MenuTiles<'w, 's> {
     words: Option<Res<'w, crate::wait::model::Words>>,
     /// The ITEMS page's decision, for its prompt (`inventory_menu`).
     inventory: Option<Res<'w, inventory_menu::InventoryTiles>>,
+    /// The recipe menu's "How many?" prompt (`crafting`).
+    recipe: Option<Res<'w, crate::crafting::RecipeMenu>>,
     written: Local<'s, MenusWritten>,
 }
 
@@ -599,12 +606,22 @@ impl MenuTiles<'_, '_> {
         self.active.as_ref().and_then(|a| a.0.as_ref()).and_then(|m| m.quantity)
     }
 
+    /// The "How many?" prompt of the recipe menu, when open.
+    fn recipe_quantity(&self) -> Option<menus::Amount> {
+        self.recipe
+            .as_ref()
+            .and_then(|r| r.0.as_ref())
+            .and_then(|o| o.quantity)
+            .map(|(amount, most)| menus::Amount { amount, most })
+    }
+
     /// Write the switched-on menus' traits (`menus::write_message`, `menus::write_quantity`)
     /// when what they show changed, and their text tiles' sizes every frame they are drawn
     /// (each measured again only when its string changed), before scripts [design:
     /// ui-tile-tree.md §4.1]. Off, or without the menu files, nothing.
     fn write(&mut self, game: &mut fnv_game::Game<'_>, switch: vanilla::TileMenus, fonts: &mut draw::FontKit, calendar: Option<fnv_sim::clock::Calendar>) {
-        if !(switch.message || switch.quantity || switch.sleep_wait || switch.container || switch.barter || switch.inventory || switch.start) || game.ui_files.is_none() {
+        let recipe_qty = self.recipe_quantity();
+        if !(switch.message || switch.quantity || switch.sleep_wait || switch.container || switch.barter || switch.inventory || switch.start || recipe_qty.is_some()) || game.ui_files.is_none() {
             return;
         }
         // T11: the start menu's text sizes while a mod's tiles are in it, as the code
@@ -696,7 +713,16 @@ impl MenuTiles<'_, '_> {
                     written.quantity = Some((menu, amount));
                 }
             }
-            None => written.quantity = None,
+            None => match ui.menu(menus::QUANTITY_MENU).zip(recipe_qty) {
+                Some((menu, amount)) => {
+                    if written.quantity != Some((menu, amount)) {
+                        menus::write_quantity(ui, amount);
+                        ui.update();
+                        written.quantity = Some((menu, amount));
+                    }
+                }
+                None => written.quantity = None,
+            },
         }
     }
 
@@ -747,10 +773,11 @@ fn write(
 ) {
     let Some(rt) = script.rt.as_mut() else { return };
     let before = counts_on().then(|| rt.game.ui_tree.trait_write_counts());
-    // T15a: the prompt over the container, barter and inventory menus builds `QuantityMenu`
-    // while it shows (`Game::ui_prompt`), whether or not it is drawn from it, as the open
-    // menus build (T3b).
-    rt.game.ui_prompt = menu_tiles.quantity().map(|_| fnv_game::game::menus::QUANTITY);
+    // T15a: the prompt over the container, barter, inventory and recipe menus builds
+    // `QuantityMenu` while it shows (`Game::ui_prompt`), whether or not it is drawn from
+    // it, as the open menus build (T3b).
+    rt.game.ui_prompt = (menu_tiles.quantity().is_some() || menu_tiles.recipe_quantity().is_some())
+        .then_some(fnv_game::game::menus::QUANTITY);
     {
         let _span = info_span!("tiles::write::sync").entered();
         files.write(&mut rt.game);

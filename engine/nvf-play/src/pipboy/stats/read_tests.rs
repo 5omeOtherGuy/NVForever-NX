@@ -306,3 +306,53 @@ fn pipboy_stats_karma_alignment_reads_runtime_karma_globals() {
     let after = snapshot(&mut forms, &mut sim, Some(&mut script));
     assert_eq!(after.karma.as_ref().map(|(_, w, _)| *w), Some("Good"));
 }
+
+#[test]
+fn pipboy_stats_skips_unnamed_perks() {
+    let named_id = FormId(0x920);
+    let no_full_id = FormId(0x921);
+    let blank_full_id = FormId(0x922);
+    let perks = [
+        record(b"PERK", named_id.0, &[sub(b"EDID", z("NamedPerk")), sub(b"FULL", z("Named Perk")), sub(b"DATA", vec![0, 1, 1, 1, 0])]),
+        record(b"PERK", no_full_id.0, &[sub(b"EDID", z("HelperNoFull")), sub(b"DATA", vec![0, 1, 1, 1, 0])]),
+        record(b"PERK", blank_full_id.0, &[sub(b"EDID", z("HelperBlankFull")), sub(b"FULL", z("   ")), sub(b"DATA", vec![0, 1, 1, 1, 0])]),
+    ]
+    .concat();
+    let player = record(b"NPC_", 0x7, &[sub(b"EDID", z("Player")), sub(b"DATA", [100i32.to_le_bytes().to_vec(), vec![5; 7]].concat())]);
+    let bytes = [tes4(), top(b"PERK", &perks), top(b"NPC_", &player)].concat();
+    let plugins: &'static [fnv_esm::Plugin] = Box::leak(Box::new([fnv_esm::Plugin::parse(&bytes, "UnnamedPerks.esm".into()).unwrap()]));
+    let lo: &'static LoadOrder<'static> = Box::leak(Box::new(LoadOrder::new(plugins).unwrap()));
+    let schema: &'static Schema = Box::leak(Box::new(Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap()));
+    let mut forms = Forms::new(lo, schema);
+    let mut sim = SimState::new(lo, schema, &fnv_world::WorldIndex::default());
+    let mut script = ScriptState::over_plugins(plugins);
+
+    {
+        let g = &mut script.rt.as_mut().unwrap().game;
+        g.player.perks.insert(named_id, 1);
+        g.player.perks.insert(no_full_id, 1);
+        g.player.perks.insert(blank_full_id, 1);
+    }
+
+    let snap = snapshot(&mut forms, &mut sim, Some(&mut script));
+    let names: Vec<&str> = snap.perks.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, vec!["Named Perk"]);
+}
+
+#[test]
+fn pipboy_stats_reads_growing_avs_from_av_damage_pool() {
+    let mut state = wearing(&[]);
+    let g = &mut state.rt.as_mut().unwrap().game;
+    gf::add_actor_value_damage(g, P, fnv_game::aid::RAD_LEVEL, 250.0);
+    gf::add_actor_value_damage(g, P, fnv_game::aid::DEHYDRATION, 300.0);
+    gf::add_actor_value_damage(g, P, fnv_game::aid::HUNGER, 175.0);
+    gf::add_actor_value_damage(g, P, fnv_game::aid::SLEEP_DEPRIVATION, 90.0);
+
+    assert_eq!(shown_and_permanent(g, fnv_game::aid::RAD_LEVEL), Some((250.0, 0.0)));
+    assert_eq!(shown_and_permanent(g, fnv_game::aid::DEHYDRATION), Some((300.0, 0.0)));
+    assert_eq!(shown_and_permanent(g, fnv_game::aid::HUNGER), Some((175.0, 0.0)));
+    assert_eq!(shown_and_permanent(g, fnv_game::aid::SLEEP_DEPRIVATION), Some((90.0, 0.0)));
+
+    gf::restore_actor_value_damage(g, P, fnv_game::aid::RAD_LEVEL, 100.0);
+    assert_eq!(shown_and_permanent(g, fnv_game::aid::RAD_LEVEL), Some((150.0, 0.0)));
+}

@@ -11,8 +11,8 @@
 //!   (`fnv_game::combat::talk_guard`): not another NPC's, a creature's, a trap's or an
 //!   explosion nobody owns. Hostiles still pick them as targets; the damage is what is
 //!   ignored [design: the simplest rule].
-//! - **The setting** `kill-in-conversation` (the pause menu's Lobby page, "Players can kill NPCs in
-//!   conversation", on by default, kept in NVForever.ini): off, nobody's hit hurts an
+//! - **The setting** `kill-in-conversation` (the Lobby menu's Gameplay tab, `crate::lobby_settings`,
+//!   "Players can kill NPCs in conversation", on by default, kept in `coop-lobby.ini`): off, nobody's hit hurts an
 //!   actor in a conversation. The host's game decides every hit on the world's actors
 //!   (a guest's hits go to it), so the host's value is the session's.
 //!
@@ -24,7 +24,7 @@
 //!   guest's telling to the other guests (`nvf_coop::action`), so a guest waits for a guest
 //!   as for the host, and the host for a guest.
 //! - **The wait ends with the talk.** Another player waits for it, so a talk this game
-//!   has ends here when its player is down, a loading screen comes, a fight finds its player or its actor, or the
+//!   has ends here when its player is down, a loading screen comes, or the
 //!   two are [`WALKED_AWAY`] farther apart than when the talk began ([`talk_ends`]); its
 //!   end is told at once (0), as a goodbye's is. The start counts because a script's
 //!   actor may open a talk from afar: the Strip's Securitron messenger starts Victor's
@@ -42,9 +42,9 @@
 
 use crate::coop_tables::{game, Tables};
 use crate::script::ScriptState;
-use crate::settings::{add_setting, Setting};
 use crate::PlaySet;
 use bevy::prelude::*;
+use fnv_game::Game;
 use fnv_sim::FormId;
 use std::collections::{BTreeSet, HashMap};
 
@@ -84,25 +84,6 @@ pub struct CoopTalkPlugin;
 impl Plugin for CoopTalkPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TalkGuard>().add_systems(Update, share.in_set(PlaySet::Ui));
-        add_setting(
-            app,
-            Setting {
-                key: "kill-in-conversation",
-                group: crate::pause::GROUP_MENUS,
-                label: "Players can kill NPCs in conversation",
-                note: "On: only players can hurt and kill an NPC another player is talking to. Off: nobody can until the talk ends. The host's choice counts for all.",
-                switches: "",
-                get: |w| w.resource::<TalkGuard>().players_may_kill,
-                set: |w, on| {
-                    info!("co-op talk: players can{} kill NPCs in conversation", if on { "" } else { "not" });
-                    w.resource_mut::<TalkGuard>().players_may_kill = on;
-                },
-                slider: None,
-            },
-        );
-        // Not a row of the Settings page: it is on the pause menu's Lobby page (`crate::lobby`),
-        // the host's rule for the session. The INI and the test aids still set it.
-        crate::settings::set_shown_when(app, "kill-in-conversation", "coop", |_| false);
     }
 }
 
@@ -112,20 +93,26 @@ fn talking(own: u32, heard: &HashMap<u8, (u32, f32)>, now: f32) -> BTreeSet<Form
 }
 
 /// Why this player's co-op conversation ends now, if it does (module notes): its player
-/// is down, a loading screen is up, a fight has its player or its actor, or the two are
-/// `apart` more than [`WALKED_AWAY`] beyond the distance the talk `began` at.
-pub fn talk_ends(down: bool, loading: bool, fought: bool, apart: Option<f32>, began: f32) -> Option<&'static str> {
+/// is down, a loading screen is up, or the two are
+/// `apart` more than [`WALKED_AWAY`] beyond the distance the talk `began` at. A fight is not
+/// one of them: the line being said finishes first and `fnv_game` then closes the talk
+/// (`Game::break_off_for_combat`), so its end script runs.
+pub fn talk_ends(down: bool, loading: bool, apart: Option<f32>, began: f32) -> Option<&'static str> {
     if down {
         Some("this player is down")
     } else if loading {
         Some("a loading screen")
-    } else if fought {
-        Some("a fight")
     } else if apart.is_some_and(|d| d > began + WALKED_AWAY) {
         Some("walked away")
     } else {
         None
     }
+}
+
+/// Whether the world ends the conversation of `g` now: [`talk_ends`] with the game's own player
+/// state. Combat never does (see `talk_ends`).
+fn world_ends_talk(g: &Game, loading: bool, apart: Option<f32>, began: f32) -> Option<&'static str> {
+    talk_ends(g.is_dead(FormId::PLAYER_REF), loading, apart, began)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -153,15 +140,12 @@ fn share(
     let now = time.elapsed_secs();
     // This player's talk ends when the world it runs in takes the player away.
     if let Some(actor) = g.dialogue.as_ref().map(|c| c.actor) {
-        let me = FormId::PLAYER_REF;
-        let fought = g.awareness.state(actor).in_combat()
-            || g.awareness.actors.iter().any(|(r, a)| a.state == fnv_game::awareness::State::Combat && g.combat_target_of(*r) == Some(me));
         let apart = player.as_deref().zip(sim.as_deref().and_then(|s| s.world.peek(actor))).map(|(p, a)| (0..3).map(|i| (p.feet[i] - a.pos[i]).powi(2)).sum::<f32>().sqrt());
         if st.began.map(|(a, _)| a) != Some(actor) {
             st.began = Some((actor, apart.unwrap_or(0.0)));
         }
         let began = st.began.map_or(0.0, |(_, d)| d);
-        if let Some(why) = talk_ends(g.is_dead(me), loading.as_deref().is_some_and(|l| l.active()), fought, apart, began) {
+        if let Some(why) = world_ends_talk(g, loading.as_deref().is_some_and(|l| l.active()), apart, began) {
             if g.end_dialogue() {
                 info!("co-op talk: this player's conversation with {actor} ends: {why}");
             }
@@ -210,17 +194,46 @@ mod tests {
     #[test]
     fn a_talk_ends_when_its_player_is_taken_from_it() {
         // Talking, near, no fight: it goes on (a goodbye ends it in fnv_game).
-        assert_eq!(talk_ends(false, false, false, Some(120.0), 0.0), None);
-        assert_eq!(talk_ends(false, false, false, None, 0.0), None);
-        // Down, a loading screen, a fight, walked away.
-        assert_eq!(talk_ends(true, false, false, Some(120.0), 0.0), Some("this player is down"));
-        assert_eq!(talk_ends(false, true, false, Some(120.0), 0.0), Some("a loading screen"));
-        assert_eq!(talk_ends(false, false, true, Some(120.0), 0.0), Some("a fight"));
-        assert_eq!(talk_ends(false, false, false, Some(WALKED_AWAY + 1.0), 0.0), Some("walked away"));
+        assert_eq!(talk_ends(false, false, Some(120.0), 0.0), None);
+        assert_eq!(talk_ends(false, false, None, 0.0), None);
+        // Down, a loading screen, walked away.
+        assert_eq!(talk_ends(true, false, Some(120.0), 0.0), Some("this player is down"));
+        assert_eq!(talk_ends(false, true, Some(120.0), 0.0), Some("a loading screen"));
+        assert_eq!(talk_ends(false, false, Some(WALKED_AWAY + 1.0), 0.0), Some("walked away"));
         // A talk a script's actor opens from afar (the Strip messenger, ~1200 units) goes
         // on at that distance and ends only once the player is WALKED_AWAY farther off.
-        assert_eq!(talk_ends(false, false, false, Some(1196.0), 1196.0), None);
-        assert_eq!(talk_ends(false, false, false, Some(1196.0 + WALKED_AWAY - 1.0), 1196.0), None);
-        assert_eq!(talk_ends(false, false, false, Some(1196.0 + WALKED_AWAY + 1.0), 1196.0), Some("walked away"));
+        assert_eq!(talk_ends(false, false, Some(1196.0), 1196.0), None);
+        assert_eq!(talk_ends(false, false, Some(1196.0 + WALKED_AWAY - 1.0), 1196.0), None);
+        assert_eq!(talk_ends(false, false, Some(1196.0 + WALKED_AWAY + 1.0), 1196.0), Some("walked away"));
+    }
+
+    /// A speaker in combat does not end the talk here: the line it is saying finishes (its end
+    /// script runs) and `fnv_game` closes the talk after it. Before, this ended it at once, the
+    /// line cut without its end script.
+    #[test]
+    fn a_fight_does_not_end_the_talk_from_the_world() {
+        use fnv_esm::{LoadOrder, Plugin, Schema};
+        use fnv_game::dialogue::Conversation;
+        use fnv_game::game::GameConfig;
+        use fnv_game::GameData;
+        use fnv_sim::{FormStore, RefTable, SimConfig, World};
+        let hedr = [1.34f32.to_le_bytes(), 0i32.to_le_bytes(), 0x800u32.to_le_bytes()].concat();
+        let sub = [&b"HEDR"[..], &(hedr.len() as u16).to_le_bytes(), &hedr].concat();
+        let tes4 = [&b"TES4"[..], &(sub.len() as u32).to_le_bytes(), &1u32.to_le_bytes(), &[0; 4], &[0; 4], &15u16.to_le_bytes(), &[0; 2], &sub].concat();
+        let plugins = vec![Plugin::parse(&tes4, "Talk.esm".into()).unwrap()];
+        let lo = LoadOrder::new(&plugins).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = Schema::load_dir(root.join("fnv")).unwrap();
+        let functions = root.join("script/functions.json");
+        let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&functions).unwrap()).unwrap();
+        let (forms, refs) = (FormStore::build(&lo, &schema), RefTable::build(&lo, &schema));
+        let data = GameData::build(&lo, &schema, fnv_script::FunctionTable::load(&functions).unwrap(), &json, &refs);
+        let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+        let actor = FormId(0x0010_4E85);
+        g.dialogue = Some(Conversation { actor, through: None, line: None, choices: Vec::new(), topic_list: false, lines: 0, then: None, ending: false });
+        g.awareness.actors.entry(actor).or_default().state = fnv_game::awareness::State::Combat;
+        assert!(g.awareness.state(actor).in_combat());
+        assert_eq!(world_ends_talk(&g, false, Some(100.0), 100.0), None, "the fight leaves the talk to the game");
+        assert_eq!(world_ends_talk(&g, true, Some(100.0), 100.0), Some("a loading screen"));
     }
 }

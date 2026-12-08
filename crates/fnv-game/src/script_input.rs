@@ -31,6 +31,29 @@ fn default_binding(c: usize) -> (Option<u16>, Option<u16>) {
     ((k != 0xFF).then_some(k as u16), (m != 0xFF).then_some(MOUSE_BASE + m as u16))
 }
 
+/// Host-injected OS keyboard-layout query for `ToANSIChar` (`nvse_showoff5`).
+/// Maps a DirectX keyboard scancode (`1..=255`) and `ignore_shift` flag to the
+/// character produced by the user's active OS keyboard layout, or `None` when
+/// unmapped, dead-key, or unsupported [design].
+#[derive(Clone)]
+pub struct KeyLayoutQuery(std::sync::Arc<dyn Fn(u16, bool) -> Option<String> + Send + Sync>);
+
+impl KeyLayoutQuery {
+    pub fn new(f: impl Fn(u16, bool) -> Option<String> + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(f))
+    }
+
+    pub fn to_ansi_char(&self, scancode: u16, ignore_shift: bool) -> Option<String> {
+        (self.0)(scancode, ignore_shift)
+    }
+}
+
+impl std::fmt::Debug for KeyLayoutQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyLayoutQuery(..)")
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ScriptInput {
     /// Keys and mouse buttons held this frame, as the player pressed them.
@@ -57,6 +80,9 @@ pub struct ScriptInput {
     pub control_holds: Vec<(u16, bool)>,
     /// SetControl's changes for the engine to take: (control, mouse, the new code).
     pub rebinds: Vec<(usize, bool, Option<u16>)>,
+    /// Host-injected OS keyboard-layout query (`ToANSIChar`). `None` in headless runs,
+    /// preserving the empty-string default [design].
+    pub key_layout: Option<KeyLayoutQuery>,
 }
 
 
@@ -175,7 +201,8 @@ fn yes(b: bool) -> XVal {
 /// The input functions [documented: ext-input.md §2–3]; `None` for any other name.
 pub(crate) fn call(input: &mut ScriptInput, name: &str, args: &[XVal]) -> Option<XVal> {
     let code = u16::try_from(int(args, 0, -1)).ok();
-    let ignore = int(args, 1, 0) == 2;
+    // Treat `ignoreStatus` as a bitmask testing bit 2 (disabled keys/controls) [hypothesis].
+    let ignore = (int(args, 1, 0) & 2) != 0;
     Some(match name {
         "iskeypressed" => yes(code.is_some_and(|c| input.pressed(c, ignore))),
         "getkeyname" => XVal::Str(key_name(int(args, 0, -1)).to_string()),
@@ -204,7 +231,7 @@ pub(crate) fn call(input: &mut ScriptInput, name: &str, args: &[XVal]) -> Option
             XVal::Num(usize::try_from(int(args, 0, -1)).ok().and_then(|n| list.get(n)).map_or(-1.0, |&c| f64::from(c)))
         }
         "getnumkeyspressed" | "getnummousebuttonspressed" => {
-            let ignore = int(args, 0, 0) == 2;
+            let ignore = (int(args, 0, 0) & 2) != 0;
             XVal::Num(input.pressed_list(name == "getnummousebuttonspressed", ignore).len() as f64)
         }
         "disablekey" | "enablekey" => {
@@ -320,6 +347,25 @@ mod tests {
         input.disabled_controls.clear();input.virtual_controls.clear();assert!(!pressed(&mut input,0.0));
         input.held.insert(66);assert!(pressed(&mut input,0.0),"ordinary physical query stays unchanged");
         input.virtual_controls.insert(255);assert!(!pressed(&mut input,255.0));
+    }
+
+    #[test]
+    fn ignore_status_bit_2_matches_bitmask_flags_across_input_queries() {
+        let mut input = ScriptInput::default();
+        // Activate (control 5) defaults to scancode 18 (E); hold and disable it.
+        input.held.insert(18);
+        call(&mut input, "disablekey", &[XVal::Num(18.0)]);
+        for (flags, expected_bool, expected_key) in [
+            (0.0, 0.0, -1.0),
+            (4.0, 0.0, -1.0),
+            (2.0, 1.0, 18.0),
+            (6.0, 1.0, 18.0),
+        ] {
+            assert_eq!(call(&mut input, "iskeypressed", &[XVal::Num(18.0), XVal::Num(flags)]), Some(XVal::Num(expected_bool)), "iskeypressed flags={flags}");
+            assert_eq!(call(&mut input, "iscontrolpressed", &[XVal::Num(5.0), XVal::Num(flags)]), Some(XVal::Num(expected_bool)), "iscontrolpressed flags={flags}");
+            assert_eq!(call(&mut input, "getkeypress", &[XVal::Num(0.0), XVal::Num(flags)]), Some(XVal::Num(expected_key)), "getkeypress flags={flags}");
+            assert_eq!(call(&mut input, "getnumkeyspressed", &[XVal::Num(flags)]), Some(XVal::Num(expected_bool)), "getnumkeyspressed flags={flags}");
+        }
     }
 
 }

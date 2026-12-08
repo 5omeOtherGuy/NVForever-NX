@@ -259,11 +259,14 @@ fn json_cache_utf8_bom_data_paths_and_showoff_cache_gating() {
     assert_eq!(n(&mut g, r#"WriteToJSON 1 "..\outside.json" "/a" 0 1 0"#), 0.0);
 }
 
+#[path = "sup5/dump_load_order.rs"]
+mod dump_load_order;
+
 #[test]
-fn file_sizes_times_and_the_load_order() {
+fn file_sizes_and_times() {
     let f = fixture();
     let mut g = game(&f);
-    let (game_dir, layer) = folders();
+    let (game_dir, _) = folders();
     // [documented: GetFileSize, in bytes from the game folder]; missing -1 (see docs/spec-notes/ext-sup5.md §3).
     assert_eq!(n(&mut g, "GetFileSize \"nvac.log\""), 10.0);
     assert_eq!(n(&mut g, "GetFileSize \"none.log\""), -1.0);
@@ -306,11 +309,6 @@ fn file_sizes_times_and_the_load_order() {
     // A request outside 0-2 gives nothing [design].
     assert_eq!(n(&mut g, "ar_Size (GetFileTime \"nvac.log\" 3)"), 0.0);
     assert_eq!(s(&mut g, "GetFileTimeSTR \"nvac.log\" 3 0"), "");
-    // The load order into NVForever's SUPNVSE.log [documented: DumpLoadOrder].
-    q(&mut g, "DumpLoadOrder");
-    let log = std::fs::read_to_string(layer.join("GameRoot").join("SUPNVSE.log")).unwrap();
-    assert!(log.contains("00 Sup5.esm"), "{log}");
-    assert!(!game_dir.join("SUPNVSE.log").exists());
 }
 
 #[test]
@@ -489,4 +487,30 @@ fn write_to_json_append_on_null_root_creates_array_while_object_pointer_creates_
     let obj_path = layer.join("GameRoot").join("Data").join("Config").join("null_root_obj.json");
     let obj_val: serde_json::Value = serde_json::from_slice(&std::fs::read(&obj_path).unwrap()).unwrap();
     assert_eq!(obj_val, serde_json::json!({ "key": 42.0 }));
+}
+
+#[test]
+fn file_exists_observes_game_root_data_writes_in_session_and_after_reload() {
+    let f = fixture();
+    let mut g = game(&f);
+    let (_game_dir, layer) = folders();
+
+    // Missing file and path-traversal attempts return 0.
+    assert_eq!(n(&mut g, r#"FileExists "Config\file_exists_probe.json""#), 0.0);
+    assert_eq!(n(&mut g, r#"FileExists "..\nvac.log""#), 0.0);
+    assert_eq!(n(&mut g, r#"FileExists "..\..\nvac.log""#), 0.0);
+
+    // WriteToJSON persists under <write_layer>\GameRoot\Data\... and records `<root>\data\...`.
+    assert_eq!(n(&mut g, r#"WriteToJSON 7 "Data\Config\file_exists_probe.json" "/v" 0 0 1"#), 1.0);
+    assert!(layer.join("GameRoot").join("Data").join("Config").join("file_exists_probe.json").exists());
+    assert_eq!(n(&mut g, r#"FileExists "Config\file_exists_probe.json""#), 1.0);
+    assert_eq!(n(&mut g, r#"FileExists "Config" 1"#), 1.0);
+
+    // Cold reload: fresh Game has an empty in-session written map, but GameRoot\Data on disk
+    // still satisfies FileExists while rejecting missing files and path traversal.
+    let mut reloaded = game(&f);
+    assert_eq!(n(&mut reloaded, r#"FileExists "Config\file_exists_probe.json""#), 1.0);
+    assert_eq!(n(&mut reloaded, r#"FileExists "Config" 1"#), 1.0);
+    assert_eq!(n(&mut reloaded, r#"FileExists "Config\does_not_exist.json""#), 0.0);
+    assert_eq!(n(&mut reloaded, r#"FileExists "..\nvac.log""#), 0.0);
 }

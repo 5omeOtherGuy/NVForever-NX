@@ -70,6 +70,8 @@ const RAD2: u32 = 0x882;
 const RAD_CHILD: u32 = 0x893;
 const DRBAG: u32 = 0x86F;
 const HYDRA: u32 = 0x874;
+const STIM_ETYP11: u32 = 0x87A;
+const FOOD_ETYP_NONE: u32 = 0x87B;
 
 const P: FormId = FormId::PLAYER_REF;
 const STRENGTH: u16 = 5;
@@ -139,12 +141,16 @@ fn effect_if(base: u32, magnitude: u32, duration: u32, av: i32, conds: Vec<fnv_e
     e
 }
 
-/// ALCH with ETYP, DATA, ENIT (value, flags, withdrawal, addiction chance, sound) and effects.
-fn alch(fid: u32, edid: &str, flags: u8, withdrawal: u32, chance: f32, effects: Vec<Vec<fnv_esm::raw::Subrecord>>) -> Vec<u8> {
+fn alch_etyp(fid: u32, edid: &str, etyp: i32, flags: u8, withdrawal: u32, chance: f32, effects: Vec<Vec<fnv_esm::raw::Subrecord>>) -> Vec<u8> {
     let enit = [u32s(&[1]), vec![flags, 0, 0, 0], u32s(&[withdrawal]), f32b(chance), u32s(&[0])].concat();
-    let mut subs = vec![sub(b"EDID", z(edid)), sub(b"ETYP", 10i32.to_le_bytes().to_vec()), sub(b"DATA", f32b(0.0)), sub(b"ENIT", enit)];
+    let mut subs = vec![sub(b"EDID", z(edid)), sub(b"ETYP", etyp.to_le_bytes().to_vec()), sub(b"DATA", f32b(0.0)), sub(b"ENIT", enit)];
     subs.extend(effects.into_iter().flatten());
     record(b"ALCH", 0, fid, &subs)
+}
+
+/// ALCH with ETYP 10 (Chems), DATA, ENIT (value, flags, withdrawal, addiction chance, sound) and effects.
+fn alch(fid: u32, edid: &str, flags: u8, withdrawal: u32, chance: f32, effects: Vec<Vec<fnv_esm::raw::Subrecord>>) -> Vec<u8> {
+    alch_etyp(fid, edid, 10, flags, withdrawal, chance, effects)
 }
 
 /// SPEL with SPIT (type, cost, level, flags) and effects.
@@ -227,6 +233,21 @@ fn plugin_bytes() -> Vec<u8> {
         alch(PSYCHO, "Psycho", 0, 0, 0.0, vec![effect(NAMED_FX, 0, 240, -1), effect(SCRIPT_FX, 0, 240, -1), effect(MOD_STR, 1, 240, 5)]),
         alch(DRBAG, "DrBag", 4, 0, 0.0, vec![effect(LIMB_COND_FX, 36, 0, -1)]),
         alch(HYDRA, "Hydra", 0, 0, 0.0, vec![effect(LIMB_COND_FX, 10, 6, -1)]),
+        // Authentic FalloutNV.esm Stimpak equip type (`ETYP 11` = EQUIP_STIMPAK).
+        alch_etyp(
+            STIM_ETYP11,
+            "StimEtyp11",
+            11,
+            4,
+            0,
+            0.0,
+            vec![
+                effect_if(PARTS, 30, 0, 16, vec![is_hardcore(0.0)]),
+                effect_if(RESTORE_HEALTH, 5, 6, 16, vec![is_hardcore(1.0)]),
+            ],
+        ),
+        // Non-chem food/drink (`ETYP -1`, FoodItem flag) HoT negative control.
+        alch_etyp(FOOD_ETYP_NONE, "FoodEtypNone", -1, 2, 0, 0.0, vec![effect(RESTORE_HEALTH, 5, 6, 16)]),
     ]
     .concat();
     let spels = [
@@ -1385,4 +1406,174 @@ fn temp_effects_hide_usage_monitor_and_inactive_and_report_scaled_magnitude() {
     assert_eq!(run_q(&mut g, "SetFunctionValue (ar_Size (Player.GetTempEffects))"), 1.0, "one active HC stimpak effect");
     let mag = run_q(&mut g, "array_var t\narray_var r\nlet t := Player.GetTempEffects\nlet r := t[0]\nSetFunctionValue (r[2])");
     assert_eq!(mag, 15.0, "GetTempEffects reports scaled magnitude");
+}
+
+#[test]
+fn growing_needs_and_rads_damage_restore_use_damage_pool_not_base() {
+    let f = fixture();
+    let mut g = game(&f);
+    let run_stmt = |g: &mut Game, body: &str| {
+        g.run_source(body, fnv_game::game::RunCtx::default()).unwrap();
+    };
+
+    // 1. DamageAV on Hardcore needs and rads writes to the damage pool while keeping base at 0.
+    run_stmt(
+        &mut g,
+        "Player.DamageAV Dehydration 100\n\
+         Player.DamageAV Hunger 80\n\
+         Player.DamageAV SleepDeprivation 60\n\
+         Player.DamageAV RadiationRads 50\n",
+    );
+    for (code, expected) in [
+        (DEHYDRATION, 100.0),
+        (HUNGER, 80.0),
+        (SLEEP_DEPRIVATION, 60.0),
+        (RAD_LEVEL, 50.0),
+    ] {
+        assert_eq!(av(&mut g, code), expected, "current AV {code}");
+        assert_eq!(
+            fnv_game::functions::actor_value_parts(&mut g, P, code).unwrap(),
+            [0.0, 0.0, expected],
+            "base must stay 0 while damage holds {expected} for AV {code}"
+        );
+    }
+
+    // 2. RestoreAV lowers only the damage pool, clamping at 0 without mutating base.
+    run_stmt(&mut g, "Player.RestoreAV Dehydration 40");
+    assert_eq!(av(&mut g, DEHYDRATION), 60.0);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, DEHYDRATION).unwrap(), [0.0, 0.0, 60.0]);
+    run_stmt(&mut g, "Player.RestoreAV Dehydration 200");
+    assert_eq!(av(&mut g, DEHYDRATION), 0.0);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, DEHYDRATION).unwrap(), [0.0, 0.0, 0.0]);
+
+    // 3. When SetAV wrote a non-zero base, DamageAV raises the damage pool and RestoreAV
+    //    drains the damage pool first before reducing the base toward 0.
+    run_stmt(&mut g, "Player.SetAV Dehydration 120\nPlayer.DamageAV Dehydration 30");
+    assert_eq!(av(&mut g, DEHYDRATION), 150.0);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, DEHYDRATION).unwrap(), [120.0, 0.0, 30.0]);
+    run_stmt(&mut g, "Player.RestoreAV Dehydration 20");
+    assert_eq!(av(&mut g, DEHYDRATION), 130.0);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, DEHYDRATION).unwrap(), [120.0, 0.0, 10.0]);
+    run_stmt(&mut g, "Player.RestoreAV Dehydration 200");
+    assert_eq!(av(&mut g, DEHYDRATION), 0.0);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut g, P, DEHYDRATION).unwrap(), [0.0, 0.0, 0.0]);
+
+    // 4. Hardcore tick raises the damage pool and leaves base at 0.
+    set_actor_value_current(&mut g, P, DEHYDRATION, 0.0).unwrap();
+    g.set_hardcore(true);
+    g.frames(60 * 60);
+    let [base_after, perm_after, dmg_after] = fnv_game::functions::actor_value_parts(&mut g, P, DEHYDRATION).unwrap();
+    assert_eq!((base_after, perm_after), (0.0, 0.0));
+    assert!(dmg_after > 0.0, "Hardcore tick should raise damage pool, got {dmg_after}");
+
+    // 5. God mode still spares RadiationRads from DamageAV.
+    let rads_before = av(&mut g, RAD_LEVEL);
+    g.toggles.god_mode = true;
+    run_stmt(&mut g, "Player.DamageAV RadiationRads 100");
+    assert_eq!(av(&mut g, RAD_LEVEL), rads_before);
+}
+
+#[test]
+fn growing_av_base_survives_restore_and_drains_via_aid_and_restore_av() {
+    let f = fixture();
+    let mut g = game(&f);
+    let run_stmt = |g: &mut Game<'_>, body: &str| {
+        g.run_query(&format!("Begin Function {{}}\n{body}\nEnd\n"), Default::default())
+            .unwrap_or_else(|e| panic!("{body}: {e}"));
+    };
+
+    // Simulate a save with growing AVs in base `actor_values` (from SetAV, .fos AV2, or
+    // an older pre-fix NVForever save), plus an existing `av_damage` on Hunger and a
+    // non-growing Medicine override.
+    run_stmt(
+        &mut g,
+        "Player.SetAV RadiationRads 150\n\
+         Player.SetAV Dehydration 220\n\
+         Player.SetAV Hunger 90\n\
+         Player.DamageAV Hunger 15\n\
+         Player.SetAV SleepDeprivation 40\n\
+         Player.SetAV Medicine 55\n",
+    );
+    let med_before = fnv_game::functions::actor_value_parts(&mut g, P, MEDICINE).unwrap()[0];
+
+    // Save and restore through Game::restore: base overrides must survive untouched.
+    let world_snap = g.world.snapshot();
+    let game_snap = g.snapshot();
+    let restored_world = World::restore(&f.forms, &f.refs, &world_snap).unwrap();
+    let mut restored = Game::restore(&f.data, restored_world, GameConfig::default(), &game_snap).unwrap();
+
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut restored, P, RAD_LEVEL).unwrap(), [150.0, 0.0, 0.0]);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut restored, P, DEHYDRATION).unwrap(), [220.0, 0.0, 0.0]);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut restored, P, HUNGER).unwrap(), [90.0, 0.0, 15.0]);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut restored, P, SLEEP_DEPRIVATION).unwrap(), [40.0, 0.0, 0.0]);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut restored, P, MEDICINE).unwrap()[0], med_before);
+
+    // Aid items drain av_damage first, then fall through to reduce a pre-existing base.
+    // (Medicine=55 scales RADAWAY magnitude 50 -> 120, draining 150 -> 30.)
+    restored.ingest(P, FormId(RADAWAY));
+    let rads_after_aid = fnv_game::functions::actor_value_parts(&mut restored, P, RAD_LEVEL).unwrap();
+    assert_eq!(rads_after_aid, [30.0, 0.0, 0.0]);
+    restored.ingest(P, FormId(BREAD));
+    let [hunger_base, hunger_perm, hunger_dmg] =
+        fnv_game::functions::actor_value_parts(&mut restored, P, HUNGER).unwrap();
+    assert_eq!((hunger_perm, hunger_dmg), (0.0, 0.0));
+    assert!(hunger_base < 90.0 && hunger_base > 0.0, "expected BREAD to drain av_damage then base, got {hunger_base}");
+
+    // RestoreAV also drains through shift_growing_or_base and clamps cleanly at 0.
+    run_stmt(
+        &mut restored,
+        "Player.RestoreAV RadiationRads 200\n\
+         Player.RestoreAV Dehydration 300\n\
+         Player.RestoreAV Hunger 100\n\
+         Player.RestoreAV SleepDeprivation 100\n",
+    );
+    for code in [RAD_LEVEL, DEHYDRATION, HUNGER, SLEEP_DEPRIVATION] {
+        assert_eq!(av(&mut restored, code), 0.0, "drained AV {code}");
+        assert_eq!(fnv_game::functions::actor_value_parts(&mut restored, P, code).unwrap(), [0.0, 0.0, 0.0]);
+    }
+}
+
+#[test]
+fn chemist_doubles_hardcore_stimpak_etyp11_duration_without_changing_non_hardcore() {
+    let f = fixture();
+    let mut g = game(&f);
+    set_actor_value_current(&mut g, P, MEDICINE, 0.0).unwrap();
+    set_actor_value_current(&mut g, P, SURVIVAL, 0.0).unwrap();
+    g.player.perks.insert(FormId(CHEMIST), 1);
+
+    // 1. Non-Hardcore: instant Stimpak (duration 0) stays 30 HP once.
+    g.set_hardcore(false);
+    assert_eq!(g.aid_preview(P, FormId(STIM_ETYP11)), vec![(HEALTH, 30.0)]);
+    add_actor_value_damage(&mut g, P, HEALTH, 80.0);
+    let before = av(&mut g, HEALTH);
+    let instant = g.ingest(P, FormId(STIM_ETYP11));
+    assert_eq!(instant.applied.len(), 1);
+    assert_eq!(instant.applied[0].duration, 0.0);
+    assert!(near(av(&mut g, HEALTH) - before, 30.0));
+
+    // 2. Hardcore: Chemist doubles the 6s HoT on ETYP 11 Stimpak to 12s (5 HP/s * 12s = 60 HP).
+    g.dispel(P, None, |_| true);
+    g.set_hardcore(true);
+    assert_eq!(g.aid_preview(P, FormId(STIM_ETYP11)), vec![(HEALTH, 60.0)]);
+    add_actor_value_damage(&mut g, P, HEALTH, 80.0);
+    let before_hc = av(&mut g, HEALTH);
+    let hc = g.ingest(P, FormId(STIM_ETYP11));
+    assert_eq!(hc.applied.len(), 1);
+    assert_eq!(hc.applied[0].duration, 12.0);
+    assert!(hc.perks.contains(&(FormId(CHEMIST), 25)));
+    g.frames(12 * 60 + 1);
+    assert!(near(av(&mut g, HEALTH) - before_hc, 60.0));
+
+    // 3. Negative control: non-chem food/drink (`ETYP -1`) HoT stays 6s (30 HP) under Chemist
+    // in both `aid_preview` and `ingest`.
+    g.dispel(P, None, |_| true);
+    assert_eq!(g.aid_preview(P, FormId(FOOD_ETYP_NONE)), vec![(HEALTH, 30.0)]);
+    add_actor_value_damage(&mut g, P, HEALTH, 80.0);
+    let before_food = av(&mut g, HEALTH);
+    let food = g.ingest(P, FormId(FOOD_ETYP_NONE));
+    assert_eq!(food.applied.len(), 1);
+    assert_eq!(food.applied[0].duration, 6.0);
+    assert!(!food.perks.contains(&(FormId(CHEMIST), 25)));
+    g.frames(12 * 60 + 1);
+    assert!(near(av(&mut g, HEALTH) - before_food, 30.0));
 }

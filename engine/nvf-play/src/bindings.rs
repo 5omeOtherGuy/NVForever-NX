@@ -174,6 +174,9 @@ pub enum Control {
     /// Toggle the active visual preset on/off (A/B comparison against Default;
     /// `nvforever::tone_presets`), unbound until the player binds it [design].
     ToggleVisualPreset,
+    /// Open and close the visual preset editor (`nvforever::preset_editor`), unbound until
+    /// the player binds it [design].
+    VisualPresetEditor,
     /// Open and close the console (the original's ` key; Stewie's Tweaks iConsoleKey), a
     /// binding like any other [design: owner 2026-11-16: "make the console hotkey and
     /// screenshot hotkey a normal rebindable key"].
@@ -201,7 +204,7 @@ pub enum Control {
 /// maintainer's decision on #3002]; Photo Mode unbound, no key and no controller button,
 /// until the player binds it under Controls, Actions (the pause menu's Photo Mode entry
 /// opens it meanwhile) [design, #3634: the maintainer's decision].
-pub const GAME_CONTROLS: [(Control, &str, u32); 70] = [
+pub const GAME_CONTROLS: [(Control, &str, u32); 71] = [
 
     (Control::Forward, "Forward", 0x0011FF13),
     (Control::Back, "Back", 0x001FFF14),
@@ -271,6 +274,7 @@ pub const GAME_CONTROLS: [(Control, &str, u32); 70] = [
     (Control::Ping, "Ping", 0xFFFFFFFF),
     (Control::Emote, "Emote", 0xFFFFFFFF),
     (Control::ToggleVisualPreset, "Toggle Visual Preset", 0xFFFFFFFF),
+    (Control::VisualPresetEditor, "Visual Preset Editor", 0xFFFFFFFF),
     // Bound by default, as before they were bindings (the keys as the INI codes them).
     (Control::Console, "Console", 0x0029FFFF),
     (Control::Screenshot, "Screenshot", 0x0058FFFF),
@@ -516,16 +520,35 @@ pub fn dik_key(code: u8) -> Option<KeyCode> {
         0x42 => F8,
         0x43 => F9,
         0x44 => F10,
+        0x47 => Numpad7,
+        0x48 => Numpad8,
+        0x49 => Numpad9,
+        0x4A => NumpadSubtract,
+        0x4B => Numpad4,
+        0x4C => Numpad5,
+        0x4D => Numpad6,
+        0x4E => NumpadAdd,
+        0x4F => Numpad1,
+        0x50 => Numpad2,
+        0x51 => Numpad3,
+        0x52 => Numpad0,
+        0x53 => NumpadDecimal,
         0x57 => F11,
         0x58 => F12,
+        0x9C => NumpadEnter,
         0x9D => ControlRight,
+        0xB5 => NumpadDivide,
         0xB8 => AltRight,
+        0xC7 => Home,
         0xC8 => ArrowUp,
         0xC9 => PageUp,
         0xCB => ArrowLeft,
         0xCD => ArrowRight,
+        0xCF => End,
         0xD0 => ArrowDown,
         0xD1 => PageDown,
+        0xD2 => Insert,
+        0xD3 => Delete,
         _ => return None,
     })
 }
@@ -922,6 +945,7 @@ pub fn label(c: Control) -> &'static str {
         Ping => "Ping",
         Emote => "Emote",
         ToggleVisualPreset => "Toggle Visual Preset",
+        VisualPresetEditor => "Visual Preset Editor",
         Console => "Console",
         Screenshot => "Screenshot",
         Accept => "Accept",
@@ -1839,6 +1863,8 @@ pub struct ControlInput<'w, 's> {
     pub touch_switch: Option<Res<'w, crate::pad::TouchDeviceSwitch>>,
     /// Photo mode has the keys (`crate::photo_mode`).
     pub photo: Option<Res<'w, crate::photo_mode::PhotoMode>>,
+    /// A live tool has the screen (`crate::live_tool`).
+    pub live_tool: Option<Res<'w, crate::live_tool::LiveTool>>,
     /// A screen in the world has its controls' keys and buttons ([`AskHold`]).
     pub ask: Option<Res<'w, AskHold>>,
 }
@@ -2132,18 +2158,23 @@ pub(crate) fn pad_binding_held(binding: Option<PadInput>, pads: &crate::pad::Act
 }
 
 impl ControlInput<'_, '_> {
-    /// The free camera or a text field has the keys.
+    /// The free camera, photo mode, a live tool or a text field has the keys.
     pub fn suppressed(&self) -> bool {
-        self.free_cam.as_ref().is_some_and(|f| f.active) || self.photo.as_ref().is_some_and(|p| p.on) || self.captured()
+        self.free_cam.as_ref().is_some_and(|f| f.active) || self.photo.as_ref().is_some_and(|p| p.on) || self.live_tool_holds() || self.captured()
+    }
+
+    /// A live tool has the screen, or closed this frame (`crate::live_tool`).
+    pub fn live_tool_holds(&self) -> bool {
+        self.live_tool.as_ref().is_some_and(|t| t.holds())
     }
 
     /// The one control the free camera leaves to the player: the Pip-Boy glance (G by the player's binding), so the
     /// glance can be raised while the camera watches from outside. Its menu stops the camera flying
     /// (`crate::free_cam::fly`: no other menu open), so the player then walks with W, A, S and D while the
     /// camera stays where it was put, and G puts it down and the camera flies on [design, #5023].
-    /// Photo mode and a text field keep every key.
+    /// Photo mode, a live tool and a text field keep every key.
     pub fn free_cam_passes(&self, c: Control) -> bool {
-        c == Control::PipBoyGlance && self.free_cam.as_ref().is_some_and(|f| f.active) && !self.photo.as_ref().is_some_and(|p| p.on) && !self.captured()
+        c == Control::PipBoyGlance && self.free_cam.as_ref().is_some_and(|f| f.active) && !self.photo.as_ref().is_some_and(|p| p.on) && !self.live_tool_holds() && !self.captured()
     }
 
     /// A text field has the keyboard ([`KeyboardCapture`]).
@@ -2645,6 +2676,10 @@ mod tests {
         assert_eq!(b.pad(Control::ToggleVisualPreset), None);
         assert_eq!(Bindings::by_name("Toggle Visual Preset"), Some(Control::ToggleVisualPreset));
         assert!(with_controls("", &b).contains("Toggle Visual Preset="));
+        assert_eq!(b.get(Control::VisualPresetEditor), Binding::default());
+        assert_eq!(b.pad(Control::VisualPresetEditor), None);
+        assert_eq!(Bindings::by_name("Visual Preset Editor"), Some(Control::VisualPresetEditor));
+        assert!(with_controls("", &b).contains("Visual Preset Editor="));
     }
 
     /// Sprint (#3000, the maintainer's decision on #3002): no key and no button by default, and
@@ -2827,6 +2862,26 @@ Rumble=1"), "{text}");
         assert!(!c.just_pressed(Control::Forward) && !c.pressed(Control::Forward), "W flies the camera");
         app.world_mut().resource_mut::<KeyboardCapture>().0 = true;
         assert!(!sys.get(app.world()).unwrap().just_pressed(Control::PipBoyGlance), "a text field keeps every key");
+    }
+
+    /// A live tool (nvforever's visual preset editor) holds every play control while open
+    /// and for the rest of the frame it closes in (`crate::live_tool`).
+    #[test]
+    fn a_live_tool_holds_every_play_control() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>().init_resource::<ButtonInput<MouseButton>>().init_resource::<Bindings>().init_resource::<crate::live_tool::LiveTool>();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyW);
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        let mut sys = bevy::ecs::system::SystemState::<ControlInput>::new(app.world_mut());
+        assert!(sys.get(app.world()).unwrap().just_pressed(Control::Forward));
+        app.world_mut().resource_mut::<crate::live_tool::LiveTool>().open("test");
+        let c = sys.get(app.world()).unwrap();
+        assert!(c.suppressed());
+        for k in [Control::Forward, Control::Use] {
+            assert!(!c.pressed(k) && !c.just_pressed(k), "{k:?}");
+        }
+        app.world_mut().resource_mut::<crate::live_tool::LiveTool>().close();
+        assert!(sys.get(app.world()).unwrap().suppressed(), "held for the rest of the closing frame");
     }
 
     #[test]

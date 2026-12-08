@@ -87,6 +87,7 @@ struct AirUniform {
 @group(0) @binding(2) var volume: texture_3d<f32>;
 @group(0) @binding(3) var volume_sampler: sampler;
 @group(0) @binding(4) var<uniform> air: AirUniform;
+@if(AIR_PHYSICAL_HDR) @group(1) @binding(0) var local_volume: texture_3d<f32>;
 
 // The views' codes (medium_air.rs `AirView::code`).
 const VIEW_NONE: u32 = 0u;
@@ -222,6 +223,9 @@ fn air_lookup(uv: vec2<f32>, c: f32) -> vec4<f32> {
     let w = (max(cc, 1.0) - 0.5) / nz;
     return textureSampleLevel(volume, volume_sampler, vec3<f32>(uv, w), 0.0) * min(cc, 1.0);
 }
+
+@if(AIR_PHYSICAL_HDR) fn air_lookup_local(uv: vec2<f32>, c: f32) -> vec4<f32> { let nz = air.grid.z; let cc = clamp(c, 0.0, nz); let w = (max(cc, 1.0) - 0.5) / nz; let v = textureSampleLevel(local_volume, volume_sampler, vec3<f32>(uv, w), 0.0); let frac = min(cc, 1.0); return vec4<f32>(v.rgb * frac, mix(1.0, clamp(v.a, 0.0, 1.0), frac)); }
+@if(!AIR_PHYSICAL_HDR) fn air_lookup_local(uv: vec2<f32>, c: f32) -> vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
 
 // The sums in front of a sample: at its slice coordinate, the grid's end's beyond it.
 fn air_sums(uv: vec2<f32>, s: AirSample) -> vec4<f32> {
@@ -391,6 +395,85 @@ fn air_pixel(px: AirPixel, pixel: vec2<i32>) -> vec4<f32> {
     return sum / f32(count);
 }
 
+// Physical linear HDR sample integration (AIR_PHYSICAL_HDR): replaces the display-gamma
+// fog re-shading and SDR AIR_BRIGHT_TO clamp with linear HDR Mie forward-scattered shafts
+// and shadowed air attenuation before Physical HDR bloom and tonemapping [design].
+fn air_result_physical_hdr(px: AirPixel, s: AirSample, vbar: f32, src_lin: vec3<f32>, phase_mie: f32, scatter_rgb: vec3<f32>) -> vec4<f32> {
+    let f_near = air_near_share(s.distance, px.ray_len);
+    let t = air_sample_blend(air_far_blend(s), f_near);
+    let d_frac = clamp(min(s.distance, air.grid.w * px.ray_len) / max(air.grid.w, 1.0), 0.0, 1.0);
+    let optical = max(f_near, d_frac * 0.30);
+    let shadow_deficit = clamp((px.v_ref - vbar) / max(px.v_ref, 0.25), 0.0, 1.0);
+    let shadow_atten = 1.0 - shadow_deficit * clamp(optical * px.scale * (1.0 - 0.75 * t) * 0.16, 0.0, 0.15);
+    let beam = pow(clamp(vbar, 0.0, 1.0), 1.35);
+    let sky_taper = mix(1.0, 0.34, t);
+    let shaft_gain = px.scale * optical * sky_taper * beam * phase_mie * 0.28;
+    let out_rgb = air_held(src_lin * shadow_atten + scatter_rgb * shaft_gain);
+    let delta_luma = dot(out_rgb - src_lin, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return vec4<f32>(out_rgb, delta_luma);
+}
+
+fn air_pixel_physical_hdr(px: AirPixel, pixel: vec2<i32>, src_lin: vec3<f32>, cos_theta: f32) -> vec4<f32> {
+    let sun_on = air.light.w > 0.5 && air.fog_colour.w > 0.5;
+    let mie_fwd = min(air_lobe(0.82, cos_theta), 16.0);
+    let mie_broad = air_lobe(0.30, cos_theta);
+    let phase_mie = 0.68 * mie_fwd + 0.32 * mie_broad;
+    let up = clamp(air.light.y, 0.0, 1.0);
+    let golden = 1.0 - smoothstep(0.04, 0.52, up);
+    let fog_lin = max(air.fog_colour.rgb, vec3<f32>(0.015));
+    let fog_luma = dot(fog_lin, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let day_factor = smoothstep(0.025, 0.14, fog_luma);
+    let warm_sun = mix(vec3<f32>(1.15, 1.04, 0.90), vec3<f32>(1.75, 1.02, 0.48), golden);
+    let scatter_rgb = mix(fog_lin, fog_lin * warm_sun, 0.80 * day_factor);
+    let count = air_samples();
+    var lo = min(air_sample_at(pixel, 0u, px.ray_len).view_depth, air.grid.w);
+    var hi = lo;
+    for (var i = 1u; i < count; i += 1u) {
+        let z = min(air_sample_at(pixel, i, px.ray_len).view_depth, air.grid.w);
+        lo = min(lo, z);
+        hi = max(hi, z);
+    }
+    let one_tap = hi - lo <= AIR_AGREE_SLICES * air_slice_width(lo);
+    var shared_vbar = 1.0;
+    var shared_local = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    if one_tap {
+        let c_hi = air_coord(min(hi, air.grid.w));
+        if sun_on {
+            let nm = air_lookup(px.uv, c_hi);
+            shared_vbar = air_lit_fraction(nm.r, nm.g);
+        }
+        shared_local = air_lookup_local(px.uv, c_hi);
+    }
+    var sum = vec4<f32>(0.0);
+    for (var i = 0u; i < count; i += 1u) {
+        let s = air_sample_at(pixel, i, px.ray_len);
+        var vbar = shared_vbar;
+        var local_vol = shared_local;
+        if !one_tap {
+            let c_s = air_coord(min(s.view_depth, air.grid.w));
+            if sun_on {
+                let nm = air_lookup(px.uv, c_s);
+                vbar = air_lit_fraction(nm.r, nm.g);
+            }
+            local_vol = air_lookup_local(px.uv, c_s);
+        }
+        if sun_on {
+            let res = air_result_physical_hdr(px, s, vbar, src_lin, phase_mie, scatter_rgb);
+            let out_rgb = air_held(res.rgb * local_vol.a + local_vol.rgb);
+            let delta_luma = dot(out_rgb - src_lin, vec3<f32>(0.2126, 0.7152, 0.0722));
+            sum += vec4<f32>(out_rgb, delta_luma);
+        } else {
+            let out_rgb = air_held(src_lin * local_vol.a + local_vol.rgb);
+            let delta_luma = dot(out_rgb - src_lin, vec3<f32>(0.2126, 0.7152, 0.0722));
+            sum += vec4<f32>(out_rgb, delta_luma);
+        }
+    }
+    return sum / f32(count);
+}
+
+@if(!AIR_PHYSICAL_HDR) fn air_compose_pixel(px: AirPixel, pixel: vec2<i32>, src_lin: vec3<f32>, cos_theta: f32) -> vec4<f32> { return air_pixel(px, pixel); }
+@if(AIR_PHYSICAL_HDR) fn air_compose_pixel(px: AirPixel, pixel: vec2<i32>, src_lin: vec3<f32>, cos_theta: f32) -> vec4<f32> { return air_pixel_physical_hdr(px, pixel, src_lin, cos_theta); }
+
 // FLOOR from the uniform's light.w (medium_air.rs `floor_from_flag`).
 fn air_floor() -> f32 {
     return clamp(2.0 - air.light.w, 0.0, 1.0);
@@ -435,7 +518,8 @@ fn air_compose(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if code == VIEW_NONE || code == VIEW_DELTA || code == VIEW_RAYS {
         // The phase of the pixel's own ray against the light, applied once (floored).
         let ray_world = (air.world_from_view * vec4<f32>(ray_view, 0.0)).xyz;
-        let p = air_phase(dot(ray_world / ray_len, air.light.xyz));
+        let cos_theta = dot(ray_world / ray_len, air.light.xyz);
+        let p = air_phase(cos_theta);
         var px: AirPixel;
         px.uv = uv;
         px.ray_len = ray_len;
@@ -443,11 +527,12 @@ fn air_compose(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         px.v_ref = air_reference();
         px.scale = air.phase2.z * air_deck_share();
         // Held before the transfer: an infinity times a scalar of 0 would be no number.
+        let src_held = air_held(src.rgb);
         px.src_d = pow(air_held(src.rgb), vec3<f32>(1.0 / DISPLAY_GAMMA));
         px.fog_d = pow(max(air.fog_colour.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / DISPLAY_GAMMA));
         px.src_peak = max(px.src_d.r, max(px.src_d.g, px.src_d.b));
         px.fog_peak = max(px.fog_d.r, max(px.fog_d.g, px.fog_d.b));
-        let result = air_pixel(px, pixel);
+        let result = air_compose_pixel(px, pixel, src_held, cos_theta);
         if code == VIEW_DELTA {
             return vec4<f32>(air_held(air_grey(0.5 + result.w * DELTA_GAIN)), 1.0);
         }

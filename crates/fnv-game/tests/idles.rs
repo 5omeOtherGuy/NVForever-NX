@@ -655,6 +655,8 @@ fn temp_cloned_idles_admit_force_play_idle_and_preserve_clone_identity_and_paths
         XVal::Str("Owned\\Inject.kf".into()),
     );
     fnv_game::nvse::call(&mut g, &Default::default(), "playidleex", Some(actor), &[XVal::Ref(clone2.0)]).unwrap().unwrap();
+    // Same-frame IsIdlePlayingEx sees the just-requested idle before the animating layer drains idle_requests.
+    assert_eq!(fnv_game::nvse::call(&mut g, &Default::default(), "isidleplayingex", Some(actor), &[XVal::Ref(clone2.0)]).unwrap().unwrap(), XVal::Num(1.0));
     assert_eq!(asked(&mut g), [(ACTOR, clone2.0, IdleSource::Script)]);
 
     // Clearing the clone's animation path to an empty or non-.kf string causes ask_idle to refuse it.
@@ -804,4 +806,145 @@ fn force_play_and_stop_idle_respect_player_pov_argument() {
     // ForceStopIdle without playerPOV (or StopIdle) queues a normal full stop.
     fnv_game::nvse::call(&mut g, &Default::default(), "forcestopidle", Some(me), &[]).unwrap().unwrap();
     assert_eq!(g.gaps.idle_stops, vec![me]);
+}
+
+#[test]
+fn is_idle_playing_ex_tracks_same_frame_replacement_stop_and_drain() {
+    use fnv_script::vm::XVal;
+
+    let f = fixture();
+    let mut g = game(&f);
+    let actor = FormId(ACTOR);
+    let other = FormId::PLAYER_REF;
+    let idle_a = FormId(IDLE_SIT);
+    let idle_b = FormId(IDLE_WAKE);
+
+    let is_ex = |g: &mut Game, who: FormId, idle: FormId| {
+        fnv_game::nvse::call(g, &Default::default(), "isidleplayingex", Some(who), &[XVal::Ref(idle.0)]).unwrap().unwrap()
+    };
+
+    // Same-frame PlayIdleEx is visible to IsIdlePlayingEx before drain, while vanilla
+    // idle_playing stays None until the animating layer drains the request.
+    fnv_game::nvse::call(&mut g, &Default::default(), "playidleex", Some(actor), &[XVal::Ref(idle_a.0)]).unwrap().unwrap();
+    assert_eq!(is_ex(&mut g, actor, idle_a), XVal::Num(1.0));
+    assert_eq!(g.idle_playing(actor), None);
+
+    // PlayIdleEx A -> PlayIdleEx B replaces A even if A was previously reported playing.
+    g.set_idle_playing(actor, Some(idle_a));
+    fnv_game::nvse::call(&mut g, &Default::default(), "playidleex", Some(actor), &[XVal::Ref(idle_b.0)]).unwrap().unwrap();
+    assert_eq!(is_ex(&mut g, actor, idle_a), XVal::Num(0.0));
+    assert_eq!(is_ex(&mut g, actor, idle_b), XVal::Num(1.0));
+
+    // Actor-wide StopIdle clears only the subject's pending requests.
+    g.set_idle_playing(actor, None);
+    g.clear_pending_idle_requests(actor);
+    fnv_game::nvse::call(&mut g, &Default::default(), "playidleex", Some(actor), &[XVal::Ref(idle_a.0)]).unwrap().unwrap();
+    fnv_game::nvse::call(&mut g, &Default::default(), "playidleex", Some(other), &[XVal::Ref(idle_b.0)]).unwrap().unwrap();
+    assert_eq!(is_ex(&mut g, actor, idle_a), XVal::Num(1.0));
+    assert_eq!(is_ex(&mut g, other, idle_b), XVal::Num(1.0));
+    fnv_game::nvse::call(&mut g, &Default::default(), "stopidle", Some(actor), &[]).unwrap().unwrap();
+    assert_eq!(is_ex(&mut g, actor, idle_a), XVal::Num(0.0));
+    assert_eq!(is_ex(&mut g, other, idle_b), XVal::Num(1.0));
+
+    // POV-scoped ForceStopIdle preserves pending requests; actor-wide ForceStopIdle clears them.
+    fnv_game::nvse::call(&mut g, &Default::default(), "forcestopidle", Some(other), &[XVal::Num(1.0)]).unwrap().unwrap();
+    assert_eq!(is_ex(&mut g, other, idle_b), XVal::Num(1.0));
+    fnv_game::nvse::call(&mut g, &Default::default(), "forcestopidle", Some(other), &[]).unwrap().unwrap();
+    assert_eq!(is_ex(&mut g, other, idle_b), XVal::Num(0.0));
+
+    // StopIdle -> PlayIdleEx B reports B as active.
+    fnv_game::nvse::call(&mut g, &Default::default(), "playidleex", Some(actor), &[XVal::Ref(idle_b.0)]).unwrap().unwrap();
+    assert_eq!(is_ex(&mut g, actor, idle_b), XVal::Num(1.0));
+
+    // RefreshIdle 1 clears the pending request too (while RefreshIdle 0 leaves it).
+    fnv_game::nvse::call(&mut g, &Default::default(), "refreshidle", Some(actor), &[XVal::Num(0.0)]).unwrap().unwrap();
+    assert_eq!(is_ex(&mut g, actor, idle_b), XVal::Num(1.0));
+    fnv_game::nvse::call(&mut g, &Default::default(), "refreshidle", Some(actor), &[XVal::Num(1.0)]).unwrap().unwrap();
+    assert_eq!(is_ex(&mut g, actor, idle_b), XVal::Num(0.0));
+
+    // Post-drain clearing falls back to animating-layer idle_playing.
+    fnv_game::nvse::call(&mut g, &Default::default(), "playidleex", Some(actor), &[XVal::Ref(idle_b.0)]).unwrap().unwrap();
+    assert_eq!(is_ex(&mut g, actor, idle_b), XVal::Num(1.0));
+    let _ = std::mem::take(&mut g.idle_requests);
+    assert_eq!(is_ex(&mut g, actor, idle_b), XVal::Num(0.0));
+    g.set_idle_playing(actor, Some(idle_b));
+    assert_eq!(is_ex(&mut g, actor, idle_b), XVal::Num(1.0));
+}
+
+#[test]
+fn is_idle_playing_ex_sees_waiting_script_idles_without_affecting_vanilla_idle_queries() {
+    use fnv_game::cond::{Cmp, Condition, Operand, RunOn};
+    use fnv_script::vm::XVal;
+
+    let f = fixture();
+    let mut g = game(&f);
+    let player = FormId::PLAYER_REF;
+    let idle_a = FormId(IDLE_SIT);
+    let idle_b = FormId(IDLE_WAKE);
+
+    let is_ex = |g: &mut Game, who: FormId, idle: FormId| {
+        fnv_game::nvse::call(g, &Default::default(), "isidleplayingex", Some(who), &[XVal::Ref(idle.0)]).unwrap().unwrap()
+    };
+    let is_player_idle = |g: &mut Game, idle: FormId| {
+        fnv_game::nvse::call(g, &Default::default(), "isplayeridleplaying", Some(player), &[XVal::Ref(idle.0)]).unwrap().unwrap()
+    };
+    let is_vanilla_idle = |g: &mut Game, who: FormId| {
+        // Condition index 0x0070 (opcode 0x1070) = IsIdlePlaying.
+        let cond = [Condition {
+            cmp: Cmp::Eq,
+            or: false,
+            run_on: RunOn::Subject,
+            function: 0x0070,
+            params: Vec::new(),
+            rhs: Operand::Value(1.0),
+        }];
+        g.conditions_pass(&cond, Some(who), None, "test IsIdlePlaying")
+    };
+    let is_last_idle = |g: &mut Game, who: FormId, idle: FormId| {
+        let cond = [Condition {
+            cmp: Cmp::Eq,
+            or: false,
+            run_on: RunOn::Subject,
+            function: fnv_game::idles::IS_LAST_IDLE_PLAYED,
+            params: vec![fnv_script::vm::ArgValue::Value(fnv_script::vm::Value::Ref(idle.0))],
+            rhs: Operand::Value(1.0),
+        }];
+        g.conditions_pass(&cond, Some(who), None, "test IsLastIdlePlayed")
+    };
+
+    // 1. While a script idle is waiting for its .kf load, IsIdlePlayingEx reports 1,
+    //    while vanilla IsIdlePlaying, IsLastIdlePlayed, and IsPlayerIdlePlaying stay 0.
+    g.set_waiting_script_idles([(player, idle_b)]);
+    assert_eq!(g.waiting_script_idle(player), Some(idle_b));
+    assert_eq!(is_ex(&mut g, player, idle_b), XVal::Num(1.0));
+    assert_eq!(is_ex(&mut g, player, idle_a), XVal::Num(0.0));
+    assert!(!is_vanilla_idle(&mut g, player));
+    assert!(!is_last_idle(&mut g, player, idle_b));
+    assert_eq!(is_player_idle(&mut g, idle_b), XVal::Num(0.0));
+
+    // 2. If a prior idle actually played and then ended, a later waiting script idle
+    //    must NOT overwrite last_idle.
+    g.set_idle_playing(player, Some(idle_a));
+    assert!(is_vanilla_idle(&mut g, player));
+    g.set_idle_playing(player, None);
+    assert!(!is_vanilla_idle(&mut g, player));
+    assert!(is_last_idle(&mut g, player, idle_a));
+    g.set_waiting_script_idles([(player, idle_b)]);
+    assert_eq!(is_ex(&mut g, player, idle_b), XVal::Num(1.0));
+    assert!(!is_vanilla_idle(&mut g, player));
+    assert!(is_last_idle(&mut g, player, idle_a));
+    assert!(!is_last_idle(&mut g, player, idle_b));
+    assert_eq!(is_player_idle(&mut g, idle_b), XVal::Num(0.0));
+
+    // 3. Same-frame StopIdle clears the waiting script idle immediately.
+    fnv_game::nvse::call(&mut g, &Default::default(), "stopidle", Some(player), &[]).unwrap().unwrap();
+    assert_eq!(g.waiting_script_idle(player), None);
+    assert_eq!(is_ex(&mut g, player, idle_b), XVal::Num(0.0));
+
+    // 4. Clearing the waiting snapshot (e.g. drive pass after load/expiry) clears it cleanly.
+    g.set_waiting_script_idles([(player, idle_b)]);
+    assert_eq!(is_ex(&mut g, player, idle_b), XVal::Num(1.0));
+    g.set_waiting_script_idles([]);
+    assert_eq!(g.waiting_script_idle(player), None);
+    assert_eq!(is_ex(&mut g, player, idle_b), XVal::Num(0.0));
 }

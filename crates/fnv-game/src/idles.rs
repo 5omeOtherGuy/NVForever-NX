@@ -318,6 +318,39 @@ impl<'a> Game<'a> {
         self.extra.get(&actor).and_then(|e| e.idle)
     }
 
+    /// The latest special idle queued for `actor` this frame before the animating layer
+    /// drains [`Game::idle_requests`] [design]. Used by JIP LN's `IsIdlePlayingEx` so
+    /// same-frame `PlayIdleEx` -> `IsIdlePlayingEx` sequences observe the latest requested
+    /// idle before animation drain [hypothesis], while vanilla `IsIdlePlaying` keeps its
+    /// animating-layer check.
+    pub fn pending_idle_request(&self, actor: FormId) -> Option<FormId> {
+        self.idle_requests.iter().rev().find(|r| r.actor == actor).map(|r| r.idle)
+    }
+
+    /// Drop any queued or async-loading special-idle requests for `actor` [design].
+    pub fn clear_pending_idle_requests(&mut self, actor: FormId) {
+        self.idle_requests.retain(|r| r.actor != actor);
+        self.waiting_script_idles.remove(&actor);
+    }
+
+    /// Publish the script-requested special idles still waiting on async `.kf` loading in
+    /// the animating layer [design]. Replaces the previous snapshot each `drive` pass;
+    /// does not touch `idle_playing` or `last_idle`.
+    pub fn set_waiting_script_idles(&mut self, waiting: impl IntoIterator<Item = (FormId, FormId)>) {
+        self.waiting_script_idles.clear();
+        self.waiting_script_idles.extend(waiting);
+    }
+
+    /// The script-requested special idle currently waiting on async `.kf` loading for
+    /// `actor`, as last published by the animating layer [design]. Read only by JIP LN's
+    /// `IsIdlePlayingEx` so the async load window does not report `0` [hypothesis: the
+    /// original's behaviour during a clip load is unobserved], while vanilla
+    /// `IsIdlePlaying`, `IsLastIdlePlayed`, and `IsPlayerIdlePlaying` read only
+    /// [`Game::idle_playing`] / `last_idle`.
+    pub fn waiting_script_idle(&self, actor: FormId) -> Option<FormId> {
+        self.waiting_script_idles.get(&actor).copied()
+    }
+
     /// The actor's current package and its idle collection, when it has one with idles
     /// in it (the package the actor last chose; nothing is evaluated).
     pub fn package_idles(&self, actor: FormId) -> Option<(FormId, &'a IdleCollection)> {
@@ -1103,5 +1136,34 @@ mod tests {
         // 9's previous is not a sibling: it starts a chain of its own, after 4's.
         assert_eq!(t[&Some(FormId(1))], vec![FormId(4), FormId(2), FormId(3), FormId(9)]);
         assert!(!t.contains_key(&Some(FormId(2))));
+    }
+
+    #[test]
+    fn waiting_script_idles_do_not_pollute_idle_playing_or_last_idle() {
+        let plugins: &[fnv_esm::Plugin] = &[];
+        let lo = fnv_esm::LoadOrder::new(plugins).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = fnv_esm::Schema::load_dir(root.join("fnv")).unwrap();
+        let path = root.join("script/functions.json");
+        let catalog: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let forms = fnv_sim::FormStore::build(&lo, &schema);
+        let refs = fnv_sim::RefTable::build(&lo, &schema);
+        let data = crate::data::GameData::build(&lo, &schema, fnv_script::FunctionTable::load(&path).unwrap(), &catalog, &refs);
+        let mut g = Game::new(&data, fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default()), crate::game::GameConfig::default());
+        let actor = FormId(0xFF00_0010);
+        let idle = FormId(0xFF00_0020);
+
+        g.set_waiting_script_idles([(actor, idle)]);
+        assert_eq!(g.waiting_script_idle(actor), Some(idle));
+        assert_eq!(g.idle_playing(actor), None);
+        assert_eq!(is_last_idle_played(&g, Some(actor), &[ArgValue::Value(Value::Ref(idle.0))]), 0.0);
+
+        g.clear_pending_idle_requests(actor);
+        assert_eq!(g.waiting_script_idle(actor), None);
+
+        g.set_waiting_script_idles([(actor, idle)]);
+        assert_eq!(g.waiting_script_idle(actor), Some(idle));
+        g.set_waiting_script_idles([]);
+        assert_eq!(g.waiting_script_idle(actor), None);
     }
 }

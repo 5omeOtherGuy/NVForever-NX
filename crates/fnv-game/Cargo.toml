@@ -9,6 +9,7 @@ autotests = false
 
 [dependencies]
 fnv-esm = { path = "../fnv-esm" }
+fnv-nav = { path = "../fnv-nav" }
 fnv-sim = { path = "../fnv-sim" }
 fnv-world = { path = "../fnv-world" }
 fnv-script = { path = "../fnv-script" }
@@ -71,6 +72,10 @@ path = "tests/jg9.rs"
 [[test]]
 name = "nvse_itr1"
 path = "tests/nvse_itr1.rs"
+
+[[test]]
+name = "itr_spawn_temp_particle"
+path = "tests/itr_spawn_temp_particle.rs"
 
 [[test]]
 name = "array_file"

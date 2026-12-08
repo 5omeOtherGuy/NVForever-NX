@@ -811,6 +811,9 @@ impl Gen<'_> {
                 }
             }
             let enc = match f.opcode {
+                // A source-only signature takes a string expression, including a string variable.
+                Some(o) if self.table.get(o).is_some_and(|f| f.native_decode_deferred)
+                    && self.table.param_enc(o, args.len()) == ParamEnc::String => ParamEnc::Value,
                 Some(o) => self.table.param_enc(o, args.len()),
                 None if self.axis_param(f, args.len()) => ParamEnc::Axis,
                 None if self.anim_group_param(f, args.len())

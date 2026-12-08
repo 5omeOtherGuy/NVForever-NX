@@ -18,6 +18,15 @@
 //! (docs/design/coop-quest-sync.md; the choices live in `crate::coop_progress`, which
 //! fills [`QuestSyncView`]).
 //!
+//! **The Lobby menu** ([`Mode::Options`]): the pause menu's Lobby entry, between Co-op and
+//! Photo Mode (shown while the Co-op switch is on), opens it; Back closes it to the pause menu. It has three tabs, Gameplay, Progression and Social
+//! (`crate::lobby_settings` holds the rows and says which tab each is on). The host edits
+//! Gameplay and Progression; a guest sees the host's values there, greyed with "Set by the
+//! host." A guest changes exactly two things: its own progression switch (Quest Sync, and
+//! the Questlines it sits out, on Progression) and its emotes (the Emotes button on Social,
+//! which also holds the host's games options). Every change is kept at once, the host's and
+//! the player's own alike, in that player's own files.
+//!
 //! The host's screen also lists the players asking to join by online code (Let In, Turn
 //! Away: the "Ask before players join" setting) and, for each guest, Kick (removed now) and
 //! Ban (removed, and kept out while the lobby lasts) [design: docs/design/coop-networking.md
@@ -46,8 +55,12 @@
 //! join's on the Join screen), `browse` (the Browse tab), `refresh`, `search=<text>`,
 //! `sort=<column>` (Name, Location, Players, Ping or Region; again: the other way),
 //! `row=<n>` (open the n-th row shown, from 0), `join-row`, `favourite`, `report`,
-//! `report-yes`, `report-no`; for the host, `admit` / `turn-away` (the first player asking
-//! to join; nothing when none asks) and `kick` / `ban` (its first guest).
+//! `report-yes`, `report-no`, `last` (the last button chosen: a page taller than the view
+//! scrolls to it); `lobby` (the pause menu's Lobby entry, which opens the Lobby
+//! menu), `tab=gameplay|progression|social` (a tab of that menu) and `setting=<key>=<value>`
+//! (a row of the Lobby menu set as a press sets it, kept in `coop-lobby.ini`); for the host,
+//! `admit` / `turn-away` (the first player asking to join; nothing when none asks) and
+//! `kick` / `ban` (its first guest).
 
 use crate::interface::{amber, bc_supported, u};
 use crate::start_menu::{color, highlight, text, wrapped, Faces, Shade, ITEM, LINE};
@@ -64,6 +77,8 @@ use nvf_assets::GameData;
 const WIDTH: f32 = 1040.0;
 const TOP: f32 = 150.0;
 const PAD: f32 = 24.0;
+/// The room kept under the panel when the screen is taller than the view [design].
+const BOTTOM: f32 = 24.0;
 /// Small print's line step.
 const STEP: f32 = 30.0;
 /// Players a lobby takes: the host and `nvf_coop::net::MAX_GUESTS` guests (nvforever's
@@ -76,6 +91,7 @@ const TITLE: &str = "Co-op";
 /// The Questlines menu's rows shown at once; Up and Down scroll the rest [design].
 const LINE_ROWS: usize = 12;
 /// The Emotes menu's rows shown at once, headings included.
+/// [design: ten rows fit the menu's panel under its title and the Back button.]
 const EMOTE_ROWS: usize = 10;
 /// The code box's place among the Code tab's buttons ([`join_acts`]): chosen as the
 /// Join screen opens.
@@ -211,9 +227,35 @@ enum Sink {
 pub enum Mode {
     Host,
     Join,
-    /// The pause menu's Lobby page: the options of the session (emotes, progression, who may
-    /// kill NPCs in conversation) [design: our own words].
+    /// The Lobby menu, opened by the pause menu's Lobby entry: the session's options on
+    /// three tabs ([`LobbyTab`]) [design].
     Options,
+}
+
+/// The Lobby menu's tabs; each is a section of `crate::lobby_settings`' table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LobbyTab {
+    #[default]
+    Gameplay,
+    Progression,
+    Social,
+}
+
+impl LobbyTab {
+    pub const ALL: [LobbyTab; 3] = [LobbyTab::Gameplay, LobbyTab::Progression, LobbyTab::Social];
+
+    /// The table's section for the tab (and its key for the test aid).
+    pub fn section(self) -> &'static str {
+        match self {
+            LobbyTab::Gameplay => "Gameplay",
+            LobbyTab::Progression => "Progression",
+            LobbyTab::Social => "Social",
+        }
+    }
+
+    fn by_name(n: &str) -> Option<LobbyTab> {
+        LobbyTab::ALL.into_iter().find(|t| t.section().eq_ignore_ascii_case(n.trim()))
+    }
 }
 
 /// What the screen asks of the network side.
@@ -375,27 +417,6 @@ pub fn toggle_coop(world: &mut World) {
     }
 }
 
-/// The Lobby page's kill switch: the settings row flipped, and kept in the settings file.
-fn toggle_kill_talk(world: &mut World) {
-    let row = world.get_resource::<crate::settings::Settings>().and_then(|s| s.index("kill-in-conversation"));
-    if let Some(i) = row {
-        crate::settings::flip(world, i);
-    } else if let Some(mut t) = world.get_resource_mut::<crate::coop_talk::TalkGuard>() {
-        t.players_may_kill = !t.players_may_kill;
-    }
-}
-
-/// The Lobby page's extra-games switch: the settings row flipped, and kept in the settings file.
-fn toggle_extra_games(world: &mut World) {
-    let row = world.get_resource::<crate::settings::Settings>().and_then(|s| s.index(crate::extra_games::KEY));
-    if let Some(i) = row {
-        crate::settings::flip(world, i);
-    } else if let Some(mut g) = world.get_resource_mut::<crate::extra_games::ExtraGames>() {
-        let on = !g.own();
-        g.set_own(on);
-    }
-}
-
 /// The screen: which is up, what is typed.
 #[derive(Resource, Default)]
 pub struct LobbyScreen {
@@ -426,11 +447,11 @@ pub struct LobbyScreen {
     emotes: Option<Option<usize>>,
     loadout: [Option<usize>; crate::emotes::SLOTS],
     installed: Vec<usize>,
-    /// "Players can kill NPCs in conversation" as of this frame, and the switch asked for.
-    kill_talk: bool,
-    kill_ask: bool,
-    extra_games: bool,
-    extra_ask: bool,
+    /// The Lobby menu's tab, its rows as of this frame (`crate::lobby_settings::views`), and a
+    /// row's new value asked for by a press (key, text): kept by [`input`] next frame.
+    lobby_tab: LobbyTab,
+    rows: Vec<crate::lobby_settings::RowView>,
+    set_ask: Option<(String, String)>,
     /// A change of the wheel's loadout asked for (slot, the emote put in it or None to
     /// empty it), made by [`input`] next frame.
     edit: Option<(usize, Option<usize>)>,
@@ -447,6 +468,11 @@ pub struct LobbyScreen {
     descending: bool,
     row: Option<String>,
     reporting: bool,
+    /// The first piece shown when the screen is taller than the view (the title stays), moved
+    /// by the wheel and by choosing a button out of sight, and the button the window last
+    /// followed.
+    scroll: usize,
+    followed: Option<Act>,
 }
 
 impl LobbyScreen {
@@ -461,10 +487,19 @@ impl LobbyScreen {
         self.tab = Tab::Code;
         self.row = None;
         self.reporting = false;
+        self.scroll = 0;
+        self.followed = None;
         if mode == Mode::Join {
             self.selected = CODE_AT;
         }
         self.opened = self.frame;
+    }
+
+    /// The pause menu's Lobby entry: the Lobby menu, on the tab it was left on.
+    pub fn open_lobby_settings(&mut self) {
+        let tab = self.lobby_tab;
+        self.open(Mode::Options);
+        self.lobby_tab = tab;
     }
 
     pub fn is_open(&self) -> bool {
@@ -547,9 +582,11 @@ enum Act {
     Slot(usize),
     Equip(usize),
     EmptySlot,
-    /// The Lobby page's "Players can kill NPCs in conversation" switch (the host's).
-    KillTalk,
-    ExtraGames,
+    /// The pause menu's Lobby entry, the Lobby menu's tabs and its rows (the n-th of
+    /// `crate::lobby_settings::ROWS`).
+    Lobby,
+    Pane(LobbyTab),
+    Setting(usize),
 }
 
 pub struct LobbyPlugin;
@@ -586,15 +623,27 @@ fn guest_menus(screen: &LobbyScreen, state: &LobbyState) -> bool {
     state.guest && matches!(screen.mode, Some(Mode::Host | Mode::Options))
 }
 
-/// The Lobby page's buttons: Emotes, a guest's quest sync, the kill switch (the host's), Back.
+/// The rows on the Lobby menu's tab `tab`: their place in [`crate::lobby_settings::ROWS`]
+/// and view. A guest in a session with a character has Quest Sync in place of the progression
+/// row (the same answer).
+fn tab_rows<'a>(screen: &'a LobbyScreen, state: &LobbyState, tab: LobbyTab) -> Vec<&'a crate::lobby_settings::RowView> {
+    let sync_button = tab == LobbyTab::Progression && state.guest && screen.sync.guest;
+    screen.rows.iter().filter(|v| crate::lobby_settings::ROWS[v.row].section == tab.section()).filter(|v| !(sync_button && crate::lobby_settings::ROWS[v.row].personal)).collect()
+}
+
+/// The Lobby menu's buttons: the tabs, then the tab's own: its rows that can be changed
+/// (greyed ones are not buttons), a guest's Quest Sync and Questlines on Progression, Emotes
+/// on Social, then Back.
 fn option_acts(screen: &LobbyScreen, state: &LobbyState) -> Vec<Act> {
-    let mut v = vec![Act::Emotes];
-    if state.guest && screen.sync.guest {
+    let mut v: Vec<Act> = LobbyTab::ALL.map(Act::Pane).to_vec();
+    let tab = screen.lobby_tab;
+    if tab == LobbyTab::Progression && state.guest && screen.sync.guest {
         v.extend([Act::QuestSync, Act::Questlines]);
     }
-    if !state.guest {
-        v.extend([Act::KillTalk, Act::ExtraGames]);
+    if tab == LobbyTab::Social {
+        v.push(Act::Emotes);
     }
+    v.extend(tab_rows(screen, state, tab).into_iter().filter(|r| r.locked.is_none()).map(|r| Act::Setting(r.row)));
     v.push(Act::Back);
     v
 }
@@ -619,7 +668,6 @@ fn acts(screen: &LobbyScreen, state: &LobbyState) -> Vec<Act> {
     match screen.mode {
         None => Vec::new(),
         Some(Mode::Options) => option_acts(screen, state),
-        Some(Mode::Host) if state.guest && screen.sync.guest => vec![Act::Leave, Act::QuestSync, Act::Questlines, Act::Back],
         Some(Mode::Host) if state.guest => vec![Act::Leave, Act::Back],
         Some(Mode::Host) if !screen.coop && coop_held(state).is_none() => vec![Act::Coop, Act::Back],
         Some(Mode::Host) => {
@@ -627,7 +675,7 @@ fn acts(screen: &LobbyScreen, state: &LobbyState) -> Vec<Act> {
             let split = screen.split.map(|_| Act::Split);
             match state.hosting {
                 Hosting::Off => switch.into_iter().chain([Act::Public, Act::TitleBox, Act::PasswordBox, Act::ShowPassword, Act::Create]).chain(split).chain([Act::Back]).collect(),
-                Hosting::Open { .. } => host_acts(state).into_iter().chain([Act::Close]).chain(split).chain([Act::Back]).collect(),
+                Hosting::Open { .. } => switch.into_iter().chain(host_acts(state)).chain([Act::Close]).chain(split).chain([Act::Back]).collect(),
             }
         }
         Some(Mode::Join) => match &state.joining {
@@ -799,8 +847,9 @@ fn input(
     mut asks: MessageWriter<LobbyRequest>,
     mut switch: ResMut<CoopSwitch>,
     sync: Option<Res<QuestSyncView>>,
+    lobby: Option<Res<crate::lobby_settings::LobbySettings>>,
     mut split: Option<ResMut<crate::split_screen::SplitScreen>>,
-    (mut loadout, book, talk, extra): (Option<ResMut<crate::emotes::EmoteSlots>>, Option<Res<crate::emotes::EmoteBook>>, Option<Res<crate::coop_talk::TalkGuard>>, Option<Res<crate::extra_games::ExtraGames>>),
+    (mut loadout, book): (Option<ResMut<crate::emotes::EmoteSlots>>, Option<Res<crate::emotes::EmoteBook>>),
     (mut wheel, mut moved, hold, mut wheel_px): (MessageReader<bevy::input::mouse::MouseWheel>, MessageReader<bevy::window::CursorMoved>, Option<Res<crate::menu::WheelHold>>, Local<f32>),
 ) {
     let wheel_steps = wheel_steps(&mut wheel_px, wheel.read().map(|w| if w.unit == bevy::input::mouse::MouseScrollUnit::Line { w.y } else { w.y / 40.0 }).sum());
@@ -820,14 +869,6 @@ fn input(
             screen.installed = installed;
         }
     }
-    let kill = talk.as_deref().is_none_or(|t| t.players_may_kill);
-    if screen.kill_talk != kill {
-        screen.kill_talk = kill;
-    }
-    let extra_on = crate::extra_games::enabled(extra.as_deref());
-    if screen.extra_games != extra_on {
-        screen.extra_games = extra_on;
-    }
     if let Some((slot, e)) = screen.edit.take() {
         if let Some(l) = loadout.as_deref_mut() {
             match e {
@@ -843,12 +884,17 @@ fn input(
             l.save();
         }
     }
-    // The kill switch asked for last frame: its settings row flipped, and kept.
-    if std::mem::take(&mut screen.kill_ask) {
-        commands.queue(toggle_kill_talk);
+    // A row pressed last frame: kept at once (`crate::lobby_settings::set_text`).
+    if let Some((k, v)) = screen.set_ask.take() {
+        commands.queue(move |world: &mut World| {
+            crate::lobby_settings::set_text(world, &k, &v);
+        });
     }
-    if std::mem::take(&mut screen.extra_ask) {
-        commands.queue(toggle_extra_games);
+    // The rows as the menu shows them.
+    let hosting = matches!(state.hosting, Hosting::Open { .. });
+    let rows = lobby.as_deref().map(|l| crate::lobby_settings::views(l, hosting)).unwrap_or_default();
+    if screen.rows != rows {
+        screen.rows = rows;
     }
     let sync = sync.as_deref().cloned().unwrap_or_default();
     if screen.sync != sync {
@@ -908,14 +954,31 @@ fn input(
             switch.on = CoopSwitch::read_line(v);
             screen.coop = switch.on;
             info!("test aid NVF_PLAY_TEST_LOBBY: co-op {} (not kept)", on_off(switch.on).to_ascii_lowercase());
+        } else if let Some(row) = a.strip_prefix("setting=") {
+            match row.split_once('=') {
+                Some((k, v)) => {
+                    let (k, v) = (k.trim().to_string(), v.trim().to_string());
+                    commands.queue(move |world: &mut World| {
+                        crate::lobby_settings::set_text(world, &k, &v);
+                    });
+                }
+                None => warn!("NVF_PLAY_TEST_LOBBY: setting={row:?}: expected <row key>=<value>"),
+            }
+        } else if let Some(t) = a.strip_prefix("tab=") {
+            match LobbyTab::by_name(t) {
+                Some(tab) => {
+                    if screen.mode != Some(Mode::Options) {
+                        screen.open(Mode::Options);
+                    }
+                    take(&mut screen, &state, Act::Pane(tab), &mut asks);
+                }
+                None => warn!("NVF_PLAY_TEST_LOBBY: tab={t:?}: expected gameplay, progression or social"),
+            }
         } else if let Some(v) = a.strip_prefix("extra-games=") {
             // The host's extra-games row set to a state, whatever the settings file held.
-            let want = CoopSwitch::read_line(v);
+            let want = if CoopSwitch::read_line(v) { "1" } else { "0" };
             commands.queue(move |world: &mut World| {
-                let now = world.get_resource::<crate::extra_games::ExtraGames>().map(|g| g.own());
-                if now.is_some_and(|n| n != want) {
-                    toggle_extra_games(world);
-                }
+                crate::lobby_settings::set_text(world, crate::extra_games::KEY, want);
             });
         } else if let Some(t) = a.strip_prefix("title=") {
             screen.host.title = t.to_string();
@@ -997,7 +1060,7 @@ fn input(
                 "report-yes" => Some(Act::ReportYes),
                 "report-no" => Some(Act::ReportNo),
                 "close" => Some(Act::Close),
-                // The pause menu's Lobby entry: the page of the session's options.
+                // The Lobby menu itself, opened without the Co-op screen.
                 "options" => {
                     if screen.mode.is_none() {
                         screen.open(Mode::Options);
@@ -1011,10 +1074,20 @@ fn input(
                     Some(Act::Emotes)
                 }
                 "empty-slot" => Some(Act::EmptySlot),
-                "kill-talk" => Some(Act::KillTalk),
-                "extra-games" => Some(Act::ExtraGames),
+                // The pause menu's Lobby entry (the Lobby menu opened first, if none is).
+                "lobby" | "lobby-settings" => {
+                    if screen.mode.is_none() {
+                        screen.open(Mode::Options);
+                    }
+                    Some(Act::Lobby)
+                }
                 // Split screen's button (Add Player 2, or End Split Screen while it is on).
                 "split" => Some(Act::Split),
+                // The last button chosen: a page taller than the view scrolls to it.
+                "last" => {
+                    screen.selected = usize::MAX;
+                    None
+                }
                 "leave" => Some(Act::Leave),
                 "back" => Some(Act::Back),
                 "quest-sync" => Some(Act::QuestSync),
@@ -1037,6 +1110,11 @@ fn input(
     // The frame it opened in, the keys were the menu's.
     if screen.frame <= screen.opened + 1 {
         return;
+    }
+    // The wheel moves a screen taller than the view (drawn by [`window`]).
+    // (Whole rows, kept by [`wheel_steps`]; up is positive.)
+    if wheel_steps != 0 {
+        screen.scroll = screen.scroll.saturating_add_signed(-(wheel_steps as isize));
     }
     let list = acts(&screen, &state);
     if list.is_empty() {
@@ -1136,21 +1214,16 @@ fn take(screen: &mut LobbyScreen, state: &LobbyState, act: Act, asks: &mut Messa
                 screen.selected = n;
             }
         }
-        // The host's rule: a guest's copy of the screen shows it greyed.
-        Act::KillTalk => {
-            if state.guest {
-                info!("lobby: the host sets who can kill NPCs in conversation");
-            } else {
-                screen.kill_ask = true;
-            }
+        // The pause menu's Lobby entry: the Lobby menu, on the tab it was left on.
+        Act::Lobby => screen.open_lobby_settings(),
+        Act::Pane(t) => {
+            screen.lobby_tab = t;
+            screen.selected = LobbyTab::ALL.iter().position(|x| *x == t).unwrap_or(0);
         }
-        Act::ExtraGames => {
-            if state.guest {
-                info!("lobby: the host sets the extra co-op games");
-            } else {
-                screen.extra_ask = true;
-            }
-        }
+        Act::Setting(i) => match screen.rows.iter().find(|r| r.row == i).filter(|r| r.locked.is_none()).and_then(crate::lobby_settings::pressed) {
+            Some(text) => screen.set_ask = Some((crate::lobby_settings::ROWS[i].key.to_string(), text)),
+            None => info!("lobby: row {i} cannot be changed here"),
+        },
         // Back from the Emotes menu: slot list, then the page.
         Act::Back if screen.mode == Some(Mode::Options) && screen.emotes.is_some() => {
             let slot = screen.emotes.flatten();
@@ -1277,6 +1350,7 @@ fn take(screen: &mut LobbyScreen, state: &LobbyState, act: Act, asks: &mut Messa
                 asks.write(LobbyRequest::Cancel);
                 screen.close();
             }
+            // Back from the Lobby menu: the screen closes, to the pause menu it was opened from.
             _ => screen.close(),
         },
     }
@@ -1484,25 +1558,43 @@ fn emote_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, slot: Option<usize>) {
     }
 }
 
-/// The kill switch's button [design: our own words].
-fn kill_talk_label(on: bool) -> String {
-    trf("Players can kill NPCs in conversation: {state}", &[("state", &on_off(on))])
+/// A row's button: its label and value.
+fn row_text(v: &crate::lobby_settings::RowView) -> String {
+    let r = &crate::lobby_settings::ROWS[v.row];
+    let value = match r.kind {
+        crate::lobby_settings::Kind::Switch { .. } => on_off(v.text == "1").to_string(),
+        crate::lobby_settings::Kind::Choice { .. } => tr_name(&v.text),
+    };
+    format!("{}: {}", tr(r.label), value)
 }
 
-/// The extra-games switch's button [design: our own words].
-fn extra_games_label(on: bool) -> String {
-    trf("Extra co-op games: {state}", &[("state", &on_off(on))])
+/// A choice's name as shown: the table's English name, through `tr`.
+fn tr_name(name: &str) -> String {
+    crate::lobby_settings::ROWS.iter().find_map(|r| match r.kind {
+        crate::lobby_settings::Kind::Choice { names, .. } => names.iter().find(|n| n.eq_ignore_ascii_case(name)).map(|n| tr(n).to_string()),
+        _ => None,
+    }).unwrap_or_else(|| name.to_string())
 }
 
-/// The Lobby page: what each player may change is theirs (emotes, quest sync); the session's
-/// rules are the host's [design: the host's game decides every hit, `crate::coop_talk`].
+/// The Lobby menu: the tabs, and the chosen tab's rows. A row that cannot be changed now is
+/// greyed, and the tab says why once ("Set by the host." for a guest). The chosen row's note
+/// stands under the rows.
 fn option_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, state: &LobbyState) {
     use Piece::*;
+    let tab = screen.lobby_tab;
     v.push(Title(tr("Lobby").into()));
-    v.push(Line(tr("Emotes: yours alone, kept in your settings.").into(), Shade::Dim));
-    v.push(Button(Act::Emotes, tr("Emotes").into()));
-    if state.guest {
-        v.push(Line(tr("Progression: yours alone; the host's game is the shared one.").into(), Shade::Dim));
+    v.push(Bar(LobbyTab::ALL.iter().map(|&t| (Act::Pane(t), tr(t.section()).to_string(), t == tab)).collect()));
+    let rows = tab_rows(screen, state, tab);
+    let mut why: Vec<&'static str> = Vec::new();
+    for r in rows.iter().filter_map(|r| r.locked) {
+        if !why.contains(&r) {
+            why.push(r);
+        }
+    }
+    for w in &why {
+        v.push(Line(tr(w).into(), Shade::Dim));
+    }
+    if tab == LobbyTab::Progression && state.guest {
         if screen.sync.guest {
             v.push(Line(tr("Quest progression sync: whether the host's quest progress also counts in your own save.").into(), Shade::Dim));
             v.push(Button(Act::QuestSync, quest_sync_label(screen.sync.on)));
@@ -1511,15 +1603,23 @@ fn option_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, state: &LobbyState) {
         } else {
             v.push(Line(tr("Quest sync is for a guest with a character.").into(), Shade::Dim));
         }
-        v.push(Line(tr("Session rules: set by the host.").into(), Shade::Dim));
-        // The host's kill-in-conversation rule is not replicated to a guest, so no value is shown for it here.
-        v.push(Off(extra_games_label(screen.extra_games)));
-    } else {
-        v.push(Line(tr("Progression: your game is the shared one, so quest progress, rewards and saves follow it.").into(), Shade::Dim));
-        v.push(Line(tr("Session rules: yours to set as the host; they count for every player.").into(), Shade::Dim));
-        v.push(Button(Act::KillTalk, kill_talk_label(screen.kill_talk)));
-        v.push(Line(tr("Extra co-op games: games NVForever adds that the original does not have (today, Caravan against a player). Off until you choose.").into(), Shade::Dim));
-        v.push(Button(Act::ExtraGames, extra_games_label(screen.extra_games)));
+    }
+    if tab == LobbyTab::Social {
+        v.push(Line(tr("Emotes: yours alone, kept in your settings.").into(), Shade::Dim));
+        v.push(Button(Act::Emotes, tr("Emotes").into()));
+    }
+    for r in &rows {
+        if r.locked.is_none() {
+            v.push(Button(Act::Setting(r.row), row_text(r)));
+        } else {
+            v.push(Off(row_text(r)));
+        }
+    }
+    let chosen = acts(screen, state).get(screen.selected).copied();
+    if let Some(Act::Setting(i)) = chosen {
+        if let Some(r) = crate::lobby_settings::ROWS.get(i) {
+            v.push(Line(tr(r.note).into(), Shade::Dim));
+        }
     }
 }
 
@@ -1551,12 +1651,6 @@ fn pieces(screen: &LobbyScreen, state: &LobbyState) -> Vec<Piece> {
             v.push(Title(tr(TITLE).into()));
             v.push(Line(format!("{} ({})", coop_label(true), coop_held(state).unwrap_or_default()), Shade::Dim));
             in_lobby(&mut v, state);
-            if screen.sync.guest {
-                v.push(Line(tr("Quest progression sync: whether the host's quest progress also counts in your own save.").into(), Shade::Dim));
-                v.push(Button(Act::QuestSync, quest_sync_label(screen.sync.on)));
-                let n = screen.sync.sat_out.count_ones();
-                v.push(Button(Act::Questlines, if n == 0 { tr("Questlines").into() } else { trf("Questlines ({n} out)", &[("n", &n)]) }));
-            }
         }
         Some(Mode::Host) => {
             v.push(Title(tr(TITLE).into()));
@@ -1923,25 +2017,28 @@ fn place(pieces: &[Piece], inner: f32, height: impl Fn(&Piece) -> f32, width: im
     (out, y)
 }
 
+/// What was drawn last: the pieces, the button chosen and the window's first row.
+type Drawn = (Vec<Piece>, Option<Act>, usize);
+
 #[allow(clippy::too_many_arguments)]
 fn draw(
     mut commands: Commands,
-    screen: Res<LobbyScreen>,
+    mut screen: ResMut<LobbyScreen>,
     state: Res<LobbyState>,
     look: Option<Res<LobbyLook>>,
     data: Option<Res<GameData>>,
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
     roots: Query<Entity, With<LobbyRoot>>,
-    mut last: Local<Option<(Vec<Piece>, Option<Act>)>>,
+    mut last: Local<Option<Drawn>>,
 ) {
     let now = pieces(&screen, &state);
     let list = acts(&screen, &state);
     let chosen = list.get(screen.selected).copied();
-    if last.as_ref().is_some_and(|(p, c)| *p == now && *c == chosen) {
+    if last.as_ref().is_some_and(|(p, c, s)| *p == now && *c == chosen && *s == screen.scroll) {
         return;
     }
-    *last = Some((now.clone(), chosen));
+    *last = Some((now.clone(), chosen, screen.scroll));
     for e in &roots {
         commands.entity(e).despawn();
     }
@@ -1957,6 +2054,21 @@ fn draw(
     };
     let f = &look.0;
     let inner = WIDTH - 2.0 * PAD;
+    let measure = |v: &[Piece]| place(v, inner, |p| height(p, |t| f.small.font.lines(t, Some(inner)).len()), |t| f.entry.font.width(t)).1;
+    // Taller than the view: a window of the pieces, the rest scrolled.
+    let follow = screen.followed != chosen;
+    let room = 960.0 / crate::interface::unit_scale() - TOP - BOTTOM - 2.0 * PAD - 2.0 * LINE;
+    let (now, first, marker) = window(now, room, &measure, chosen, follow, screen.scroll);
+    if screen.scroll != first {
+        if marker.is_some() {
+            info!("lobby: the page is taller than the view: showing from row {first}");
+        }
+        screen.scroll = first;
+    }
+    screen.followed = chosen;
+    if let Some(l) = last.as_mut() {
+        l.2 = first;
+    }
     let (slots, used) = place(&now, inner, |p| height(p, |t| f.small.font.lines(t, Some(inner)).len()), |t| f.entry.font.width(t));
     let total = used + 2.0 * PAD;
     commands.spawn((LobbyRoot, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(120))).with_children(|root| {
@@ -2063,8 +2175,85 @@ fn draw(
                     }
                 }
             }
+            // A thin marker down the panel's right edge when the pieces are windowed: where the
+            // window stands among the screen's rows [design].
+            if let Some((at, len)) = marker {
+                let track = used;
+                p.spawn(Node { position_type: PositionType::Absolute, left: u(WIDTH - 2.0 * LINE - 14.0), top: u(PAD), width: u(4.0), height: u(track), ..default() }).with_children(|t| {
+                    t.spawn((Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(color(Shade::Bright).with_alpha(0.2))));
+                    t.spawn((Node { position_type: PositionType::Absolute, top: Val::Percent(at * 100.0), width: Val::Percent(100.0), height: Val::Percent(len * 100.0), ..default() }, BackgroundColor(color(Shade::Bright))));
+                });
+            }
         });
     });
+}
+
+/// Whether `p` is the button (row, box) for `act`.
+fn is_for(p: &Piece, act: Act) -> bool {
+    match p {
+        Piece::Button(a, _) | Piece::Row(a, _) | Piece::Input(a, _) | Piece::Cells(a, ..) => *a == act,
+        Piece::Bar(items) => items.iter().any(|(a, ..)| *a == act),
+        Piece::Heads(items) => items.iter().any(|(a, ..)| *a == act),
+        _ => false,
+    }
+}
+
+/// The pieces that fit in `room` interface units when the screen is taller [design]: the title
+/// stays, then a window of the rest from `first`, with a dim line above and below saying
+/// how many are out of sight (the Browse list's and the Questlines menu's). `follow` moves the
+/// window to keep `chosen` in it; otherwise it stays where the wheel put it. Returns the
+/// pieces, the first one shown, and the marker's start and length as parts of its track
+/// (none when everything fits). `measure` is the height of a run of pieces.
+fn window(pieces: Vec<Piece>, room: f32, measure: &dyn Fn(&[Piece]) -> f32, chosen: Option<Act>, follow: bool, first: usize) -> (Vec<Piece>, usize, Option<(f32, f32)>) {
+    if measure(&pieces) <= room {
+        return (pieces, 0, None);
+    }
+    let head = pieces.iter().take(1).filter(|p| matches!(p, Piece::Title(_))).count();
+    let (title, body) = pieces.split_at(head);
+    let n = body.len();
+    let build = |f: usize, l: usize| {
+        let mut v = title.to_vec();
+        if f > 0 {
+            v.push(Piece::Line(trf("  ({n} more above: Up and Down scroll)", &[("n", &f)]), Shade::Dim));
+        }
+        v.extend_from_slice(&body[f..l]);
+        if l < n {
+            v.push(Piece::Line(trf("  ({n} more below: Up and Down scroll)", &[("n", &(n - l))]), Shade::Dim));
+        }
+        v
+    };
+    // The end of the window from `f`: as many pieces as fit, at least one.
+    let end = |f: usize| {
+        let mut l = f + 1;
+        while l < n && measure(&build(f, l + 1)) <= room {
+            l += 1;
+        }
+        // Reaching the end needs no "more below" line (and a button grid's rows depend on where
+        // the window starts), so everything to the end may fit when one piece fewer did not.
+        if l < n && measure(&build(f, n)) <= room {
+            l = n;
+        }
+        l
+    };
+    let mut f = first.min(n - 1);
+    if follow {
+        // Back has no piece of its own on a page: chosen, it shows the bottom.
+        let at = chosen.and_then(|a| body.iter().position(|p| is_for(p, a)).or((a == Act::Back).then_some(n - 1)));
+        if let Some(w) = at {
+            if w < f {
+                f = w;
+            }
+            while f < w && end(f) <= w {
+                f += 1;
+            }
+        }
+    }
+    // No empty room at the end: a window that reaches the last piece takes more above.
+    while f > 0 && end(f) == n && measure(&build(f - 1, n)) <= room {
+        f -= 1;
+    }
+    let l = end(f);
+    (build(f, l), f, Some((f as f32 / n as f32, (l - f) as f32 / n as f32)))
 }
 
 /// A piece's height, interface units; `lines` counts a text's lines of small print.
@@ -2392,7 +2581,8 @@ mod tests {
     }
 
     fn guest_screen(on: Option<bool>, busy: &[&str]) -> LobbyScreen {
-        let mut s = opened(Mode::Host);
+        let mut s = opened(Mode::Options);
+        s.lobby_tab = LobbyTab::Progression;
         s.sync = QuestSyncView { guest: true, on, busy: busy.iter().map(|b| b.to_string()).collect(), ..default() };
         s
     }
@@ -2406,7 +2596,7 @@ mod tests {
         // No character yet (the view says nothing): no rows.
         assert_eq!(acts(&opened(Mode::Host), &state), vec![Act::Leave, Act::Back]);
         let mut screen = guest_screen(Some(true), &[]);
-        assert_eq!(acts(&screen, &state), vec![Act::Leave, Act::QuestSync, Act::Questlines, Act::Back]);
+        assert_eq!(acts(&screen, &state), [LobbyTab::ALL.map(Act::Pane).to_vec(), vec![Act::QuestSync, Act::Questlines, Act::Back]].concat());
         assert!(pieces(&screen, &state).contains(&Piece::Button(Act::QuestSync, "Quest Sync: On".into())));
         assert_eq!(sync_press(&mut screen, &state, Act::QuestSync), Some(Some(LobbyRequest::QuestSync(false))));
         let mut off = guest_screen(Some(false), &[]);
@@ -2495,45 +2685,173 @@ mod tests {
         // And sitting a line out while off asks no box (nothing follows the host then).
         assert_eq!(sync_press(&mut screen, &state, Act::Line(0)), Some(Some(LobbyRequest::SitOut { line: 0, out: true })));
     }
-
-    /// The Lobby page (the pause menu's entry between Co-op and Photo Mode): the host's
-    /// shows Emotes and the kill switch, a guest's its quest sync and the switch greyed.
+    /// A full lobby's page (the host and five guests, each with Kick and Ban) is taller than
+    /// the view: the title stays, a window of the rest fits the room and says how many are out
+    /// of sight, it follows the chosen button, and the wheel moves it. A page that fits is
+    /// shown whole.
     #[test]
-    fn the_lobby_page_has_the_emotes_progression_and_the_hosts_rule() {
-        // The host: Emotes, its rule, Back; the rule flips through the screen's own ask.
-        let mut screen = opened(Mode::Options);
-        screen.kill_talk = true;
+    fn a_full_lobbys_page_scrolls_in_a_window() {
+        let measure = |v: &[Piece]| place(v, 992.0, |p| height(p, |t| 1 + t.len() / 90), |t| t.len() as f32 * 12.0).1;
+        let screen = opened(Mode::Host);
+        let names: Vec<String> = (1..=5).map(|i| format!("Guest {i} (direct, {} ms)", 30 + i)).collect();
+        let state = LobbyState {
+            hosting: Hosting::Open { code: "ABCD-EFGH".into(), note: None },
+            players: std::iter::once("Cass (host, you)".to_string()).chain(names.clone()).collect(),
+            guests: names.iter().enumerate().map(|(i, n)| (i as u8 + 1, n.clone())).collect(),
+            ..default()
+        };
+        let all = pieces(&screen, &state);
+        let tall = measure(&all);
+        assert!(all.iter().filter(|p| matches!(p, Piece::Line(t, _) if t.starts_with("  Guest"))).count() == 5);
+        // Room for it all: the same pieces, no marker.
+        let (whole, first, marker) = window(all.clone(), tall, &measure, None, true, 0);
+        assert_eq!((whole, first, marker), (all.clone(), 0, None));
+        // Less room: the title, a window that fits, a line for what is below.
+        let room = tall / 2.0;
+        let list = acts(&screen, &state);
+        let (top, first, marker) = window(all.clone(), room, &measure, None, true, 0);
+        assert_eq!(first, 0);
+        assert_eq!(top[0], all[0]);
+        assert!(measure(&top) <= room, "fits: {} of {room}", measure(&top));
+        assert!(matches!(top.last(), Some(Piece::Line(t, Shade::Dim)) if t.contains("more below")), "{top:?}");
+        assert!(!top.iter().any(|p| matches!(p, Piece::Line(t, _) if t.contains("more above"))));
+        let (at, len) = marker.expect("a marker");
+        assert!(at == 0.0 && len > 0.0 && len < 1.0);
+        // The last button chosen (Back, which has no piece: the window shows the bottom), with a
+        // line for what is above.
+        let last = *list.last().unwrap();
+        assert_eq!(last, Act::Back);
+        let (end, first, _) = window(all.clone(), room, &measure, Some(last), true, 0);
+        assert!(first > 0 && end.last() == all.last(), "{end:?}");
+        assert!(measure(&end) <= room);
+        assert!(matches!(end.get(1), Some(Piece::Line(t, Shade::Dim)) if t.contains("more above")), "{end:?}");
+        assert!(!end.iter().any(|p| matches!(p, Piece::Line(t, _) if t.contains("more below"))), "the end is reached: {end:?}");
+        // Without following (the wheel), the window stays where it was put, and past the end
+        // it comes back to the last full window.
+        let (_, at, _) = window(all.clone(), room, &measure, Some(last), false, 2);
+        assert_eq!(at, 2);
+        let (far, at, _) = window(all.clone(), room, &measure, Some(last), false, 999);
+        assert_eq!(at, first, "scrolled past the end: the last window");
+        assert_eq!(far, end);
+        // Every button is reachable by choosing it in turn.
+        for a in list.iter().filter(|a| all.iter().any(|p| is_for(p, **a))) {
+            let (w, ..) = window(all.clone(), room, &measure, Some(*a), true, 0);
+            assert!(w.iter().any(|p| is_for(p, *a)), "{a:?} out of sight");
+        }
+    }
+
+    /// The rows as the settings store shows them, for the menu tests.
+    fn view_of(settings: &crate::lobby_settings::LobbySettings, hosting: bool) -> Vec<crate::lobby_settings::RowView> {
+        crate::lobby_settings::views(settings, hosting)
+    }
+
+    fn buttons_of(p: &[Piece]) -> Vec<Act> {
+        p.iter().filter_map(|p| if let Piece::Button(a, _) | Piece::Row(a, _) = p { Some(*a) } else { None }).chain(p.iter().filter_map(|p| if let Piece::Bar(items) = p { Some(items.iter().map(|(a, _, _)| *a).collect::<Vec<_>>()) } else { None }).flatten()).collect()
+    }
+
+    /// The Co-op screen has no Lobby button any more (the pause menu's Lobby entry opens the
+    /// menu); the menu opens on the tab it was left on, and Back closes it.
+    #[test]
+    fn the_co_op_screen_has_no_lobby_button_and_back_closes_the_lobby_menu() {
+        use crate::lobby_settings::LobbySettings;
         let state = LobbyState::default();
-        assert_eq!(acts(&screen, &state), vec![Act::Emotes, Act::KillTalk, Act::ExtraGames, Act::Back]);
-        let p = pieces(&screen, &state);
+        let mut host = opened(Mode::Host);
+        host.coop = true;
+        host.split = Some(false);
+        let list = acts(&host, &state);
+        assert_eq!(list[0], Act::Coop);
+        assert!(!list.contains(&Act::Lobby));
+        let p = pieces(&host, &state);
+        assert!(!buttons_of(&p).contains(&Act::Lobby));
+        assert!(!p.contains(&Piece::Button(Act::Lobby, "Lobby".into())));
+        // A guest's Co-op screen has none either.
+        let guest = LobbyState { guest: true, ..default() };
+        assert!(!acts(&host, &guest).contains(&Act::Lobby));
+        assert!(!buttons_of(&pieces(&host, &guest)).contains(&Act::Lobby));
+        // The pause menu's entry opens the menu, on the tab it was left on; Back closes it.
+        let mut menu = LobbyScreen { rows: view_of(&LobbySettings::default(), false), ..default() };
+        menu.open_lobby_settings();
+        assert_eq!(menu.mode, Some(Mode::Options));
+        assert_eq!(menu.lobby_tab, LobbyTab::Gameplay);
+        run_take(&mut menu, &state, &[Act::Back]);
+        assert_eq!(menu.mode, None, "back to the pause menu");
+        // The old entry points are gone.
+        assert!(!acts(&host, &state).iter().any(|a| matches!(a, Act::Emotes)));
+    }
+
+    /// The menu's three tabs and what is on each, for the host (everything editable but the
+    /// guest's own switch) and for a guest (only its progression switch and its emotes).
+    #[test]
+    fn the_lobby_menu_has_gameplay_progression_and_social_tabs() {
+        use crate::lobby_settings::{LobbySettings, GUEST_ONLY, HOST_SETS, ROWS};
+        let key = |a: Act| match a {
+            Act::Setting(i) => ROWS[i].key,
+            _ => "",
+        };
+        let state = LobbyState::default();
+        let mut host = opened(Mode::Options);
+        host.rows = view_of(&LobbySettings::default(), false);
+        let tabs = LobbyTab::ALL.map(Act::Pane).to_vec();
+        // Gameplay.
+        let rows: Vec<&str> = acts(&host, &state).into_iter().map(key).filter(|k| !k.is_empty()).collect();
+        assert_eq!(rows, ["friendly-fire", "kill-in-conversation", "coop-ask"]);
+        assert_eq!(acts(&host, &state)[..3], tabs[..]);
+        let p = pieces(&host, &state);
         assert!(p.contains(&Piece::Title("Lobby".into())));
-        assert!(p.contains(&Piece::Button(Act::KillTalk, "Players can kill NPCs in conversation: On".into())));
-        run_take(&mut screen, &state, &[Act::KillTalk]);
-        assert!(screen.kill_ask, "the host's switch is asked for");
-        assert!(p.contains(&Piece::Button(Act::ExtraGames, "Extra co-op games: Off".into())), "off until chosen");
-        run_take(&mut screen, &state, &[Act::ExtraGames]);
-        assert!(screen.extra_ask, "the host's extra games switch is asked for");
-        // A guest: its own quest sync and questlines; the host's rule is not shown.
+        assert!(p.contains(&Piece::Bar(vec![(tabs[0], "Gameplay".into(), true), (tabs[1], "Progression".into(), false), (tabs[2], "Social".into(), false)])));
+        assert!(p.contains(&Piece::Button(Act::Setting(0), "Friendly fire: Off".into())));
+        // Progression: the host has the player's own switch greyed (it does nothing for it).
+        run_take(&mut host, &state, &[tabs[1]]);
+        assert_eq!(host.lobby_tab, LobbyTab::Progression);
+        let open = LobbyState { hosting: Hosting::Open { code: "K7Q-M2X".into(), note: None }, ..default() };
+        host.rows = view_of(&LobbySettings::default(), true);
+        assert!(!acts(&host, &open).iter().any(|a| matches!(a, Act::Setting(_))), "nothing of the guest's to press");
+        assert!(pieces(&host, &open).contains(&Piece::Off("Share quest progress with the host: Off".into())));
+        assert!(pieces(&host, &open).contains(&Piece::Line(GUEST_ONLY.into(), Shade::Dim)));
+        // Social: Emotes, and the games options.
+        run_take(&mut host, &state, &[tabs[2]]);
+        let list = acts(&host, &state);
+        assert!(list.contains(&Act::Emotes));
+        assert_eq!(list.into_iter().map(key).filter(|k| !k.is_empty()).collect::<Vec<_>>(), ["extra-coop-games"]);
+        // A press asks for the row turned over; the store keeps it next frame.
+        let games = ROWS.iter().position(|r| r.key == "extra-coop-games").unwrap();
+        run_take(&mut host, &state, &[Act::Setting(games)]);
+        assert_eq!(host.set_ask, Some(("extra-coop-games".into(), "1".into())));
+        assert!(fits(&pieces(&host, &state)));
+
+        // A guest: the host's rows greyed with the note, the progression switch and Emotes its own.
         let mut guest = opened(Mode::Options);
-        guest.sync = QuestSyncView { guest: true, on: Some(true), ..default() };
-        guest.kill_talk = false;
         let gs = guest_state();
-        assert_eq!(acts(&guest, &gs), vec![Act::Emotes, Act::QuestSync, Act::Questlines, Act::Back]);
+        let mut store = LobbySettings::default();
+        store.set_host(Some(vec![("friendly-fire".into(), "1".into()), ("extra-coop-games".into(), "1".into())]));
+        guest.rows = view_of(&store, false);
+        guest.sync = QuestSyncView { guest: true, on: Some(true), ..default() };
+        let list = acts(&guest, &gs);
+        assert_eq!(list, [tabs.clone(), vec![Act::Back]].concat(), "Gameplay: nothing to press");
         let p = pieces(&guest, &gs);
-        assert!(!p.iter().any(|x| matches!(x, Piece::Off(t) if t.starts_with("Players can kill"))), "a guest is shown no value for the host's rule");
-        assert!(p.contains(&Piece::Button(Act::QuestSync, "Quest Sync: On".into())));
-        run_take(&mut guest, &gs, &[Act::KillTalk]);
-        assert!(!guest.kill_ask, "a guest cannot change the host's rule");
-        assert!(pieces(&guest, &gs).contains(&Piece::Off("Extra co-op games: Off".into())), "a guest sees the host's choice greyed");
-        run_take(&mut guest, &gs, &[Act::ExtraGames]);
-        assert!(!guest.extra_ask, "a guest cannot change the party's extra games");
-        // The Questlines menu opens from the page and Back returns to the page's buttons.
+        assert!(p.contains(&Piece::Off("Friendly fire: On".into())), "{p:?}");
+        assert!(p.contains(&Piece::Line(HOST_SETS.into(), Shade::Dim)));
+        run_take(&mut guest, &gs, &[tabs[1]]);
+        assert_eq!(acts(&guest, &gs), [tabs.clone(), vec![Act::QuestSync, Act::Questlines, Act::Back]].concat());
+        assert!(pieces(&guest, &gs).contains(&Piece::Button(Act::QuestSync, "Quest Sync: On".into())));
         run_take(&mut guest, &gs, &[Act::Questlines]);
         assert!(guest.lines);
         run_take(&mut guest, &gs, &[Act::Back]);
         assert!(!guest.lines && guest.mode == Some(Mode::Options));
-        assert!(fits(&pieces(&guest, &gs)));
-        assert!(fits(&pieces(&screen, &state)));
+        run_take(&mut guest, &gs, &[tabs[2]]);
+        assert_eq!(acts(&guest, &gs), [tabs.clone(), vec![Act::Emotes, Act::Back]].concat(), "Social: Emotes only; the games options are the host's");
+        let p = pieces(&guest, &gs);
+        assert!(p.contains(&Piece::Off("Extra co-op games: On".into())));
+        assert!(fits(&p));
+        // Nothing of the greyed rows can be pressed.
+        run_take(&mut guest, &gs, &[Act::Setting(games)]);
+        assert_eq!(guest.set_ask, None);
+        // A guest without a character: the progression note, no rows.
+        let mut plain = opened(Mode::Options);
+        plain.rows = view_of(&store, false);
+        plain.lobby_tab = LobbyTab::Progression;
+        assert_eq!(acts(&plain, &gs)[3..], [Act::Setting(ROWS.iter().position(|r| r.key == "quest-sync").unwrap()), Act::Back]);
+        assert!(buttons_of(&pieces(&plain, &gs)).contains(&Act::Back));
     }
 
     fn fits(p: &[Piece]) -> bool {
@@ -2566,7 +2884,7 @@ mod tests {
         run_take(&mut screen, &state, &[Act::Back]);
         assert_eq!((screen.emotes, screen.mode), (None, Some(Mode::Options)));
         run_take(&mut screen, &state, &[Act::Back]);
-        assert!(!screen.is_open());
+        assert_eq!(screen.mode, None, "closed, back to the pause menu it was opened from");
     }
 
     /// The Emotes list: the window always holds the cursor, jump keys and the wheel stop at the

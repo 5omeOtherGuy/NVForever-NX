@@ -587,13 +587,18 @@ enum Errand {
 
 /// A walk to a place.
 struct Walk {
+    /// Where an off-mesh placement landed back off the navmesh on this walk.
+    rejected_snap: Option<Place>,
     goal: Place,
     /// The reference walked to: a new path when it has moved.
     target: Option<FormId>,
     radius: f32,
     follower: Option<Follower>,
+    /// Live SayInfo destination already retried after an out-of-radius arrival.
+    arrival_retry: Option<Place>,
     /// Since when the door at the end of the leg, or the one in the way, is waited for.
     door_since: Option<f64>,
+    opening_door: Option<OpeningDoorWait>,
     /// Where the player stood when it went through the door at the end of the leg: a load
     /// door into the same space (the Strip's gates) shows only as a jump from here.
     door_from: [f32; 3],
@@ -654,6 +659,7 @@ struct Walk {
     /// The wait for script travel, including the door that requested it if known.
     travel_since: Option<TravelWait>,
     /// Seconds stood watching scenes on this walk, and when a scene's line was last seen.
+    scene_last_speaker: Option<FormId>,
     scene_held: f64,
     scene_last: Option<f64>,
     /// Said that the walk target is talking (once a conversation).
@@ -701,11 +707,21 @@ enum Phase {
     Aim(Aim),
     /// Until `until` (seconds), or sooner by the step's own test.
     Wait { until: f64 },
+    /// A talk activation was handled by a script that may need another attempt.
+    TalkRetry { target: FormId, at: f64, until: f64 },
     /// An actor the player cannot walk to now is waited for: it may come out and start
     /// the conversation itself (the Nellis gate guard behind the locked gate, then Raquel
     /// coming out to take the player to Pearl), or come near enough to walk to. Until
     /// `until`; `why` is what the walk said.
     Await { target: FormId, until: f64, why: String, tries: u8 },
+    /// A completed approach to a SayInfo speaker, waiting for fresh movement or speech.
+    SayInfoWait {
+        speaker: FormId,
+        observed: Place,
+        from: Place,
+        probe: Option<(f64, u8)>,
+        why: Option<String>,
+    },
     /// A `hit` step the player makes: walks within range of the object, aims and fires the
     /// step's weapon until a shot runs its hit script.
     Shoot(Shoot, Walk),
@@ -727,6 +743,18 @@ struct Shoot {
     spots: u8,
     /// The walk is to one of those spots.
     to_spot: bool,
+}
+
+#[cfg(test)]
+mod dialogue_retry_tests;
+
+struct StashRetry {
+    actor: FormId,
+    through: Option<FormId>,
+    parent: FormId,
+    opening: Option<FormId>,
+    reopening: bool,
+    followed: Vec<FormId>,
 }
 
 #[derive(Resource)]
@@ -833,6 +861,7 @@ struct Pilot {
     pkg_was_in: Option<Space>,
     scene_left: Option<Space>,
     still: (f64, [f32; 3]),
+    say_info_retried: bool,
     /// An attacker being fought before the step goes on, since when, and when the
     /// attackers are looked for next.
     defend: Option<(Fight, Walk)>,
@@ -872,8 +901,10 @@ struct Pilot {
     stashed: Vec<String>,
     /// Objects no shot of the player's landed on: the next hits on them are headless.
     no_shot: Vec<FormId>,
-    /// The step to go back to once the conversation is left, after storing things.
-    retalk: Option<usize>,
+    /// Dialogue recovery within the current choice after storing things.
+    retalk: Option<StashRetry>,
+    /// The named topic that opened a specific conversation (serial, topic).
+    named_opening: Option<(u32, FormId)>,
     steps: Vec<Json>,
     observations: Vec<Json>,
     divergences: Vec<Json>,
@@ -942,6 +973,7 @@ impl Pilot {
             pkg_was_in: None,
             scene_left: None,
             still: (0.0, [0.0; 3]),
+            say_info_retried: false,
             defend: None,
             defend_from: 0.0,
             threat_check: 0.0,
@@ -968,6 +1000,7 @@ impl Pilot {
             stashed: Vec::new(),
             no_shot: Vec::new(),
             retalk: None,
+            named_opening: None,
             steps: Vec::new(),
             observations: Vec::new(),
             divergences: Vec::new(),
@@ -986,6 +1019,7 @@ impl Pilot {
         let Some(c) = self.queue.pop_front() else { return false };
         (self.chain, self.title, self.given, self.actions, self.ops, self.expect) = (c.name, c.title, c.given, c.actions, c.ops, c.expect);
         (self.chain_plugins, self.chain_raw) = (c.plugins, c.raw);
+        self.named_opening = None;
         self.walkthrough_weapon = None;
         self.walkthrough_fallback_at = None;
         (self.i, self.phase, self.part, self.given_applied, self.step_from) = (0, Phase::Begin, 0, false, self.now);
@@ -1048,6 +1082,7 @@ impl Pilot {
         (self.phase, self.part, self.step_from) = (Phase::Begin, 0, self.now);
         (self.waited, self.waiting, self.woke) = (0, None, 0);
         self.across = None;
+        self.retalk = None;
         self.trigger_rewalks = 0;
         self.near_since = None;
     }
@@ -1674,80 +1709,88 @@ fn dialogue_on_walk(w: &mut Walk, conversation: Option<&fnv_game::dialogue::Conv
     }
 }
 
+/// Even a malformed animation that reports progress cannot hold the walk forever.
+const DOOR_ANIMATION_CAP: f64 = 60.0;
+
+struct OpeningDoorWait {
+    door: u32,
+    started: f64,
+    progressed: f64,
+    time: Option<f32>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
-enum DoorAction {
+enum InPlaceDoorAction {
     Pass,
-    WaitForAnimation,
     Activate,
+    Wait,
     CheckAttempt,
-    RecoverAnimation,
+    Recover,
 }
 
-fn in_place_door_action(phase: Option<fnv_collide::anim::DoorPhase>, sim_open: bool, since: &mut Option<f64>, now: f64) -> DoorAction {
+fn in_place_door_action(wait: &mut Option<OpeningDoorWait>, door: u32, motion: Option<fnv_collide::anim::DoorMotion>, sim_open: bool, since: Option<f64>, now: f64) -> InPlaceDoorAction {
     use fnv_collide::anim::DoorPhase;
-    match phase {
-        Some(DoorPhase::Open) => DoorAction::Pass,
-        // Scripts and actors can update the simulation before the animation sees it.
-        _ if phase == Some(DoorPhase::Opening) || sim_open => {
-            let started = *since.get_or_insert(now);
-            if now - started > LOCKED_SECS {
-                DoorAction::RecoverAnimation
-            } else {
-                DoorAction::WaitForAnimation
-            }
-        }
-        _ if since.is_some() => DoorAction::CheckAttempt,
-        _ => DoorAction::Activate,
+
+    if motion.is_some_and(|m| m.is_open()) {
+        *wait = None;
+        return InPlaceDoorAction::Pass;
     }
+    let time = motion.filter(|m| m.phase == DoorPhase::Opening).map(|m| m.time);
+    // The simulation can request opening before an animation is registered or updated.
+    if time.is_none() && !sim_open {
+        *wait = None;
+        return if since.is_some() { InPlaceDoorAction::CheckAttempt } else { InPlaceDoorAction::Activate };
+    }
+    if since.is_none() || wait.as_ref().is_some_and(|w| w.door != door) {
+        *wait = None;
+    }
+    let started = since.unwrap_or(now);
+    let wait = wait.get_or_insert(OpeningDoorWait { door, started, progressed: if time.is_some() { now } else { started }, time });
+    if now - wait.progressed >= LOCKED_SECS || now - wait.started >= DOOR_ANIMATION_CAP {
+        return InPlaceDoorAction::Recover;
+    }
+    if let Some(time) = time.filter(|&time| wait.time.is_none_or(|last| time > last)) {
+        wait.time = Some(time);
+        wait.progressed = now;
+    }
+    InPlaceDoorAction::Wait
 }
 
-#[cfg(test)]
-mod in_place_door_tests {
-    use super::{DoorAction, LOCKED_SECS, in_place_door_action};
-    use fnv_collide::anim::DoorPhase::{Closed, Closing, Open, Opening};
-
-    #[test]
-    fn closed_or_closing_door_is_activated_once() {
-        for phase in [Closed, Closing] {
-            assert_eq!(in_place_door_action(Some(phase), false, &mut None, 0.0), DoorAction::Activate);
-            assert_eq!(in_place_door_action(Some(phase), false, &mut Some(0.0), 0.0), DoorAction::CheckAttempt);
-        }
-    }
-
-    #[test]
-    fn opening_door_waits_for_the_animation() {
-        assert_eq!(in_place_door_action(Some(Opening), true, &mut None, 0.0), DoorAction::WaitForAnimation);
-        assert_eq!(in_place_door_action(Some(Opening), false, &mut Some(0.0), 0.0), DoorAction::WaitForAnimation);
-    }
-
-    #[test]
-    fn simulation_open_request_waits_for_animation_to_catch_up() {
-        assert_eq!(in_place_door_action(Some(Closed), true, &mut None, 0.0), DoorAction::WaitForAnimation);
-    }
-
-    #[test]
-    fn stalled_or_unregistered_animation_reaches_recovery() {
-        for (phase, sim_open) in [(Some(Opening), false), (None, true)] {
-            let mut since = None;
-            for elapsed in [0.0, 1.0, LOCKED_SECS] {
-                assert_eq!(in_place_door_action(phase, sim_open, &mut since, 10.0 + elapsed), DoorAction::WaitForAnimation);
-            }
-            assert_eq!(since, Some(10.0));
-            assert_eq!(in_place_door_action(phase, sim_open, &mut since, 10.25 + LOCKED_SECS), DoorAction::RecoverAnimation);
-        }
-    }
-
-    #[test]
-    fn fully_open_door_can_be_passed() {
-        assert_eq!(in_place_door_action(Some(Open), true, &mut None, 0.0), DoorAction::Pass);
-        assert_eq!(in_place_door_action(Some(Open), false, &mut Some(0.0), 0.0), DoorAction::Pass);
-    }
+/// A recovery switch starts its own wait, even if it was used right beside the door.
+fn restart_in_place_door_attempt(w: &mut Walk, now: f64) {
+    (w.door_since, w.opening_door) = (Some(now), None);
 }
 
 /// One frame of a walk.
 fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
+    walk_with_foe(p, w, h, None)
+}
+
+fn walk_with_foe(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId>) -> Walked {
+    walk_inner(p, w, h, foe, None, false)
+}
+
+/// An explicit arrival place uses three-dimensional distance to the live target.
+fn walk_with_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, arrival: Option<Place>) -> Walked {
+    walk_inner(p, w, h, None, arrival, false)
+}
+
+fn walk_to_arrival(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId>, switch: bool) -> Walked {
+    walk_inner(p, w, h, foe, None, switch)
+}
+
+fn walk_inner(
+    p: &mut Pilot,
+    w: &mut Walk,
+    h: &mut Hands,
+    foe: Option<FormId>,
+    arrival: Option<Place>,
+    switch: bool,
+) -> Walked {
     let feet = h.feet();
     let here = h.here();
+    let hostile_target = w.target.filter(|&target| h.game(|g| scene_foe(g, target)) == Some(true));
+    let excludes = |speaker| foe == Some(speaker) || hostile_target == Some(speaker);
     // A script has moved the player to another space and the travel has not happened yet
     // (Lonesome Road's narrator moves the player from the end slides to the Canyon
     // Wreckage): planned from where the player was, the way was "unreachable". Waited for,
@@ -1795,7 +1838,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
     }
     // To a switch for a locked door first; then the walk goes on with a new path.
     if let Some((switch, door, mut side)) = w.side.take() {
-        match walk(p, &mut side, h) {
+        match walk_to_arrival(p, &mut side, h, foe.or(hostile_target), true) {
             Walked::Going => {
                 w.side = Some((switch, door, side));
                 w.seen = (p.now, feet);
@@ -1803,9 +1846,17 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             }
             Walked::No(why) => info!("pilot: step {}: the switch for door {door:08X} cannot be reached ({why})", p.i),
             Walked::There | Walked::Put => {
-                let name = h.game(|g| g.data.name(switch)).unwrap_or_default();
-                let done = h.activate(switch);
-                info!("pilot: step {}: the player uses {name} for door {door:08X}: {}", p.i, outcome(done.as_ref()));
+                let live = h.game(|g| where_is(g, switch)).flatten();
+                if live.is_some_and(|(cell, pos)| {
+                    cell.and_then(|c| crate::nav::space_of_cell(h.world, c.0)) == Some(h.here().space)
+                        && switch_in_reach(h, switch, pos)
+                }) {
+                    let name = h.game(|g| g.data.name(switch)).unwrap_or_default();
+                    let done = h.activate(switch);
+                    info!("pilot: step {}: the player uses {name} for door {door:08X}: {}", p.i, outcome(done.as_ref()));
+                } else {
+                    info!("pilot: step {}: the switch for door {door:08X} is still out of reach or obstructed", p.i);
+                }
             }
         }
         (w.follower, w.door_since, w.seen) = (None, None, (p.now, feet));
@@ -1815,7 +1866,7 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
     // player walks up SSHQ01's stairs. Not put: the player's own physics has to take it.
     if let Some(mut st) = w.step.take() {
         match st.since {
-            None => match walk(p, &mut st.walk, h) {
+            None => match walk_with_foe(p, &mut st.walk, h, foe.or(hostile_target)) {
                 Walked::Going => {
                     w.step = Some(st);
                     w.seen = (p.now, feet);
@@ -1892,29 +1943,27 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             .game(|g| {
                 let here_cell = g.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell);
                 g.speech.iter().find(|sp| {
-                    (sp.say_to || g.in_actor_conversation(sp.speaker)) && !sp.greeting && sp.target != Some(FormId::PLAYER_REF) && !g.chatter_topic(sp.topic)
+                    !excludes(sp.speaker) && (sp.say_to || g.in_actor_conversation(sp.speaker)) && !sp.greeting && sp.target != Some(FormId::PLAYER_REF) && !g.chatter_topic(sp.topic)
                         && fnv_game::functions::base_of(g, sp.speaker).and_then(|b| g.data.sig(b)).is_some_and(|s| [b"NPC_", b"CREA", b"LVLN", b"LVLC"].contains(&&s))
                         && where_is(g, sp.speaker).is_some_and(|(c, at)| c == here_cell && hdist(at, feet) < SCENE_RANGE)
                 }).map(|sp| sp.speaker)
             })
-            .flatten()
-            // Not the one the walk goes to: a player does not stand and watch the man it
-            // is fighting. Joe Cobb's scene with Trudy held the Goodsprings fight's walk to
-            // him while the saloon shot at the player (pilot-goodsprings-fight, the merge's
-            // smoke run 2026-11-23 [observed]).
-            .filter(|who| Some(*who) != w.target);
+            .flatten();
+        if w.scene_last_speaker.is_some_and(excludes) {
+            w.scene_last = None;
+            w.scene_last_speaker = None;
+        }
         if let Some(who) = scene {
+            w.scene_last = Some(p.now);
+            w.scene_last_speaker = Some(who);
             if w.scene_held == 0.0 {
                 let name = h.game(|g| g.data.name(who)).unwrap_or_default();
                 info!("pilot: step {}: a scene plays near the player ({name} speaking): the player stops and watches", p.i);
             }
-            w.scene_last = Some(p.now);
         }
-        // Between its lines a scene goes on (Jean-Baptiste walks to fetch a volunteer
-        // after Gloria's last line): the player keeps watching while a line was said in the
-        // last [`SCENE_GAP`] s.
+        // Keep watching between a qualifying speaker's lines.
         if w.scene_last.is_some_and(|t| p.now - t < SCENE_GAP) {
-            w.scene_held += h.dt as f64;
+            w.scene_held += f64::from(h.dt);
             (h.intent.forward, h.intent.right) = (0.0, 0.0);
             w.seen = (p.now, feet);
             return Walked::Going;
@@ -1941,13 +1990,31 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             w.follower = None;
         }
     }
-    if here.space == w.goal.space && hdist(feet, w.goal.pos) <= w.radius && (feet[2] - w.goal.pos[2]).abs() < 160.0 {
+    let arrived = match arrival {
+        Some(place) => !say_info_moved(here, place, w.radius),
+        None if switch => {
+            // The navmesh goal may be snapped. The switch itself must be within reach.
+            here.space == w.goal.space
+                && w.target.is_some_and(|r| {
+                    h.game(|g| where_is(g, r))
+                        .flatten()
+                        .is_some_and(|(_, pos)| switch_in_reach(h, r, pos))
+                })
+        }
+        None => {
+            here.space == w.goal.space
+                && hdist(feet, w.goal.pos) <= w.radius
+                && (feet[2] - w.goal.pos[2]).abs() < 160.0
+        }
+    };
+    if arrived {
         return Walked::There;
     }
     let Some(nav) = h.nav else {
         p.finding("unreachable", "no navmesh graph in this run (--no-npc-packages?)".into());
         return Walked::No("no navmesh graph".into());
     };
+    let (mut feet, mut here) = (feet, here);
     if w.follower.is_none() {
         // The keys the player carries and the doors standing open, as an NPC's path has
         // them (fnv_ai `path_params`); the graph knows the locks as scripts left them.
@@ -1975,21 +2042,23 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
         // and every later step failed there.
         if nav.graph.locate(here.space, feet, 96.0).is_none() || nav.graph.nearest(here.space, feet, fnv_nav::path::SNAP_RADIUS).is_none() {
             if let Some((_, on)) = nav.graph.nearest(here.space, feet, 500.0).or_else(|| nav.graph.nearest(here.space, feet, 4096.0)) {
-                // Off by height too: under the navmesh of the Jefferson Memorial's intake
-                // pipe the player stood 92 units below it, 0 units off across [observed].
-                let off = hdist(on, feet).hypot(on[2] - feet[2]);
-                // A few units off is left to the path search, which snaps its start from
-                // up to SNAP_RADIUS: put back from 6 units off every frame, the player never
-                // walked (Broken Steel's Powerworks, beside a triangle an obstacle cuts,
-                // 2026-11-19 [observed]).
-                if off > OFF_MESH_PUT {
-                    info!("pilot: step {}: off the navmesh at ({:.0}, {:.0}, {:.0}): set on its nearest point, {off:.0} units off", p.i, feet[0], feet[1], feet[2]);
-                    if off > 500.0 {
-                        // Not clumsiness: the ground went from under the player (#2846).
-                        p.finding("no_navmesh_under", format!("no usable navmesh within 512 units of ({:.0}, {:.0}, {:.0}) in {:?}: set on the nearest, {off:.0} units off", feet[0], feet[1], feet[2], here.space));
+                // The ray can land back on the ledge it was meant to leave. In that
+                // case the old pose gets a route search instead of another snap.
+                if let Some((landed, snapped)) = try_off_mesh_snap(here, on, &mut w.rejected_snap, |at| {
+                    h.put(at);
+                    h.feet()
+                }) {
+                    if snapped {
+                        let off = hdist(on, feet).hypot(on[2] - feet[2]);
+                        info!("pilot: step {}: off the navmesh at ({:.0}, {:.0}, {:.0}): set on its nearest point, {off:.0} units off", p.i, feet[0], feet[1], feet[2]);
+                        if off > 500.0 {
+                            // Not clumsiness: the ground went from under the player (#2846).
+                            p.finding("no_navmesh_under", format!("no usable navmesh within 512 units of ({:.0}, {:.0}, {:.0}) in {:?}: set on the nearest, {off:.0} units off", feet[0], feet[1], feet[2], here.space));
+                        }
+                        return Walked::Going;
                     }
-                    h.put(Place { space: here.space, pos: on });
-                    return Walked::Going;
+                    info!("pilot: step {}: ground placement stayed off the navmesh at ({:.0}, {:.0}, {:.0}); plans from there", p.i, landed[0], landed[1], landed[2]);
+                    (feet, here.pos) = (landed, landed);
                 }
             }
         }
@@ -2048,7 +2117,8 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                 // script enables it: another way round, as a player finds one. Lonesome Road's
                 // direct door into Ashton silo (0x0100CB7D) stays disabled until the player is
                 // down there; the way in is the lift, whose far door the lift's button enables.
-                let gone = h.game(|g| path.legs.iter().filter_map(|l| l.door).map(|d| d.door).find(|&d| is_disabled(g, d) && !door_switch(g, d, &[], |_, _, _| true).is_some_and(|s| s.4 == WORKS_DOOR))).flatten();
+                let world = h.world;
+                let gone = h.game(|g| path.legs.iter().filter_map(|l| l.door).map(|d| d.door).find(|&d| is_disabled(g, d) && !door_switch(g, world, d, &[], |_, _, _, _| true).is_some_and(|s| s.4 == WORKS_DOOR))).flatten();
                 if let Some(d) = gone {
                     info!("pilot: step {}: door {d:08X} on the way is not in the world and nothing the player can use enables it: another way round", p.i);
                     w.tried.push((d, "not in the world, no switch".into()));
@@ -2059,7 +2129,12 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
                 w.locked_way = false;
                 w.snapped = path.end();
                 p.walked_from = Some(here);
-                w.follower = Some(Follower::new(path));
+                let mut follower = Follower::new(path);
+                if switch {
+                    // [design] Close the last gap when the ordinary goal radius leaves it out of reach.
+                    follower.goal_radius = 4.0;
+                }
+                w.follower = Some(follower);
                 w.seen = (p.now, feet);
             }
             Err(e) => {
@@ -2267,8 +2342,23 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
         }
         return Walked::Going;
     }
-    match f.steer(feet) {
-        Steer::Arrived => return Walked::There,
+    let steer = f.steer(feet);
+    if !matches!(steer, Steer::OpenDoor { .. }) {
+        w.opening_door = None;
+    }
+    match steer {
+        Steer::Arrived => {
+            // The follower can finish at an old or snapped endpoint. An explicit
+            // arrival must get a fresh path to the live place before it is consumed.
+            if let Some(place) = arrival.filter(|&place| {
+                w.arrival_retry.is_none_or(|retry| say_info_moved(retry, place, 16.0))
+            }) {
+                *w = walk_to(place, w.target, w.radius, p.now, feet);
+                w.arrival_retry = Some(place);
+                return Walked::Going;
+            }
+            return Walked::There;
+        }
         Steer::OffPath => {
             w.follower = None;
             w.replans += 1;
@@ -2385,60 +2475,62 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
             }
         }
         Steer::OpenDoor { door, .. } => {
-            let phase = h.doors.get(door).map(|d| d.motion.phase);
+            let motion = h.doors.get(door).map(|d| d.motion);
             let sim_open = h.sim.world.peek(FormId(door)).is_some_and(|d| d.open);
-            let action = in_place_door_action(phase, sim_open, &mut w.door_since, p.now);
-            if action == DoorAction::Pass || h.game(|g| is_disabled(g, door)).unwrap_or(false) {
+            let action = in_place_door_action(&mut w.opening_door, door, motion, sim_open, w.door_since, p.now);
+            let attempted = action == InPlaceDoorAction::CheckAttempt;
+            let timed_out = action == InPlaceDoorAction::Recover || (attempted && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS));
+            if action == InPlaceDoorAction::Pass || h.game(|g| is_disabled(g, door)).unwrap_or(false) {
                 f.door_opened();
                 w.door_since = None;
-            } else if action == DoorAction::WaitForAnimation {
-                // The original timestamp also bounds the wait if the animation stalls.
-            } else if action == DoorAction::Activate {
+            } else if action == InPlaceDoorAction::Wait {
+                w.door_since.get_or_insert(p.now);
+            } else if action == InPlaceDoorAction::Activate {
                 w.door_since = Some(p.now);
                 let r = h.activate(FormId(door));
                 info!("pilot: step {}: opens door {door:08X}: {}", p.i, outcome(r.as_ref()));
-            } else if action == DoorAction::CheckAttempt && (h.locks.movement || h.locks.fighting) {
+            } else if attempted && (h.locks.movement || h.locks.fighting) {
                 // A script holds the player's controls (The Pitt's Hole: the arena's script
                 // takes fighting and the Pip-Boy, `DisablePlayerControls 0 1 1 0 0 0 0`, while
                 // the announcer speaks, then opens the player's gate): what it is doing is
                 // waited for, so the door's time counts from when they are back.
                 w.door_since = Some(p.now);
-            } else if action == DoorAction::CheckAttempt && lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > PICK_AFTER_SECS) && pick_lock(p, h, door, false) {
+            } else if attempted && lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > PICK_AFTER_SECS) && pick_lock(p, h, door, false) {
                 // Picked: the next frame opens it, as the menu activates the door it opened.
                 w.door_since = None;
-            } else if lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target, &w.switch_ancestors) {
-                w.door_since = Some(p.now);
+            } else if lock_words(nav, door).is_some() && timed_out && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target, &w.switch_ancestors) {
+                restart_in_place_door_attempt(w, p.now);
                 return Walked::Going;
-            } else if lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && fetch_key(p, &mut w.poked, &mut w.errand, h, nav, door, feet) {
+            } else if lock_words(nav, door).is_some() && timed_out && fetch_key(p, &mut w.poked, &mut w.errand, h, nav, door, feet) {
                 (w.follower, w.door_since) = (None, None);
                 return Walked::Going;
-            } else if let Some(owner) = (lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS)).then(|| owner_opens(p, &mut w.owner_wait, h, door)).flatten() {
+            } else if let Some(owner) = (lock_words(nav, door).is_some() && timed_out).then(|| owner_opens(p, &mut w.owner_wait, h, door)).flatten() {
                 // Its owner, near, may open it (Wernher's escort through his fence gate at
                 // The Pitt): the player keeps by the owner, as a player follows the one who
                 // leads it (an escort waits while the one it leads is more than its radius
                 // away, 750 units for Wernher's, PKE2), and goes through when it is open.
                 w.owner_door = Some(door);
                 keep_by(h, feet, owner);
-            } else if action == DoorAction::CheckAttempt && lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && pick_lock(p, h, door, true) {
+            } else if attempted && lock_words(nav, door).is_some() && timed_out && pick_lock(p, h, door, true) {
                 // A lock past the character's skill, only after a switch beside it, its key
                 // and its owner were tried: picked at once, Hidden Valley's bunker door let the
                 // player in past its intercom, and Ramos's intruder talk took Veronica's
                 // escort another way (sweep 2 [observed]).
                 w.door_since = None;
-            } else if let Some(lock) = lock_words(nav, door).filter(|_| w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS)) {
-                info!("pilot: step {}: door {door:08X} on the way is {lock} and nothing opened it in {LOCKED_SECS:.0} s after the player tried it: another way round", p.i);
+            } else if let Some(lock) = lock_words(nav, door).filter(|_| timed_out) {
+                info!("pilot: step {}: door {door:08X} on the way is {lock} and the opening wait expired: another way round", p.i);
                 w.tried.push((door, lock));
                 (w.follower, w.door_since) = (None, None);
                 return Walked::Going;
-            } else if w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target, &w.switch_ancestors) {
+            } else if timed_out && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target, &w.switch_ancestors) {
                 // Not locked, but opened from elsewhere: the Fort's Securitron Vault hatch
                 // opens from the weather station's console ("Insert the Platinum Chip"),
                 // whose script names the hatch.
-                w.door_since = Some(p.now);
+                restart_in_place_door_attempt(w, p.now);
                 return Walked::Going;
-            } else if w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) {
+            } else if timed_out {
                 let parents = h.game(|g| g.world.placed.get(FormId(door)).map(|r| r.activate_parents.len())).flatten().unwrap_or(0);
-                p.finding("door", format!("door {door:08X} on the way, not locked, did not open in {LOCKED_SECS:.0} s ({parents} activate parents, none taken): walks on as if it had"));
+                p.finding("door", format!("door {door:08X} on the way, not locked, the opening wait expired ({parents} activate parents, none taken): walks on as if it had"));
                 f.door_opened();
                 w.door_since = None;
             }
@@ -2559,6 +2651,31 @@ fn walk(p: &mut Pilot, w: &mut Walk, h: &mut Hands) -> Walked {
 
 /// The steps after this one (past notes) deal with a conversation: a talk begun on the
 /// way to this step's place is theirs to answer.
+/// Try the ordinary ground placement, and check the actual feet the ray left us on.
+fn try_off_mesh_snap(
+    here: Place,
+    on: [f32; 3],
+    rejected: &mut Option<Place>,
+    put: impl FnOnce(Place) -> [f32; 3],
+) -> Option<([f32; 3], bool)> {
+    // Off by height too: under the navmesh of the Jefferson Memorial's intake
+    // pipe the player stood 92 units below it, 0 units off across [observed].
+    let distance = |a: [f32; 3], b: [f32; 3]| hdist(a, b).hypot(a[2] - b[2]);
+    // A few units off is left to the path search, which snaps its start from
+    // up to SNAP_RADIUS: put back from 6 units off every frame, the player never
+    // walked (Broken Steel's Powerworks, beside a triangle an obstacle cuts,
+    // 2026-11-19 [observed]).
+    if distance(here.pos, on) <= OFF_MESH_PUT
+        || rejected.is_some_and(|last| last.space == here.space && distance(last.pos, here.pos) <= OFF_MESH_PUT)
+    {
+        return None;
+    }
+    let feet = put(Place { space: here.space, pos: on });
+    let snapped = distance(feet, on) <= OFF_MESH_PUT;
+    *rejected = (!snapped).then_some(Place { space: here.space, pos: feet });
+    Some((feet, snapped))
+}
+
 /// What the player walks into: the first collider a knee-high and a chest-high ray
 /// along its heading meet within 100 units, with the reference's base (the stuck spots
 /// on Lonesome Road's road to the camp barrier gave no clue what held the player).
@@ -2694,8 +2811,12 @@ mod talk_lookahead_tests {
 }
 
 fn walk_to(goal: Place, target: Option<FormId>, radius: f32, now: f64, feet: [f32; 3]) -> Walk {
-    Walk { goal, target, radius, follower: None, door_since: None, door_from: feet, seen: (now, feet), replans: 0, cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, stuck_at: None, poked: Vec::new(), switch_ancestors: Vec::new(), errand: None, side: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, snapped: None, enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
+    Walk { rejected_snap: None, goal, target, radius, follower: None, arrival_retry: None, door_since: None, opening_door: None, door_from: feet, seen: (now, feet), replans: 0, cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, stuck_at: None, poked: Vec::new(), switch_ancestors: Vec::new(), errand: None, side: None, scene_last_speaker: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, snapped: None, enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
 }
+
+#[cfg(test)]
+#[path = "pilot/off_mesh_walk_tests.rs"]
+mod off_mesh_walk_tests;
 
 /// How long after trying a locked door the player picks its lock.
 const PICK_AFTER_SECS: f64 = 1.0;
@@ -2845,7 +2966,7 @@ fn say_info_speaker_disabled(g: &mut Game, speaker: &str) -> bool {
 /// whose script enables it: the door and its switch. Lonesome Road's Ashton silo: the direct
 /// door (0x0100CB7D) is disabled; the lift's far door (0x01007877, on a navmesh the ride
 /// enables) leads to the same silo cell, and the lift's button names it.
-fn door_instead(g: &mut Game, gone: u32, eligible: impl Fn(FormId) -> bool) -> Option<(u32, Switch)> {
+fn door_instead(g: &mut Game, index: &crate::world::WorldData, gone: u32, eligible: impl Fn(FormId) -> bool) -> Option<(u32, Switch)> {
     let to = g.world.placed.get(FormId(gone))?.teleport.as_ref()?.door;
     let (cell, _) = where_is(g, to)?;
     let others: Vec<u32> = g.world.placed.by_cell.get(&cell?)?.iter().filter_map(|&r| Some(g.world.placed.get(r)?.teleport.as_ref()?.door.0)).filter(|&d| d != gone).collect();
@@ -2853,7 +2974,7 @@ fn door_instead(g: &mut Game, gone: u32, eligible: impl Fn(FormId) -> bool) -> O
         if !is_disabled(g, d) {
             continue;
         }
-        if let Some(s) = door_switch(g, d, &[], |r, _, what| what == WORKS_DOOR && eligible(r)) {
+        if let Some(s) = door_switch(g, index, d, &[], |r, _, _, what| what == WORKS_DOOR && eligible(r)) {
             return Some((d, s));
         }
     }
@@ -2862,9 +2983,10 @@ fn door_instead(g: &mut Game, gone: u32, eligible: impl Fn(FormId) -> bool) -> O
 
 // Disabled routes try one switch per alternate door, then give that door time to appear.
 fn try_alternate_door(p: &Pilot, w: &mut Walk, h: &mut Hands, feet: [f32; 3]) -> bool {
+    let world = h.world;
     let alternative = h.game(|g| {
         w.tried.iter().filter(|(_, why)| why.starts_with("not in the world")).find_map(|&(gone, _)| {
-            door_instead(g, gone, |r| switch_eligible(r, w.target, &w.switch_ancestors, true))
+            door_instead(g, world, gone, |r| switch_eligible(r, w.target, &w.switch_ancestors, true))
         })
     }).flatten();
     let Some((door, (switch, cell, pos, away, _))) = alternative else { return false };
@@ -2875,9 +2997,11 @@ fn try_alternate_door(p: &Pilot, w: &mut Walk, h: &mut Hands, feet: [f32; 3]) ->
         });
         return false;
     }
+    let Some(space) = cell.and_then(|c| crate::nav::space_of_cell(h.world, c.0)) else {
+        return false;
+    };
     w.poked.push((switch.0, door));
     let name = h.game(|g| g.data.name(switch)).unwrap_or_default();
-    let space = cell.and_then(|c| crate::nav::space_of_cell(h.world, c.0)).unwrap_or(space_of(h.location));
     info!("pilot: step {}: the way there is door {door:08X}, out of the world until {name} is used ({away:.0} units from the door): the player goes to it", p.i);
     w.side = Some((switch, door, switch_walk(Place { space, pos }, switch, p.now, feet, &w.poked, w.target, &w.switch_ancestors)));
     true
@@ -2892,28 +3016,70 @@ fn opens_a_menu(g: &Game, program: &fnv_script::ir::Program) -> bool {
     ["ShowRecipeMenu", "ShowBarterMenu", "ShowRepairMenu", "ShowEnchantment"].iter().filter_map(|n| g.data.table.by_name(n)).any(|op| calls.contains_key(&op))
 }
 
-fn door_switch(g: &Game, door: u32, used: &[(u32, u32)], eligible: impl Fn(FormId, [f32; 3], &'static str) -> bool) -> Option<Switch> {
+#[cfg(test)]
+mod door_control_tests;
+
+const LINKED_DOOR: &str = "its linked reference is the door";
+
+fn exterior_space(g: &Game, cell: Option<FormId>) -> Option<FormId> {
+    g.world.placed.cell_world.get(&cell?).copied()
+}
+
+/// Find the cells around the door's actual position, including when the door is
+/// stored in the worldspace's persistent cell instead of its exterior grid cell.
+fn nearby_door_controls(placed: &fnv_sim::RefTable, cell: Option<FormId>, world: Option<FormId>, at: [f32; 3]) -> impl Iterator<Item = FormId> + '_ {
+    let grid = world.and_then(|w| placed.world_grid.get(&w));
+    let (min_x, min_y) = fnv_world::cell_of(at[0] - SWITCH_RANGE, at[1] - SWITCH_RANGE);
+    let (max_x, max_y) = fnv_world::cell_of(at[0] + SWITCH_RANGE, at[1] + SWITCH_RANGE);
+    let nearby = grid.into_iter().flat_map(move |grid| {
+        (min_x..=max_x).flat_map(move |x| (min_y..=max_y).filter_map(move |y| grid.get(&(x, y)).copied()))
+    });
+    cell.into_iter().chain(nearby.filter(move |&c| Some(c) != cell))
+        .filter_map(|c| placed.by_cell.get(&c)).flatten().copied()
+}
+
+fn door_switch(g: &Game, index: &crate::world::WorldData, door: u32, used: &[(u32, u32)], mut eligible: impl FnMut(FormId, Option<FormId>, [f32; 3], &'static str) -> bool) -> Option<Switch> {
     use fnv_script::unit::RefSlot;
     if used.iter().filter(|(_, d)| *d == door).count() >= SWITCHES {
         return None;
     }
     let (cell, at) = where_is(g, FormId(door))?;
-    let mut found: Vec<(u8, f32, FormId, [f32; 3], &'static str)> = Vec::new();
+    let mut found: Vec<(u8, Switch)> = Vec::new();
     // The door's activate parents (XAPR) set it off: a door that only they open (XAPD,
     // Vault 112's floor hatch Vault112SecretHatchREF under the Tenpenny wall switch
     // [observed]) refuses the player. A parent that is a trigger volume is not a switch.
     let parents: Vec<FormId> = g.world.placed.get(FormId(door)).map(|p| p.activate_parents.iter().map(|a| a.reference).collect()).unwrap_or_default();
     for r in parents {
-        if used.iter().any(|(u, d)| *u == r.0 && *d == door) || g.world.placed.get(r).is_none_or(|p| p.primitive.is_some()) {
+        if used.contains(&(r.0, door)) || g.world.is_enabled(r) != Ok(true) || g.world.placed.get(r).is_none_or(|p| p.primitive.is_some()) {
             continue;
         }
-        let Some((_, pos)) = where_is(g, r) else { continue };
-        found.push((0, hdist(pos, at).hypot(pos[2] - at[2]), r, pos, "the door's activate parent"));
+        let Some((switch_cell, pos)) = where_is(g, r) else { continue };
+        found.push((0, (r, switch_cell, pos, hdist(pos, at).hypot(pos[2] - at[2]), "the door's activate parent")));
     }
     let scripted = |r: FormId| {
         let unit = g.data.scripts.get(&g.ref_script(r)?).map(|u| g.data.unit(*u))?;
         unit.program.blocks.iter().any(|b| b.event == fnv_game::game::event::ON_ACTIVATE).then_some(unit)
     };
+    let world = exterior_space(g, cell);
+    for r in nearby_door_controls(g.world.placed, cell, world, at) {
+        if r.0 == door || used.contains(&(r.0, door)) || g.linked_ref(r) != Some(FormId(door)) {
+            continue;
+        }
+        let Some(placed) = g.world.placed.get(r) else { continue };
+        if placed.primitive.is_some()
+            || !matches!(g.data.sig(placed.base).as_ref(), Some(b"ACTI" | b"TACT"))
+            || g.world.is_enabled(r) != Ok(true)
+            || g.activation_refused(r)
+            || !scripted(r).is_some_and(|u| !opens_a_menu(g, &u.program))
+        {
+            continue;
+        }
+        let Some((switch_cell, pos)) = where_is(g, r) else { continue };
+        let away = hdist(pos, at).hypot(pos[2] - at[2]);
+        if away < SWITCH_RANGE && (switch_cell == cell || world.is_some() && exterior_space(g, switch_cell) == world) {
+            found.push((1, (r, switch_cell, pos, away, LINKED_DOOR)));
+        }
+    }
     // What the scripts that work the door also name (their variables' holders, the
     // switches they watch): a switch whose script names one of these works the door
     // through them. Broken Steel's turret hall: its trigger's script locks and unlocks
@@ -2938,27 +3104,32 @@ fn door_switch(g: &Game, door: u32, used: &[(u32, u32)], eligible: impl Fn(FormI
         // dam's Legion battle triggers, "used" as Oliver's door's switch, set the battle
         // state, Oliver fought and died, and the Lanius scene held the player's controls
         // (dam-panel, rerun 3 [observed]).
-        if r.0 == door || used.iter().any(|(u, d)| *u == r.0 && *d == door) || g.is_dead(r) || g.world.placed.get(r).is_some_and(|p| p.primitive.is_some()) {
+        if r.0 == door || used.iter().any(|(u, d)| *u == r.0 && *d == door) || g.is_dead(r) || g.world.is_enabled(r) != Ok(true) || g.world.placed.get(r).is_some_and(|p| p.primitive.is_some()) {
             continue;
         }
-        let Some((_, pos)) = where_is(g, r) else { continue };
+        let Some((switch_cell, pos)) = where_is(g, r) else { continue };
         let away = hdist(pos, at).hypot(pos[2] - at[2]);
         let unit = scripted(r);
         let names_door = unit.is_some_and(|u| u.unit.refs.iter().any(|s| matches!(s, RefSlot::Form(f) if *f == door)));
         let actor = g.world.placed.get(r).is_some_and(|p| g.data.actors.contains_key(&p.base));
         let works_through = unit.is_some_and(|u| !opens_a_menu(g, &u.program) && u.unit.refs.iter().any(|s| matches!(s, RefSlot::Form(f) if *f != r.0 && through.binary_search(f).is_ok())));
         if names_door && away < SWITCH_RANGE {
-            found.push((0, away, r, pos, WORKS_DOOR));
+            found.push((0, (r, switch_cell, pos, away, WORKS_DOOR)));
         } else if works_through && !actor && away < SWITCH_RANGE {
-            found.push((1, away, r, pos, "its script works the door's own script"));
+            found.push((2, (r, switch_cell, pos, away, "its script works the door's own script")));
         } else if g.is_talking_activator(r) && away < BESIDE_DOOR {
-            found.push((1, away, r, pos, "a talking activator beside the door"));
+            found.push((2, (r, switch_cell, pos, away, "a talking activator beside the door")));
         } else if unit.is_some_and(|u| !opens_a_menu(g, &u.program)) && !actor && away < BESIDE_DOOR {
-            found.push((2, away, r, pos, "a scripted activator beside the door"));
+            found.push((3, (r, switch_cell, pos, away, "a scripted activator beside the door")));
         }
     }
-    found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    found.into_iter().find(|&(_, _, r, pos, what)| eligible(r, pos, what)).map(|(_, away, r, pos, what)| (r, cell, pos, away, what))
+    found.sort_by(|(a_priority, a), (b_priority, b)| a_priority.cmp(b_priority).then(a.3.total_cmp(&b.3)));
+    found.into_iter()
+        .map(|(_, switch)| switch)
+        .find(|&(r, switch_cell, pos, _, what)| {
+            switch_cell.and_then(|c| crate::nav::space_of_cell(index, c.0)).is_some()
+                && eligible(r, switch_cell, pos, what)
+        })
 }
 
 /// A terminal of the door's cell with an entry whose result script names the door: the
@@ -3000,8 +3171,28 @@ fn door_terminal(g: &Game, door: u32, used: &[(u32, u32)]) -> Option<DoorTermina
     found.first().map(|&(_, r, menu, i, pos)| (r, menu, i, cell, pos))
 }
 
-fn switch_in_reach(pos: [f32; 3], feet: [f32; 3]) -> bool {
-    hdist(pos, feet) <= 2.0 * NEAR_TARGET
+/// Use the activation picker's reach and collision layers for an eye-to-switch ray.
+fn switch_in_reach_from(phys: &mut PhysState, eye: [f32; 3], switch: FormId, pos: [f32; 3]) -> bool {
+    use bevy::math::Vec3;
+    use fnv_phys::world::{Filter, Owner};
+
+    let delta = Vec3::from_array(pos) - Vec3::from_array(eye);
+    let distance = delta.length();
+    if !(0.0..=nvf_play::activate::pick::REACH).contains(&distance) {
+        return false;
+    }
+    if distance == 0.0 {
+        return true;
+    }
+    let mut filter = Filter::default();
+    filter.exclude_layers.insert(fnv_phys::layers::TRIGGER);
+    filter.exclude_layers.insert(fnv_phys::layers::INVISIBLE_WALL);
+    phys.ray(eye, (delta / distance).to_array(), distance, filter)
+        .is_none_or(|hit| matches!(hit.owner, Owner::Ref { form_id, .. } | Owner::Actor { form_id, .. } if form_id == switch.0))
+}
+
+fn switch_in_reach(h: &mut Hands, switch: FormId, pos: [f32; 3]) -> bool {
+    switch_in_reach_from(h.phys, h.player.eye(), switch, pos)
 }
 
 fn switch_eligible(switch: FormId, target: Option<FormId>, ancestors: &[FormId], detour: bool) -> bool {
@@ -3021,11 +3212,25 @@ fn switch_walk(goal: Place, switch: FormId, now: f64, feet: [f32; 3], poked: &[(
 /// Whether there was something to use.
 #[allow(clippy::too_many_arguments)]
 fn try_beside(p: &Pilot, poked: &mut Vec<(u32, u32)>, side: &mut Option<(FormId, u32, Box<Walk>)>, errands: &mut Option<(Errand, Place)>, h: &mut Hands, door: u32, feet: [f32; 3], target: Option<FormId>, switch_ancestors: &[FormId]) -> bool {
-    let switch = h.game(|g| door_switch(g, door, poked, |r, pos, _| switch_eligible(r, target, switch_ancestors, !switch_in_reach(pos, feet)))).flatten();
-    // A terminal entry that names the door comes before an activator that only stands
-    // beside it: the Temple of the Union's maintenance terminal unlocks Ulysses' door
+    let world = h.world;
+    let here = space_of(h.location);
+    let eye = h.player.eye();
+    let phys = &mut *h.phys;
+    let switch = h.script.rt.as_mut().and_then(|rt| {
+        with_world(rt, h.sim, |rt| {
+            rt.player_action(|g| {
+                door_switch(g, world, door, poked, |r, cell, pos, _| {
+                    let detour = cell.and_then(|c| crate::nav::space_of_cell(world, c.0)) != Some(here)
+                        || !switch_in_reach_from(phys, eye, r, pos);
+                    switch_eligible(r, target, switch_ancestors, detour)
+                })
+            })
+        })
+    });
+    // A panel that explicitly links or names the door takes precedence. A terminal entry
+    // that names the door comes before a generic nearby activator: the Temple of the Union's maintenance terminal unlocks Ulysses' door
     // (0x010084CF), and the commissary terminal and Auto-Doc beside it were tried for good.
-    let terminal = if switch.as_ref().is_none_or(|s| s.4 != WORKS_DOOR) { h.game(|g| door_terminal(g, door, poked)).flatten() } else { None };
+    let terminal = if switch.as_ref().is_none_or(|s| !matches!(s.4, WORKS_DOOR | LINKED_DOOR)) { h.game(|g| door_terminal(g, door, poked)).flatten() } else { None };
     let Some((r, cell, pos, away, what)) = switch.filter(|_| terminal.is_none()) else {
         // No switch: a terminal with an entry for the door is an errand of its own.
         let Some((terminal, menu, item, cell, pos)) = terminal else { return false };
@@ -3043,10 +3248,12 @@ fn try_beside(p: &Pilot, poked: &mut Vec<(u32, u32)>, side: &mut Option<(FormId,
         *errands = Some((Errand::Terminal { reference: terminal, base: menu, item, door }, Place { space, pos }));
         return true;
     };
+    let Some(space) = cell.and_then(|c| crate::nav::space_of_cell(h.world, c.0)) else {
+        return false;
+    };
     poked.push((r.0, door));
     let name = h.game(|g| g.data.name(r)).unwrap_or_default();
-    if !switch_in_reach(pos, feet) {
-        let space = cell.and_then(|c| crate::nav::space_of_cell(h.world, c.0)).unwrap_or(space_of(h.location));
+    if here != space || !switch_in_reach(h, r, pos) {
         info!("pilot: step {}: door {door:08X} stays locked: the player goes to {name} ({what}, {away:.0} units from the door)", p.i);
         *side = Some((r, door, switch_walk(Place { space, pos }, r, p.now, feet, poked, target, switch_ancestors)));
         return true;
@@ -3091,6 +3298,10 @@ mod switch_detour_tests {
             forms.bases.insert(id, BaseForm { id, sig, edid: None, name: None, script: None, prompt: None, voice_filter: false, data });
         }
         let mut refs = fnv_sim::RefTable::default();
+        // Two load doors lead into the same cell. Only the alternate has an enabling switch.
+        let room = FormId(0x402);
+        let near = FormId(0x400);
+        let far = FormId(0x401);
         for (id, x, parents) in [
             (DOOR, 900.0, vec![SWITCH]),
             (INNER, 1050.0, vec![SWITCH, ALTERNATE]),
@@ -3099,15 +3310,13 @@ mod switch_detour_tests {
             (ALTERNATE, 1300.0, vec![]),
         ] {
             let mut placed = crate::outfits::tests::placed_ref(id.0, *b"REFR");
+            placed.cell = Some(room);
             placed.pos[0] = x;
             placed.base = if parents.is_empty() { switch_base } else { door_base };
             placed.parent_activate_only = !parents.is_empty();
             placed.activate_parents = parents.iter().map(|&reference| ActivateParent { reference, delay: 0.0 }).collect();
             refs.refs.insert(id, placed);
         }
-        // Two load doors lead into the same cell. Only the alternate has an enabling switch.
-        let near = FormId(0x400);
-        let far = FormId(0x401);
         for (id, cell, to) in [(GONE, near, FAR_DIRECT), (ALT_DOOR, near, FAR_ALT), (FAR_DIRECT, far, GONE), (FAR_ALT, far, ALT_DOOR)] {
             let mut placed = crate::outfits::tests::placed_ref(id.0, *b"REFR");
             placed.base = door_base;
@@ -3171,12 +3380,18 @@ mod switch_detour_tests {
             MessageWriter<nvf_play::world_sounds::Activated>,
         )>::new(app.world_mut());
         let (mut wait_open, mut wait_input, mut terminal_input, mut travel, mut activated) = writers.get_mut(app.world_mut()).unwrap();
+        let mut world = crate::outfits::tests::empty_world_data();
+        let mut index = fnv_world::WorldIndex::default();
+        for form_id in [room.0, near.0, far.0] {
+            index.cells.insert(form_id, fnv_world::index::Cell { form_id, world: Some(0), ..Default::default() });
+        }
+        world.index = Box::leak(Box::new(index));
         let mut h = Hands {
             script: &mut script, sim: &mut sim, phys: &mut PhysState::default(),
             player: &mut Player { heading: 0.0, pitch: 0.0, eye_height: 64.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None },
             intent: &mut MoveIntent::default(), control: &mut PlayerControl::default(),
             locks: &ControlLocks::default(), location: &Location { world: 0, interior: None },
-            target: &Target::default(), nav: None, world: &crate::outfits::tests::empty_world_data(),
+            target: &Target::default(), nav: None, world: &world,
             doors: &nvf_play::doors::Doors::default(), in_menu: false,
             wait_menu: &nvf_play::wait::WaitMenu::default(), wait_open: &mut wait_open, wait_input: &mut wait_input,
             terminal: &nvf_play::terminal::TerminalScreen::default(), terminal_input: &mut terminal_input,
@@ -3325,6 +3540,10 @@ fn keep_by(h: &mut Hands, feet: [f32; 3], owner: [f32; 3]) {
 /// How long a `talk` step waits while a script holds the player's movement, seconds.
 const TALK_HELD_SECS: f64 = 30.0;
 
+/// Scripted talk activation retry interval and total window, in seconds [design].
+const TALK_RETRY_INTERVAL: f64 = 1.0;
+const TALK_RETRY_SECS: f64 = 10.0;
+
 /// How far from a locked door its owner may be for the walk to wait for it, game units.
 const OWNER_NEAR: f32 = 6000.0;
 /// How long a walk waits at a locked door for its owner to open it, seconds.
@@ -3374,6 +3593,17 @@ fn lock_words(nav: &crate::nav::NavState, door: u32) -> Option<String> {
 
 fn new_walk(goal: Place, target: Option<FormId>, radius: f32, now: f64, feet: [f32; 3]) -> Phase {
     Phase::Walk(walk_to(goal, target, radius, now, feet))
+}
+
+#[cfg(test)]
+mod scene_watch_tests;
+
+/// A target fighting the player or currently willing to attack them is no scene speaker.
+fn scene_foe(g: &mut Game, target: FormId) -> bool {
+    let player = FormId::PLAYER_REF;
+    g.combat_target_of(target) == Some(player)
+        || fnv_game::functions::base_of(g, target).is_some_and(|base| fnv_game::ai::is_actor_base(g.world.forms, base))
+            && g.hostility_reason(target, player).is_some()
 }
 
 /// The nearest living actor in combat whose target is the player or `friend`, within
@@ -3784,7 +4014,7 @@ fn engage(p: &mut Pilot, h: &mut Hands, name: &str, f: &mut Fight, w: &mut Walk)
     if let Some(reach) = melee {
         (w.radius, w.stay, w.hold) = (radius.min(reach * 0.8), false, false);
     }
-    let walked = if in_range(h, reach, rise) { Walked::There } else { walk(p, w, h) };
+    let walked = if in_range(h, reach, rise) { Walked::There } else { walk_with_foe(p, w, h, Some(target)) };
     (w.radius, w.stay, w.hold) = (radius, stay, hold);
     match walked {
         Walked::No(why) => {
@@ -4245,13 +4475,22 @@ fn hear(p: &mut Pilot, h: &mut Hands) -> bool {
 /// whose line the fewest Choices and Add Topics lead to the topic of `wanted`, at most
 /// [`PICKS_DEEP`] picks away. A Goodbye is not a way there.
 fn choice_toward(g: &Game, wanted: FormId) -> Option<(usize, usize)> {
-    use std::collections::{HashMap, HashSet, VecDeque};
     let offered = g.dialogue_choices();
     if let Some(i) = offered.iter().position(|c| c.info == wanted) {
         return Some((i, 0));
     }
     let target = g.data.infos.get(&wanted)?.topic?;
-    if let Some(i) = offered.iter().position(|c| c.topic == target && !c.goodbye) {
+    choice_toward_topic(g, target, |_| true)
+}
+
+fn choice_toward_topic(
+    g: &Game,
+    target: FormId,
+    allowed: impl Fn(&fnv_game::dialogue::Choice) -> bool,
+) -> Option<(usize, usize)> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    let choices = || g.dialogue_choices().iter().enumerate().filter(|(_, c)| !c.goodbye && allowed(c));
+    if let Some((i, _)) = choices().find(|(_, c)| c.topic == target) {
         return Some((i, 0));
     }
     // Topic to the topics its lines offer or add.
@@ -4262,7 +4501,7 @@ fn choice_toward(g: &Game, wanted: FormId) -> Option<(usize, usize)> {
         }
     }
     let mut best: Option<(usize, usize)> = None;
-    for (i, c) in offered.iter().enumerate().filter(|(_, c)| !c.goodbye) {
+    for (i, c) in choices() {
         let Some(line) = g.data.infos.get(&c.info) else { continue };
         let mut seen: HashSet<FormId> = HashSet::new();
         let mut queue: VecDeque<(FormId, usize)> = line.choices.iter().chain(&line.add_topics).map(|t| (*t, 1)).collect();
@@ -4934,6 +5173,63 @@ fn across_point(p: &mut Pilot, h: &mut Hands, target: FormId) -> Option<Place> {
     None
 }
 
+/// The reference the player is talking to in the world.
+fn talk_reference(c: &fnv_game::dialogue::Conversation) -> FormId {
+    c.through.unwrap_or(c.actor)
+}
+
+fn talk_is_with(g: &Game, target: FormId) -> bool {
+    g.dialogue.as_ref().is_some_and(|c| talk_reference(c) == target)
+}
+
+fn observe_talk(p: &mut Pilot, label: &Option<String>) -> Option<Option<String>> {
+    if let Some(label) = label {
+        p.observe(label, &Map::new(), true);
+    }
+    Some(None)
+}
+
+fn retry_talk(p: &mut Pilot, h: &mut Hands, actor: &str, label: &Option<String>) -> Option<Option<String>> {
+    let Phase::TalkRetry { target, at, until } = p.phase else { unreachable!() };
+    let (with_target, in_scene) = h.game(|g| {
+        let speaker = g.talker(target).0;
+        let in_scene = g.speech.iter().any(|sp| {
+            (sp.say_to || g.in_actor_conversation(sp.speaker))
+                && (sp.speaker == speaker || sp.target == Some(speaker))
+                && sp.target != Some(FormId::PLAYER_REF)
+        });
+        (talk_is_with(g, target), in_scene)
+    }).unwrap_or_default();
+    if with_target {
+        return observe_talk(p, label);
+    }
+    if p.now >= until {
+        return Some(Some(format!("no conversation with {actor} after {TALK_RETRY_SECS:.0} s of scripted activation retries")));
+    }
+    if p.now < at || in_scene || h.locks.movement {
+        return None;
+    }
+    // A greeting by someone else cannot consume this attempt or become the answer.
+    h.game(|g| g.end_dialogue());
+    let opened = h.activate(target);
+    if matches!(opened, Some(Ok(ByHand::Wheel))) {
+        h.game(|g| g.wheel_command(fnv_game::companion_wheel::Command::Talk));
+    }
+    if h.game(|g| talk_is_with(g, target)) == Some(true) || matches!(opened, Some(Ok(ByHand::Greeted))) {
+        return observe_talk(p, label);
+    }
+    match opened {
+        Some(Ok(_)) => p.phase = Phase::TalkRetry { target, at: p.now + TALK_RETRY_INTERVAL, until },
+        Some(Err(e)) => return Some(Some(e)),
+        None => return Some(Some("the scripts are not running".into())),
+    }
+    None
+}
+
+#[cfg(test)]
+#[path = "pilot/talk_retry_tests.rs"]
+mod talk_retry_tests;
+
 fn read_reference(game: &mut Game<'_>, name: &str, fields: Option<&[String]>) -> Result<Map<String, Json>, String> {
     match fields {
         Some(fields) => fields.iter().map(|f| runner::reference_field(game, name, f).map(|value| (f.clone(), value))).collect(),
@@ -5278,6 +5574,10 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             }
         }
         Action::Talk { actor, topic, label } => {
+            let dialogue_at = talk_reference;
+            if matches!(p.phase, Phase::TalkRetry { .. }) {
+                return retry_talk(p, h, actor, label);
+            }
             let mut greeted = false;
             if p.part == 0 && matches!(p.phase, Phase::Wait { until } if p.now < until) {
                 return None;
@@ -5312,12 +5612,24 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                     Err(e) => return Some(Some(e)),
                     Ok(None) => return None,
                     Ok(Some(target)) => {
+                        if h.game(|g| talk_is_with(g, target)) == Some(true) {
+                            return observe_talk(p, label);
+                        }
+                        // The intended reference needs the dialogue slot for either opening.
+                        h.game(|g| g.end_dialogue());
                         let topic = topic.clone();
+                        let mut scripted = false;
                         let started = match topic {
                             // A named topic is the headless run's own opening: said as it says it.
-                            Some(t) => h.game(|g| runner::resolve(g, &t).and_then(|t| g.start_dialogue(target, Some(t))).map(|_| g.dialogue.is_none())),
+                            Some(t) => h.game(|g| {
+                                let t = runner::resolve(g, &t)?;
+                                g.start_dialogue(target, Some(t))?;
+                                p.named_opening = g.dialogue.as_ref().map(|_| (g.dialogue_serial, t));
+                                Ok(g.dialogue.is_none())
+                            }),
                             None => {
                                 let activated = h.script.rt.as_mut().map(|rt| with_world(rt, h.sim, |rt| rt.activate_as_player(target)));
+                                scripted = matches!(activated, Some(Ok(ByHand::Script)));
                                 h.finish_talk(activated).map(|result| result.and_then(|by| talk_activation(by, actor)))
                             }
                         };
@@ -5332,12 +5644,20 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                         }
                         greeted = started == Some(Ok(true));
                         if !greeted {
-                            (p.part, p.phase) = (2, Phase::Wait { until: p.now + 5.0 });
+                            p.part = 2;
+                            p.phase = if scripted {
+                                Phase::TalkRetry { target, at: p.now + TALK_RETRY_INTERVAL, until: p.now + TALK_RETRY_SECS }
+                            } else {
+                                Phase::Wait { until: p.now + 5.0 }
+                            };
                         }
                     }
                 }
             }
-            let menu_open = h.game(|g| g.dialogue.is_some()) == Some(true);
+            let menu_open = h.game(|g| runner::resolve(g, actor).is_ok_and(|target| talk_is_with(g, target))) == Some(true);
+            if !greeted && !menu_open && matches!(p.phase, Phase::TalkRetry { .. }) {
+                return None;
+            }
             finish_talk(p, actor, label.as_deref(), greeted, menu_open)
         }
         Action::PlayerActivate { target, .. } => match approach(p, h, target, "activate") {
@@ -5372,13 +5692,30 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             (p.now - p.step_from > limit).then(|| Some("the line did not end".to_string()))
         }
         Action::Choose { topic, prompt, index, max_frames, label } => {
-            // Things stored for a line's weight limit: the conversation is left by its
-            // Goodbye, then the chain's talk with the actor is begun again.
-            if let Some(back) = p.retalk {
+            if p.retalk.as_ref().is_some_and(|retry| retry.reopening) {
                 if leave_talk(p, h, TalkExit::Leave) {
-                    p.retalk = None;
-                    p.i = back;
-                    (p.phase, p.part, p.step_from) = (Phase::Begin, 0, p.now);
+                    let retry = p.retalk.as_mut().expect("checked");
+                    let target = retry.through.unwrap_or(retry.actor);
+                    let opened = match retry.opening {
+                        Some(topic) => h.game(|g| {
+                            g.start_dialogue(target, Some(topic))
+                                .map(|_| ByHand::Talk(g.dialogue.as_ref().map(|_| g.dialogue_serial)))
+                        }),
+                        None => h.activate(target),
+                    };
+                    match opened {
+                        Some(Ok(ByHand::Wheel)) => {
+                            if let Some(Err(e)) = h.game(|g| g.wheel_command(fnv_game::companion_wheel::Command::Talk)) {
+                                return Some(Some(e));
+                            }
+                        }
+                        Some(Ok(_)) => {}
+                        Some(Err(e)) => return Some(Some(e)),
+                        None => return Some(Some("the scripts are not running".into())),
+                    }
+                    retry.reopening = false;
+                    p.heard = None;
+                    p.step_from = p.now;
                 }
                 return None;
             }
@@ -5386,16 +5723,46 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             if hear(p, h) {
                 return (p.now - p.step_from > limit).then(|| Some("the line before the choice did not end".to_string()));
             }
+            let mut followed = None;
             let picked = h.game(|g| {
-                if g.dialogue.is_none() {
-                    return Err("no conversation: nothing to choose".to_string());
-                }
+                let Some(conversation) = &g.dialogue else {
+                    return if p.retalk.is_some() && p.now - p.step_from < 5.0 {
+                        Ok(None)
+                    } else {
+                        Err("no conversation: nothing to choose".to_string())
+                    };
+                };
                 if g.dialogue_choices().is_empty() {
                     return Ok(None);
                 }
-                let i = runner::choice_index(g, topic, prompt, index)?;
-                g.choose(i).map(Some)
+                let requested = runner::choice_index(g, topic, prompt, index);
+                if let Some(retry) = p.retalk.as_ref() {
+                    if (conversation.actor, conversation.through) != (retry.actor, retry.through) {
+                        return Err("dialogue reopened with a different speaker or activator after stashing".to_string());
+                    }
+                    let current = p.heard.and_then(|line| g.data.infos.get(&line)?.topic);
+                    let direct = index.is_none() && (topic.is_some() || prompt.is_some()) && requested.is_ok();
+                    if !direct && current != Some(retry.parent) {
+                        if retry.followed.len() > PICKS_DEEP {
+                            return Err("too many choices to restore the conversation after stashing".into());
+                        }
+                        let Some((i, _)) = choice_toward_topic(g, retry.parent, |c| {
+                            !retry.followed.contains(&c.info) && !choice_to_avoid(g, c)
+                        }) else {
+                            return Err(format!("no offered choice leads to the previous topic {} after stashing", retry.parent));
+                        };
+                        let info = g.dialogue_choices()[i].info;
+                        g.choose(i)?;
+                        followed = Some(info);
+                        return Ok(None);
+                    }
+                }
+                g.choose(requested?).map(Some)
             });
+            if let Some(info) = followed {
+                p.retalk.as_mut().expect("recovering").followed.push(info);
+                return None;
+            }
             match picked {
                 Some(Ok(Some(_))) => {
                     if let Some(l) = label {
@@ -5404,30 +5771,27 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                     Some(None)
                 }
                 Some(Ok(None)) => (p.now - p.step_from > limit).then(|| Some("no choices were offered".to_string())),
-                // The line said instead asks the player to carry less (Jed's weight limit):
-                // the player stores things in the container beside it, as the line says
-                // to, and talks to the actor again from the chain's last `talk` with it.
-                // Once a chain.
+                // Store things once per chain, then reopen only the blocked choice's topic.
                 Some(Err(e)) if !p.stashed.contains(&p.chain) => {
-                    let heard = p.heard;
-                    let limit = heard.and_then(|i| h.game(|g| weight_limit(g, i)).flatten());
-                    let back = p.actions[..p.i].iter().rposition(|a| matches!(a, Action::Talk { .. }));
-                    match (limit, back) {
-                        (Some(below), Some(back)) => {
-                            p.stashed.push(p.chain.clone());
-                            let done = h.game(|g| stash_weight(g, below)).flatten();
-                            match done {
-                                Some((chest, away, moved, now)) => {
-                                    let name = h.game(|g| g.data.name(chest)).unwrap_or_default();
-                                    info!("pilot: step {}: {e}; the line heard asks the player to carry less than {below:.0} lb: {moved} stack(s) put into {name} {chest:08X} ({away:.0} units away), {now:.0} lb carried; the talk is begun again from step {back}", p.i, chest = chest.0);
-                                    p.headless("stash (a line's carry-weight limit)");
-                                    p.retalk = Some(back);
-                                    None
-                                }
-                                None => Some(Some(format!("{e}; the line heard asks for less than {below:.0} lb carried and no container is in the cell"))),
-                            }
+                    let recovery = h.game(|g| {
+                        let heard = p.heard?;
+                        let conversation = g.dialogue.as_ref()?;
+                        let parent = g.data.infos.get(&heard)?.topic?;
+                        let opening = p.named_opening.filter(|(serial, _)| *serial == g.dialogue_serial).map(|(_, topic)| topic);
+                        Some((conversation.actor, conversation.through, parent, opening, weight_limit(g, heard)?))
+                    }).flatten();
+                    let Some((actor, through, parent, opening, below)) = recovery else { return Some(Some(e)) };
+                    p.stashed.push(p.chain.clone());
+                    match h.game(|g| stash_weight(g, below)).flatten() {
+                        Some((chest, away, moved, now)) if now < below => {
+                            let name = h.game(|g| g.data.name(chest)).unwrap_or_default();
+                            info!("pilot: step {}: {e}; {moved} stack(s) put into {name} {chest:08X} ({away:.0} units away), {now:.0} lb carried; reopens topic {parent} for this choice", p.i, chest = chest.0);
+                            p.headless("stash (a line's carry-weight limit)");
+                            p.retalk = Some(StashRetry { actor, through, parent, opening, reopening: true, followed: Vec::new() });
+                            None
                         }
-                        _ => Some(Some(e)),
+                        Some(_) => Some(Some(format!("{e}; stashing did not bring carried weight below {below:.0} lb"))),
+                        None => Some(Some(format!("{e}; the line heard asks for less than {below:.0} lb carried and no container is in the cell"))),
                     }
                 }
                 Some(Err(e)) => Some(Some(e)),
@@ -5574,6 +5938,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             let paused_speech = status == Some(SayInfoStatus::WorldSpeech { paused: true });
             // A queued line can still be heard through an enabled talking activator.
             if matches!(p.phase, Phase::Begin) && !paused_speech {
+                p.say_info_retried = false;
                 if h.game(|g| say_info_speaker_disabled(g, speaker)) == Some(true) {
                     p.finding("line_not_said", format!("{speaker} is disabled. The headless fallback supplies {info}."));
                     p.headless("say_info (speaker disabled)");
@@ -5656,31 +6021,74 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 }
             }
             let mut phase = std::mem::replace(&mut p.phase, Phase::Begin);
-            if let Phase::Walk(w) = &mut phase {
-                let walked = walk(p, w, h);
-                if let Walked::No(why) = walked {
-                    return Some(Some(why));
+            let live = h.place_of(speaker).ok();
+            if let (Phase::SayInfoWait { speaker, observed, from, probe, .. }, Some((speaker_ref, observed_now))) = (&mut phase, live) {
+                let moved = *speaker != speaker_ref || say_info_moved(*observed, observed_now, 16.0)
+                    || say_info_moved(*from, h.here(), NEAR_TARGET);
+                let opened = if let Some((_, left)) = probe.filter(|(at, _)| !moved && !talking && p.now >= *at) {
+                    *probe = (left > 1).then(|| (p.now + SAY_INFO_PROBE_SECS, left - 1));
+                    say_info_route(h, observed_now)
+                } else {
+                    false
+                };
+                if moved || opened {
+                    p.say_info_retried |= opened;
+                    phase = Phase::Walk(walk_to(observed_now, Some(speaker_ref), NEAR_TARGET, p.now, h.feet()));
+                    p.still = (p.now, observed_now.pos);
                 }
-                let there = matches!(walked, Walked::There | Walked::Put);
-                let at = w.goal.pos;
-                if hdist(at, p.still.1) > 16.0 || talking || !there {
-                    p.still = (p.now, at);
-                } else if p.part == 0 && p.now - p.still.0 > STILL_SECS {
-                    p.part = 1;
+            }
+            let (target, at, beside) = match &mut phase {
+                Phase::Walk(w) => {
+                    let arrival = live.map_or(w.goal, |(_, place)| place);
+                    let walked = walk_with_arrival(p, w, h, Some(arrival));
                     let target = w.target.expect("walks to the speaker");
-                    let activated = h.activate(target);
-                    let r = h.finish_talk(activated);
-                    p.say_info_opened = match r.as_ref() {
-                        Some(Ok(ByHand::Woken(request))) => Some(SayInfoConversation::Waking(*request)),
-                        Some(Ok(ByHand::Talk(Some(serial)))) => Some(SayInfoConversation::Opened(*serial)),
-                        _ => None,
-                    };
-                    info!("pilot: step {}: {speaker} stands silent: the player talks to it for the line {info}: {}", p.i, outcome(r.as_ref()));
+                    let observed = h.place_of(speaker).ok().or(live).map_or(Place { space: w.goal.space, pos: p.still.1 }, |(_, place)| place);
+                    let from = h.here();
+                    let far = say_info_moved(from, observed, NEAR_TARGET);
+                    // Dialogue can end a walk even when the player still has ground to cover.
+                    // Keep the approach until the distant conversation is over.
+                    let paused = matches!(walked, Walked::There) && talking && far;
+                    if paused {
+                        w.seen = (p.now, from.pos);
+                    }
+                    let there = matches!(walked, Walked::There | Walked::Put) && !paused;
+                    let mut why = if let Walked::No(why) = walked { Some(why) } else { None };
+                    if there || why.is_some() {
+                        let probe = (!p.say_info_retried && far
+                            && h.nav.is_some() && !say_info_route(h, observed))
+                            .then_some((p.now + SAY_INFO_PROBE_SECS, SAY_INFO_PROBES));
+                        if let Some(why) = why.take_if(|_| probe.is_none()) {
+                            return Some(Some(why));
+                        }
+                        phase = Phase::SayInfoWait { speaker: target, observed, from, probe, why };
+                    }
+                    (target, observed.pos, false)
                 }
-                // A walk that ended is begun again: the speaker may go on.
-                if there {
-                    w.follower = None;
+                Phase::SayInfoWait { speaker, observed, from, probe, why } => {
+                    if talking && !saying && h.game(|g| g.dialogue.as_ref().is_some_and(|c| c.through.unwrap_or(c.actor) != *speaker)) == Some(true) {
+                        leave_talk(p, h, TalkExit::Leave);
+                    }
+                    if let Some(why) = why.take_if(|_| probe.is_none()) {
+                        return Some(Some(why));
+                    }
+                    let beside = why.is_none() && !say_info_moved(*from, *observed, NEAR_TARGET)
+                        && live.is_some_and(|(_, place)| !say_info_moved(h.here(), place, NEAR_TARGET));
+                    (*speaker, live.map_or(observed.pos, |(_, place)| place.pos), beside)
                 }
+                _ => unreachable!("SayInfo approaches or waits for its speaker"),
+            };
+            if hdist(at, p.still.1) > 16.0 || talking || !beside {
+                p.still = (p.now, at);
+            } else if p.part == 0 && p.now - p.still.0 >= STILL_SECS {
+                p.part = 1;
+                let activated = h.activate(target);
+                let r = h.finish_talk(activated);
+                p.say_info_opened = match r.as_ref() {
+                    Some(Ok(ByHand::Woken(request))) => Some(SayInfoConversation::Waking(*request)),
+                    Some(Ok(ByHand::Talk(Some(serial)))) => Some(SayInfoConversation::Opened(*serial)),
+                    _ => None,
+                };
+                info!("pilot: step {}: {speaker} stands silent: the player talks to it for the line {info}: {}", p.i, outcome(r.as_ref()));
             }
             p.phase = phase;
             None
@@ -6557,6 +6965,30 @@ fn fight(p: &mut Pilot, h: &mut Hands, name: &str, a: &Action) -> Option<Option<
     p.phase = Phase::Fight(f, w);
     None
 }
+
+/// Check for a newly open route once a second, for up to eight checks per wait.
+const SAY_INFO_PROBE_SECS: f64 = 1.0;
+const SAY_INFO_PROBES: u8 = 8;
+
+fn say_info_moved(a: Place, b: Place, by: f32) -> bool {
+    a.space != b.space || hdist(a.pos, b.pos).hypot(a.pos[2] - b.pos[2]) > by
+}
+
+fn say_info_route(h: &mut Hands, to: Place) -> bool {
+    let Some(nav) = h.nav else { return false };
+    let (keys, open_doors) = h.game(|g| {
+        let keys = g.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref())
+            .into_iter().flat_map(|inv| inv.iter().map(|(item, _)| item.0)).collect();
+        let open_doors = g.world.changed().filter(|(_, s)| s.open).map(|(id, _)| id.0).collect();
+        (keys, open_doors)
+    }).unwrap_or_default();
+    let params = fnv_nav::PathParams { opens_doors: true, keys, open_doors, ..Default::default() };
+    nav.graph.find_path(h.here(), to, &params).is_ok_and(|path| path.goal_snap <= NEAR_TARGET)
+}
+
+#[cfg(test)]
+#[path = "pilot/say_info_walk_tests.rs"]
+mod say_info_walk_tests;
 
 #[cfg(test)]
 mod fight_dialogue_tests {
@@ -8491,6 +8923,78 @@ mod tests {
         assert!(!same(&json!(10), &json!(20)));
         assert!(same(&json!(true), &json!(true)));
         assert!(!same(&json!("a"), &json!("b")));
+    }
+}
+
+#[cfg(test)]
+mod in_place_door_progress_tests {
+    use super::{DOOR_ANIMATION_CAP, InPlaceDoorAction, LOCKED_SECS, Place, Space, in_place_door_action, restart_in_place_door_attempt, walk_to};
+    use fnv_collide::anim::DoorMotion;
+
+    #[test]
+    fn slow_opening_outlasts_the_lock_timeout_and_passes_when_open() {
+        let mut motion = DoorMotion::new(false, 13.5, 0.1);
+        assert!(motion.set_open(true));
+        let mut wait = None;
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, None, 0.0), InPlaceDoorAction::Wait);
+        for second in 1..=13 {
+            let _ = motion.update(1.0);
+            assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), f64::from(second)), InPlaceDoorAction::Wait);
+        }
+        let _ = motion.update(1.0);
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), 14.0), InPlaceDoorAction::Pass);
+    }
+
+    #[test]
+    fn stalled_registered_opening_reaches_recovery() {
+        let mut motion = DoorMotion::new(false, 20.0, 0.1);
+        assert!(motion.set_open(true));
+        let mut wait = None;
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, None, 0.0), InPlaceDoorAction::Wait);
+        let _ = motion.update(1.0);
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), 1.0), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), LOCKED_SECS + 0.75), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), LOCKED_SECS + 1.0), InPlaceDoorAction::Recover);
+    }
+
+    #[test]
+    fn pending_unregistered_opening_reaches_recovery_without_activation() {
+        let mut wait = None;
+        assert_eq!(in_place_door_action(&mut wait, 1, None, true, None, 0.0), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut wait, 1, None, true, Some(0.0), LOCKED_SECS - 0.25), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut wait, 1, None, true, Some(0.0), LOCKED_SECS), InPlaceDoorAction::Recover);
+        assert_eq!(in_place_door_action(&mut wait, 2, None, false, None, LOCKED_SECS), InPlaceDoorAction::Activate);
+    }
+
+    #[test]
+    fn a_nearby_switch_gets_a_fresh_wait_before_its_door_starts_opening() {
+        let mut walk = walk_to(Place { space: Space::Interior(1), pos: [0.0; 3] }, None, 64.0, 0.0, [0.0; 3]);
+        walk.door_since = Some(0.0);
+        let mut motion = DoorMotion::new(false, 12.0, 0.1);
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, 0.0), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, LOCKED_SECS), InPlaceDoorAction::Recover);
+
+        // try_beside uses a nearby switch inline. The new request is still pending
+        // on the next tick, before the registered animation sees it.
+        restart_in_place_door_attempt(&mut walk, LOCKED_SECS);
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, LOCKED_SECS + 0.25), InPlaceDoorAction::Wait);
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, LOCKED_SECS + 2.0), InPlaceDoorAction::Wait);
+        assert!(motion.set_open(true));
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, LOCKED_SECS + 3.0), InPlaceDoorAction::Wait);
+        let _ = motion.update(12.0);
+        assert_eq!(in_place_door_action(&mut walk.opening_door, 1, Some(motion), true, walk.door_since, LOCKED_SECS + 15.0), InPlaceDoorAction::Pass);
+    }
+
+    #[test]
+    fn continuous_progress_has_an_absolute_cap() {
+        let mut motion = DoorMotion::new(false, 100.0, 0.1);
+        assert!(motion.set_open(true));
+        let mut wait = None;
+        for second in 0..DOOR_ANIMATION_CAP as u32 {
+            let _ = motion.update(1.0);
+            assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), f64::from(second)), InPlaceDoorAction::Wait);
+        }
+        assert_eq!(in_place_door_action(&mut wait, 1, Some(motion), true, Some(0.0), DOOR_ANIMATION_CAP), InPlaceDoorAction::Recover);
     }
 }
 

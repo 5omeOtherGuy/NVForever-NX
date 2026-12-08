@@ -56,6 +56,16 @@ pub const LINE: Color32 = Color32::from_rgb(0x2A, 0x31, 0x40);
 pub const BAD: Color32 = Color32::from_rgb(0xE0, 0x6A, 0x50);
 #[cfg(feature = "desktop")]
 pub const GOOD: Color32 = Color32::from_rgb(0x8C, 0xC0, 0x6A);
+/// A mod that wins a shared loose file: the same green as `GOOD`, so a winner reads as safe.
+#[cfg(feature = "desktop")]
+pub const WINNER: Color32 = GOOD;
+/// A mod that loses a shared loose file to a lower mod. Amber, not `BAD`'s red: the mod still
+/// works, a copy of it is only shadowed.
+#[cfg(feature = "desktop")]
+pub const LOSER: Color32 = Color32::from_rgb(0xE0, 0x9A, 0x3C);
+/// A separator in the mod list: the logo's gold, so it reads as a heading over the mods under it.
+#[cfg(feature = "desktop")]
+pub const SEPARATOR: Color32 = GOLD;
 
 #[cfg(feature = "desktop")]
 pub fn apply(ctx: &egui::Context) {

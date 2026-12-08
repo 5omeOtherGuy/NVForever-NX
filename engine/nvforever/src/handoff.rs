@@ -350,7 +350,7 @@ pub fn leave(
     (writes, hold): (Res<SaveWrites>, Option<Res<crate::coop::HoldLeave>>),
     mut handoff: ResMut<Handoff>,
     (mut cover, mut uncover): (MessageWriter<CoverRequest>, MessageWriter<Uncover>),
-    #[cfg(not(any(target_os = "android", target_os = "horizon")))]
+    #[cfg(not(target_os = "android"))]
     mut exit: MessageWriter<AppExit>,
     location: Res<nvf_play::Location>,
     window: Query<(Entity, &Window), With<PrimaryWindow>>,
@@ -408,12 +408,17 @@ pub fn leave(
                     Ok(()) => { *h = Leaving::HandedOver; }
                     Err(error) => { warn!("load: {error}; staying"); uncover.write(Uncover); }
                 }
-                // Horizon: one process per title and no launcher to restart it; stay.
+                // Horizon: one process per title, but the homebrew loader starts the NRO
+                // named by envSetNextLoad once this one ends (libnx env.h); the new run
+                // gets the same arguments as Android's.
                 #[cfg(target_os = "horizon")]
-                {
-                    let _ = args;
-                    warn!("load: a fresh run is not possible on Horizon; staying");
-                    uncover.write(Uncover);
+                match horizon_next_load(&args) {
+                    Ok(()) => {
+                        info!("load: this run ends; the loader starts it again with {args:?}");
+                        *h = Leaving::HandedOver;
+                        exit.write(AppExit::Success);
+                    }
+                    Err(error) => { warn!("load: {error}; staying"); uncover.write(Uncover); }
                 }
             }
             #[cfg(not(any(target_os = "android", target_os = "horizon")))]
@@ -1101,5 +1106,28 @@ mod tests {
         assert_eq!(give_up(SHOW_AFTER_SECS, true), None);
         assert!(give_up(SHOW_AFTER_SECS + GIVE_UP_MARGIN_SECS, true).is_some());
         assert_eq!(started_marker(Path::new("/tmp/nvforever-handoff-1-2.ready")), PathBuf::from("/tmp/nvforever-handoff-1-2.ready.started"));
+    }
+}
+
+/// Asks the homebrew loader to start this NRO again with `args` once this run ends
+/// (libnx `envSetNextLoad`; argv[0] is the NRO's path, arguments with spaces quoted).
+#[cfg(target_os = "horizon")]
+fn horizon_next_load(args: &[String]) -> Result<(), String> {
+    unsafe extern "C" {
+        fn envHasNextLoad() -> bool;
+        fn envSetNextLoad(path: *const std::ffi::c_char, argv: *const std::ffi::c_char) -> u32;
+    }
+    if !unsafe { envHasNextLoad() } {
+        return Err("the loader that started this NRO cannot start another one".into());
+    }
+    let path = std::env::args().next().filter(|p| p.ends_with(".nro"))
+        .unwrap_or_else(|| "sdmc:/switch/nvforever-dk3d/nvforever.nro".into());
+    let quote = |a: &str| if a.contains(' ') { format!("\"{a}\"") } else { a.to_string() };
+    let line = std::iter::once(path.as_str()).chain(args.iter().map(String::as_str)).map(quote).collect::<Vec<_>>().join(" ");
+    let c_path = std::ffi::CString::new(path.clone()).map_err(|e| e.to_string())?;
+    let c_line = std::ffi::CString::new(line).map_err(|e| e.to_string())?;
+    match unsafe { envSetNextLoad(c_path.as_ptr(), c_line.as_ptr()) } {
+        0 => Ok(()),
+        rc => Err(format!("envSetNextLoad({path}) failed: 0x{rc:x}")),
     }
 }

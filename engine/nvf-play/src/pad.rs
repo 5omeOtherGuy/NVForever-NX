@@ -186,6 +186,7 @@ pub const PLAYSTATION_NAMES: &[(GamepadButton, &str)] = {
 pub const NINTENDO_NAMES: &[(GamepadButton, &str)] = {
     use GamepadButton::*;
     &[
+        (South, "B"), (East, "A"), (West, "Y"), (North, "X"),
         (LeftTrigger, "L"), (RightTrigger, "R"), (LeftTrigger2, "ZL"), (RightTrigger2, "ZR"),
         (Select, "-"), (Start, "+"),
     ]

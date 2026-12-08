@@ -1002,6 +1002,8 @@ impl App {
         };
         // The INI first: the mod list's sync needs its game folder.
         app.reload_ini();
+        // Before anything reads the mods folder: finish what an install cut off by a crash left.
+        app.recover_installs();
         app.mods_split = split_from_ini(ini_get(&app.ini_text, LAUNCHER, "ModsSplit").as_deref());
         app.bar_h = ini_get(&app.ini_text, LAUNCHER, "BottomBar").and_then(|s| s.parse::<f32>().ok()).unwrap_or(56.0).clamp(48.0, 160.0);
         if app.page == Page::Mods {
@@ -2202,8 +2204,8 @@ enum InstallStep {
     Unpack { quick: QuickAsk },
     /// Quick Install's Manual: unpacking so Manual can list the files.
     Open { quick: QuickAsk },
-    /// A copy into the mods folder. `name` is the mod's folder name as asked for.
-    Place { from: PlaceFrom, source: PathBuf, name: String },
+    /// A copy into the mods folder.
+    Place { from: PlaceFrom, source: PathBuf },
 }
 
 /// Which installer a copy into the mods folder came from: each takes a failure its own way.
@@ -4501,6 +4503,31 @@ impl App {
         }
     }
 
+    /// Finish what an install that ended between its two renames left (a crash, a kill), and clear
+    /// out dead installs' copies off the UI thread. True when something could not be put right:
+    /// the message then says what and where.
+    fn recover_installs(&mut self) -> bool {
+        let Some(home) = self.home.clone() else { return false };
+        let mods = home.mods().to_path_buf();
+        if !mods.join(crate::fomod::STAGING).is_dir() {
+            return false;
+        }
+        let recycle = self.recycle_dir().ok();
+        let found = crate::fomod::recover_installs(&mods, recycle.as_deref());
+        for line in &found.done {
+            self.log_mod(line);
+        }
+        for line in &found.failed {
+            self.log_mod(line);
+        }
+        let failed = !found.failed.is_empty();
+        if failed {
+            self.message = Some((found.failed.join(" "), true));
+        }
+        std::thread::spawn(move || crate::fomod::sweep_staging(&mods));
+        failed
+    }
+
     /// Drop an install that waits for the player (Quick Install, the wizard, Manual, the
     /// loose-file question, the folder pick) with its temporary files: the window is closing.
     fn drop_pending_install(&mut self) {
@@ -5205,7 +5232,7 @@ impl App {
                 // The wizard and its files stay until the copy has worked: a failed one can be tried again.
                 let source = self.install_source.clone().unwrap_or_default();
                 let label = plan.name.clone();
-                let step = InstallStep::Place { from: PlaceFrom::Wizard, source, name: plan.name.clone() };
+                let step = InstallStep::Place { from: PlaceFrom::Wizard, source };
                 self.spawn_install(label, step, move || {
                     let placed = match recycle {
                         Some(recycle) => crate::fomod::replace_plan(&mods, &plan, &recycle),
@@ -5548,11 +5575,11 @@ impl App {
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => {
                 let job = self.install_job.take().expect("checked above");
-                let what = match &job.step {
-                    InstallStep::Place { name, .. } => format!("The install stopped unexpectedly. Check the mods folder: {name} may be partly copied, and a mod of that name it was replacing may be in recycle."),
-                    _ => "The install stopped unexpectedly. Nothing was added.".into(),
-                };
                 self.log_mod(&format!("install of {} stopped unexpectedly", job.label));
+                // A copy that died may have been between its two renames: put things right now,
+                // as a launcher start would (its lock went with the thread).
+                let failed = self.recover_installs();
+                let what = if failed { "The install stopped unexpectedly. See the message in the mods log.".to_string() } else { "The install stopped unexpectedly. Nothing was added.".to_string() };
                 self.message = Some((what, true));
                 return;
             }
@@ -5793,7 +5820,8 @@ impl App {
             self.manual = Some(manual);
             return;
         };
-        let dest = home.mods().join(&name);
+        let mods = home.mods().to_path_buf();
+        let dest = mods.join(&name);
         if dest.exists() {
             self.message = Some(("That folder is already in the mods folder.".into(), true));
             self.manual = Some(manual);
@@ -5807,11 +5835,10 @@ impl App {
         let data = manual.top.join(&manual.data_rel);
         let tree = manual.tree.clone();
         let source = manual.source.clone();
-        let step = InstallStep::Place { from: PlaceFrom::Manual(Box::new(manual)), source, name: name.clone() };
+        let step = InstallStep::Place { from: PlaceFrom::Manual(Box::new(manual)), source };
         self.spawn_install(name.clone(), step, move || {
-            // The folder must still be free: something may have made it since the check above.
-            let placed = if dest.exists() { Err("That folder is already in the mods folder.".to_string()) } else { crate::fomod::place_checked(&data, &tree, &dest).map(|()| name) };
-            InstallDone::Placed(placed, None)
+            // place_manual checks again that the folder is free: something may have made it since.
+            InstallDone::Placed(crate::fomod::place_manual(&mods, &name, &data, &tree), None)
         });
     }
 
@@ -6866,7 +6893,8 @@ impl App {
         if let Some(mods) = home_mods {
             found.push(mods.join(name));
             if let Ok(rd) = std::fs::read_dir(mods) {
-                for entry in rd.flatten() {
+                // A dot folder is never a mod or a group of mods (the install staging folder).
+                for entry in rd.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')) {
                     found.push(entry.path().join(name));
                 }
             }
@@ -7229,7 +7257,7 @@ impl App {
             }
         };
         let label = name.clone();
-        let step = InstallStep::Place { from: PlaceFrom::Quick, source, name: name.clone() };
+        let step = InstallStep::Place { from: PlaceFrom::Quick, source };
         self.spawn_install(label, step, move || {
             let placed = crate::fomod::replace_tree(&mods, &name, &from, &recycle);
             InstallDone::Placed(placed, crate::fomod::discard_checked(&temp).err())
@@ -7247,7 +7275,7 @@ impl App {
             }
         };
         let label = plan.name.clone();
-        let step = InstallStep::Place { from: PlaceFrom::Quick, source, name: plan.name.clone() };
+        let step = InstallStep::Place { from: PlaceFrom::Quick, source };
         self.spawn_install(label, step, move || {
             let placed = crate::fomod::replace_plan(&mods, &plan, &recycle);
             InstallDone::Placed(placed, crate::fomod::discard_checked(&plan.temp).err())
@@ -8643,6 +8671,20 @@ fn preview(body: &str, open: bool) -> (&str, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dot_folder_in_the_mods_folder_is_not_searched_for_mods() {
+        let t = std::env::temp_dir().join(format!("nvf-app-dotdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let mods = t.join("mods");
+        std::fs::create_dir_all(mods.join(crate::fomod::STAGING).join("Mod")).unwrap();
+        let profile = t.join("profiles").join("Default");
+        std::fs::create_dir_all(&profile).unwrap();
+        assert_eq!(App::find_mod_dir(&profile, "Mod", Some(&mods)), None);
+        std::fs::create_dir_all(mods.join("Group").join("Mod")).unwrap();
+        assert_eq!(App::find_mod_dir(&profile, "Mod", Some(&mods)), Some(mods.join("Group").join("Mod")));
+        let _ = std::fs::remove_dir_all(&t);
+    }
 
     /// Azza's review of #3723 item 10: Play Co-Op starts the plain game, as Play's main
     /// menu start does, with no co-op program and no co-op arguments.

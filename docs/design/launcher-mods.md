@@ -88,9 +88,11 @@ come from MO2; its code does not. Only this page changes.
     launcher's own closes (update, roll back) wait the same way. Quit anyway stops the
     install and closes once it has: an unpack waits at most 3 s, a copy until its undo
     is done. A partly unpacked copy can stay in the system's temporary folder.
-  - A copy cut off by the process ending (a crash, a kill) can still leave a partly
-    copied folder in the mods folder; making that impossible is the second part of
-    #5396.
+  - A copy is made in `mods/.nvf-installing/` and renamed into place, so a crash or a
+    kill never leaves a half-made mod folder. A mod being replaced moves into `recycle`
+    only once the new copy is complete, after a journal is written; a launcher start puts
+    it back if the swap was cut off, and removes dead copies
+    ([mod-folders.md](mod-folders.md), "Folders that are never mods").
 
 The page is `mods_page` in `src/app.rs`; the tabs, the split and the log's line count are
 its constants there.

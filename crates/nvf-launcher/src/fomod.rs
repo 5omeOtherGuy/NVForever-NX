@@ -380,63 +380,322 @@ fn stage_tree(tree: &Path, temp: Option<PathBuf>, fallback: &str, facts: Facts) 
     Ok(Staged::Tree { name, from, temp })
 }
 
+/// Installs an unpacked mod as `mods/<name>`. The copy is made in the staging folder first and
+/// renamed into place, so `mods/<name>` is never half made (#5396). The launcher always goes
+/// through [`replace_tree`]; the tests use this.
+#[cfg(test)]
 pub fn place_tree(mods: &Path, name: &str, from: &Path) -> Result<String, String> {
-    let name = clean_name(name)?;
-    let dest = mods.join(&name);
-    if dest.exists() {
-        return Err("That folder is already in the mods folder.".into());
-    }
-    progress_phase(PHASE_COPY);
-    progress_total(raw_size(from));
-    if let Err(e) = copy_tree(from, &dest) {
-        return Err(undo_copy(e, &dest));
-    }
-    if let Err(e) = surface_hidden_plugins(&dest) {
-        return Err(undo_copy(e, &dest));
-    }
-    keep_if_game_files(&dest, &name)
+    place_staged(mods, name, Fill::Tree(from), None)
 }
 
 pub fn place_plan(mods: &Path, plan: &Plan) -> Result<String, String> {
-    let name = clean_name(&plan.name)?;
-    let dest = mods.join(&name);
-    if dest.exists() {
-        return Err("That folder is already in the mods folder.".into());
-    }
-    progress_phase(PHASE_COPY);
-    progress_total(plan_size(plan));
-    std::fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-    if let Err(e) = copy_items(&plan.root, &dest, &plan.items) {
-        return Err(undo_copy(e, &dest));
-    }
-    if let Err(e) = surface_hidden_plugins(&dest) {
-        return Err(undo_copy(e, &dest));
-    }
-    keep_if_game_files(&dest, &name)
+    place_staged(mods, &plan.name, Fill::Plan(plan), None)
 }
 
-/// Installs over a mod of the same name. The old folder is moved into `recycle` first and put back if the new copy fails.
+/// Installs over a mod of the same name. The old folder is moved into `recycle` only once the new
+/// copy is complete, and put back if the new one cannot be renamed into place.
 pub fn replace_tree(mods: &Path, name: &str, from: &Path, recycle: &Path) -> Result<String, String> {
-    let name = clean_name(name)?;
-    let dest = mods.join(&name);
-    let aside = move_aside(&dest, recycle, &name)?;
-    place_tree(mods, &name, from).map_err(|e| restore_after(e, aside, &dest))
+    place_staged(mods, name, Fill::Tree(from), Some(recycle))
 }
 
 pub fn replace_plan(mods: &Path, plan: &Plan, recycle: &Path) -> Result<String, String> {
-    let name = clean_name(&plan.name)?;
-    let dest = mods.join(&name);
-    let aside = move_aside(&dest, recycle, &name)?;
-    let mut placed = plan.clone_for_place();
-    placed.name = name;
-    place_plan(mods, &placed).map_err(|e| restore_after(e, aside, &dest))
+    place_staged(mods, &plan.name, Fill::Plan(plan), Some(recycle))
 }
 
-fn move_aside(dest: &Path, recycle: &Path, name: &str) -> Result<Option<PathBuf>, String> {
-    if !dest.exists() {
-        return Ok(None);
+/// Manual's install: the ticked files of `data` as a new `mods/<name>`.
+pub fn place_manual(mods: &Path, name: &str, data: &Path, node: &ManFile) -> Result<String, String> {
+    place_staged(mods, name, Fill::Checked(data, node), None)
+}
+
+/// The folder inside the mods folder where copies are made before they are renamed into place.
+/// Its name starts with a dot, so no scan of the mods folder takes it for a mod
+/// (docs/design/mod-folders.md).
+pub const STAGING: &str = ".nvf-installing";
+
+/// The mods folders this process is installing into: one install per folder at a time here; the
+/// lock file does the same between processes. Taken before the file lock: on some network shares
+/// a file lock is per process.
+static INSTALLING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Numbers this process's staging folders (`<pid>-<n>`).
+static STAGE_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// What fills a staging folder.
+enum Fill<'a> {
+    /// An unpacked tree, copied whole.
+    Tree(&'a Path),
+    /// An installer's plan.
+    Plan(&'a Plan),
+    /// Manual's ticked files under a folder.
+    Checked(&'a Path, &'a ManFile),
+}
+
+/// The mods folder's install lock, held while it is alive. `file` is None where the file system
+/// has no locks: the install goes on, as it did before the lock existed.
+struct ModsLock {
+    _file: Option<std::fs::File>,
+    gate: PathBuf,
+}
+
+impl Drop for ModsLock {
+    fn drop(&mut self) {
+        let mut busy = INSTALLING.lock().unwrap_or_else(|p| p.into_inner());
+        busy.retain(|p| p != &self.gate);
     }
+}
+
+/// Mark `key` as this process's install folder, unless an install here already has it.
+fn take_gate(key: &Path) -> bool {
+    let mut busy = INSTALLING.lock().unwrap_or_else(|p| p.into_inner());
+    if busy.iter().any(|p| p == key) {
+        return false;
+    }
+    busy.push(key.to_path_buf());
+    true
+}
+
+/// Take the mods folder's install lock, trying for up to `wait`. None: another install holds it.
+fn lock_mods(mods: &Path, wait: std::time::Duration) -> Result<Option<ModsLock>, String> {
+    let root = mods.join(STAGING);
+    std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let path = root.join("lock");
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let key = root.canonicalize().unwrap_or(root);
+    let until = std::time::Instant::now() + wait;
+    loop {
+        if take_gate(&key) {
+            let mut gate = ModsLock { _file: None, gate: key.clone() };
+            match file.try_lock() {
+                Ok(()) => {
+                    gate._file = Some(file);
+                    return Ok(Some(gate));
+                }
+                Err(std::fs::TryLockError::Error(_)) => return Ok(Some(gate)),
+                // `gate` drops here: the folder is free again in this process.
+                Err(std::fs::TryLockError::WouldBlock) => drop(gate),
+            }
+        }
+        if std::time::Instant::now() >= until {
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Copy into `mods/.nvf-installing/<k>`, then rename it into `mods/<name>`. A mod already there is
+/// moved into `recycle` (when given; refused otherwise) after the copy is complete, with a journal
+/// written first so a launcher that ends between the two renames puts it back at its next start
+/// ([`recover_installs`]). Stop and errors remove the staging folder; `mods/<name>` is untouched.
+fn place_staged(mods: &Path, name: &str, fill: Fill, recycle: Option<&Path>) -> Result<String, String> {
+    let name = clean_name(name)?;
+    let dest = mods.join(&name);
+    if dest.exists() && recycle.is_none() {
+        return Err("That folder is already in the mods folder.".into());
+    }
+    let Some(_lock) = lock_mods(mods, std::time::Duration::from_secs(2))? else {
+        return Err("Another launcher is installing a mod into this mods folder. Try again when it ends.".into());
+    };
+    let root = mods.join(STAGING);
+    let k = format!("{}-{}", std::process::id(), STAGE_COUNT.fetch_add(1, Ordering::Relaxed));
+    let stage = root.join(&k);
+    if dest.exists() {
+        if let Some(recycle) = recycle {
+            probe_recycle(&root, &k, recycle)?;
+        }
+    }
+    progress_phase(PHASE_COPY);
+    let filled = match fill {
+        Fill::Tree(from) => {
+            progress_total(raw_size(from));
+            copy_tree(from, &stage).and_then(|()| surface_hidden_plugins(&stage)).and_then(|()| no_game_files(&stage))
+        }
+        Fill::Plan(plan) => {
+            progress_total(plan_size(plan));
+            std::fs::create_dir_all(&stage)
+                .map_err(|e| format!("{}: {e}", stage.display()))
+                .and_then(|()| copy_items(&plan.root, &stage, &plan.items))
+                .and_then(|()| surface_hidden_plugins(&stage))
+                .and_then(|()| no_game_files(&stage))
+        }
+        Fill::Checked(data, node) => copy_checked(data, node, &stage),
+    };
+    filled.map_err(|e| undo_copy(e, &stage))?;
+    // Windows: a file just written may still be held (an indexer, antivirus), which blocks renaming
+    // its folder. That wait happens here, inside the staging folder, while the old mod is still in place.
+    let ready = root.join(format!("{k}.ready"));
+    rename_retry(&stage, &ready, true).map_err(|e| undo_copy(e, &stage))?;
+    // From here the swap runs to its end: Stop is not checked again.
+    check_stop().map_err(|e| undo_copy(e, &ready))?;
+    let journal = root.join(format!("{k}.journal"));
+    let aside = if dest.exists() {
+        let Some(recycle) = recycle else {
+            return Err(undo_copy("That folder is already in the mods folder.".into(), &ready));
+        };
+        std::fs::create_dir_all(recycle).map_err(|e| undo_copy(format!("{}: {e}", recycle.display()), &ready))?;
+        let aside = pick_aside(recycle, &name);
+        let aside_name = aside.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        write_journal(&journal, &name, &aside_name).map_err(|e| undo_copy(e, &ready))?;
+        if let Err(e) = std::fs::rename(&dest, &aside) {
+            let _ = std::fs::remove_file(&journal);
+            return Err(undo_copy(format!("{}: {e}", dest.display()), &ready));
+        }
+        Some(aside)
+    } else {
+        None
+    };
+    match rename_retry(&ready, &dest, false) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&journal);
+            Ok(name)
+        }
+        Err(e) => {
+            let new_copy = format!("The new copy is in {}; it is removed the next time the launcher starts.", ready.display());
+            match restore_aside(aside, &dest) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&journal);
+                    Err(format!("{e} {new_copy}"))
+                }
+                // The journal stays: the next start tries again to put the old folder back.
+                Err(left) => Err(format!("{e} {left} {new_copy}")),
+            }
+        }
+    }
+}
+
+/// An install with nothing the game reads is refused (Manual can pick files instead).
+fn no_game_files(dest: &Path) -> Result<(), String> {
+    if has_game_files(dest) {
+        Ok(())
+    } else {
+        Err("That archive had no plugin and no game files, so nothing was added. Use Manual to pick the files.".into())
+    }
+}
+
+/// Before a long copy over an existing mod: can a folder be moved from the mods folder into
+/// `recycle`? (Two disks, or no rights.) Says so now rather than after the copy.
+fn probe_recycle(root: &Path, k: &str, recycle: &Path) -> Result<(), String> {
     std::fs::create_dir_all(recycle).map_err(|e| format!("{}: {e}", recycle.display()))?;
+    let probe = root.join(format!("{k}.probe"));
+    std::fs::create_dir_all(&probe).map_err(|e| format!("{}: {e}", probe.display()))?;
+    let moved = recycle.join(format!(".nvf-probe-{k}"));
+    let result = std::fs::rename(&probe, &moved).map_err(|e| format!("The mod already in the mods folder cannot be moved into {} ({e}), so it cannot be replaced.", recycle.display()));
+    let _ = std::fs::remove_dir(&probe);
+    let _ = std::fs::remove_dir(&moved);
+    result
+}
+
+/// Rename a folder, on Windows trying again for up to 10 s (a file in it may still be held for a
+/// moment after it was written). `stoppable`: Stop ends the wait.
+fn rename_retry(from: &Path, to: &Path, stoppable: bool) -> Result<(), String> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) if !cfg!(windows) || std::time::Instant::now() >= until => return Err(format!("{} could not be renamed to {}: {e}", from.display(), to.display())),
+            Err(_) if stoppable && stopped() => return Err(STOPPED.into()),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+}
+
+/// Write the journal of a swap, and flush it and its folder to disk before the first rename.
+fn write_journal(journal: &Path, name: &str, aside: &str) -> Result<(), String> {
+    use std::io::Write;
+    let fail = |e: std::io::Error| format!("{}: {e}", journal.display());
+    let mut file = std::fs::File::create(journal).map_err(fail)?;
+    file.write_all(format!("dest={name}\naside={aside}\n").as_bytes()).map_err(fail)?;
+    file.sync_all().map_err(fail)?;
+    #[cfg(unix)]
+    if let Some(dir) = journal.parent() {
+        if let Ok(dir) = std::fs::File::open(dir) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(())
+}
+
+/// What a launcher start found in the staging folder ([`recover_installs`]).
+#[derive(Default)]
+pub struct Recovery {
+    /// What was put right, for the mods log.
+    pub done: Vec<String>,
+    /// What could not be: shown to the player and logged. Its journal stays for the next start.
+    pub failed: Vec<String>,
+}
+
+/// At launcher start, before anything reads the mods folder: finish what an install that ended
+/// between its two renames left. A mod moved into recycle whose replacement never arrived is put
+/// back. Skipped while another launcher installs into the same folder.
+pub fn recover_installs(mods: &Path, recycle: Option<&Path>) -> Recovery {
+    let mut out = Recovery::default();
+    let root = mods.join(STAGING);
+    if !root.is_dir() {
+        return out;
+    }
+    let Ok(Some(_lock)) = lock_mods(mods, std::time::Duration::ZERO) else { return out };
+    let mine = format!("{}-", std::process::id());
+    let Ok(rd) = std::fs::read_dir(&root) else { return out };
+    for entry in rd.flatten() {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        if !file.ends_with(".journal") || file.starts_with(&mine) {
+            continue;
+        }
+        let journal = entry.path();
+        let text = std::fs::read_to_string(&journal).unwrap_or_default();
+        let field = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)).map(str::to_string).unwrap_or_default();
+        let (name, aside_name) = (field("dest="), field("aside="));
+        if name.is_empty() || clean_name(&name).ok().as_deref() != Some(name.as_str()) {
+            out.failed.push(format!("An interrupted install left {} and it cannot be read.", journal.display()));
+            continue;
+        }
+        let dest = mods.join(&name);
+        if dest.exists() {
+            let _ = std::fs::remove_file(&journal);
+            out.done.push(format!("an interrupted install of {name} had finished"));
+            continue;
+        }
+        let aside = recycle.filter(|_| !aside_name.is_empty()).map(|r| r.join(&aside_name));
+        match aside {
+            Some(aside) if aside.is_dir() => match std::fs::rename(&aside, &dest) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&journal);
+                    out.done.push(format!("put {name} back from recycle after an interrupted install"));
+                }
+                Err(e) => out.failed.push(format!("{name} could not be put back after an interrupted install ({e}): it is in {}.", aside.display())),
+            },
+            _ => out.failed.push(format!("An interrupted install replaced {name}, and the old folder ({aside_name}) is not in recycle.")),
+        }
+    }
+    out
+}
+
+/// Remove what dead installs left in the staging folder: their copies, not the lock and not a
+/// journal that could not be finished. Run off the UI thread after [`recover_installs`]; skipped
+/// while another install holds the lock. This process's own folders are kept.
+pub fn sweep_staging(mods: &Path) {
+    let root = mods.join(STAGING);
+    if !root.is_dir() {
+        return;
+    }
+    let Ok(Some(_lock)) = lock_mods(mods, std::time::Duration::ZERO) else { return };
+    let mine = format!("{}-", std::process::id());
+    let Ok(rd) = std::fs::read_dir(&root) else { return };
+    for entry in rd.flatten() {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        if file == "lock" || file.ends_with(".journal") || file.starts_with(&mine) {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = remove_temp_checked(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// A free name in `recycle` for the old folder of a mod being replaced.
+fn pick_aside(recycle: &Path, name: &str) -> PathBuf {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let mut aside = recycle.join(format!("{name} {stamp}"));
     let mut n = 2u32;
@@ -444,8 +703,7 @@ fn move_aside(dest: &Path, recycle: &Path, name: &str) -> Result<Option<PathBuf>
         aside = recycle.join(format!("{name} {stamp}-{n}"));
         n += 1;
     }
-    std::fs::rename(dest, &aside).map_err(|e| format!("{}: {e}", dest.display()))?;
-    Ok(Some(aside))
+    aside
 }
 
 /// Put the folder `move_aside` moved back at `dest`. When it cannot be, the error says where it is.
@@ -455,14 +713,6 @@ fn restore_aside(aside: Option<PathBuf>, dest: &Path) -> Result<(), String> {
         return Err(format!("The mod it was replacing was not put back: it is in {}.", aside.display()));
     }
     std::fs::rename(&aside, dest).map_err(|e| format!("The mod it was replacing was not put back ({e}): it is in {}.", aside.display()))
-}
-
-/// `error`, and after it what undoing a replace left where, when the old folder could not be put back.
-fn restore_after(error: String, aside: Option<PathBuf>, dest: &Path) -> String {
-    match restore_aside(aside, dest) {
-        Ok(()) => error,
-        Err(left) => format!("{error} {left}"),
-    }
 }
 
 /// Remove the partly copied `dest` of a failed or stopped copy. `error`, and after it what was
@@ -553,19 +803,6 @@ pub fn discard_checked(temp: &Option<PathBuf>) -> Result<(), String> {
     match temp {
         Some(t) => remove_temp_checked(t),
         None => Ok(()),
-    }
-}
-
-fn keep_if_game_files(dest: &Path, name: &str) -> Result<String, String> {
-    if !has_game_files(dest) {
-        return Err(undo_copy("That archive had no plugin and no game files, so nothing was added. Use Manual to pick the files.".into(), dest));
-    }
-    Ok(name.to_string())
-}
-
-impl Plan {
-    fn clone_for_place(&self) -> Plan {
-        Plan { name: self.name.clone(), root: self.root.clone(), items: self.items.clone(), temp: None }
     }
 }
 
@@ -2731,12 +2968,6 @@ fn manual_file_ok(name: &str) -> bool {
     is_game_file(name) || lower.ends_with(".ini") || lower.ends_with(".xml") || lower.ends_with(".dll") || lower.ends_with(".json")
 }
 
-/// [`copy_checked`] into a new `dest`, removed again when the copy fails or is stopped: the
-/// error then says what was left, if anything.
-pub fn place_checked(data: &Path, node: &ManFile, dest: &Path) -> Result<(), String> {
-    copy_checked(data, node, dest).map_err(|e| undo_copy(e, dest))
-}
-
 /// Copies ticked files from `data` into `dest`. Unticked files are left out. The game folder is not used.
 pub fn copy_checked(data: &Path, node: &ManFile, dest: &Path) -> Result<(), String> {
     progress_phase(PHASE_COPY);
@@ -4210,6 +4441,147 @@ mod tests {
         let _ = std::fs::remove_dir_all(&t);
     }
 
+    /// What is in the staging folder besides its lock file.
+    fn staged_left(mods: &Path) -> Vec<String> {
+        let Ok(rd) = std::fs::read_dir(mods.join(STAGING)) else { return Vec::new() };
+        let mut left: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != "lock").collect();
+        left.sort();
+        left
+    }
+
+    #[test]
+    fn a_place_goes_through_staging_and_leaves_nothing_there() {
+        let t = scratch("staged-place");
+        let from = t.join("from");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("Mod.esp"), b"TES4").unwrap();
+        let mods = t.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        assert_eq!(place_tree(&mods, "Mod", &from).unwrap(), "Mod");
+        assert!(mods.join("Mod").join("Mod.esp").is_file());
+        assert!(staged_left(&mods).is_empty(), "{:?}", staged_left(&mods));
+        // A folder of that name already there is refused without a recycle folder.
+        assert!(place_tree(&mods, "Mod", &from).is_err());
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_refused_place_leaves_no_mod_folder_and_no_staging() {
+        let t = scratch("staged-refused");
+        let from = t.join("from");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("readme.txt"), b"no game files").unwrap();
+        let mods = t.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        let e = place_tree(&mods, "Mod", &from).unwrap_err();
+        assert!(e.contains("no plugin and no game files"), "{e}");
+        assert!(!mods.join("Mod").exists());
+        assert!(staged_left(&mods).is_empty(), "{:?}", staged_left(&mods));
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_replace_moves_the_old_folder_only_after_the_copy() {
+        let t = scratch("staged-replace");
+        let from = t.join("from");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("New.esp"), b"TES4").unwrap();
+        let mods = t.join("mods");
+        let recycle = t.join("recycle");
+        std::fs::create_dir_all(mods.join("Mod")).unwrap();
+        std::fs::write(mods.join("Mod").join("Old.esp"), b"old").unwrap();
+        replace_tree(&mods, "Mod", &from, &recycle).unwrap();
+        assert!(mods.join("Mod").join("New.esp").is_file());
+        assert!(!mods.join("Mod").join("Old.esp").exists());
+        let aside: Vec<_> = std::fs::read_dir(&recycle).unwrap().flatten().map(|e| e.path()).collect();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert!(aside[0].join("Old.esp").is_file());
+        assert!(staged_left(&mods).is_empty(), "{:?}", staged_left(&mods));
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn stop_during_a_replace_leaves_the_old_mod_where_it_was() {
+        let t = scratch("staged-stop-replace");
+        let from = t.join("from");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("New.esp"), b"TES4").unwrap();
+        let mods = t.join("mods");
+        let recycle = t.join("recycle");
+        std::fs::create_dir_all(mods.join("Mod")).unwrap();
+        std::fs::write(mods.join("Mod").join("Old.esp"), b"old").unwrap();
+        let progress = Progress::default();
+        progress.stop.store(true, Ordering::Relaxed);
+        let e = with_progress(&progress, || replace_tree(&mods, "Mod", &from, &recycle)).unwrap_err();
+        assert_eq!(e, STOPPED);
+        // The old mod never moved: the copy goes into staging first.
+        assert_eq!(std::fs::read(mods.join("Mod").join("Old.esp")).unwrap(), b"old");
+        assert!(!mods.join("Mod").join("New.esp").exists());
+        assert!(std::fs::read_dir(&recycle).map(|rd| rd.count()).unwrap_or(0) == 0);
+        assert!(staged_left(&mods).is_empty(), "{:?}", staged_left(&mods));
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_start_puts_back_a_mod_an_interrupted_swap_left_in_recycle() {
+        let t = scratch("recover");
+        let mods = t.join("mods");
+        let recycle = t.join("recycle");
+        let root = mods.join(STAGING);
+        std::fs::create_dir_all(&root).unwrap();
+        // Ended between the two renames: the old folder in recycle, no mods/Mod.
+        std::fs::create_dir_all(recycle.join("Mod 100")).unwrap();
+        std::fs::write(recycle.join("Mod 100").join("Old.esp"), b"old").unwrap();
+        std::fs::write(root.join("1-0.journal"), "dest=Mod\naside=Mod 100\n").unwrap();
+        // Ended after the swap: mods/Two is in place, only the journal is left.
+        std::fs::create_dir_all(mods.join("Two")).unwrap();
+        std::fs::write(root.join("1-1.journal"), "dest=Two\naside=Two 100\n").unwrap();
+        // The old folder is gone too: nothing to put back, the journal stays.
+        std::fs::write(root.join("1-2.journal"), "dest=Three\naside=Three 100\n").unwrap();
+        let found = recover_installs(&mods, Some(&recycle));
+        assert_eq!(std::fs::read(mods.join("Mod").join("Old.esp")).unwrap(), b"old");
+        assert!(!recycle.join("Mod 100").exists());
+        assert_eq!(found.done.len(), 2, "{:?}", found.done);
+        assert_eq!(found.failed.len(), 1, "{:?}", found.failed);
+        assert!(found.failed[0].contains("Three"), "{:?}", found.failed);
+        assert_eq!(staged_left(&mods), vec!["1-2.journal".to_string()]);
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_sweep_removes_dead_copies_but_keeps_journals_and_its_own() {
+        let t = scratch("sweep");
+        let mods = t.join("mods");
+        let root = mods.join(STAGING);
+        let mine = format!("{}-7", std::process::id());
+        for dir in ["1-0", "1-1.ready", "1-2.probe", mine.as_str()] {
+            std::fs::create_dir_all(root.join(dir).join("sub")).unwrap();
+        }
+        std::fs::write(root.join("1-3.journal"), "dest=Mod\naside=Mod 1\n").unwrap();
+        sweep_staging(&mods);
+        assert_eq!(staged_left(&mods), vec!["1-3.journal".to_string(), mine.clone()]);
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_second_install_waits_for_the_lock() {
+        let t = scratch("lock");
+        let mods = t.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        let held = lock_mods(&mods, std::time::Duration::ZERO).unwrap();
+        assert!(held.is_some());
+        // Another thread of this process: the gate is held.
+        let other = mods.clone();
+        let waited = std::thread::spawn(move || lock_mods(&other, std::time::Duration::ZERO).unwrap().is_none()).join().unwrap();
+        assert!(waited);
+        // Another process holds the file lock: its own handle cannot take it either.
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(mods.join(STAGING).join("lock")).unwrap();
+        assert!(matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(held);
+        assert!(file.try_lock().is_ok());
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
     #[test]
     fn a_failed_restore_says_where_the_old_folder_is() {
         let t = scratch("restore");
@@ -4218,11 +4590,10 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
         std::fs::create_dir_all(&aside).unwrap();
         // `dest` is still there, so the old folder cannot be put back.
-        let e = restore_after("The copy failed.".into(), Some(aside.clone()), &dest);
-        assert!(e.starts_with("The copy failed. "), "{e}");
+        let e = restore_aside(Some(aside.clone()), &dest).unwrap_err();
         assert!(e.contains(&aside.display().to_string()), "{e}");
         std::fs::remove_dir_all(&dest).unwrap();
-        assert_eq!(restore_after("x".into(), Some(aside.clone()), &dest), "x");
+        restore_aside(Some(aside.clone()), &dest).unwrap();
         assert!(dest.is_dir() && !aside.exists());
         let _ = std::fs::remove_dir_all(&t);
     }

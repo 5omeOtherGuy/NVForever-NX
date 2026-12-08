@@ -34648,8 +34648,8 @@ run_seconds = 30
 exit = -11
 ends = "test aid NVF_PLAY_TEST_NATIVE_CRASH: an access violation now"
 expect = [
-  { re = 'native crash, signal SIGSEGV \(11\), fault address 0x[0-9a-f]+; at 0x[0-9a-f]+ \S+\+0x[0-9a-f]+', label = "the signal, the fault address and the module" },
-  { re = 'frame 1: 0x[0-9a-f]+ \S+\+0x[0-9a-f]+', label = "the top frames" },
+  { re = 'native crash, signal SIGSEGV \(11\), fault address 0x[0-9a-f]+; at 0x[0-9a-f]+ .+?\+0x[0-9a-f]+', label = "the signal, the fault address and the module (a module path may hold spaces, #5352)" },
+  { re = 'frame 1: 0x[0-9a-f]+ .+?\+0x[0-9a-f]+', label = "the top frames" },
   { re = '\+0x[0-9a-f]+; thread [0-9]+$', label = "the signal line ends with the crashing thread's id (#5282)" },
   { re = '  thread [0-9]+: nvf-test-native$', label = "the crashing thread named on its own line (its 15-byte name, #5282)" },
 ]

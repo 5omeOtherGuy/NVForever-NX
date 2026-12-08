@@ -311,7 +311,6 @@ pub(crate) fn has_mod_pc_button_x(ui: &fnv_ui::Ui) -> bool {
     }
     ui.resolve(menu, &fnv_ui::expr::Src::Named(target.to_string())).is_some_and(|t| t != menu)
         || ui.find_tile(&format!("InventoryMenu/{target}")).is_some()
-        || ui.find_tile(target).is_some()
 }
 
 /// The keys of the mod menu and X on the ITEMS page; X on an item that is not a weapon
@@ -352,8 +351,11 @@ pub fn keys(
         return;
     }
     let shift = keys.any_pressed([ShiftLeft, ShiftRight]);
-    let mod_x = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| has_mod_pc_button_x(&rt.game.ui_tree));
-    if keys.just_pressed(KeyX) && !shift && !menu.is_open() && !mod_x {
+    if keys.just_pressed(KeyX)
+        && !shift
+        && !menu.is_open()
+        && !script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| has_mod_pc_button_x(&rt.game.ui_tree))
+    {
         steps.push((ModInput::Open, None, true));
     }
     if menu.is_open() {
@@ -830,5 +832,14 @@ mod tests {
         nested.load_menu(&nested_src, "inv.xml").unwrap();
         nested.update();
         assert!(has_mod_pc_button_x(&nested), "nested descendant custom tile must resolve and yield KeyX");
+
+        let mut other_menu = Ui::new();
+        let other_src = MemSource::default()
+            .with("inv.xml", r#"<menu name="InventoryMenu"><_PCButton_X>OtherMenuTrigger</_PCButton_X></menu>"#)
+            .with("other.xml", r#"<menu name="StatsMenu"><hotrect name="OtherMenuTrigger"/></menu>"#);
+        other_menu.load_menu(&other_src, "inv.xml").unwrap();
+        other_menu.load_menu(&other_src, "other.xml").unwrap();
+        other_menu.update();
+        assert!(!has_mod_pc_button_x(&other_menu), "tile in another menu must not match InventoryMenu/_PCButton_X");
     }
 }

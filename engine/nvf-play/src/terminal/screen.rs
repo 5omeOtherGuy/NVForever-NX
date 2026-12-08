@@ -460,6 +460,7 @@ fn soft_faces(path: &str, data: &GameData, images: &mut Assets<Image>) -> Option
         Some(t) => (t.width, t.height, t.rgba),
         None => {
             let bytes = data.read(&font.texture_path())?;
+            let bytes = fnv_dds::normalize_dds(&bytes).ok()?;
             let dds = fnv_dds::Dds::parse(&bytes).ok()?;
             let (w, h) = (dds.header.width, dds.header.height);
             let top = dds.levels.first()?.first()?;

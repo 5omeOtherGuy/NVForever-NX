@@ -359,7 +359,8 @@ fn dxt5_alpha(b: &[u8]) -> [f32; 16] {
 /// an edge block's texels past the image left out. `None` when the file does not parse or its format is not
 /// read here (BC5): unreadable, which is not the same as dark.
 pub fn texture_look(bytes: &[u8]) -> Option<TextureLook> {
-    let dds = Dds::parse(bytes).ok()?;
+    let bytes = fnv_dds::normalize_dds(bytes).ok()?;
+    let dds = Dds::parse(&bytes).ok()?;
     let mips = dds.levels.first()?;
     let (w0, h0) = (dds.header.width as usize, dds.header.height as usize);
     let side = |m: usize| ((w0 >> m).max(1), (h0 >> m).max(1));

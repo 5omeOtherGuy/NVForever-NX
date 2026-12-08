@@ -405,7 +405,7 @@ impl Game<'_> {
                 0.0
             };
             if rate > 0.0 {
-                let _ = fa::shift_base(self, a, RAD_LEVEL, rate * dt);
+                let _ = fa::shift_growing_or_base(self, a, RAD_LEVEL, rate * dt);
             }
             if self.tweaks.character_radiation_stages {
                 self.actor_radiation_stage(a, rate > 0.0);

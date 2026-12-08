@@ -111,8 +111,12 @@ thermal status are not editable in the launcher.
 | Mobile > Dialogue | `touch-dialogue`, `dialogue-theme-v1`, `dialogue-touch-choice`, `dialogue-speaker-side`, `dialogue-device-side-v1`, `dialogue-background-tint-v1`, `dialogue-hints-v1`, `dialogue-choice-text-size`, `dialogue-subtitle-text-size`, `dialogue-background-opacity-v1`, `dialogue-frame-opacity-v1` | Touch dialogue off leaves its choices saved. Speaker side applies to Field Notes, Retro Console and Wrist Terminal; Device dialogue side places Wrist Terminal and Retro Console Right (default) or Left; backing, accent, tint and hints apply to Field Notes only. |
 | Mobile > Lockpicking | `lockpick-touch`, `lockpick-touch-hints`, `lockpick-touch-size` | Choose the touch scheme, its hints (Off by default on Android) and control size. |
 | Mobile > Interface size | `menu-scale`, `settings-menu-scale-v1`, `ui-scale`, `hud-scale-v2`, `hud-health-size-v1`, `hud-action-points-size-v1`, `hud-compass-size-v1`, `barter-menu-size-v1`, `repair-menu-size-v1`, `workbench-menu-size-v1` | HUD and menu sizes are independent. `settings-menu-scale-v1` (80–200%, default 100% = exact desktop) and `menu-scale` (50–200% on Android, default 100%, with main-menu viewport clamping so entries stay on screen); Barter/Repair/Workbench (50–200%) default to 150% on Android. |
-| Mobile > Mobile performance | `mobile-performance`, `mobile-fps`, `mobile-resolution`, `mobile-thermal-auto`, `mobile-thermal-status` | Preset, frame rate and world resolution are lists. Thermal adjustment is off by default, affects the running session only, and keeps the selected values. |
+| Mobile > Mobile performance | `mobile-performance`, `mobile-fps`, `mobile-resolution`, `mobile-thermal-auto`, `mobile-thermal-status` | Battery selects 30 FPS, 50% world resolution and Fast shadows. Balanced selects 60 FPS, 67% and Smooth. Quality selects 60 FPS, native resolution and Smooth. Thermal adjustment is off by default and changes the active frame cap and resolution temporarily. |
 | Controls > Controller | `controller-ads-v1`, `controller-dead-zone-v1`, `controller-toggle-aim-v1`, `controller-hold-sneak-v1` | These rows are shown for controller input. Main's Input and Aim Assist rows keep their original placement. |
+
+Android launcher play defaults to Smooth shadow filtering and respects saved choices.
+Changing a preset's frame limit, upscaler or shadow filter can make it show as Custom.
+Older Battery profiles with Smooth keep their settings and show as Custom until Battery is selected again.
 
 Additionally, Android defaults the existing `Controls > Look` horizontal/mouse (`controls:sensitivity`) and vertical (`controls:vertical`) look sensitivities to `1.25` (1.25x); desktop defaults remain `1.0` (`0.0020` / `1.0`).
 

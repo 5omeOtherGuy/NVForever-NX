@@ -336,6 +336,24 @@ Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
   speech return an empty string. Missing and null callers raise the
   required-calling-reference runtime error [observed].
 
+### ITR:OnDialogueText
+
+- [documented] The GECK Wiki example takes five arguments: speaker, topic,
+  INFO, subtitle text, and voice path. The Nexus #96922 v1.1.0 changelog says
+  “Added the spoken line's duration in seconds to the ITR:OnDialogueText event (consumed by Floating Subtitles)”.
+  [GECK Wiki](https://geckwiki.com/index.php?title=ITR:OnDialogueText)
+  [Nexus changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+- [observed, operator report] On 2026-12-04, `SetEventHandler` returned 1.0 for OnDialogueText on Fallout: New Vegas 1.4.0.525 (0x040020D0), xNVSE 6.4.9 (0x06040090), and itr-nvse 20300 after a fresh coc GSProspectorSaloonInterior. Probe: `tools/capture/jip-probes/itr230.steps.json` (PR #5742).
+- [design] Keep the five arguments from the GECK Wiki example. The
+  v1.1.0 duration field is unimplemented. Pass the resolved Data-relative voice
+  path, or an empty string without a dialogue voice. Publish each active
+  response before dispatch so callbacks can read its emotion.
+- [hypothesis] Dispatch once for each response that starts, including greetings,
+  chosen topics, and local world speech such as Say and SayTo. Skipped
+  responses, co-op playback received from another peer, and radio playback
+  do not dispatch. A talking activator using another actor's voice reports
+  the speaking actor.
+
 ## 8. Combat (batch 2)
 
 | Function | NVForever |

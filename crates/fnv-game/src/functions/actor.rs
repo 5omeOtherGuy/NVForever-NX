@@ -111,6 +111,10 @@ pub fn inspect_actor_value_base(g: &Game, actor: FormId, code: u16) -> Result<f6
     }
 }
 
+fn damage_signed(code: u16, d: f64) -> f64 {
+    if crate::aid::grows(code) { d } else { -d }
+}
+
 pub fn inspect_actor_value(g: &Game, actor: FormId, code: u16) -> Result<f64, String> {
     if let Some(v) = acting_value(g, actor, code) {
         return Ok(v);
@@ -119,7 +123,7 @@ pub fn inspect_actor_value(g: &Game, actor: FormId, code: u16) -> Result<f64, St
         return Ok(g.player.xp);
     }
     Ok(inspect_actor_value_base(g, actor, code)? + modifier(g, actor, code)
-        + temporary(g, actor, code) - damage(g, actor, code))
+        + temporary(g, actor, code) + damage_signed(code, damage(g, actor, code)))
 }
 
 /// The permanent value of an actor value (GetPermanentActorValue): base plus permanent
@@ -227,8 +231,11 @@ pub(crate) fn god_keeps_whole(g: &Game, actor: FormId, code: u16) -> bool {
 }
 
 fn set_damage_untold(g: &mut Game, actor: FormId, code: u16, d: f64) {
-    // God mode: the player's Action Points are not spent (their damage never grows).
-    if code == crate::actor_values::ACTION_POINTS && god_spares(g, actor, code) && d > damage(g, actor, code) {
+    // God mode: the player's Action Points are not spent and rads do not rise.
+    if matches!(code, crate::actor_values::ACTION_POINTS | crate::aid::RAD_LEVEL)
+        && god_spares(g, actor, code)
+        && d > damage(g, actor, code)
+    {
         return;
     }
     let e = g.extra.entry(actor).or_default();
@@ -309,7 +316,7 @@ pub fn actor_value(g: &mut Game, actor: FormId, code: u16) -> Result<f64, String
     if actor == FormId::PLAYER_REF && code == crate::actor_values::XP {
         return Ok(g.player.xp);
     }
-    Ok(permanent(g, actor, code)? + temporary(g, actor, code) - damage(g, actor, code))
+    Ok(permanent(g, actor, code)? + temporary(g, actor, code) + damage_signed(code, damage(g, actor, code)))
 }
 
 /// The current value within the range the game calculates with (S.P.E.C.I.A.L. 1–10,
@@ -382,13 +389,19 @@ pub(crate) fn shift_base(g: &mut Game, actor: FormId, code: u16, d: f64) -> Resu
     set_base(g, actor, code, v)
 }
 
-/// Make the current value exactly `v` with no modifier and no damage (the state a
-/// capture save reports: the runner's `given` of kind `actor_value`).
+/// Make the current value exactly `v` with no modifier and no damage (for growing meters
+/// such as rads and Hardcore needs, `v` sits in the damage pool with `base` at 0, matching
+/// vanilla save AV3 state).
 pub fn set_current(g: &mut Game, actor: FormId, code: u16, v: f64) -> Result<(), String> {
-    set_damage(g, actor, code, 0.0);
     if let Some(e) = g.extra.get_mut(&actor) {
         e.av_permanent.remove(&code);
     }
+    if crate::aid::grows(code) {
+        set_base(g, actor, code, 0.0)?;
+        set_damage(g, actor, code, v.max(0.0));
+        return Ok(());
+    }
+    set_damage(g, actor, code, 0.0);
     set_base(g, actor, code, v)
 }
 
@@ -589,7 +602,7 @@ pub fn restore_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, S
     let r = ctx.subject()?;
     let code = a.code(0)?;
     if crate::aid::grows(code) {
-        shift_growing(g, r, code, -a.num(1)?.max(0.0))?;
+        shift_growing_or_base(g, r, code, -a.num(1)?.max(0.0))?;
         return none();
     }
     // Negative amounts restore by their magnitude [observed 2026-11-25:
@@ -599,11 +612,41 @@ pub fn restore_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, S
     none()
 }
 
-/// Move a value that grows (rads, needs) by `by`, never below 0.
+/// Move a value that grows (rads, needs) through its damage modifier pool, never below 0
+/// and leaving the base actor value untouched [observed: vanilla 1.4.0.525 A/B save pairs
+/// record natural growing rads/needs meters in AV3 (`av_damage`),
+/// docs/spec-notes/save-files.md].
 pub(crate) fn shift_growing(g: &mut Game, r: FormId, code: u16, by: f64) -> Result<(), String> {
-    let now = actor_value(g, r, code)?;
-    let to = (now + by).max(0.0);
-    shift_base(g, r, code, to - now)
+    if code == crate::aid::RAD_LEVEL && by > 0.0 && god_spares(g, r, code) {
+        return Ok(());
+    }
+    let next = (damage(g, r, code) + by).max(0.0);
+    set_damage(g, r, code, next);
+    Ok(())
+}
+
+/// Move a growing value (rads, needs) for `RestoreActorValue` and aid/need ticks:
+/// positive deltas raise the damage pool (leaving `base` at 0), while negative deltas
+/// drain the damage pool first and only reduce a non-zero `base` (e.g. from `SetAV`,
+/// `.fos` AV2, or older pre-fix saves) if the damage pool is already empty.
+pub(crate) fn shift_growing_or_base(g: &mut Game, r: FormId, code: u16, by: f64) -> Result<(), String> {
+    if by >= 0.0 {
+        return shift_growing(g, r, code, by);
+    }
+    let cur_dmg = damage(g, r, code);
+    let take_dmg = (-by).min(cur_dmg);
+    if take_dmg > 0.0 {
+        set_damage(g, r, code, cur_dmg - take_dmg);
+    }
+    let rem = (-by) - take_dmg;
+    if rem > 0.0 {
+        let now = actor_value(g, r, code)?;
+        let drop = rem.min(now.max(0.0));
+        if drop > 0.0 {
+            shift_base(g, r, code, -drop)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn get_dead(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {

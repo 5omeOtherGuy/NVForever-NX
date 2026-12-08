@@ -150,6 +150,16 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
     // "iSoundLevelNormal, 50.000000"].
     ("iSoundLevelNormal", Setting::Int(50)),
+    // Terminal hacking word-count bounds omitted from FalloutNV.esm (0
+    // iHackingMinWords / iHackingMaxWords GMST records [observed: 2026-12-07,
+    // fnvtool esm inventory FalloutNV.esm]). These 2 defaults were not
+    // live-probed in the running original [hypothesis].
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "iHackingMinWords, 5.000000"].
+    ("iHackingMinWords", Setting::Int(5)),
+    // [documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings,
+    // "iHackingMaxWords, 20.000000"].
+    ("iHackingMaxWords", Setting::Int(20)),
 ];
 
 /// Look up a built-in engine-default GMST by Editor ID (ASCII case-insensitive).
@@ -261,6 +271,12 @@ mod tests {
         assert_eq!(builtin_default("fSneakSoundsMult"), Some(&Setting::Float(1.6)));
         assert_eq!(builtin_default("iSoundLevelLoud"), Some(&Setting::Int(100)));
         assert_eq!(builtin_default("isoundlevelnormal"), Some(&Setting::Int(50)));
+        assert_eq!(builtin_default("iHackingMinWords"), Some(&Setting::Int(5)));
+        assert_eq!(builtin_default("ihackingminwords"), Some(&Setting::Int(5)));
+        assert_eq!(builtin_default("IHACKINGMINWORDS"), Some(&Setting::Int(5)));
+        assert_eq!(builtin_default("iHackingMaxWords"), Some(&Setting::Int(20)));
+        assert_eq!(builtin_default("ihackingmaxwords"), Some(&Setting::Int(20)));
+        assert_eq!(builtin_default("IHACKINGMAXWORDS"), Some(&Setting::Int(20)));
         assert_eq!(builtin_default("sLevelAbbrev"), Some(&Setting::Str("Level".into())));
         assert_eq!(builtin_default("uSyntheticUnknownSetting"), None);
         assert_eq!(builtin_default("fOwnedUnknownSetting"), None);
@@ -344,6 +360,25 @@ mod tests {
         assert_eq!(overridden.setting_value("iSoundLevelNormal"), Some(&Setting::Int(65)));
         // Unoverridden siblings continue to resolve from BUILTIN_DEFAULTS.
         assert_eq!(overridden.setting_value("iSoundLevelLoud"), Some(&Setting::Int(100)));
+    }
+
+    #[test]
+    fn hacking_word_defaults_yield_to_plugin_overrides() {
+        let mut forms = crate::FormStore::default();
+        let refs = crate::RefTable::default();
+        let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(world.setting_value("iHackingMinWords"), Some(&Setting::Int(5)));
+        assert_eq!(world.setting_value("ihackingminwords"), Some(&Setting::Int(5)));
+        assert_eq!(world.setting_value("iHackingMaxWords"), Some(&Setting::Int(20)));
+        assert_eq!(world.setting_value("IHACKINGMAXWORDS"), Some(&Setting::Int(20)));
+
+        forms.settings.insert("ihackingminwords".into(), Setting::Int(3));
+        forms.settings.insert("ihackingmaxwords".into(), Setting::Int(12));
+        let overridden = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(overridden.setting_value("iHackingMinWords"), Some(&Setting::Int(3)));
+        assert_eq!(overridden.setting_value("ihackingminwords"), Some(&Setting::Int(3)));
+        assert_eq!(overridden.setting_value("iHackingMaxWords"), Some(&Setting::Int(12)));
+        assert_eq!(overridden.setting_value("IHACKINGMAXWORDS"), Some(&Setting::Int(12)));
     }
 
     #[test]

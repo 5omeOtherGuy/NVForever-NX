@@ -323,6 +323,18 @@ impl Game<'_> {
             h.event == event && h.func == func && h.filters.len() >= filters.len() && h.filters.iter().zip(&filters).all(|(a, b)| filters_eq(a, b))
         };
         if add {
+            // Only latch `dialog_menu_queried` for explicit `DialogMenu` paths or explicit
+            // menu `1009` filters; unfiltered `OnMenuOpen`/`OnMenuClose` handlers must not
+            // force `DialogMenu` XML parsing in vanilla conversations [design, #6541].
+            if event == "menuclick" {
+                if let Some(XVal::Str(path)) = filters.first() {
+                    self.note_ui_path_queried(path);
+                }
+            } else if matches!(event.as_str(), "menuopen" | "menuclose")
+                && matches!(filters.first(), Some(XVal::Num(n)) if *n == f64::from(crate::game::menus::DIALOGUE))
+            {
+                self.note_dialog_menu_queried();
+            }
             if self.jip.handlers.iter().any(same) {
                 // `SetOnQuestStageEventHandler` returns 0 on duplicate registration
                 // [observed: 2026-11-24, Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9,

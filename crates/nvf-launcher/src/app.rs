@@ -285,6 +285,9 @@ pub struct App {
     find_focus: bool,
     /// The Log tab's text, read from `mods.log` when the tab opens or Reload is pressed.
     mod_log: Option<String>,
+    /// The Overwrite tab's files, as paths below the folder and their sizes, read when the tab
+    /// opens or Reload is pressed.
+    overwrite_list: Option<Vec<(String, u64)>>,
     /// The Downloads tab's archives, from the home's `downloads` folder.
     downloads_list: Option<Vec<(String, u64)>>,
     /// The download the Downloads tab is asking to remove.
@@ -511,6 +514,7 @@ type ModRow = fnv_install::mod_order::ModLine;
 /// The Mods page's tabs on the right.
 const TAB_PLUGINS: u8 = 0;
 const TAB_CONFLICTS: u8 = 1;
+const TAB_OVERWRITE: u8 = 2;
 const TAB_LIBRARY: u8 = 3;
 const TAB_SAVES: u8 = 4;
 const TAB_PROFILE: u8 = 6;
@@ -521,6 +525,7 @@ const TAB_LOG: u8 = 9;
 const MOD_TABS: &[(u8, &str, &str)] = &[
     (TAB_PLUGINS, "Plugins", "Load order. An ESM should sit above the plugins that need it."),
     (TAB_CONFLICTS, "Conflicts", "Which mod wins each file two enabled mods both have."),
+    (TAB_OVERWRITE, "Overwrite", "Files written outside any mod."),
     (TAB_LIBRARY, "Downloads", "Archives kept from installs."),
     (TAB_SAVES, "Saves", "Pick the save Continue uses."),
     (TAB_PROFILE, "Profile", "Switch, add, duplicate and back up profiles."),
@@ -534,6 +539,8 @@ const MODS_SPLIT_MIN: f32 = 0.25;
 const MODS_SPLIT_MAX: f32 = 0.8;
 /// The Log tab shows at most this many of the newest lines.
 const LOG_LINES: usize = 500;
+/// The Overwrite tab lists at most this many files; the header counts them all.
+const OVERWRITE_LINES: usize = 500;
 /// What the mod list's filter shows, in `mod_filter`'s order.
 const MOD_FILTERS: &[&str] = &["All", "On", "Off", "Conflicts", "Has plugin"];
 /// The mod table's columns, in points. The name column takes the room that is left.
@@ -859,6 +866,7 @@ impl App {
             mods_split: MODS_SPLIT_DEFAULT,
             find_focus: false,
             mod_log: None,
+            overwrite_list: None,
             downloads_list: None,
             library_remove: None,
             keep_jobs: Vec::new(),
@@ -2096,6 +2104,32 @@ fn mod_file_keys(folder: &Path) -> Vec<String> {
     }
     out.sort();
     out.dedup();
+    out
+}
+
+/// Every file below the overwrite folder: its path with forward slashes and the case it has on
+/// disk, and its size in bytes. Symlinks are left out, as in [`mod_file_keys`].
+fn overwrite_files(dir: &Path) -> Vec<(String, u64)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(folder) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&folder) else { continue };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.is_symlink() {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let Ok(rel) = path.strip_prefix(dir) else { continue };
+            let name = rel.to_string_lossy().replace('\\', "/");
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            out.push((name, size));
+        }
+    }
+    out.sort_by_key(|(name, _)| name.to_ascii_lowercase());
     out
 }
 
@@ -3812,6 +3846,9 @@ impl App {
                     if id == TAB_LOG {
                         self.mod_log = None;
                     }
+                    if id == TAB_OVERWRITE {
+                        self.overwrite_list = None;
+                    }
                     if id == TAB_LIBRARY {
                         self.downloads_list = None;
                         self.library_remove = None;
@@ -3824,6 +3861,7 @@ impl App {
             TAB_CONFLICTS => self.conflicts_tab(ui),
             TAB_SAVES => self.saves_tab(ui),
             TAB_LOG => self.log_tab(ui),
+            TAB_OVERWRITE => self.overwrite_tab(ui),
             TAB_LIBRARY => self.library_tab(ui),
             TAB_PROFILE => {
                 egui::ScrollArea::vertical().id_salt("profile-tab").auto_shrink([false, false]).show(ui, |ui| self.profile_row(ui));
@@ -3917,6 +3955,64 @@ impl App {
                 ui.label(RichText::new("Nothing logged yet.").small().color(WEAK));
             } else {
                 ui.label(RichText::new(text).small().monospace());
+            }
+        });
+    }
+
+    /// The overwrite folder: loose files the game or a tool wrote, outside any mod.
+    fn overwrite_tab(&mut self, ui: &mut egui::Ui) {
+        let Some(dir) = self.overwrite_dir() else {
+            ui.label(RichText::new("Overwrite is off: its folder would be inside the game folder or the original game's Documents folder.").small().color(WEAK));
+            return;
+        };
+        if self.overwrite_list.is_none() {
+            self.overwrite_list = Some(overwrite_files(&dir));
+        }
+        let files = self.overwrite_list.clone().unwrap_or_default();
+        let total: u64 = files.iter().map(|(_, size)| *size).sum();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Overwrite").small().color(GOLD)).on_hover_text("Files the game or a tool wrote outside every mod. They beat the files of every mod in the list.");
+            let count = if files.len() == 1 { "1 file".to_string() } else { format!("{} files", files.len()) };
+            ui.label(RichText::new(count).small().color(WEAK));
+            if total > 0 {
+                ui.label(RichText::new(byte_size(total)).small().color(WEAK));
+            }
+            if ui.small_button("Reload").clicked() {
+                self.overwrite_list = None;
+            }
+            if ui.small_button("Open the folder").clicked() {
+                // Made on first use: the system opener refuses a folder that is not there.
+                let _ = std::fs::create_dir_all(&dir);
+                launch::open_folder(&dir);
+            }
+            let running = self.running();
+            let can_make = !running && !files.is_empty();
+            let make = ui.add_enabled(can_make, egui::Button::new("Make a mod from it"));
+            let make = if can_make {
+                make.on_hover_text("Moves everything here into a new mod at the top of the list, where these files keep winning.")
+            } else if running {
+                make.on_disabled_hover_text("The game is running.")
+            } else {
+                make.on_disabled_hover_text("Nothing to move yet: Overwrite is empty.")
+            };
+            if make.clicked() {
+                self.make_mod_from_overwrite(0);
+            }
+        });
+        egui::ScrollArea::both().id_salt("overwrite-files").auto_shrink([false, false]).show(ui, |ui| {
+            if files.is_empty() {
+                ui.label(RichText::new("Nothing here. Files a tool writes while the game runs show up here.").small().color(WEAK));
+                return;
+            }
+            egui::Grid::new("overwrite-grid").striped(true).num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
+                for (rel, size) in files.iter().take(OVERWRITE_LINES) {
+                    ui.add(egui::Label::new(RichText::new(rel).small().monospace()).truncate()).on_hover_text(format!("{rel}: {}", byte_size(*size)));
+                    ui.label(RichText::new(byte_size(*size)).small().color(WEAK));
+                    ui.end_row();
+                }
+            });
+            if files.len() > OVERWRITE_LINES {
+                ui.label(RichText::new(format!("…and {} more files.", files.len() - OVERWRITE_LINES)).small().color(WEAK));
             }
         });
     }
@@ -7026,6 +7122,12 @@ impl App {
         if index >= self.mod_rows.len() {
             return;
         }
+        self.make_mod_from_overwrite(index.saturating_add(1));
+    }
+
+    /// Moves the overwrite folder into a new mod at `at` in the list (0 is the top, where these
+    /// files go on beating every mod they share a file with).
+    fn make_mod_from_overwrite(&mut self, at: usize) {
         let Some(dir) = self.overwrite_dir() else {
             self.message = Some(("Overwrite is not available.".into(), true));
             return;
@@ -7049,11 +7151,13 @@ impl App {
         match std::fs::rename(&dir, &dest) {
             Ok(()) => {
                 let _ = std::fs::create_dir_all(&dir);
-                let at = index.saturating_add(1).min(self.mod_rows.len());
+                let at = at.min(self.mod_rows.len());
                 self.mod_rows.insert(at, ModRow::module(name.clone(), true));
+                self.overwrite_list = None;
                 self.adopt_new_plugins();
                 self.log_mod(&format!("installed {name} from overwrite"));
-                self.message = Some((format!("Made {name} under this row. The game folder was not used. Rename it from the menu if you want another name."), false));
+                let where_ = if at == 0 { "at the top of the list" } else { "under this row" };
+                self.message = Some((format!("Made {name} {where_}. The game folder was not used. Rename it from the menu if you want another name."), false));
             }
             Err(e) => self.message = Some((format!("{}: {e}", dir.display()), true)),
         }
@@ -8259,6 +8363,24 @@ mod tests {
         assert_eq!(byte_size(1536), "1.5 KB");
         assert_eq!(byte_size(2 * 1024 * 1024), "2.0 MB");
         assert_eq!(byte_size(3 * 1024 * 1024 * 1024 + 512 * 1024 * 1024), "3.5 GB");
+    }
+
+    /// The Overwrite tab lists every file below the folder with its size, in path order, and says
+    /// where the bytes are that it counted.
+    #[test]
+    fn the_overwrite_tab_lists_paths_and_sizes() {
+        let dir = std::env::temp_dir().join(format!("nvforever-overwrite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Textures/Set")).unwrap();
+        std::fs::write(dir.join("Mine.esp"), b"esp").unwrap();
+        std::fs::write(dir.join("Textures/Set/Rock.dds"), vec![0u8; 2048]).unwrap();
+        assert_eq!(
+            overwrite_files(&dir),
+            vec![("Mine.esp".to_string(), 3), ("Textures/Set/Rock.dds".to_string(), 2048)]
+        );
+        // A folder that is not there yet lists nothing rather than failing.
+        assert!(overwrite_files(&dir.join("missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A start before the Mods page was opened checks masters from disk: a master in the

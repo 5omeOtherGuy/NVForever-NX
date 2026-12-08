@@ -259,6 +259,9 @@ pub fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, Stri
     // unloaded; AddTileFromTemplate's is before its first `|` [documented:
     // AddTileFromTemplate].
     let target = if lname == "addtilefromtemplate" { path.split('|').next().unwrap_or("") } else { path.as_ref() };
+    if TREE_FUNCTIONS.contains(&lname) || matches!(lname, "clickmenubutton" | "clickmenutile") {
+        g.note_ui_path_queried(target);
+    }
     if TREE_FUNCTIONS.contains(&lname) && on_hud(target) {
         // The HUD's writes kept back while nothing read the HUD, made now; the engine
         // writes them every frame from here on (`crate::ui_hud::defer`) [design].
@@ -494,5 +497,80 @@ mod tests {
         assert_eq!(script("GetUIFloat", last, XVal::Num(0.0)), XVal::Num(12.0));
         assert_eq!(script("SetUIString", label, XVal::Str("updated".into())), XVal::Num(1.0));
         assert_eq!(script("GetUIString", label, XVal::Num(0.0)), XVal::Str("updated".into()));
+    }
+}
+
+#[cfg(test)]
+mod dialog_menu_latch_tests {
+    use super::*;
+    use crate::game::{menus, GameConfig, RunCtx};
+    use crate::GameData;
+    use fnv_sim::{FormStore, RefTable, SimConfig, World};
+
+    fn fresh_game() -> (GameData, FormStore, RefTable) {
+        let lo = fnv_esm::LoadOrder::new(&[]).unwrap();
+        let schema = fnv_esm::Schema::default();
+        let forms = FormStore::build(&lo, &schema);
+        let refs = RefTable::build(&lo, &schema);
+        let data = GameData::build(&lo, &schema, fnv_script::FunctionTable::default(), &serde_json::json!({}), &refs);
+        (data, forms, refs)
+    }
+
+    #[test]
+    fn default_game_and_unrelated_ui_paths_do_not_latch_dialog_menu() {
+        let (data, forms, refs) = fresh_game();
+        let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+        assert!(!g.dialog_menu_queried());
+
+        let _ = call(&mut g, "getuifloat", &[XVal::Str("HUDMainMenu\\visible".into())]);
+        let _ = crate::ui_cache::call(&mut g, "cacheui", &[XVal::Num(0.0), XVal::Str("HUDMainMenu/HP".into())]);
+        let _ = crate::nvse_itr1::call(
+            &mut g,
+            &RunCtx::default(),
+            "watchtilevalue",
+            None,
+            &[XVal::Str("HUDMainMenu/HP".into()), XVal::Str("visible".into())],
+        );
+        // Unfiltered OnMenuOpen or another menu ID (Inventory 1002) must not latch DialogMenu.
+        g.jip_set("menuopen".into(), XVal::Ref(1), true, vec![], None);
+        g.jip_set("menuopen".into(), XVal::Ref(2), true, vec![XVal::Num(f64::from(menus::INVENTORY))], None);
+        g.jip_set("menuclick".into(), XVal::Ref(3), true, vec![XVal::Str("HUDMainMenu#1".into())], None);
+        assert!(!g.dialog_menu_queried());
+    }
+
+    #[test]
+    fn dialog_menu_ui_paths_and_menu_1009_hooks_latch_dialog_menu_queried() {
+        let (data, forms, refs) = fresh_game();
+
+        // GetUIString on DialogMenu path.
+        let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+        let _ = call(&mut g, "getuistring", &[XVal::Str("DialogMenu\\NOGLOW_BRANCH\\DM_SpeakerText\\string".into())]);
+        assert!(g.dialog_menu_queried());
+
+        // CacheUI on DialogMenu path (case-insensitive, leading slash).
+        let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+        let _ = crate::ui_cache::call(&mut g, "cacheui", &[XVal::Num(0.0), XVal::Str("/dialogmenu/NOGLOW_BRANCH".into())]);
+        assert!(g.dialog_menu_queried());
+
+        // ITR WatchTileValue on DialogMenu path.
+        let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+        let _ = crate::nvse_itr1::call(
+            &mut g,
+            &RunCtx::default(),
+            "watchtilevalue",
+            None,
+            &[XVal::Str("DialogMenu\\NOGLOW_BRANCH\\DM_SpeakerText".into()), XVal::Str("string".into())],
+        );
+        assert!(g.dialog_menu_queried());
+
+        // Explicit JIP OnMenuOpen for DIALOGUE (1009).
+        let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+        g.jip_set("menuopen".into(), XVal::Ref(1), true, vec![XVal::Num(f64::from(menus::DIALOGUE))], None);
+        assert!(g.dialog_menu_queried());
+
+        // Explicit JIP SetOnMenuClickEventHandler on DialogMenu#1.
+        let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+        g.jip_set("menuclick".into(), XVal::Ref(1), true, vec![XVal::Str("DialogMenu#1".into())], None);
+        assert!(g.dialog_menu_queried());
     }
 }

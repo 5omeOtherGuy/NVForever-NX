@@ -179,6 +179,28 @@ class Bytecode(unittest.TestCase):
         self.assertEqual(sf.source_lines(src), ["scn Foo", "Begin GameMode", "Disable", "End"])
 
 
+class HorseMetadata(unittest.TestCase):
+
+    def test_drivables_horse_metadata_survives_generation_without_plugin_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scan = sf.scan_masters(directory, sf.canonical_map([], {}))
+        generated = {row["name"]: row for row in sf.build([], scan, {}, {})["functions"]}
+        schema = os.path.join(CAPTURE_DIR, "..", "..", "schemas", "script", "functions.json")
+        with open(schema, encoding="utf-8") as inp:
+            committed = {row["name"]: row for row in json.load(inp)["functions"]}
+        self.assertEqual(len(sf.DRIVABLES_HORSES), 12)
+        for name, opcode, returns, _, params, condition_types in sf.DRIVABLES_HORSES:
+            with self.subTest(name=name):
+                self.assertEqual(generated[name], committed[name])
+                self.assertEqual(generated[name]["opcodes"], [f"0x{opcode:04X}"])
+                self.assertEqual(generated[name]["returns"]["type"], returns)
+                self.assertEqual(generated[name].get("native_decode_deferred", False), bool(params))
+                self.assertEqual(generated[name].get("xedit_param_types"), condition_types)
+                self.assertEqual(generated[name].get("condition_index"),
+                                 opcode - 0x1000 if condition_types is not None else None)
+
+
+
 class EndToEnd(unittest.TestCase):
     def test_scan_and_build(self):
         src = ("scn TestScript\nshort b\nBegin OnActivate\n"

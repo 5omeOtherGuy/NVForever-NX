@@ -629,6 +629,9 @@ pub fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XVal]) ->
     // (any menu's, the HUD's as a rule) [design], the path functions by their path; a
     // function on another menu leaves the HUD's writes kept back.
     let cursor_query = matches!(lname.as_str(), "getuielementtype" | "dumptileinfo");
+    if TREE_FUNCTIONS.contains(&lname.as_str()) {
+        g.note_ui_path_queried(&text(args, path_arg));
+    }
     let inspected = cursor_query.then(|| inspection_tile(g, &text(args, path_arg))).flatten();
     let on_hud = inspected.is_some_and(|t| crate::ui_functions::on_hud(&g.ui_tree.path_of(t)))
         || lname.starts_with("hudbar")

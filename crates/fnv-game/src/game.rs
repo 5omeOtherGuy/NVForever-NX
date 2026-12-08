@@ -7408,7 +7408,7 @@ impl<'a> Game<'a> {
         let immediate = def.has(crate::data::info_flag::RUN_IMMEDIATELY);
         self.speech.push(Speech { speaker, target, topic, info, remaining: seconds, say_to, greeting, farewell: false, conversation, earlier_topics: Vec::new(), hello, look: LineLook::Both, response: 0, force_subtitles: false, two_d: false, end_ran: immediate, remote: false, leads_on: false, through });
         if let Some(&first) = def.response_order().first() {
-            self.ask_response_idles(speaker, target, info, first);
+            self.start_spoken_response(speaker, target, Some(topic), info, first);
         }
         let conversation_line = conversation.and(target).map(|target| [speaker, target, topic]);
         if let Some(u) = def.begin {
@@ -7511,12 +7511,12 @@ impl<'a> Game<'a> {
             });
             let at = at.unwrap_or(order.len() - 1);
             if at > s.response {
-                started.push((s.speaker, s.target, s.info, order[at]));
+                started.push((s.speaker, s.target, (!s.remote).then_some(s.topic), s.info, order[at]));
                 self.speech[k].response = at;
             }
         }
-        for (speaker, target, info, response) in started {
-            self.ask_response_idles(speaker, target, info, response);
+        for (speaker, target, topic, info, response) in started {
+            self.start_spoken_response(speaker, target, topic, info, response);
         }
     }
 

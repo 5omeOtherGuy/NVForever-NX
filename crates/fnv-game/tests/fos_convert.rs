@@ -2114,13 +2114,25 @@ fn v2_player_skills_limbs_perks_companions_world_and_radio_round_trip() {
     assert_eq!(pe.av_damage.get(&12), Some(&15.0));
     assert_eq!(pe.av_damage.get(&26), Some(&30.0));
     assert_eq!(pe.av_damage.get(&16), Some(&40.0));
-    assert_eq!(pe.actor_values.get(&54), Some(&120.0));
-    assert_eq!(pe.actor_values.get(&73), Some(&200.0));
-    assert_eq!(pe.actor_values.get(&74), Some(&150.0));
-    assert_eq!(pe.actor_values.get(&75), Some(&100.0));
+    assert_eq!(pe.av_damage.get(&54), Some(&120.0));
+    assert_eq!(pe.av_damage.get(&73), Some(&200.0));
+    assert_eq!(pe.av_damage.get(&74), Some(&150.0));
+    assert_eq!(pe.av_damage.get(&75), Some(&100.0));
+    assert!(!pe.actor_values.contains_key(&54));
+    assert!(!pe.actor_values.contains_key(&73));
+    assert!(!pe.actor_values.contains_key(&74));
+    assert!(!pe.actor_values.contains_key(&75));
     assert_eq!(restored.world.peek(FormId::PLAYER_REF).unwrap().scale, Some(1.05));
     assert_eq!(pe.factions.get(&FormId(FACT_A)), Some(&2));
     assert_eq!(pe.factions.get(&FormId(FACT_B)), Some(&-1));
+    // Verify RestoreAV drains FOS-imported growing meters from av_damage while GetBaseAV stays 0.
+    assert_eq!(fnv_game::functions::actor_value(&mut restored, FormId::PLAYER_REF, 54).unwrap(), 120.0);
+    assert_eq!(fnv_game::functions::actor_value(&mut restored, FormId::PLAYER_REF, 73).unwrap(), 200.0);
+    fnv_game::functions::restore_actor_value_damage(&mut restored, FormId::PLAYER_REF, 54, 120.0);
+    fnv_game::functions::restore_actor_value_damage(&mut restored, FormId::PLAYER_REF, 73, 200.0);
+    assert_eq!(fnv_game::functions::actor_value(&mut restored, FormId::PLAYER_REF, 54).unwrap(), 0.0);
+    assert_eq!(fnv_game::functions::actor_value(&mut restored, FormId::PLAYER_REF, 73).unwrap(), 0.0);
+    assert_eq!(fnv_game::functions::actor_value_parts(&mut restored, FormId::PLAYER_REF, 54).unwrap()[0], 0.0);
     assert_eq!(restored.player.skill_points.get(&38), Some(&25.0));
     assert_eq!(restored.player.skill_points.get(&43), Some(&18.0));
     assert_eq!(restored.player.perks.get(&FormId(PERK_ID)), Some(&2));
@@ -2979,7 +2991,8 @@ fn v3_havok_terminals_destructibles_limbs_ash_packages_avs_created_actors_pgre_t
     assert!(comp_ex.talked_to_pc);
     assert_eq!(comp_ex.current_package, Some(FormId(PACK_ID)));
     assert_eq!(comp_ex.av_damage.get(&16), Some(&25.0));
-    assert_eq!(comp_ex.actor_values.get(&54), Some(&140.0));
+    assert_eq!(comp_ex.av_damage.get(&54), Some(&140.0));
+    assert!(!comp_ex.actor_values.contains_key(&54));
     assert_eq!(comp_ex.av_permanent.get(&5), Some(&4.0));
     // BUG #16: bit-20 AV1 active modifiers (18, 41) must NOT be double-counted into av_permanent!
     assert!(!comp_ex.av_permanent.contains_key(&18));
@@ -3419,7 +3432,8 @@ fn v4_hotkeys_chosen_ammo_active_effects_mid_low_avs_created_ref_vars_and_factio
     let comp_ex = restored.extra.get(&FormId(COMPANION_REF)).unwrap();
     assert_eq!(comp_ex.current_package, Some(FormId(PACK_ID)));
     assert_eq!(comp_ex.av_damage.get(&16), Some(&30.0));
-    assert_eq!(comp_ex.actor_values.get(&54), Some(&55.0));
+    assert_eq!(comp_ex.av_damage.get(&54), Some(&55.0));
+    assert!(!comp_ex.actor_values.contains_key(&54));
     let npc_ex = restored.extra.get(&FormId(NPC_REF)).unwrap();
     assert_eq!(npc_ex.av_damage.get(&16), Some(&15.0));
     assert_eq!(npc_ex.av_permanent.get(&18), Some(&22.0));

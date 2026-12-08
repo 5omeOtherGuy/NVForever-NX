@@ -1026,7 +1026,7 @@ pub fn convert_fos_with_cosave(
                             *g.extra
                                 .entry(FormId::PLAYER_REF)
                                 .or_default()
-                                .actor_values
+                                .av_damage
                                 .entry(code_u16)
                                 .or_insert(0.0) += f64::from(val);
                             if code_u16 == RAD_LEVEL {
@@ -3429,7 +3429,7 @@ fn apply_actor_avs(
         }
         if av_grows(code_u16) {
             if val > 0.0 {
-                g.extra.entry(rid).or_default().actor_values.insert(code_u16, f64::from(val));
+                g.extra.entry(rid).or_default().av_damage.insert(code_u16, f64::from(val));
                 inc_ok("actor_av_damage");
                 applied_any = true;
             }

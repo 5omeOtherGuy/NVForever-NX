@@ -205,6 +205,45 @@ fn console_legacy_and_numeric_neighbors_share_readback_and_session_transfer() {
         value(&mut g, "GetStringSetting \"sMissingSetting\""),
         XVal::Str(String::new())
     );
+    assert_eq!(
+        value(&mut g, "GetStringSetting \"sInventoryWeight\""),
+        XVal::Str("Weight".into())
+    );
+    assert_eq!(
+        value(&mut g, "GetStringSetting \"sInventoryCaps\""),
+        XVal::Str("Caps".into())
+    );
+    // Explicit ESM record overrides (including empty strings) and runtime SetStringSetting
+    // overrides always take precedence over `fnv_ui::strings::BUILT_IN` fallbacks.
+    {
+        let mut f_override = fixture();
+        f_override
+            .forms
+            .settings
+            .insert("sinventoryweight".into(), Setting::Str("CustomWeight".into()));
+        f_override
+            .forms
+            .settings
+            .insert("sinventorycaps".into(), Setting::Str(String::new()));
+        let mut g_override = game(&f_override);
+        assert_eq!(
+            value(&mut g_override, "GetStringSetting \"sInventoryWeight\""),
+            XVal::Str("CustomWeight".into())
+        );
+        assert_eq!(
+            value(&mut g_override, "GetStringSetting \"sInventoryCaps\""),
+            XVal::Str(String::new())
+        );
+        query(
+            &mut g_override,
+            "SetStringSetting \"sInventoryWeight\" \"RuntimeWeight\"",
+        )
+        .unwrap();
+        assert_eq!(
+            value(&mut g_override, "GetStringSetting \"sInventoryWeight\""),
+            XVal::Str("RuntimeWeight".into())
+        );
+    }
     let saved = g.world.snapshot();
     let session = g.world.take_session();
     let mut restored = World::restore(&f.forms, &f.refs, &saved).unwrap();

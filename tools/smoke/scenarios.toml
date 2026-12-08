@@ -4602,6 +4602,20 @@ order = [[
 ]]
 
 [[scenario]]
+name = "guard-must-reach-lets-go"
+source = "issue #6045: a Guard package with Must Reach Location (TrudyRef's GSTrudyGunfightPackage) holds only until she reaches its location; once its condition fails the periodic choice moves her on (Game::package_held, package_reached; docs/spec-notes/packages.md)"
+note = "Goodsprings at noon, only Trudy's packages run. She is enabled and put 300 units from TrudyPositionMarker; VMS16's bTrudyHelp and bGunFightStart are set to 1 (the package's conditions) and EvaluatePackage gives her the gunfight package, which walks her to the marker. VFreeformGoodsprings.TrudyToBar 1 makes her bar package valid. At 12 s bGunFightStart goes to 0, as VMS16 stage 100 does; before the fix she stayed on the gunfight package for good"
+areas = ["ai", "packages"]
+paths = ["crates/fnv-game/src/ai.rs", "crates/fnv-ai/src/carry.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "2:var:VFreeformGoodsprings:TrudyToBar:1,2:enable:TrudyRef,2.5:call:TrudyRef:MoveTo:TrudyPositionMarker:300:0:0,3:var:VMS16:bTrudyHelp:1,3:var:VMS16:bGunFightStart:1,3.5:call:TrudyRef:EvaluatePackage,12:var:VMS16:bGunFightStart:0,34:call:TrudyRef:GetCurrentPackage" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-68375,4800,8700", "--hour", "12", "--npc-packages", "TrudyRef", "--no-voice", "--no-messages"]
+run_seconds = 36
+order = [[
+  { re = 'TrudyRef: package GSTrudyGunfightPackage', label = "EvaluatePackage gives her the gunfight package" },
+  { re = 'TrudyRef: package (?!GSTrudyGunfightPackage)\S', label = "once its condition fails she leaves it at the next periodic choice" },
+]]
+
+[[scenario]]
 name = "wake-to-talk"
 source = "owner's playtest list 7 item 38: talking to a sleeping actor wakes it; it gets up, then talks (Runtime::talk_when_awake, Game::wake)"
 note = "Easy Pete is put by his bed (00176ACE) at 2:00 and his Sleep package lays him on it; at 30 s the player talks to him"
@@ -7486,19 +7500,23 @@ expect = [
 
 [[scenario]]
 name = "dialogue-zoom-no-look"
-source = "docs/design/dialogue-play.md §8.8: the close-up does not need dialogue-look; with the turning off the renderer still says where the head is (nvforever dialogue_look.rs)"
-note = "As dialogue-zoom with --no-dialogue-look: nobody turns, and the view narrows where it looks, from the head's distance and not the hit volume's"
+source = "docs/design/dialogue-play.md §8.8: the close-up does not need dialogue-look; with the turning off the renderer still says where the head is (nvforever dialogue_look.rs), and the view still turns onto the speaker's face (#6134)"
+note = "As dialogue-zoom with --no-dialogue-look: the actor does not turn, the view does, onto the face, and narrows there, from the head's distance and not the hit volume's. Until 2026-11-30 the view stayed where it looked and this scenario expected no view turn"
 areas = ["dialogue", "camera"]
-paths = ["engine/nvf-play/src/dialogue_zoom.rs", "engine/nvforever/src/dialogue_look.rs"]
+paths = ["engine/nvf-play/src/dialogue_zoom.rs", "engine/nvf-play/src/dialogue_look.rs", "engine/nvforever/src/dialogue_look.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_TALK = "11:GSChetRef=", NVF_PLAY_TEST_TALK_DELAY = "4" }
 args = ["--cell", "GSGeneralStore", "--play", "--no-voice", "--no-messages", "--size", "1280x720", "--no-dialogue-look", "--fov", "75"]
 run_seconds = 40
 order = [[
+  { re = 'dialogue look: the view turns to GSChetRef \(', label = "the view turns onto the speaker with the turning off" },
   { re = 'dialogue zoom: in on \S+ \(its head as drawn\)', label = "the close-up finds the drawn head with the turning off" },
+  { re = 'dialogue look: the conversation with GSChetRef is over', label = "the view is the player's own again after the conversation" },
   { re = 'dialogue zoom: out from \d+ units: the view is back at vertical (?P<n>[\d.]+)°', range = [59.8, 59.8], label = "the field of view is given back" },
 ]]
 expect = [
-  { re = 'dialogue look: the view turns to', count = 0, label = "nobody turns" },
+  { re = 'dialogue look: the view turns to', count = 1, label = "the view turns once, at the start" },
+  { re = 'dialogue look: GSChetRef (faces the player|lies down|does not turn|stops facing)', count = 0, label = "the actor does not turn" },
+  { text = "dialogue look: the view was moved", count = 0, label = "the zoom's lock holds the view on the speaker" },
 ]
 
 [[scenario]]
@@ -7518,6 +7536,50 @@ order = [[
   { text = "crosshair: the third-person camera's line", label = "third person again" },
   { re = 'dialogue zoom: out from \d+ units: the view is back at vertical (?P<n>[\d.]+)°', range = [59.8, 59.8], label = "the field of view is given back" },
 ]]
+
+[[scenario]]
+name = "dialogue-zoom-own-body"
+source = "docs/design/dialogue-play.md §8.8 (the player's own body and view): the body drawn in first person (--first-person-body) is not seen in the close-up, from the frame the zoom is wanted until it has eased out (#6134)"
+note = "As dialogue-zoom with --first-person-body, in first person. The hide line comes in the zoom's first frame, so before the ease in ends; the line giving the body back comes in the frame the zoom is all the way out, the same frame as the field of view's line, so the two are not ordered. Shot own_body_settled.png: no chest, arms or legs of the player in the close-up"
+areas = ["dialogue", "camera", "player-body"]
+paths = ["engine/nvforever/src/player_body.rs", "engine/nvf-play/src/dialogue_zoom.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_TALK = "11:GSChetRef=", NVF_PLAY_TEST_TALK_DELAY = "4", NVF_PLAY_TEST_SHOTS = "14:own_body_settled.png" }
+args = ["--cell", "GSGeneralStore", "--play", "--no-voice", "--no-messages", "--size", "1280x720", "--fov", "75", "--first-person-body"]
+run_seconds = 40
+order = [[
+  { text = "player body: the dialogue zoom hides the body drawn in first person", label = "the body drawn in first person goes as the close-up starts" },
+  { re = 'dialogue zoom: in on \S+ \(its head as drawn\)', label = "the close-up is in, the body hidden" },
+  { re = 'dialogue: conversation with GSChetRef ended', label = "the conversation ends" },
+  { text = "player body: the dialogue zoom no longer hides the body drawn in first person", label = "the body is drawn again once the zoom is out" },
+], [
+  { re = 'dialogue: conversation with GSChetRef ended', label = "the conversation with Chet ends" },
+  { re = 'dialogue zoom: out from \d+ units: the view is back at vertical (?P<n>[\d.]+)°', range = [59.8, 59.8], label = "the field of view is given back" },
+]]
+expect = [
+  { text = "player body: the dialogue zoom hides the body drawn in first person", count = 1, label = "hidden once in the one conversation, without flicker" },
+  { text = "player body: the dialogue zoom no longer hides the body drawn in first person", count = 1, label = "given back once" },
+]
+
+[[scenario]]
+name = "dialogue-zoom-own-body-third"
+source = "docs/design/dialogue-play.md §8.8 (the player's own body and view): from third person the camera reaching the eye (TALK_CAMERA_CLOSE) used to turn on the body drawn in first person (--first-person-body) in the close-up; it stays hidden there (#6134)"
+note = "As dialogue-zoom-third with --first-person-body. The body is hidden when the camera comes close enough to the eye that the view counts as first person, and given back when it has gone back far enough to be third person again, before the crosshair's line says so (that line comes a frame later). Shots: own_body_third_settled.png has no body, own_body_third_after.png has it again"
+areas = ["dialogue", "camera", "player-body"]
+paths = ["engine/nvforever/src/player_body.rs", "engine/nvf-play/src/dialogue_zoom.rs", "engine/nvf-play/src/control.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONTROL = "6:view", NVF_PLAY_TEST_TALK = "11:GSChetRef=", NVF_PLAY_TEST_TALK_DELAY = "4", NVF_PLAY_TEST_SHOTS = "14:own_body_third_settled.png,38:own_body_third_after.png" }
+args = ["--cell", "GSGeneralStore", "--play", "--no-voice", "--no-messages", "--size", "1280x720", "--fov", "75", "--first-person-body"]
+run_seconds = 40
+order = [[
+  { text = "crosshair: the third-person camera's line", label = "third person before the conversation" },
+  { text = "player body: the dialogue zoom hides the body drawn in first person", label = "the body drawn in first person stays hidden as the camera reaches the eye" },
+  { re = 'dialogue zoom: in on .*third person: the camera at the eye, no body', label = "in the same close-up, with the body hidden" },
+  { re = 'dialogue: conversation with GSChetRef ended', label = "the conversation with Chet ends" },
+  { text = "player body: the dialogue zoom no longer hides the body drawn in first person", label = "given back as the camera leaves the eye" },
+  { text = "crosshair: the third-person camera's line", label = "third person again" },
+]]
+expect = [
+  { text = "player body: the dialogue zoom hides the body drawn in first person", count = 1, label = "hidden once in the one conversation, without flicker" },
+]
 
 [[scenario]]
 name = "dialogue-zoom-frozen"
@@ -8086,6 +8148,25 @@ forbid = [
 ]
 
 [[scenario]]
+name = "pipboy-raise-rig-out"
+source = "#6141 (report R-DTPCLD9A): with --menu-pause original the picture stands still under the full Pip-Boy, and the arms' sway and the first-person head bob, switched off there, never faded (their clock was the game's, 0): the raise ended in another place each time, after how the player was turning and moving. They now fade on the Pip-Boy clip's clock (player_body.rs `rig_dt`)"
+note = "First person on the Goodsprings road at noon: W held from 5 s and the view turning (LOOK) while walking; the Pip-Boy opens at 7 s while still walking and turning. Before the fix the 'out' line never came while the Pip-Boy was up"
+areas = ["pipboy"]
+paths = ["engine/nvforever/src/player_body.rs", "engine/nvforever/src/view_sway.rs", "engine/nvforever/src/head_bob.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_KEYS = "5:w:3", NVF_PLAY_TEST_LOOK = "5:0:0,5.5:30:10,6:60:-10,6.5:90:10,7:120:-10", NVF_PLAY_TEST_PIPBOY = "7:open,11:close" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12", "--size", "1280x720", "--menu-pause", "original"]
+run_seconds = 13
+order = [[
+  "pipboy: up, page ITEMS tab Weapons",
+  "menu pause: the picture stands still (--menu-pause original)",
+  "pipboy: the arms' sway and bob are out",
+  "pipboy: down",
+]]
+expect = [
+  { re = 'pipboy: the arms. sway and bob are out (\d+\.\d+) s after it came up', range = [0.0, 2.0], count = 1, label = "the sway and bob fade out under the frozen picture, within 2 s" },
+]
+
+[[scenario]]
 name = "pipboy-menu-pause"
 source = "issue #1330: with menu pause on (--menu-pause original) the inventory stops the virtual clock; the Pip-Boy still comes up, on the menus' clock"
 areas = ["pipboy"]
@@ -8324,6 +8405,22 @@ expect = [
   { text = "terminal: note turned to line 16", count = 1, label = "one select turns it to its second page, the others find its last page" },
 ]
 order = [["note V21SarahOutMail01", "terminal: note turned to line 16", "terminal: back from the note to the list"]]
+
+[[scenario]]
+name = "terminal-image-note"
+source = "#6147: a terminal item whose note is an image note (NOTE DATA 2) shows the note's picture (its XNAM texture) on the screen, not its name; a picture that cannot be read leaves the name; Back returns to the list (docs/spec-notes/hacking.md section 6)"
+note = "Placed by the console (neither is placed in FalloutNV.esm): genericMetroProtectronTerminalSubMenu01 (000C0C7F, unlocked) as FF000000, whose 'View/Download Metro Map' opens MetroMapNote01 (000C0C7E, Image, XNAM Architecture\\Urban\\MetroMap.dds, in Fallout - Textures.bsa); LOBESecurityTerminal (0005C6C7, unlocked) as FF000001, whose Security System Login, then 'Saved Feed Still: 8:14am', opens LOBsecurityPhoto01 (0005C6DE, Image, XNAM Clutter\\LOBEcam01.dds, in no archive of the game) [observed: FalloutNV.esm TERM and NOTE records, fnvtool bsa list, 2026-12-07]"
+areas = ["terminal"]
+paths = ["engine/nvf-play/src/terminal*", "engine/nvf-play/src/terminal/**"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "8:player.placeatme 000C0C7F 1;8.3:player.placeatme 0005C6C7 1;8.6:close", NVF_PLAY_TEST_TERMINAL = "20:open:FF000000,22:item:0,25:back,27:exit,30:open:FF000001,32:item:0,34:item:2,36:back,38:exit", NVF_PLAY_TEST_SHOTS = "24:terminal-image-note.png" }
+args = ["--cell", "2EOMichaelAngelo", "--play", "--no-voice"]
+run_seconds = 42
+expect = [
+  { re = 'terminal: chose "View/Download Metro Map" of genericMetroProtectronTerminalSubMenu01: result .*, note MetroMapNote01', label = "the map is chosen and opens its image note" },
+  { re = 'terminal: note MetroMapNote01 shows its picture textures\\architecture\\urban\\metromap.dds', count = 1, label = "the screen shows the note's picture" },
+  { re = 'terminal: note LOBsecurityPhoto01: its picture textures\\clutter\\lobecam01.dds could not be read; its name is shown', count = 1, label = "a picture the game lacks leaves the note's name" },
+]
+order = [['shows its picture', 'terminal: back from the note to the list', 'could not be read']]
 
 [[scenario]]
 name = "terminal-scripted-activate"
@@ -11439,11 +11536,11 @@ expect = [
 [[scenario]]
 name = "falling-loading"
 source = "playtest list 4 items 8, 9, 10, 2-3 (physics.md §6.4.2, docs/design/loading-screen.md §1): leaving the Goodsprings gas station the loading screen waits for the arrival's own cells and the player stands (no jump loop or landing after it); running down the owner's steep road at heading 150 keeps the ground; walking residents are drawn between physics steps"
-note = "Ringo greets at about 4 s and the door at 5 s waits for that conversation to end; --no-dialogue-look keeps the view on the door whether the greeting comes before or after the 4 s face aid (with the view turned to Ringo the door was behind the player and never used, run 2026-10-16); the hill run is at 40-50 s (heading 150 left the ground for 22 steps before the fix, `fnvtool phys walk`) The gas station's outside door GSGasStationDoorRef 0x00109040 carries XLOC level 255 and its inside door 0x0010903F none [observed: fnvtool esm decode]; since #2538 the inside door takes its partner's lock. In play a Goodsprings trigger script runs `0x00109040.unlock` before the player can enter [observed: fnvtool script decompile]; the --cell start skips it, so the run unlocks the door at 1 s."
+note = "Ringo greets at about 4 s and the door at 5 s waits for that conversation to end; --no-dialogue-look --no-dialogue-zoom keep the view on the door whether the greeting comes before or after the 4 s face aid (with the view turned to Ringo the door was behind the player and never used, run 2026-10-16; since 2026-11-30 the close-up turns the view to the speaker with the turning off too, hence --no-dialogue-zoom); the hill run is at 40-50 s (heading 150 left the ground for 22 steps before the fix, `fnvtool phys walk`) The gas station's outside door GSGasStationDoorRef 0x00109040 carries XLOC level 255 and its inside door 0x0010903F none [observed: fnvtool esm decode]; since #2538 the inside door takes its partner's lock. In play a Goodsprings trigger script runs `0x00109040.unlock` before the player can enter [observed: fnvtool script decompile]; the --cell start skips it, so the run unlocks the door at 1 s."
 areas = ["physics", "loading", "player-body", "ai"]
 paths = ["crates/fnv-phys/src/character.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/world.rs", "engine/nvf-play/src/loading.rs", "engine/nvf-play/src/phys.rs", "engine/nvforever/src/nav.rs"]
 env = { NVF_PLAY_TEST_SCRIPT = "1:call:0x00109040:Unlock", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_FACE = "4:0010903F", NVF_PLAY_TEST_ACTIVATE = "5", NVF_PLAY_TEST_GOTO = "40:-64168:-8679:7737", NVF_PLAY_TEST_LOOK = "40.5:150:0,44:150:0", NVF_PLAY_TEST_MOVE = "45:1:0,50:0:0" }
-args = ["--cell", "GSGasStation", "--play", "--no-voice", "--hour", "9", "--npc-packages", "all", "--no-dialogue-look"]
+args = ["--cell", "GSGasStation", "--play", "--no-voice", "--hour", "9", "--npc-packages", "all", "--no-dialogue-look", "--no-dialogue-zoom"]
 run_seconds = 53
 order = [[
   "travel to worldspace 000DA726 (WastelandNV)",
@@ -11463,7 +11560,7 @@ note = "The emblem reads once a run though two screens come up, the start's and 
 areas = ["loading"]
 paths = ["engine/nvf-play/src/loading.rs", "engine/nvf-play/src/loading_look.rs", "engine/nvf-play/src/hud_breath.rs", "crates/fnv-world/src/loadscreen.rs"]
 env = { NVF_PLAY_TEST_SCRIPT = "1:call:0x00109040:Unlock", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_FACE = "4:0010903F", NVF_PLAY_TEST_ACTIVATE = "5", NVF_PLAY_TEST_LOADING_SHOT = "loading-screen-look.png" }
-args = ["--cell", "GSGasStation", "--play", "--no-voice", "--hour", "9", "--no-dialogue-look"]
+args = ["--cell", "GSGasStation", "--play", "--no-voice", "--hour", "9", "--no-dialogue-look", "--no-dialogue-zoom"]
 run_seconds = 20
 order = [[
   "loading screen: the start is held until the world can be played",
@@ -11664,6 +11761,26 @@ run_seconds = 30
 order = [[
   { re = 'wait menu: refused \(wait\): .* is hostile and within', label = "the wait refused: a hostile actor near" },
   { text = 'corner message: "You cannot wait when enemies are nearby."', label = "the refusal as a top-left corner message (list 5 item 44)" },
+]]
+
+[[scenario]]
+name = "wait-after-coyote-fight"
+source = "issue #4944 (docs/spec-notes/wait-menu.md §9): [owner decision 2026-12-07] outdoor Wait opens once outside the nearby-hostile radius (Refusal::HostilesNear) even while a distant hostile remains in Combat"
+note = "Move near the placed coyote and turn it to face the player so it attacks. Kill two coyotes and return outdoors after allied coyote 001728AA enters Combat and loses sight of the player."
+areas = ["wait", "combat"]
+paths = ["engine/nvf-play/src/wait.rs", "engine/nvf-play/src/wait/model.rs", "engine/nvf-play/src/hitvol.rs"]
+env = { NVFOREVER_HOME = "wait-after-coyote-fight-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "3:moveto:player:VERGSCoyote6REF:0:240:25,3.5:call:VERGSCoyote6REF:SetAngle:z:0,17:kill:0x00157B38,18:kill:0x00157B37", NVF_PLAY_TEST_GOTO = "21:-67900:1400:8500", NVF_PLAY_TEST_WAIT = "14:open,15:cancel,26:open,27:cancel" }
+args = ["--plugins", "FalloutNV.esm", "--play", "--pos=-59300,-753,9100", "--hour", "12", "--no-voice", "--no-music", "--no-messages", "--size", "800x600"]
+run_seconds = 34
+order = [[
+  { re = 'combat group: VERGSCoyote6REF .* alarms VSpawnTier1CoyoteMed 0x001728AA about the player', label = "the nearby coyote alerts coyote 001728AA" },
+  { re = 'wait menu: refused \(wait\): VERGSCoyote6REF is hostile and within', label = "Wait refuses during the nearby coyote fight" },
+  { text = 'test aid: the player killed 0x00157B37', label = "the second coyote kill" },
+  { text = "alert: VSpawnTier1CoyoteMed 001728AA Alert → Combat: detects the player", label = "coyote 001728AA detects the player and enters Combat" },
+  { re = 'detection: VSpawnTier1CoyoteMed 001728AA → the player: detected → hidden .*out of sight', label = "coyote 001728AA loses sight of the player" },
+  { text = "test aid: go to (-67900, 1400, 8500)", label = "the player returns outdoors" },
+  { re = 'wait menu: \d+ living actors drawn, 0 within 2048 units, none hostile', label = "no hostile is near after the outdoor return" },
+  { text = "wait menu: open as wait", label = "Wait opens after the outdoor return" },
 ]]
 
 [[scenario]]
@@ -11980,6 +12097,58 @@ expect = [
 ]
 
 [[scenario]]
+name = "tool-panel"
+source = "[design] the panel toolkit for live in-game tools (bevy_egui, #5831): a panel opens on the player's camera, egui lays it out with the bundled font, and it closes again (engine/nvforever/src/tool_panel.rs)"
+areas = ["ui"]
+paths = ["engine/nvforever/src/tool_panel.rs", "engine/Cargo.toml", "engine/vendor/bevy_render/**", "engine/vendor/bevy_core_pipeline/**", "engine/vendor/bevy_winit/**"]
+env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_TOOL_PANEL = "10,13" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 16
+expect = [
+  "tool panel: open",
+  { text = "tool panel: drawn", label = "egui lays the panel out (the bundled font, no egui font)" },
+  "tool panel: closed",
+  { re = 'tool panel: closed \([1-9][0-9]* egui textures released\)', label = "the font atlas egui painted is freed on close" },
+]
+forbid = [{ re = 'stray entity command.*bevy_egui' }, "bevy_egui::render::systems"]
+
+[[scenario]]
+name = "preset-editor"
+source = "[design] #5831 slice 1: the visual preset editor opens on its own binding over the running game, holds the play controls (Toggle Visual Preset does nothing while it is open), edits the active preset live, saves it to its file and reads it back, reverts to the saved look, and Esc closes it without opening the pause menu (engine/nvforever/src/preset_editor/)"
+note = "The test aid rewrites smoke-dusk.toml at every start, so the save repeats on a rerun; the home's INI may hold an earlier run's pick of Smoke Dusk (the editor's pick logs it as active either way). Duplicate is left to the unit tests: the home keeps its files, so a rerun would find the name taken."
+areas = ["graphics", "ui"]
+paths = ["engine/nvforever/src/preset_editor/", "engine/nvforever/src/tool_panel.rs", "engine/nvforever/src/tone_presets.rs", "engine/nvf-play/src/live_tool.rs"]
+env = { NVFOREVER_HOME = "preset-editor-home", NVF_PLAY_TEST_TONE_PRESET = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "6:8", NVF_PLAY_TEST_SETTINGS = "6.5:page,7:bind:Visual Preset Editor=F8,7.5:bind:Toggle Visual Preset=F11", NVF_PLAY_TEST_KEYS = "10:f8,16:f11,17:esc,18.5:f11", NVF_PLAY_TEST_PRESET_EDITOR = "11:pick=Smoke Dusk,12:set=exposure=0.25,13:save,14:set=post.vignette=0.3,15:revert" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--size", "1280x720", "--no-voice", "--no-lodgen", "--no-messages"]
+run_seconds = 21
+order = [[
+  { text = "NVF_PLAY_TEST_TONE_PRESET: wrote", label = "the test preset is written" },
+  { re = 'controls: Toggle Visual Preset bound to F11 ', label = "Toggle Visual Preset is on F11 in this run" },
+  { re = 'visual preset editor: open \(active .+\)', label = "the binding opens the editor" },
+  { text = "visual preset editor: active Smoke Dusk", label = "the list picks the preset" },
+  { text = "visual preset editor: exposure 0.25 (draft)", label = "a value changes the draft" },
+  { re = 'visual preset editor: saved Smoke Dusk to .*smoke-dusk\.toml; read back: Smoke Dusk \(exposure \+0\.25 EV, contrast 1\.10, highlights 0\.30\)', label = "save writes a file the reader reads back equal" },
+  { text = "visual preset editor: post.vignette 0.3 (draft)", label = "a second value changes the draft" },
+  { text = "visual preset editor: reverted Smoke Dusk", label = "revert drops the draft" },
+  { text = "tonemapping presets: Smoke Dusk (exposure +0.25 EV, contrast 1.10, highlights 0.30)", label = "the saved look is back (no vignette)" },
+  { re = 'visual preset editor: closed$', label = "Esc closes the editor (the plain close, not a forced one)" },
+  { text = "tonemapping presets: Smoke Dusk bypassed (showing Default)", label = "F11 after the close compares again: the hold was let go" },
+]]
+expect = [
+  { text = "tool panel: drawn", label = "egui lays the editor's panel out" },
+  { re = 'tool panel: closed \([1-9][0-9]* egui textures released\)', label = "closing the editor frees the textures egui painted for it" },
+  { text = "pause menu: open", count = 1, label = "only the aid's pause: the Esc that closed the editor opened no pause menu" },
+  { text = "tonemapping presets: Smoke Dusk bypassed", count = 1, label = "Toggle Visual Preset went through once only: not while the editor held the controls" },
+]
+forbid = [
+  { text = "tonemapping presets: reloaded", label = "the watcher read the editor's own save as an outside edit" },
+  { re = 'tonemapping presets: .* left out: ', label = "a preset file refused" },
+  { text = "visual preset editor: not now", label = "the editor refused to open" },
+  "visual preset editor: save refused", { re = 'stray entity command.*bevy_egui' }, "bevy_egui::render::systems",
+  { text = "Caught rendering error", label = "a rendering (validation) error" },
+]
+
+[[scenario]]
 name = "photo-mode"
 source = "[design] photo mode opens, pauses the game, moves its camera, changes its sliders, saves a PNG and closes (docs/design/photo-mode.md)"
 areas = ["ui"]
@@ -12022,6 +12191,23 @@ expect = [
 forbid = [{ text = "menu pause: the picture stands still (photo mode)", label = "the shared world paused under co-op photo mode" }]
 
 [[scenario]]
+name = "photo-mode-camera-lock"
+source = "#5207: a camera lock and finer camera controls; the aperture is a lens f-number (docs/design/photo-mode.md)"
+areas = ["ui"]
+paths = ["engine/nvf-play/src/photo_mode.rs"]
+env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_PHOTO = "10:open,10.5:set=aperture=1,11:lock,11.5:bump=30,12:lock,12.5:set=aperture=6,13:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 16
+expect = [
+  { text = "photo mode: the camera is locked", label = "the lock toggle locks the camera" },
+  { re = 'photo mode: the camera is locked: a 30 degree bump of the mouse leaves the view where it is', label = "a bumped mouse leaves a locked view where it is" },
+  { text = "photo mode: the camera is free again", label = "the toggle frees it again" },
+  { text = "test aid NVF_PLAY_TEST_PHOTO: Aperture f/1.4", label = "the aperture is a lens f-number" },
+  { text = "test aid NVF_PLAY_TEST_PHOTO: Aperture f/8", label = "a narrower opening is chosen" },
+]
+forbid = [{ text = "panicked", label = "no panic" }]
+
+[[scenario]]
 name = "photo-mode-lights"
 source = "[design] photo mode lights: Hue and Saturation sliders, brightness, range, point or spot, a direction and a width the player sets, shadows; a new light drops at the camera; the camera stands still while a light is edited and comes back exactly; the lights go when photo mode closes (docs/design/photo-mode.md)"
 areas = ["ui"]
@@ -12053,16 +12239,16 @@ name = "photo-mode-options"
 source = "[design] photo mode's camera is free (not locked to the player) and it has the options photo modes commonly have: depth of field, warmth, vignette, grain, letterbox, grid, hide player (docs/design/photo-mode.md)"
 areas = ["ui"]
 paths = ["engine/nvf-play/src/photo_mode.rs", "engine/nvforever/src/imagespace.rs", "engine/nvforever/src/imagespace.wesl", "engine/nvforever/src/player_body.rs"]
-env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_PHOTO = "10:open,11:lift=150,11.2:fly=600,11.5:face,12:set=blur=0.5,12.2:set=focus=30,12.4:set=warmth=0.4,12.6:set=vignette=0.6,12.8:set=grain=0.3,13:set=letterbox=1,13.2:set=grid=1,13.4:set=hide=1,13.6:tab=2,14:shot,17:set=camera=1,17.5:close" }
-args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_PHOTO = "10:open,11:lift=150,11.2:fly=600,11.5:face,12:set=aperture=3,12.2:set=focus=30,12.4:set=warmth=0.4,12.6:set=vignette=0.6,12.8:set=grain=0.3,13:set=letterbox=1,13.2:set=grid=1,13.4:set=hide=1,13.6:tab=2,14:shot,17:set=camera=1,17.5:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--fov", "75"]
 run_seconds = 20
 expect = [
   { re = 'photo mode: open \(the game pauses\), zoom \d+°', label = "photo mode opens" },
   { re = 'test aid NVF_PLAY_TEST_PHOTO: the free camera flies 600, now [1-9]\d{2,} from the player', label = "the free camera flies away from the player (100 units or more)" },
   { re = 'test aid NVF_PLAY_TEST_PHOTO: the free camera faces the player from [1-9]\d{2,}', label = "the free camera turns back to the player" },
-  "test aid NVF_PLAY_TEST_PHOTO: Blur 50%",
+  "test aid NVF_PLAY_TEST_PHOTO: Aperture f/2.8",
   { re = 'test aid NVF_PLAY_TEST_PHOTO: Focus \d+(\.\d)? m', label = "the focus reads in metres" },
-  { re = 'depth of field: lens blur \(bokeh\), aperture 0\.50, .*\(photo mode', label = "photo mode's depth of field reaches the grade (the lens blur since cf5ff970a)" },
+  { re = 'depth of field: lens blur \(bokeh\), aperture 0\.21, .*\(photo mode', label = "photo mode's depth of field reaches the grade (the lens blur since cf5ff970a)" },
   "test aid NVF_PLAY_TEST_PHOTO: Warmth +40",
   "test aid NVF_PLAY_TEST_PHOTO: Vignette 60%",
   "test aid NVF_PLAY_TEST_PHOTO: Film Grain 30%",
@@ -13021,6 +13207,7 @@ expect = [
   "pause menu: Settings { selected: None } page for another menu",
   "main menu: New Game",
   "main menu: closed, the intro film plays",
+  { text = "intro: black cover up 0 frame(s) after New Game", count = 1, label = "the film's black cover is up in the frame the menu came down: no frame of the world between them (#6233)" },
   { re = 'intro: playing .*FNVIntro\.bik \(1280x720, \d+ frames\)', label = "the intro film plays" },
   { text = "pointer: hidden (the intro film)", label = "no mouse pointer over the intro film (owner 2026-10-16)" },
   "intro: screenshot intro.png",
@@ -14099,6 +14286,19 @@ expect = [
 ]
 
 [[scenario]]
+name = "sound-occlusion-doc-mitchell"
+source = "issue #6028 (docs/spec-notes/audio.md §14.8): with Sound occlusion on, rays from the listener check the placed sounds of Doc Mitchell's house; the player starts in the hallway facing west, and the sounds of the rooms north of its wall (the ceiling fan 00105176 among them) are wholly blocked [observed 2026-12-05: 510 checks, 341 wholly blocked, screenshot at the start]"
+areas = ["audio"]
+paths = ["engine/nvf-play/src/occlusion.rs", "engine/nvf-play/src/sfx.rs", "engine/nvf-play/src/ambient.rs", "crates/fnv-phys/src/world.rs"]
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages", "--sound-occlusion"]
+run_seconds = 14
+expect = [
+  { re = 'sound occlusion summary: (?P<n>\d+) checks, \d+ rays', range = [100, 5000], label = "placed sounds were checked, about ten times a second" },
+  { re = 'sound occlusion summary: .* (?P<n>\d+) wholly blocked', range = [50, 5000], label = "the sounds behind the hallway's wall were muffled" },
+  { re = 'sound occlusion summary: .*\(mean (?P<n>\d+) us\)', range = [0, 2000], label = "the rays cost under 2 ms a frame" },
+]
+
+[[scenario]]
 name = "cave-skeletons"
 source = "owner's playtest list 5, item 71 (docs/spec-notes/dead-on-spawn.md §5.1): the Goodsprings cave's four clutter skeletons (MSTT with XRGD) drawn lying in their stored pose, their collision posed with them (2026-10-20)"
 areas = ["world", "ragdoll", "physics"]
@@ -14205,6 +14405,48 @@ order = [[
 ]]
 forbid = [
   { text = "reticle: gun cross (four bars)", label = "no gun cross with the Arrows style" },
+]
+
+[[scenario]]
+name = "crosshair-style-dot"
+source = "owner 2026-12-07, #6663: crosshair customisation: a Dot style, the look rows, an opacity of its own, what shows down the sights, and a preview beside the rows' note on the settings page (engine/nvf-play/src/reticle/look.rs, docs/spec-notes/reticle.md §8)"
+note = "The settings page picks Dot at 6 s (its row chosen, so the preview shows), then Cyan, the outline, Own opacity at 55% and a dot down the sights, before the 10mm Pistol (which has a sighting node) is drawn; at the hip the dot takes the arrows' place, and down the true iron sights a dot stays where the crosshair used to go"
+areas = ["hud", "settings"]
+paths = ["engine/nvf-play/src/reticle.rs", "engine/nvf-play/src/reticle/look.rs", "engine/nvf-play/src/pause.rs", "crates/nvf-settings-layout/src/lib.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_PAUSE = "5:9", NVF_PLAY_TEST_SETTINGS = "6:crosshair-style=Dot,6.4:crosshair-colour=Cyan,6.8:crosshair-outline,7.2:crosshair-own-opacity,7.6:crosshair-opacity=55%,8:crosshair-aim-first-person=Dot", NVF_PLAY_TEST_EQUIP = "0000434F", NVF_PLAY_TEST_GIVE = "00004241:50", NVF_PLAY_TEST_CONTROL = "10:weapon,12.00:fire,12.40:fire,14:aim" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-69850,5700,8650", "--hour", "12", "--size", "1280x720"]
+run_seconds = 18
+order = [[
+  "reticle: crosshair style Cross",
+  { re = 'settings: crosshair preview Dot: size Medium, thickness Medium, gap Normal, colour HUD colour, opacity HUD, outline off', label = "the preview shows the Dot once it is picked" },
+  { re = 'settings: crosshair preview Dot: .*colour Cyan, opacity 55%, outline on', label = "the preview follows the colour, the opacity and the outline" },
+  "reticle: crosshair style Dot",
+  "reticle: gun dot",
+  { text = "reticle: dot", label = "down the true iron sights the dot stays" },
+]]
+forbid = [
+  { text = "reticle: gun cross (four bars)", label = "no gun cross with the Dot style" },
+  { text = "crosshair: hidden down the true iron sights", label = "the aiming row keeps a dot down the sights" },
+]
+
+[[scenario]]
+name = "crosshair-shotgun-circle"
+source = "owner 2026-12-07, #6663: a split-circle crosshair style, \"be good for shotguns\": Shotgun style gives a shotgun the Circle while other guns keep the cross (engine/nvf-play/src/reticle/look.rs, docs/spec-notes/reticle.md §8)"
+note = "The settings page picks Circle for shotguns at 6 s; the shotgun of sights-shotgun (001735E3) is drawn and fired, so its crosshair is the circle, parting with the spread, never the cross"
+areas = ["hud", "settings"]
+paths = ["engine/nvf-play/src/reticle.rs", "engine/nvf-play/src/reticle/look.rs", "engine/nvf-play/src/combat.rs", "crates/fnv-combat/src/spread.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_PAUSE = "5:7", NVF_PLAY_TEST_SETTINGS = "6:crosshair-shotgun-style=Circle", NVF_PLAY_TEST_EQUIP = "001735E3", NVF_PLAY_TEST_GIVE = "0015367E:20", NVF_PLAY_TEST_CONTROL = "8:weapon,11.00:fire,12.20:fire" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-69850,5700,8650", "--hour", "12", "--size", "1280x720"]
+run_seconds = 15
+expect = [
+  { re = 'reticle: plain spread [1-9]\d*\.\d \(cone [0-9.]+ deg\)', label = "the circle opens with the spread" },
+]
+order = [[
+  "reticle: crosshair style Cross",
+  "reticle: gun circle (four arcs)",
+]]
+forbid = [
+  { text = "reticle: gun cross (four bars)", label = "no cross with the shotgun drawn" },
 ]
 
 [[scenario]]
@@ -15029,7 +15271,7 @@ env = { NVFOREVER_HOME = "controls-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 150 of 150 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
+  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
 ]
 
 [[scenario]]
@@ -15181,7 +15423,7 @@ expect = [
   "settings layout: resolution -> Display > Screen",
   "settings layout: hud-colour -> Display > Colours",
   "settings layout: hud-red -> Display > Colours",
-  "settings layout: crosshair-style -> Display > Interface",
+  "settings layout: crosshair-style -> Display > Crosshair",
   "settings layout: language -> Display > Interface",
   "settings layout: fps-counter -> Display > Performance Overlay",
   "settings layout: music -> Audio > Sound",
@@ -15671,7 +15913,7 @@ env = { NVFOREVER_HOME = "controller-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 150 of 150 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
+  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
 ]
 
 [[scenario]]
@@ -15745,7 +15987,7 @@ env = { NVFOREVER_HOME = "look-sensitivity-home", NVF_PLAY_TEST_SCRIPT_MENUS = "
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 150 of 150 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
+  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
 ]
 
 [[scenario]]
@@ -22529,6 +22771,20 @@ commands = [["script", "cover", "{data}", "{masters}", "--schema", "schemas/fnv"
 # reaches further raises them there; a drop fails this run.
 expect_file = "expected/walkthrough-coverage.toml"
 manual = "a drop: run the command with --detail and compare the quests and scripts with main's; a rise: write the new summary into expected/walkthrough-coverage.toml"
+
+[[scenario]]
+name = "dialogue-responses-stored-order"
+kind = "tool"
+source = "issue #6461: a line's responses are said in the order their TRDT subrecords are stored, not by response number (InfoDef::response_order, docs/spec-notes/dialogue.md section 2). Julie Farkas's INFO 0x00129324 stores numbers 1, 4, 2, 3; the number still names each response's voice file"
+areas = ["dialogue"]
+paths = ["crates/fnv-game/src/data.rs", "crates/fnvtool/src/dialogue_cmd.rs"]
+commands = [["dialogue", "lines", "{data}", "FalloutNV.esm", "--schema", "schemas/fnv", "--info", "00129324"]]
+expect = [
+  { json = "lines.0.responses.0.number", equals = 1, label = "the first response stored is said first (number 1)" },
+  { json = "lines.0.responses.1.number", equals = 4, label = "the second stored is said second, though numbered 4" },
+  { json = "lines.0.responses.2.number", equals = 2, label = "the third stored is said third (number 2)" },
+  { json = "lines.0.responses.3.number", equals = 3, label = "the last stored is said last (number 3)" },
+]
 
 [[scenario]]
 name = "mq-volare"
@@ -40016,22 +40272,48 @@ forbid = [
 
 [[scenario]]
 name = "coop-lobby-page"
-source = "the pause menu's Lobby page between Co-op and Photo Mode [design, 2026-11-30]: the emote loadout, the progression options and who may kill NPCs in conversation, moved here from Settings, and the Extra co-op games row (engine/nvf-play/src/lobby.rs, pause.rs, coop_talk.rs)"
+source = "the Lobby menu, opened by the pause menu's Lobby entry between Co-op and Photo Mode [design, 2026-12-05]: three tabs (Gameplay, Progression, Social); the emote loadout on Social, who may kill NPCs in conversation on Gameplay, and the Extra co-op games row on Social (engine/nvf-play/src/lobby.rs, lobby_settings.rs, coop_talk.rs)"
 areas = ["coop", "menus"]
-paths = ["engine/nvf-play/src/lobby.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/coop_talk.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvf-play/src/emotes.rs", "tools/smoke/fixtures/coop-lobby-home/"]
-note = "A hosted co-op session (UDP port 27981, the matchmaking service in the game, no guest): the Lobby page opened as the pause menu's entry opens it (aid: options), the Emotes menu (aid: emotes), slot 3 chosen and given the wave, back to the page, and the host's rule \"Players can kill NPCs in conversation\" turned off, then the host's \"Extra co-op games\" turned on (neither row is on the Settings page any more). The page is shot at the end. The run has its own home (tools/smoke/fixtures/coop-lobby-home, empty and not kept), so the two rules it changes never touch a real home; a rerun there reads what the last run kept, so delete the folder's contents first."
-env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/coop-lobby-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27981", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,14:emotes,15:slot=3,16:equip=wave,18:back,20:kill-talk,21:extra-games,23:shot=lobby_page.png" }
+paths = ["engine/nvf-play/src/lobby.rs", "engine/nvf-play/src/lobby_settings.rs", "engine/nvf-play/src/coop_talk.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvf-play/src/emotes.rs", "tools/smoke/fixtures/coop-lobby-home/"]
+note = "A hosted co-op session (UDP port 27981, the matchmaking service in the game, no guest): the pause menu's Lobby entry taken (aid: lobby, which opens the menu directly), the Social tab (aid: tab=), its Emotes menu (aid: emotes), slot 3 chosen and given the wave, back to the tab, the host's rule \"Players can kill NPCs in conversation\" turned off and the host's \"Extra co-op games\" turned on (aid: setting=, which sets a row as a press on the menu does; neither row is on the Settings page any more, both are kept in coop-lobby.ini), then the Progression and Gameplay tabs. The menu is shot at the end. The run has its own home (tools/smoke/fixtures/coop-lobby-home, empty and not kept), so a run never touches a real home; a rerun there reads what the last run kept, so delete the folder's contents first."
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/coop-lobby-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27981", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:lobby,13:tab=social,14:emotes,15:slot=3,16:equip=wave,18:back,20:setting=kill-in-conversation=0,21:setting=extra-coop-games=1,22:tab=progression,23:tab=gameplay,24:shot=lobby_page.png" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
 run_seconds = 26
 expect = [
   { re = 'co-op: hosting on UDP port 27981 \(encrypted', label = "the lobby opens: a co-op session" },
-  { text = "lobby: Options screen", label = "the Lobby page opens" },
+  { text = "lobby: Lobby", label = "the pause menu's Lobby entry is taken" },
+  { text = "lobby: Options screen", label = "the Lobby menu opens" },
   { text = "lobby: Emotes", label = "its Emotes menu opens" },
   { re = 'emotes: slot 3 is now wave', label = "slot 3 is given the wave" },
-  { text = "lobby: KillTalk", label = "the host's rule is taken" },
+  { text = "lobby settings: kill-in-conversation 0", label = "the host's rule is taken" },
   { text = "co-op talk: players cannot kill NPCs in conversation", label = "the rule turned off, kept in the settings" },
-  { text = "lobby: ExtraGames", label = "the host's Extra co-op games row is taken" },
+  { text = "lobby settings: extra-coop-games 1", label = "the host's Extra co-op games row is taken" },
   { text = "co-op: extra games on", label = "off by default, turned on by the host, kept in the settings" },
+  { text = "lobby: Pane(Progression)", label = "the Progression tab opens" },
+  { text = "lobby: Pane(Gameplay)", label = "the Gameplay tab opens" },
+]
+
+[[scenario]]
+name = "coop-lobby-settings-page"
+source = "the co-op Lobby menu's settings [design, 2026-12-05]: the host's rules kept past a lobby in coop-lobby.ini beside NVForever.ini, the old [Settings] lines of the rows that moved read once as their starting values (engine/nvf-play/src/lobby_settings.rs)"
+areas = ["coop", "menus", "settings"]
+paths = ["engine/nvf-play/src/lobby_settings.rs", "engine/nvf-play/src/lobby.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvf-play/src/coop_talk.rs", "tools/smoke/fixtures/coop-lobby-settings-home/"]
+note = "No lobby is opened. The run's own home (tools/smoke/fixtures/coop-lobby-settings-home) holds an NVForever.ini whose [Settings] lines still hold the three rows that moved (kill-in-conversation=0, extra-coop-games=1, coop-ask=0) and no coop-lobby.ini: the start moves them (read once as the rows' values), the Lobby entry opens the menu, and two rows are set as a press sets them; each change writes coop-lobby.ini at once and the log says it read the file back with the same rows. A rerun reads the coop-lobby.ini the last run kept and moves nothing, so delete that file from the folder first."
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/coop-lobby-settings-home", NVF_PLAY_TEST_COOP = "on", NVF_PLAY_TEST_LOBBY = "10:lobby,12:setting=friendly-fire=1,13:setting=extra-coop-games=0,15:shot=lobby_settings_page.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 18
+expect = [
+  { re = 'lobby settings: 3 row\(s\) moved from the old \[Settings\] lines of .*NVForever\.ini: kill-in-conversation=0, extra-coop-games=1, coop-ask=0', label = "the old [Settings] lines are read once as the starting values" },
+  { re = 'lobby settings: 3 row\(s\) of \d+ read from .*coop-lobby\.ini', label = "the moved rows are the lobby file's rows" },
+  { text = "lobby: Lobby", label = "the Lobby entry opens the menu" },
+  { text = "lobby settings: friendly-fire 1", label = "a row set on the menu is taken" },
+  { text = "lobby settings: extra-coop-games 0", label = "a moved row set on the menu overrides its old line" },
+  { re = 'lobby settings: 4 row\(s\) written to .*coop-lobby\.ini and read back', label = "coop-lobby.ini is written at once and reads back with the same rows" },
+]
+forbid = [
+  { re = 'lobby settings: .*is not a value of its row', label = "no line of the file is refused" },
+  { text = "lobby settings: not saved", label = "the file is written" },
+  { re = 'lobby settings: .* read back differs', label = "the file reads back as written" },
 ]
 
 [[scenario]]
@@ -40115,6 +40397,27 @@ expect = [
 ]
 forbid = ["Caught rendering error"]
 manual = "pitch_level.png, pitch_up60.png, pitch_down60.png, walk_up60.png, walk_down60.png: the raised Pip-Boy is in the same place in the view each time (lower left, small), its screen toward the eye, no floating arm or black blob"
+
+[[scenario]]
+name = "lobby-page-scrolls-with-many-guests"
+source = "[design] docs/design/coop-lobby-browser.md (the lobby page scrolls when its rows do not fit the view): the host's page lists up to six players, each guest with Kick and Ban, so it is taller than the view; the title stays, a window of the rest shows with a count of what is out of sight, and choosing a button out of sight scrolls to it"
+note = "Hosts a lobby on UDP port 27991 with the matchmaking service in the game (NVF_COOP_SIGNAL=local) and five made-up guests listed (NVF_COOP_TEST_FAKE_GUESTS=5; nothing connects). The lobby aid opens the page at 10 s, takes a screenshot at 12 s, chooses the last button at 14 s and takes another at 16 s. Player 1's log and two frames only"
+areas = ["coop", "menus"]
+paths = ["engine/nvf-play/src/lobby.rs", "engine/nvforever/src/coop.rs"]
+env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27991", NVF_COOP_SIGNAL = "local", NVF_COOP_TEST_FAKE_GUESTS = "5", NVF_PLAY_TEST_LOBBY = "10:open,12:shot=lobby-six-top.png,14:last,16:shot=lobby-six-end.png" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice"]
+run_seconds = 24
+expect = [
+  { re = 'co-op: hosting on UDP port 27991 \(encrypted', label = "the lobby opens" },
+  { re = 'lobby: the page is taller than the view: showing from row [1-9]\d*', label = "choosing the last button scrolls the page to it" },
+]
+order = [[
+  { text = "test aid NVF_PLAY_TEST_LOBBY: last", label = "the last button is chosen" },
+  { re = 'lobby: the page is taller than the view: showing from row [1-9]\d*', label = "then the page scrolls" },
+]]
+forbid = [
+  { text = "panicked", label = "no panic" },
+]
 
 [[scenario]]
 name = "patrol-ends-on-a-bench"

@@ -183,17 +183,6 @@ the bullet and note the ruling in the spec it links to.
   rule otherwise for the old 0.4 drone, or for silence (or ducking) while marking.
   [docs/design/vats-mode.md](design/vats-mode.md) §4.
 
-- **The default gun crosshair: a big cross of bars, or the original's arrows (#5369).**
-  [observed: `engine/nvf-play/src/reticle.rs`] With a gun or a thrown weapon drawn, the
-  crosshair is by default NVForever's own: Dynamic crosshair on and Crosshair style
-  Cross (the Display rows on the Interface tab). That is four bars from
-  `interface\hud\target_{top,bottom,left,right}.dds`, each drawn 32 by 8 interface units
-  (about 36 by 9 pixels at 1080p). The original shows the plain `glow_crosshair.dds`
-  arrows in play [documented: `hudtemplates.xml`]. A player found ours "too big and
-  thick" (0.8.1). Choices, none built: (a) keep Cross as the default but draw the bars
-  at half size; (b) make Arrows (the original's picture, parting with the spread) the
-  default style; (c) turn Dynamic crosshair off by default; with any of them, (d) a
-  crosshair size row on the Interface tab. Until you rule, nothing changes.
 - **Does a StartCombat order end when the search gives up (#5126)?** [design conflict] Since
   36771e3f5 (#4990) an actor a script ordered to fight keeps the order after its party's
   complete searches find nothing, until StopCombat, death, disabling or unloading; its tests
@@ -348,6 +337,16 @@ the bullet and note the ruling in the spec it links to.
     ([actor-behaviour §5.1](design/actor-behaviour.md), `FOLLOW_STOP_INSET`)
 
 ## Tier 3: rules where we chose to differ, or that the original has no answer for
+
+- **Sound occlusion: off by default, on the Sound tab, and voices muffled too (#6028).**
+  [design] Physics rays muffle placed sounds behind walls, floors and closed doors: up to
+  10.5 dB quieter through a 1 kHz low-pass. It is a new Sound tab row, Sound occlusion,
+  off by default and in no preset. Choices: (a) keep it there, off; (b) turn it on by
+  default; (c) move it to NVF Features (recommended if you count it as a gameplay change:
+  it changes how well you hear enemies behind cover). Lines said at a place are muffled
+  as well (a talking actor in a closed room); say if voices should stay clear instead.
+  The strength (10.5 dB, 1 kHz) is a first guess to tune by ear
+  ([audio §14.8](spec-notes/audio.md)).
 
 - **Quick Loot says "X added" in the corner for every take (#5498).** [design] A take
   through the Quick Loot box is said as a script's AddItem says it: "Stimpak added" for

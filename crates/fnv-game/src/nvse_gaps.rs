@@ -1255,9 +1255,16 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // True for any active combat target of `a`, not only its primary target
         // [observed: 2026-11-25, FNV 1.4.0.525 + JIP LN 57.30,
         // w6d8p2_19_combat_multi_target_active: wB=1 wC=1 priB=1 priC=0 tgtSz=2].
+        // For `PLAYER_REF`, require actual combat rather than out-of-combat aiming or
+        // recent-hit reticle state [hypothesis: mirrors `player_in_combat()` for `t`].
         "isincombatwith" => yes(subject.zip(form(args, 0)).is_some_and(|(a, t)| {
-            g.combat_target_of(a) == Some(t)
-                || g.awareness.get(a).is_some_and(|x| x.state.in_combat() && x.targets.contains_key(&t))
+            if a == FormId::PLAYER_REF {
+                g.awareness.get(t).is_some_and(|x| x.hunts(FormId::PLAYER_REF))
+                    && g.present_in_loaded_space(t, g.space_of(FormId::PLAYER_REF))
+            } else {
+                g.combat_target_of(a) == Some(t)
+                    || g.awareness.get(a).is_some_and(|x| x.state.in_combat() && x.targets.contains_key(&t))
+            }
         })),
         "setactorgravitymult" => {
             if let Some(r) = subject {
@@ -1968,7 +1975,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let thief = subject.unwrap_or(FormId::PLAYER_REF);
             if let (Some(r), true, false) = (form(args, 0), thief == FormId::PLAYER_REF, num(args, 1, 0.0) != 0.0) {
                 let item = base(g, r);
-                g.player_stole(Some(r), None, item, 1);
+                g.send_stealing_alarm(r, item);
             }
             zero
         }
@@ -2019,8 +2026,15 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // no such limit, so it answers 1 [design, owner 2026-11-08: TTW's start-up check
         // `GetIsLAA == 0` showed "4GB patch missing" (TTW4GBMissingMessage)].
         "getislaa" => XVal::Num(1.0),
-        // The open menu's code, 0 in game mode [observed: gaps3, 0].
-        "getactivemenumode" => XVal::Num(g.menu.or_else(|| g.menu_open(crate::game::menus::START).then_some(crate::game::menus::START)).map_or(0.0, f64::from)),
+        // The open menu's code, 0 in game mode [observed: gaps3, 0]. Includes open
+        // Dialogue (1009) and the closing menu during OnMenuClose dispatch [design].
+        "getactivemenumode" => XVal::Num(
+            g.menu
+                .or_else(|| g.dialogue.as_ref().map(|_| crate::game::menus::DIALOGUE))
+                .or(g.closing_menu)
+                .or_else(|| g.menu_open(crate::game::menus::START).then_some(crate::game::menus::START))
+                .map_or(0.0, f64::from),
+        ),
         // [observed: gaps3, 1]
         "getglobaltimemultiplier" => XVal::Num(g.ui.time_multiplier.unwrap_or(1.0)),
         // Activation-range object water, through the same effective ACTI/WNAM

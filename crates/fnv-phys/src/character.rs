@@ -185,6 +185,9 @@ pub struct CharacterStep {
     /// Downward speed at touchdown, when this step landed: where the fall met the ground,
     /// not at the step's end, so the same at every physics rate.
     pub landed_speed: Option<f32>,
+    /// This step applied an upward jump impulse.
+    #[serde(skip)]
+    pub jump_started: bool,
     /// Gap kept from the support this step ([`CharacterParams::rest_gap`]).
     pub gap: f32,
     /// Swimming after the step.
@@ -461,6 +464,43 @@ impl PhysWorld {
         c
     }
 
+    /// Visit the solid surfaces at the controller's skin gap and corpse volumes
+    /// within one additional capsule radius. The latter is a proximity channel
+    /// and does not make corpses block the controller.
+    pub fn visit_character_contacts(
+        &self,
+        c: &Character,
+        interested: impl Fn(Owner) -> bool,
+        mut visit: impl FnMut(crate::contacts::ContactSide, bool),
+    ) {
+        let pos = Pose::from_translation(c.center(self.k));
+        let touch = (c.gap.max(c.params.skin) + 0.0625) * self.k;
+        let near_corpse = touch + c.params.radius * self.k;
+        let bounds = c.shape.compute_aabb(&pos).loosened(near_corpse);
+        let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(c.body);
+        let query = self.w.query_pipeline_with_filter(filter);
+        let mut manifolds: Vec<ContactManifold> = Vec::new();
+        for (handle, collider) in query.intersect_aabb_conservative(bounds) {
+            let Some(owner) = Owner::decode(collider.user_data) else { continue };
+            if !interested(owner) {
+                continue;
+            }
+            let corpse = matches!(owner, Owner::Actor { layer: crate::layers::DEAD_BIP, .. });
+            if !corpse && !solid_owner(Some(owner), c.ignore_layers, c.passes_characters) {
+                continue;
+            }
+            let distance = if corpse { near_corpse } else { touch };
+            manifolds.clear();
+            let _ = DefaultQueryDispatcher.contact_manifolds(
+                &pos.inv_mul(collider.position()), c.shape.as_ref(), collider.shape(),
+                distance, &mut manifolds, &mut None,
+            );
+            if manifolds.iter().any(|m| m.points.iter().any(|p| p.dist <= distance)) {
+                visit(self.contact_side(handle, owner, collider), corpse);
+            }
+        }
+    }
+
     pub fn remove_character(&mut self, c: Character) {
         self.remove_body(c.body);
     }
@@ -611,6 +651,7 @@ impl PhysWorld {
         let dt = self.params.dt;
         let g = self.params.gravity;
         let surface = self.water_surface_for(c.feet);
+        let mut jump_started = false;
         // Out of the water: no water here [hypothesis]. Feet above the surface do not end
         // swimming: placed 101 above an interior's water while swimming the game's player
         // sank at 12 units/s for 10 s, and at Lake Las Vegas it swam on 74 above the
@@ -625,6 +666,7 @@ impl PhysWorld {
             if input.jump && c.feet[2] > s - c.params.float_depth + FLOAT_TOLERANCE {
                 c.swimming = false;
                 c.vertical_speed = (2.0 * g * (c.params.jump_height * c.params.swim_jump_mult).max(0.0)).sqrt();
+                jump_started = c.vertical_speed > 0.0;
             } else {
                 c.vertical_speed = swim_vertical(&c.params, c.feet[2], s, input.vertical, dt);
             }
@@ -638,6 +680,7 @@ impl PhysWorld {
         } else {
             if jumping {
                 c.vertical_speed = (2.0 * g * c.params.jump_height.max(0.0)).sqrt();
+                jump_started |= c.vertical_speed > 0.0;
             }
             let start = c.vertical_speed;
             let (rise, end) = gravity_step(start, g, dt, c.params.max_fall_speed);
@@ -1028,6 +1071,7 @@ impl PhysWorld {
             grounded: c.grounded,
             sliding: moved.is_sliding_down_slope,
             landed_speed,
+            jump_started,
             gap: c.gap,
             swimming: c.swimming,
             touched,
@@ -1135,7 +1179,7 @@ impl PhysWorld {
             c.held_steps += 1;
         }
         let push = Push { kcc: c.controller(self.k), dt, ignore: c.ignore_layers, passes: c.passes_characters, collisions: Vec::new() };
-        let step = CharacterStep { feet: c.feet, grounded: true, sliding: false, landed_speed: None, gap: c.gap, swimming: false, touched };
+        let step = CharacterStep { feet: c.feet, grounded: true, sliding: false, landed_speed: None, jump_started: false, gap: c.gap, swimming: false, touched };
         Some((step, push))
     }
 
@@ -1179,7 +1223,11 @@ pub struct Push {
 /// characters unless it passes through them; never actor hit volumes (shots only,
 /// combat.md §5.2).
 fn solid_for(ignore: crate::layers::LayerSet, passes: bool) -> impl Fn(ColliderHandle, &Collider) -> bool {
-    move |_: ColliderHandle, co: &Collider| match Owner::decode(co.user_data) {
+    move |_: ColliderHandle, co: &Collider| solid_owner(Owner::decode(co.user_data), ignore, passes)
+}
+
+fn solid_owner(owner: Option<Owner>, ignore: crate::layers::LayerSet, passes: bool) -> bool {
+    match owner {
         Some(Owner::Ref { layer, .. }) => !ignore.contains(layer),
         Some(Owner::Actor { .. }) => false,
         Some(Owner::Character { .. }) => !passes,

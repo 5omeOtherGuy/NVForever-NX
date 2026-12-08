@@ -834,6 +834,55 @@ fn a_restrained_actor_stays_in_place_until_released() {
     assert!(dist(s.feet(R_TRAVEL), [5250.0, 5250.0, 50.0]) < 5.0);
 }
 
+/// A conversation with `actor`, open and between lines.
+fn open_conversation(s: &mut Sim, actor: u32) {
+    s.game.dialogue = Some(fnv_game::dialogue::Conversation { actor: FormId(actor), through: None, line: None, choices: Vec::new(), topic_list: false, lines: 0, then: None, ending: false });
+}
+
+/// Co-op: the world runs on behind a conversation, but its speaker stays where it is until the
+/// conversation closes, then goes on with its package (the reported bug: Sunny walked off in
+/// the middle of her own line).
+#[test]
+fn a_co_op_speaker_stays_in_place_until_the_conversation_closes() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_TRAVEL]);
+    let start = s.feet(R_TRAVEL);
+    s.game.coop_game = true;
+    open_conversation(&mut s, R_TRAVEL);
+    s.run(30.0);
+    assert!(dist(s.feet(R_TRAVEL), start) < 1.0, "the speaker walked off in the middle of its conversation");
+    s.game.dialogue = None;
+    s.run(30.0);
+    assert!(dist(s.feet(R_TRAVEL), [5250.0, 5250.0, 50.0]) < 5.0, "and it goes on once the conversation closed");
+}
+
+/// Co-op: nobody pushes the speaker of a conversation: neither another actor's crowding
+/// (`Ai::keep_apart`) nor the player's push (`Ai::push`).
+#[test]
+fn a_co_op_speaker_is_not_pushed_apart_or_aside() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_RADIUS, R_TO_CHAIR]);
+    s.run(30.0);
+    let actor = FormId(R_RADIUS);
+    s.game.coop_game = true;
+    assert!(s.ai.stands(&s.game, actor));
+    // Another actor on top of it.
+    let at = s.feet(R_RADIUS);
+    let other = FormId(R_TO_CHAIR);
+    s.ai.agents.get_mut(&other).unwrap().using = None;
+    s.ai.agents.get_mut(&other).unwrap().walker.space = s.ai.agents[&actor].walker.space;
+    // In a conversation the speaker stays, the other is moved all the way.
+    s.ai.agents.get_mut(&actor).unwrap().walker.feet = at;
+    s.ai.agents.get_mut(&other).unwrap().walker.feet = [at[0] + 1.0, at[1], at[2]];
+    open_conversation(&mut s, R_RADIUS);
+    for _ in 0..20 {
+        s.ai.keep_apart(&s.game, &s.nav, 0.5, &std::collections::HashSet::new());
+    }
+    assert_eq!(s.feet(R_RADIUS), at, "the speaker was pushed apart");
+    assert!(!s.ai.stands(&s.game, actor));
+    assert_eq!(s.ai.push(&mut s.game, &s.nav, actor, [6.0, 8.0]), 0.0, "the player's push does not move it");
+}
+
 /// A caller whose character movement carries an actor straight on along its heading
 /// (as the engine's character controller does on open ground).
 struct StraightOn;
@@ -3386,7 +3435,7 @@ fn a_fleeing_actor_runs_away_and_stays_at_its_spot() {
     s.game.awareness.tactics.settings = Some(GroupSettings { flee_normal: 400.0, ..GroupSettings::default() });
     fighting(&mut s, R_SB_NOTHING, threat);
     let now = s.game.time;
-    s.game.awareness.tactics.flights.insert(FormId(R_SB_NOTHING), Flight { from: FormId::PLAYER_REF, from_at: threat, since: now, spot: None, arrived: None });
+    s.game.awareness.tactics.flights.insert(FormId(R_SB_NOTHING), Flight { from: FormId::PLAYER_REF, from_at: threat, since: now, spot: None, arrived: None, forced: false });
     let before = dist(s.feet(R_SB_NOTHING), threat);
     s.run(4.0);
     let ev = s.events(R_SB_NOTHING);
@@ -3411,7 +3460,7 @@ fn a_fleeing_actor_takes_a_door_near_it() {
     let threat = [0.0, 0.0, 0.0];
     fighting(&mut s, R_TRAVEL, threat);
     let now = s.game.time;
-    s.game.awareness.tactics.flights.insert(FormId(R_TRAVEL), Flight { from: FormId::PLAYER_REF, from_at: threat, since: now, spot: None, arrived: None });
+    s.game.awareness.tactics.flights.insert(FormId(R_TRAVEL), Flight { from: FormId::PLAYER_REF, from_at: threat, since: now, spot: None, arrived: None, forced: false });
     s.run(1.0);
     let ev = s.events(R_TRAVEL);
     assert!(ev.iter().any(|e| matches!(e, AiEvent::Flee { how: FleeBy::Door { door }, .. } if door.0 == DOOR_A)), "{ev:?}");
@@ -5720,7 +5769,7 @@ fn sandbox_interrupt_post_flee_and_search_do_not_complete_the_old_choice() {
                 s.game.awareness.tactics.posts.insert(actor, Post { at: [10200.0, 10600.0, 0.0], kind: PostKind::Flank, run: true });
             } else {
                 s.game.awareness.tactics.settings = Some(GroupSettings { flee_normal: 300.0, ..GroupSettings::default() });
-                s.game.awareness.tactics.flights.insert(actor, Flight { from: FormId::PLAYER_REF, from_at: threat, since: s.game.time, spot: None, arrived: None });
+                s.game.awareness.tactics.flights.insert(actor, Flight { from: FormId::PLAYER_REF, from_at: threat, since: s.game.time, spot: None, arrived: None, forced: false });
             }
         }
         let before = doings(&s, R_SB_OBJECTS).len();

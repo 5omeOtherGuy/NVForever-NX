@@ -80,6 +80,23 @@ fn lambda_open(low: &str) -> Option<(usize, usize)> {
     None
 }
 
+/// Where a line starts with `begin function` (no leading `(` on the same line), used
+/// when a script writes `ref r = (\n\tbegin function { ... }` across two lines: returns
+/// the byte offset right after `function` [observed: Alternative Repairing (Nexus mod
+/// 52510), Alternative Repairing.esp scripts `altrepBreakdownArmorPromptUDF` and
+/// `altrepBreakdownWeapPromptUDF` write multiline block lambdas with `(` at the end of a
+/// line followed by `begin function { ... }` on the next line].
+fn bare_lambda_open(low: &str) -> Option<usize> {
+    let trimmed = low.trim_start();
+    let r = trimmed.strip_prefix("begin")?;
+    let r2 = r.trim_start();
+    if r2.len() < r.len() && r2.starts_with("function") {
+        Some(low.len() - r2.len() + "function".len())
+    } else {
+        None
+    }
+}
+
 /// Where a line opens a lambda in the arrow form that spans lines, `({int iBtn} =>` with
 /// nothing after the arrow, its body on the next lines and a line starting with `)` closing
 /// it [observed: FreePostMojave.esm ships `MessageBoxExAlt ({int iBtn} =>` and `CallWhen
@@ -306,6 +323,17 @@ impl<'a> Gen<'a> {
                 open.push((l.clone(), l.text[..at].to_string(), names, Vec::new(), false));
                 continue;
             }
+            if let Some(end_fn) = bare_lambda_open(&low) {
+                let target = open.last_mut().map_or(&mut out, |o| &mut o.3);
+                if let Some(prev) = target.pop_if(|prev| prev.text.trim_end().ends_with('(')) {
+                    let before = prev.text.trim_end().strip_suffix('(').unwrap().to_string();
+                    let after = &l.text[end_fn..];
+                    let after = after.find('}').map_or(after, |c| &after[..c]);
+                    let names: Vec<String> = after.split(['{', '}', ',', ' ']).filter(|w| !w.is_empty()).map(str::to_string).collect();
+                    open.push((prev, before, names, Vec::new(), false));
+                    continue;
+                }
+            }
             let closes = {
                 let t = low.trim_start();
                 match open.last() {
@@ -381,7 +409,7 @@ impl<'a> Gen<'a> {
         self.loops = saved.4;
         self.line = saved.5;
         self.text = saved.6;
-        let body = crate::decode::decode(&bytes, self.table).program.top;
+        let body = crate::decode::decode_source(&bytes, self.table).program.top;
         let index = self.next_lambda();
         Some(crate::ir::XExpr::Lambda { params, body, value: None, index })
     }
@@ -1162,8 +1190,10 @@ impl<'a> Gen<'a> {
     /// ship compiled bytes with an inline expression there, in units with no other
     /// extender statement (#2275)].
     fn x_call_line(&mut self, toks: &[Tok]) -> bool {
-        let vanilla = self.function(&toks[0]).is_some();
-        (self.extended || self.unknown_calls) && (!vanilla || toks.iter().any(|t| t.kind == lex::Kind::Open))
+        let function = self.function(&toks[0]);
+        function.as_ref().and_then(|(_, info)| self.table.get(info.opcode)).is_some_and(|f| {
+            f.native_decode_deferred && f.params.iter().any(|p| p.kind == "string")
+        }) || ((self.extended || self.unknown_calls) && (function.is_none() || toks.iter().any(|t| t.kind == lex::Kind::Open)))
     }
 
     /// In a mod's source compiled by the engine ([`super::Seed::unknown_calls`]): whether
@@ -1336,6 +1366,11 @@ impl<'a> Gen<'a> {
             }
             Kw::GoTo(n) => {
                 self.emit(None, op::X_GOTO, &n.to_le_bytes());
+            }
+            Kw::GoToExpr(toks) => {
+                let Some(e) = self.xwhole(toks) else { return };
+                let json = serde_json::to_vec(&e).expect("xexpr serialises");
+                self.emit(None, op::X_GOTO_EXPR, &json);
             }
             Kw::Break | Kw::Continue => {
                 if self.loops == 0 {

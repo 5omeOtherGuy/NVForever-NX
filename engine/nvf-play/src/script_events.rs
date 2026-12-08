@@ -69,6 +69,10 @@ pub struct Note {
     pub icon: Option<String>,
     /// The seconds it stays (MESG Display Time); none for the default time.
     pub seconds: Option<f32>,
+    /// True when `fnv-game` already handled ShowOff `OnCornerMessage` dispatch policy
+    /// (`ShowMessage`, `MessageEx`, `MessageExAlt`), so `nvf-play` does not fire it a
+    /// second time [design].
+    pub already_queued: bool,
 }
 
 impl From<String> for Note {
@@ -406,10 +410,12 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
                     out.push(ScriptEffect::MessageBox(BoxMessage { message: message.0, text, buttons: buttons.clone(), hidden: hidden.clone() }));
                 } else if !text.trim().is_empty() {
                     let (icon, seconds) = ctx.message_look(*message);
-                    push_notify(&mut out, i, Note { text, icon, seconds });
+                    push_notify(&mut out, i, Note { text, icon, seconds, already_queued: true });
                 }
             }
-            EventKind::NoteShown { text, icon, seconds } if !text.trim().is_empty() => push_notify(&mut out, i, Note { text: text.clone(), icon: icon.clone(), seconds: Some(*seconds) }),
+            EventKind::NoteShown { text, icon, seconds } if !text.trim().is_empty() => {
+                push_notify(&mut out, i, Note { text: text.clone(), icon: icon.clone(), seconds: Some(*seconds), already_queued: true })
+            }
             // The first objective of a quest to be shown adds the quest [documented: GECK
             // wiki SetObjectiveDisplayed]; an objective without text or a quest without a
             // name is not shown [hypothesis] (quest-messages.md §5).
@@ -456,7 +462,7 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
             EventKind::BookRead { actor, points, .. } if *actor == player && *points == 0.0 && ctx.tweaks().is_some_and(|t| t.no_book_message_without_gain) => {}
             EventKind::BookRead { actor, value, skill, .. } if *actor == player => {
                 let name = ctx.skill_name(*skill);
-                push_notify(&mut out, i, Note { text: format!("{name} increased to {}", value.round()), icon: None, seconds: None });
+                push_notify(&mut out, i, Note { text: format!("{name} increased to {}", value.round()), ..Note::default() });
             }
             EventKind::ItemRemoved { from, item, count, silent: false } if *from == player => {
                 let n = ctx.name(*item);
@@ -473,7 +479,7 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
     const MANY: usize = 4;
     // The player's tweak sets how long these lines stay [design: docs/design/tweaks.md].
     let seconds = ctx.tweaks().map(|t| t.item_added_seconds).filter(|s| *s > 0.0);
-    let line = |text: String| ScriptEffect::Notify(Note { text, icon: None, seconds });
+    let line = |text: String| ScriptEffect::Notify(Note { text, seconds, ..Note::default() });
     if added.len() >= MANY {
         let total: i32 = added.iter().map(|(_, n)| n).sum();
         out.push(line(format!("{} items added ({total} in all)", added.len())));
@@ -1138,7 +1144,7 @@ mod tests {
             e,
             vec![
                 // A message's line has its record's icon and time; the others have neither.
-                ScriptEffect::Notify(Note { text: "To jump, press Space.".into(), icon: Some("icons\\pain.dds".into()), seconds: Some(10.0) }),
+                ScriptEffect::Notify(Note { text: "To jump, press Space.".into(), icon: Some("icons\\pain.dds".into()), seconds: Some(10.0), already_queued: true }),
                 ScriptEffect::MessageBox(BoxMessage { message: 0xBB, text: "Old World Blues has been loaded.".into(), buttons: vec![], hidden: vec![] }),
                 ScriptEffect::MessageBox(BoxMessage { message: 0xCC, text: "Hardcore?".into(), buttons: vec!["No".into(), "Yes".into()], hidden: vec![] }),
                 // The quest was listed already: no "Quest added".
@@ -1208,7 +1214,7 @@ mod tests {
             vec![
                 ScriptEffect::MessageBox(BoxMessage { message: 0xBB, text: "Box survives".into(), buttons: vec![], hidden: vec![] }),
                 ScriptEffect::Quest(QuestNotice::Completed("Back in the Saddle".into())),
-                ScriptEffect::Notify("after clear".into()),
+                ScriptEffect::Notify(Note { text: "after clear".into(), already_queued: true, ..Note::default() }),
                 ScriptEffect::ItemAddedSound(CAPS),
                 ScriptEffect::Notify("form 15169 added".into()),
             ]
@@ -1242,9 +1248,9 @@ mod tests {
         assert_eq!(
             e,
             vec![
-                ScriptEffect::Notify(Note { text: "Guns increased to 53".into(), icon: None, seconds: None }),
-                ScriptEffect::Notify(Note { text: "Critical hit on Giant Soldier Ant".into(), icon: None, seconds: Some(2.0) }),
-                ScriptEffect::Notify(Note { text: "With icon.".into(), icon: Some("icons\\pain.dds".into()), seconds: Some(10.0) }),
+                ScriptEffect::Notify(Note { text: "Guns increased to 53".into(), ..Note::default() }),
+                ScriptEffect::Notify(Note { text: "Critical hit on Giant Soldier Ant".into(), seconds: Some(2.0), already_queued: true, ..Note::default() }),
+                ScriptEffect::Notify(Note { text: "With icon.".into(), icon: Some("icons\\pain.dds".into()), seconds: Some(10.0), already_queued: true }),
             ]
         );
     }

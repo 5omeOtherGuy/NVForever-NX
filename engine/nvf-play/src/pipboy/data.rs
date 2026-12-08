@@ -96,7 +96,7 @@ use fnv_sim::FormId;
 use marker::{CustomMarker, LineTo, Piece};
 use model::{ObjectiveLine, QuestKey, WorldMap};
 use outline::Outline;
-use travel::{Ask, FastTravelAsk, FastTravelGo, Popup};
+use travel::{Ask, FastTravelAsk, FastTravelConfirmed, Popup};
 pub(crate) use view::MapView;
 use nvf_assets::GameData;
 use std::collections::hash_map::Entry;
@@ -851,7 +851,7 @@ pub struct Input<'w, 's> {
     aid: ResMut<'w, PipBoyAid>,
     ask: MessageWriter<'w, FastTravelAsk>,
     summon: MessageWriter<'w, SummonCompanions>,
-    go: MessageWriter<'w, FastTravelGo>,
+    go: MessageWriter<'w, FastTravelConfirmed>,
     pads: crate::pad::ActionPads<'w, 's>,
     bindings: Option<Res<'w, Bindings>>,
 }
@@ -2257,7 +2257,7 @@ fn popup_input(st: &mut DataState, input: &mut Input, game: &mut Game) {
         Ask::Travel(_) | Ask::Refused => {
             info!("fast travel: answered {word:?}");
             if let Some(m) = travel {
-                input.go.write(FastTravelGo(m));
+                input.go.write(FastTravelConfirmed(m));
             }
         }
     }
@@ -4295,11 +4295,13 @@ pub struct TraceOverTiles;
 
 /// The trace over the Radio tab drawn from `map_menu.xml` (`crate::tiles::map_menu::MapTiles::wave`,
 /// published by the one decision): the hand-built trace inside `MM_WaveformRect`'s measured box,
-/// cut to it, over the file's frame (its tick meters and centre line), the way the hotkey panel is
-/// painted over ITEMS (`super::hotkey_panel::draw_over_tiles`) [design: the original's
+/// cut to it, over the file's frame (its tick meters; `MM_WaveformCenterLine` is hidden while the
+/// trace draws under `Pane::Wave { on: true }` so the trace is the single line), the way the hotkey
+/// panel is painted over ITEMS (`super::hotkey_panel::draw_over_tiles`) [design: the original's
 /// `MM_Waveform` is an image its code animates, which animation is not known, so it stays hidden].
-/// Nothing while the radio is off: the file's centre line is the flat line then. Spawned again only
-/// when the box or the radio's state changes; [`wave_moves`] moves its pieces.
+/// Nothing while the radio is off (`on: false`): the file's centre line is visible as the flat line
+/// then. Spawned again only when the box or the radio's state changes; [`wave_moves`] moves its
+/// pieces.
 pub fn trace_over_tiles(mut commands: Commands, screen: Option<Res<PipBoyScreen>>, tiles: Option<Res<crate::tiles::map_menu::MapTiles>>, roots: Query<Entity, With<TraceOverTiles>>, mut drawn: Local<Option<crate::tiles::map_menu::WaveShown>>) {
     // Laid out in the Pip-Boy's screen texture, at its size whatever the UI scale (#1631).
     let _canvas = crate::interface::original_units();
@@ -4802,7 +4804,7 @@ mod tests {
         w.init_resource::<Messages<PipBoyInput>>();
         w.init_resource::<Messages<FastTravelAsk>>();
         w.init_resource::<Messages<SummonCompanions>>();
-        w.init_resource::<Messages<FastTravelGo>>();
+        w.init_resource::<Messages<FastTravelConfirmed>>();
         w
     }
 
@@ -5951,7 +5953,7 @@ mod tests {
         let (mut app, pad) = playing_app(InputDevice::KeyboardMouse);
         app.insert_resource(DataState { cursor_marker: Some(7), ..default() })
             .init_resource::<PipBoyAid>().add_message::<MenuInput>().add_message::<PipBoyInput>()
-            .add_message::<FastTravelAsk>().add_message::<FastTravelGo>().add_message::<SummonCompanions>().add_systems(Update, read);
+            .add_message::<FastTravelAsk>().add_message::<FastTravelConfirmed>().add_message::<SummonCompanions>().add_systems(Update, read);
         let mouse = MouseButtonInput { button: MouseButton::Left, state: ButtonState::Pressed, window: Entity::PLACEHOLDER };
         app.world_mut().write_message(mouse);
         app.update();

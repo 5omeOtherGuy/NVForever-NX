@@ -14,7 +14,7 @@ use crate::fade::CellFade;
 use crate::world::{bevy_to_game, WorldData};
 use bevy::asset::{embedded_asset, RenderAssetUsages};
 use bevy::ecs::system::SystemParam;
-use bevy::light::NotShadowCaster;
+use bevy::light::{NotShadowCaster, NvfDirectionalShadowOnly};
 use bevy::math::Affine3A;
 use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline};
@@ -113,6 +113,16 @@ impl MaterialExtension for GrassSway {
         // Grass fades in and out with its cell (fade.rs).
         nvf_assets::fade_prepass(descriptor, key.mesh_key);
         nvf_assets::enable_foliage_canopy(descriptor);
+        if nvf_assets::authored::physical_pbr()
+            && nvf_assets::authored::sss_enabled()
+            && !descriptor.vertex.shader_defs.contains(&"PREPASS_PIPELINE".into())
+        {
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                if !fragment.shader_defs.contains(&"NVF_FOLIAGE_SSS".into()) {
+                    fragment.shader_defs.push("NVF_FOLIAGE_SSS".into());
+                }
+            }
+        }
         if !GRASS_READS_AMBIENT_OCCLUSION {
             nvf_assets::ambient_occlusion_opt_out(descriptor);
         }
@@ -199,13 +209,25 @@ impl GrassCache {
     }
 }
 
-/// A grass mesh: the plants of one type in one quadrant of a cell.
+/// A grass mesh: the plants of one type in one quadrant of a cell. Where it casts shadows
+/// (Physical lighting, [`GrassCtx::take_in`]) it casts them for the sun and the moon only:
+/// never for a lamp or the flashlight, with the lamp grid on or off (bevy_light
+/// `NvfDirectionalShadowOnly`, engine/vendor/README.md "directional shadow only"), nor for
+/// the first-person arms' shade light (player_body.rs `near_shade_casters`) [design, #6075].
 #[derive(Component)]
+#[require(NvfDirectionalShadowOnly)]
 pub struct GrassChunk {
     /// Centre (game space, world) and radius of its bounds.
     centre: Vec3,
     radius: f32,
     plants: u32,
+}
+
+#[cfg(test)]
+impl GrassChunk {
+    pub(crate) fn test_stub() -> Self {
+        Self { centre: Vec3::ZERO, radius: 1.0, plants: 1 }
+    }
 }
 
 /// On a cell whose grass was not grown because grass was switched off: what growing it
@@ -424,16 +446,25 @@ impl GrassCtx<'_> {
         if let Some(fires) = self.fires.as_deref_mut().filter(|_| !grown.patches.is_empty()) {
             fires.fires.add_fuel(grid, grown.patches);
         }
+        let cast_shadows = nvf_assets::authored::physical_pbr();
         for (mesh, material, chunk) in grown.chunks {
-            commands.entity(cell).with_child((
-                Mesh3d(models.meshes.add(mesh)),
-                MeshMaterial3d(material),
-                Transform::IDENTITY,
-                chunk,
-                // The plants are small and many: they take the sun's shadows but
-                // cast none [chosen].
-                NotShadowCaster,
-            ));
+            commands.entity(cell).with_children(|parent| {
+                let mut child = parent.spawn((
+                    Mesh3d(models.meshes.add(mesh)),
+                    MeshMaterial3d(material),
+                    Transform::IDENTITY,
+                    chunk,
+                ));
+                if !cast_shadows {
+                    // Display-value mode: plants take the sun's shadows but cast none [chosen].
+                    // Under Physical lighting grass casts for the sun and the moon only, and only
+                    // into the first cascade (sky.rs `sun_casters_over_slice` strips GrassChunk
+                    // from cascades 1+); not for the first-person arms' shade light
+                    // (player_body.rs `near_shade_casters`), the lamps or the flashlight
+                    // [design, #6075].
+                    child.insert(NotShadowCaster);
+                }
+            });
         }
     }
 

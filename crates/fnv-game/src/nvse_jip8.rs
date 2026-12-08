@@ -154,6 +154,14 @@ impl Game<'_> {
         }
         let mut v: Vec<FormId> = self.data.record_all(base, "SPLO").into_iter().filter_map(|v| json_form(Some(v))).collect();
         v.reverse();
+        let src = self.data.base_template_source(base, |d| d.template_spells);
+        if let Some(added) = self.forms.base_spells.get(&src) {
+            for &s in added {
+                if !v.contains(&s) {
+                    v.push(s);
+                }
+            }
+        }
         v
     }
 
@@ -425,7 +433,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         "getbasefactionrank" => {
             let (Some(f), Some(a)) = (form(args, 0), actor_at(g, 1)) else { return Some(Ok(XVal::Num(-1.0))) };
             let src = g.data.base_template_source(a, |d| d.template_factions);
-            // SetBaseFactionRank's first (`crate::nvse_jip11`).
+            // SetBaseFactionRank (session) / SetFactionRank (saved) overrides first.
             if let Some(r) = g.base_rank_override(src, f) {
                 return Some(Ok(XVal::Num(f64::from(r))));
             }

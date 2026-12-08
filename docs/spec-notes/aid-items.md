@@ -411,10 +411,15 @@ Rules (`crates/fnv-game/src/perks.rs`) [hypothesis unless said]:
 - The owner tab's conditions are evaluated with the owner as subject; an entry with
   conditions on another tab is not applied (no aid entry point of the masters has any).
 - Modify Positive Chem Duration lengthens the beneficial effects (neither Hostile nor
-  Detrimental) with a duration of an item whose equip type is Chems, not the usage
-  monitor [hypothesis: Chemist's "any chems you take last twice as long"; the wiki says
-  "any ingestible"]. The Stealth Boy's equip type is Chems [observed], so Chemist doubles
-  it here.
+  Detrimental) with a duration (`> 0`) of an item whose equip type is Chems (`ETYP 10`) or
+  Stimpak (`ETYP 11`, Hardcore Stimpak heal-over-time), not Food/Alcohol or the usage
+  monitor [documented: GECK wiki Entry Point, "Modify Positive Chem Duration"; observed
+  2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30
+  (5730), 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated staging,
+  committed probe `w6d7p2_14_chemist_durations_fixed` in
+  `tools/capture/nvse/catalogs/wave6d7_chemist_stimpak.json`:
+  `PROBE|w6d7p2_14_chemist_durations_fixed|buf(240.0->480.0)|beer(240.0->240.0)|steak(15.0->15.0)|sb(120.0->240.0)|hcStim(6.0->12.0)`].
+  The Stealth Boy's equip type is Chems [observed], so Chemist doubles it here.
 - Modify Radiation Consumed multiplies the rads an ingestible's effects give, any
   ingestible [documented: "Modifies the radiation from ingestibles"].
 - The other entry points are read where their systems are (combat, VATS, locks, weight,

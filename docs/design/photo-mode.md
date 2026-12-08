@@ -32,8 +32,10 @@ description. This page is the summary.
 - **The panel** (right side, in the HUD font and colour over a soft dark backdrop as dark as the game's menus over the world, 0.93) has
   three tabs with the options photo modes commonly have [design]:
   - **Camera**: Camera (Free or Orbit), Zoom (field of view, 10-120 degrees), Roll (-45 to
-    45 degrees), and the depth of field: Focus (Auto, which focuses on what is under the
-    screen's centre, or a distance up to 8000 units on a curve), Blur (Off to 100%).
+    45 degrees), and the depth of field: Aperture (Off, then f/1.4 to f/16: a wide opening blurs
+    more and keeps a thinner slice sharp, and a longer lens, a narrower Zoom, blurs more
+    at the same f-number [design: thin lens]) and Focus (Auto, which focuses on the player
+    when the player is in the frame and otherwise on what is under the screen's centre, or a distance up to 8000 units on a curve).
   - **Look**: Brightness, Contrast, Saturation, Warmth (-100 cool to +100 warm), Vignette,
     Film Grain.
   - **Frame**: Letterbox (Off, 2.39:1, 1.85:1, 16:9, 4:3, 1:1; the bars are in the photo),
@@ -45,13 +47,19 @@ description. This page is the summary.
   grain and the letterbox are a pass at the end of the grade shader. The depth of field
   is a lens blur of its own, bokeh [design; `engine/nvforever/src/bokeh.rs`]:
   each point is drawn as a disc as large as its circle of confusion through a thin lens
-  focused at Focus and opened to Blur, near-white points spread as round bright discs,
+  focused at Focus and opened to Aperture, near-white points spread as round bright discs,
   and a blurred background never spreads over a sharp subject in front of it. A blurred
   foreground spreads soft over what is behind it, as a layer laid over by how much of
   each point its discs cover, and in front of the focus a disc grows up to three times
   the largest one behind it, so a wall by the lens melts wide. It runs only while photo mode is open with
-  Blur above Off; gameplay's depth of field (VATS, conversations, the modifiers) is the
+  Aperture above Off; gameplay's depth of field (VATS, conversations, the modifiers) is the
   game's Gaussian one as before. Motion blur is off while photo mode is open.
+  **Camera hands** [design: asked for in #5207]: Alt (the left stick's click on a controller) is the
+  fine-tune modifier: the fly speed and the look slow to a fifth, for small adjustments (Shift
+  still flies three times as fast). L (the right stick's click) locks the camera: it stays
+  exactly where it is whatever the mouse and the movement keys do, so the sliders can be
+  worked without nudging the shot; the panel's subtitle says so. The look eases toward the
+  mouse over a tenth of a second or so, so a bumped mouse turns the view smoothly.
   The panel can be hidden for a clean view. Every option resets when photo mode closes.
   Focus distances show in metres at 1.428 cm a unit [hypothesis: the Creation Kit wiki's
   figure for Bethesda's games of this engine family].
@@ -126,6 +134,45 @@ the engine's dynamic point and spot lights, with the game's attenuation
 - The lights exist only while photo mode is open. They are removed when it closes and are
   never saved.
 
+## Camera paths [design, #6182]
+
+Being built in stages; the file and the replay's maths are in, Photo Mode does not use them
+yet (`engine/nvf-play/src/photo_path.rs`).
+
+- **What a path is**: a few keys flown to in Photo Mode and played back as one camera move,
+  so the same move can be filmed once per setting (a visual preset, a graphics row, a mod)
+  and the takes laid side by side. The key and the pose between keys are the benchmark's
+  (`engine/nvf-play/src/camera_path.rs`; docs/design/benchmark-mode.md "Camera path schema
+  1"). A path made here moves on one smooth curve through its keys, eased only at the two
+  ends, unless its file asks for the benchmark's ease at every key.
+- **The file**: `<NVForever home>\Photos\Paths\<name>.toml` (inside the photos' folder:
+  the maintainer's decision, 2026-12-07), read and written only
+  there. A name is 1 to 48 ASCII letters, digits, spaces, `-` and `_`, neither starting
+  nor ending with a space, and not a name Windows keeps for a device (`NUL`, `COM1` and the
+  like). The file holds
+  `schema_version = 1`, the worldspace an exterior path was made in (`world`) or the
+  interior cell (`cell`; an exterior path keeps its cell as a note), an optional `motion`
+  (`smooth`, the default, or `eased`), an optional `aperture` (an f-number from 1.4 to 16,
+  held for the whole move) and its `keys`. A key has the benchmark key's fields (`x`, `y`,
+  `z`, `yaw`, `pitch`, `duration_secs`; the first key's seconds are 0, and the pitch stays
+  within Photo Mode's own camera limit of about 83 degrees) and, optionally, the lens values that ride the path
+  beside the camera: `fov` (Zoom, 10 to 120), `roll` (-45 to 45) and `focus` (the Focus
+  slider's place, 0 to 100, 0 Auto).
+- **Lens values**: one rides the path only when every key has it; otherwise the replay
+  leaves that setting as the player has it. A focus that changes between Auto and a set
+  place steps at the key instead of sweeping through near focus.
+- **Limits** [our choice: the benchmark's, so a path can later be written as a scene]:
+  2 to 128 keys, a step of 0.01 to 300 seconds, a whole move of 0.1 to 300 seconds. A file
+  with an unknown field, a value out of range or the wrong version is refused with the
+  reason.
+- **Where a path plays**: only in the worldspace (or the interior cell) it was made in, and
+  only when every key is within the free camera's 4,000 units of the point Photo Mode
+  measures its range from, so the move
+  stays inside the loaded cells. Otherwise it is refused with a notice that says why. Walls
+  do not stop a replay, as they do not stop the benchmark's camera.
+- **The replay's clock** is the real clock. A replay plays once (Photo Mode takes the camera
+  back at the last key) or loops; the pose at a given second is the same on every replay.
+
 ## Not in this version
 
 Frames, filters, poses, time of day.
@@ -141,4 +188,7 @@ and closes it; `photo-mode-options` flies the free camera and turns the new opti
 `photo-mode-lights` adds, colours, moves, aims and widens two lights with the camera held,
 saves a photo and checks the lights go on close. Unit tests in `nvf-play/src/photo_lights.rs`
 cover hue/saturation to colour, ranges, the light limit, input routing while editing, the
-camera put back, pinning and clearing.
+camera put back, pinning and clearing. Unit tests in `nvf-play/src/photo_path.rs` cover
+the path file (read back, written by hand, unknown fields and out-of-range values refused),
+the names, the folder, the refusals, the replay (the same pose every time, once or looping)
+and the lens values.

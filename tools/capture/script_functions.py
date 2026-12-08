@@ -350,6 +350,10 @@ PAGELESS = [
     # [documented: the TTW NVSE mod page's function list; the GECK wiki has no page].
     {"name": "TTW_EnableRadioFix", "page": None, "origin": "TTW", "returns": {"type": "void", "name": None},
      "params": [_i("enable")], "categories": ["Functions (TTW)", "Radio Functions"]},
+    # Base-game GECK1 function absent from the wiki export (docs/spec-notes/skip-anim.md).
+    {"name": "SkipAnim", "page": "SkipAnim", "origin": "GECK1", "calling_reference": "ref",
+     "returns": {"type": "void", "name": None},
+     "categories": ["Actor Functions", "Animation Functions", "Functions", "Functions (FO3)", "Functions (GECK)"]},
 ]
 
 
@@ -553,8 +557,18 @@ _IT, _JG, _O1 = "ITR", "JohnnyGuitar", "One111"
 PAGELESS += [
     _x("GetActorCoverState", _IT, "int", ref="reference"), _x("GetActorCoverInfo", _IT, "array", ref="reference"),
     _x("GetCurrentDialogue", _IT, "int"), _x("GetEligiblePerksEx", _IT, "array", [_R("actor"), _I("flag", True)]),
-    _x("SetDismemberedLimbVelocity", _IT, "int", [_I("limb"), _F("x"), _F("y"), _F("z"), _I("a", True), _I("b", True)], ref="reference"),
-    _x("SpawnTempParticle", _IT, "int", [_F(f"v{i}") for i in range(1, 10)]),
+    _x("SetDismemberedLimbVelocity", _IT, "int", [_I("limb"), _F("x"), _F("y"), _F("z"), _I("a", True), _I("b", True)], ref="reference", aliases=["SetDismLimbVel"]),
+    _x("GetLimbGoneType", _IT, "int", [_I("limb")], ref="reference"),
+    # ITR 2.3.0 opcode 0x40DE [observed: itr230.steps.json]; Nexus changelog states only
+    # "a temporary particle NIF at a world position aligned to a surface normal".
+    # Parameter list (nifPath x y z nx ny nz scale duration [opt]) is [hypothesis]
+    # pending a live call probe (ext-itr.md, #5737). Specifically, `scale`, `duration`,
+    # and the optional 10th numeric argument (and parameter order) are our own guess
+    # ([hypothesis]) awaiting a live call probe.
+    dict(_x("SpawnTempParticle", _IT, "int",
+            [_S("nifPath")] + [_F(n) for n in ("x", "y", "z", "nx", "ny", "nz", "scale", "duration")]
+            + [_p("opt", "float", "float/int", True)], ref="reference"),
+         opcodes=["0x40DE"], opcode_evidence="observed"),
     _x("GetCameraShotPath", _JG, "int", [_p("cameraShot", "form")]),
     _x("SetCameraShotPath", _JG, "int", [_p("cameraShot", "form"), _S("path")]),
     _x("GetCasinoDeckTexture", _JG, "string_var", [_p("casino", "form"), _I("deck", True)]),
@@ -663,13 +677,33 @@ PAGELESS += [
     _x("GetVATSRightAreaFree", "GECK1", "float", ref="reference", cat="VATS Functions"),
 ]
 
-# NVSE degree atan2 inherited from OBSE [documented:
-# https://obse.silverlock.org/obse_command_doc.html (`(atan2:float) datan2 arg1:float arg2:float`,
-# "ATan2 and DATan2 use degrees"); cross-referenced on
-# https://geckwiki.com/index.php?title=Fatan2 ("significantly faster than dATan2")].
+# NVSE degree trig functions inherited from OBSE [documented:
+# https://obse.silverlock.org/obse_command_doc.html (`dsin`, `dcos`, `dtan`, `dasin`,
+# `dacos`, `datan`, and `datan2`: "All of the trig functions now use degrees" / "ATan2
+# and DATan2 use degrees"); cross-referenced on
+# https://geckwiki.com/index.php?title=Fatan2 ("significantly faster than dATan2");
+# hypothesis: xNVSE retains the single-float OBSE signatures for dSin/dCos/dTan/dASin/dACos/dATan].
 PAGELESS += [
+    {"name": "dACos", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "value", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
+    {"name": "dASin", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "value", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
+    {"name": "dATan", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "value", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
     {"name": "dATan2", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
      "params": [{"name": "y", "type": "float", "kind": "float"}, {"name": "x", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
+    {"name": "dCos", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "angle", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
+    {"name": "dSin", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "angle", "type": "float", "kind": "float"}],
+     "categories": ["Functions (NVSE)", "Math Functions"]},
+    {"name": "dTan", "page": None, "origin": "NVSE", "returns": {"type": "float", "name": None},
+     "params": [{"name": "angle", "type": "float", "kind": "float"}],
      "categories": ["Functions (NVSE)", "Math Functions"]},
 ]
 
@@ -677,6 +711,44 @@ PAGELESS += [
 # page title is the function's name [documented: each page's title and its example,
 # e.g. "GetConditionFormOneFloat HitReactionIdles 0 1"; the template says
 # GetConditionFormOneInt / SetConditionFormOneInt].
+
+# Drivables 1.0.2 runtime opcode probes and the author guide's script signatures.
+DRIVABLES_LIFECYCLE = (
+    ("DrvRepairVehicle", 0x42E1, "int", "v"),
+    ("DrvRefuel", 0x42E2, "int", "v"),
+    ("DrvSetFuel", 0x42E6, "int", "fv"),
+    ("DrvSpawnVehicle", 0x42E7, "ref", "ba"),
+    ("DrvMount", 0x42E8, "int", "v"),
+    ("DrvDismount", 0x42E9, "int", ""),
+    ("DrvRecoverVehicle", 0x42EA, "int", "v"),
+    ("DrvDamageVehicle", 0x42EB, "int", "fv"),
+    ("DrvPopTyre", 0x42EC, "int", "iv"),
+    ("DrvSetVehicleLocked", 0x42ED, "int", "iv"),
+    ("DrvSetVehicleFault", 0x42F2, "int", "sv"),
+    ("DrvSetVehicleRestoration", 0x42F4, "int", "civ"),
+    ("DrvRestoreVehicle", 0x42F5, "int", "v"),
+)
+for name, opcode, returns, signature in DRIVABLES_LIFECYCLE:
+    optional_vehicle = [_R("vehicle", True)]
+    params = {
+        "": [],
+        "v": optional_vehicle,
+        "fv": [_F("value"), *optional_vehicle],
+        "iv": [_I("value"), *optional_vehicle],
+        "sv": [_S("reason"), *optional_vehicle],
+        "civ": [_p("component", "form", "ObjectID"), _I("repair skill"), *optional_vehicle],
+        "ba": [_p("vehicle base", "form", "AnyForm"), _R("at", True)],
+    }[signature]
+    receiver = "vehicle" if signature.endswith("v") else ("anchor" if signature == "ba" else None)
+    record = _x(name, "Drivables", returns, params, ref=receiver)
+    record.update(opcodes=[f"0x{opcode:04X}"], opcode_evidence="observed",
+                  wiki=f"https://into-the-rough.github.io/new-vegas-drivables/modders.html#{name}")
+    # [design] Signatures support our source compiler. Opcode probes establish registration.
+    if params:
+        record["native_decode_deferred"] = True
+    PAGELESS.append(record)
+
+
 NAME_FIXES = {
     # The template's name has a space for the underscore, so only "Ar" was kept
     # [documented: the page's link, Ar_SortEditor; observed 2026-11-08: a variable aR
@@ -689,6 +761,50 @@ NAME_FIXES = {
     # [documented: the page's title and its link, Matrix_ApplyOperationWithScalar].
     "Matrix ApplyOperationWithScalar": "Matrix_ApplyOperationWithScalar",
 }
+
+
+
+# Drivables 1.0.2 GetCommandOpcode observations and documented command signatures.
+DRIVABLES_STATUS = (
+    ("DrvGetPlayerVehicle", 0x42E3, "ref", None, False, None),
+    ("DrvGetVehicleHealth", 0x42E4, "float", "vehicle", False, "optional_vehicle"),
+    ("DrvGetFuel", 0x42E5, "float", "vehicle", False, "optional_vehicle"),
+    ("DrvHasVehicleFault", 0x42F3, "int", "vehicle", False, "optional_vehicle"),
+    ("IsDriving", 0x42FA, "int", "actor", True, None),
+    ("IsRiding", 0x42FB, "int", "actor", True, None),
+    ("DrvGetActorVehicle", 0x42FC, "ref", "actor", False, None),
+    ("DrvGetVehicleDriver", 0x42FD, "ref", "vehicle", False, None),
+    ("IsPassenger", 0x42FE, "int", "actor", True, None),
+    ("IsInVehicle", 0x42FF, "int", "actor", True, "vehicle"),
+    ("DrvGetVehicleType", 0x4301, "int", "vehicle", True, None),
+    ("DrvGetPassengerCount", 0x4302, "int", "vehicle", True, None),
+    ("DrvGetPassenger", 0x4303, "ref", "vehicle", False, "seat"),
+    ("DrvGetVehicleSpeed", 0x4304, "float", "vehicle", True, None),
+    ("IsEngineRunning", 0x4305, "int", "vehicle", True, None),
+    ("IsVehicleLocked", 0x4306, "int", "vehicle", True, None),
+    ("IsVehicleOccupied", 0x4307, "int", "vehicle", True, None),
+    ("IsVehicleWrecked", 0x4308, "int", "vehicle", True, None),
+    ("DrvGetVehicleCondition", 0x4309, "int", "vehicle", True, None),
+    ("DrvGetFuelCapacity", 0x430A, "float", "vehicle", True, None),
+)
+for name, opcode, returns, receiver, condition, argument in DRIVABLES_STATUS:
+    params = {
+        "vehicle": [_R("vehicle")],
+        "optional_vehicle": [_R("vehicle", True)],
+        "seat": [_I("seat")],
+    }.get(argument, [])
+    row = _x(name, "Drivables", returns, params, ref=receiver)
+    row.update(opcodes=[f"0x{opcode:04X}"], opcode_evidence="observed",
+               wiki=f"https://into-the-rough.github.io/new-vegas-drivables/modders.html#{name}")
+    # Registration and signatures do not establish a native argument layout.
+    # Also defer the actor-vehicle receiver-only form pending a native capture.
+    if params or name == "DrvGetActorVehicle":
+        row["native_decode_deferred"] = True
+    if condition:
+        row["categories"].append("Condition Functions")
+        row.update(condition_index=opcode - 0x1000,
+                   xedit_param_types=["ptReference"] if argument == "vehicle" else [])
+    PAGELESS.append(row)
 
 
 def parse_page(title, text):
@@ -998,6 +1114,23 @@ def resolve_opcodes(scan, canon, xedit):
     return resolved, spellings, extra, conflicts
 
 
+# Drivables 1.0.2 runtime opcode probes and the author guide's CTDA signatures.
+DRIVABLES_ROWS = {}
+for name, opcode, takes_actor in (
+    ("IsDrivable", 0x4300, False),
+    ("CanUseVehicle", 0x430B, True),
+    ("DrvGetVehicleUseFailure", 0x430C, True),
+):
+    params = [dict(_p("actor", "reference", "Actor"), optional=False)] if takes_actor else ()
+    row = _x(name, "Drivables", "int", params,
+             ref="ObjectReference", cat="Condition Functions")
+    row.update(page=name, wiki=f"https://into-the-rough.github.io/new-vegas-drivables/modders.html#{name}",
+               observed_native_opcode=f"0x{opcode:04X}",
+               opcode_evidence="observed: Drivables 1.0.2 GetCommandOpcode; source calls only",
+               condition_index=opcode - 0x1000, xedit_param_types=["ptActor"] if takes_actor else [])
+    DRIVABLES_ROWS[name.lower()] = row
+
+
 def build(wiki, scan, xedit, notes):
     canon = canonical_map(wiki, xedit)
     xedit_by_name = {name.lower(): (idx, params) for idx, (name, params) in xedit.items()}
@@ -1006,8 +1139,9 @@ def build(wiki, scan, xedit, notes):
     for op, key in resolved.items():
         observed[key][op] = "observed"
 
-    entries = [dict(rec) for rec in wiki]
-    wiki_keys = {rec["name"].lower() for rec in wiki}
+    entries = [dict(rec) for rec in wiki if rec["name"].lower() not in DRIVABLES_ROWS]
+    entries.extend(dict(row) for row in DRIVABLES_ROWS.values())
+    wiki_keys = {rec["name"].lower() for rec in entries}
     entries += [dict(rec) for rec in PAGELESS if rec["name"].lower() not in wiki_keys]
     wiki_keys |= {rec["name"].lower() for rec in PAGELESS}
     xedit_names = {name.lower(): name for name, _ in xedit.values()}
@@ -1030,13 +1164,13 @@ def build(wiki, scan, xedit, notes):
             e["jip_family"] = jip_family(e)
             e["jip_probe"] = jip_probe(e)
         if e.get("page"):
-            e["wiki"] = WIKI_URL + e["page"].replace(" ", "_")
+            e.setdefault("wiki", WIKI_URL + e["page"].replace(" ", "_"))
         ops = observed.get(key, {})
         xi = xedit_by_name.get(key)
         if xi and xi[0] < 0x1000 and vanilla:
             e["condition_index"] = xi[0]
             e["xedit_param_types"] = xi[1]
-        if ops:
+        if ops and key not in DRIVABLES_ROWS:
             e["opcodes"] = [f"0x{o:04X}" for o in sorted(ops)]
             e["opcode_evidence"] = "observed"
             if len(ops) > 1:

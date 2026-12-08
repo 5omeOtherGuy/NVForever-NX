@@ -389,6 +389,26 @@ mod shared_table_tests {
         ("dialogue-zoom", "Gameplay"),
         ("dynamic-crosshair", "Gameplay"),
         ("crosshair-style", "Gameplay"),
+        ("crosshair-size", "Gameplay"),
+        ("crosshair-thickness", "Gameplay"),
+        ("crosshair-gap", "Gameplay"),
+        ("crosshair-colour", "Gameplay"),
+        ("crosshair-outline", "Gameplay"),
+        ("crosshair-own-opacity", "Gameplay"),
+        ("crosshair-opacity", "Gameplay"),
+        ("crosshair-first-person", "Gameplay"),
+        ("crosshair-third-person", "Gameplay"),
+        ("crosshair-aim-first-person", "Gameplay"),
+        ("crosshair-aim-third-person", "Gameplay"),
+        ("crosshair-scoped", "Gameplay"),
+        ("crosshair-no-gun", "Gameplay"),
+        ("crosshair-spread-shows", "Gameplay"),
+        ("crosshair-spread-limit", "Gameplay"),
+        ("crosshair-spread-speed", "Gameplay"),
+        ("crosshair-spread-scale", "Gameplay"),
+        ("crosshair-shotguns", "Gameplay"),
+        ("crosshair-shotgun-style", "Gameplay"),
+        ("crosshair-aim-no-sights", "Gameplay"),
         ("sneak-gauges", "Gameplay"),
         ("UsePipBoy", "Gameplay"),
         ("PipBoyGlance", "Gameplay"),
@@ -520,6 +540,7 @@ mod shared_table_tests {
         ("volume-radio", "Sound"),
         ("reverb", "Sound"),
         ("voice-reverb", "Sound"),
+        ("sound-occlusion", "Sound"),
         ("overlay", "Debug"),
         ("hit-markers", "Debug"),
         ("god-mode", "Debug"),
@@ -531,13 +552,10 @@ mod shared_table_tests {
         ("name-tags", "Gameplay"),
         ("name-tag-near", "Gameplay"),
         ("name-tag-far", "Gameplay"),
-        ("kill-in-conversation", "Gameplay"),
-        ("extra-coop-games", "Gameplay"),
         // The co-op connection rows (nvforever `coop/net_settings.rs`).
         ("coop-connection", "Gameplay"),
         ("coop-router-port", "Gameplay"),
         ("coop-relay", "Gameplay"),
-        ("coop-ask", "Gameplay"),
         // #3280's flashlight rows, as on the desktop page.
         ("flashlight-shadows", "Flashlight"),
         ("flashlight-type", "Flashlight"),
@@ -781,7 +799,7 @@ mod shared_table_tests {
         all.sort_unstable();
         assert_eq!(all, (0..list.len()).collect::<Vec<_>>(), "each registered row once");
         assert_eq!(keys(&list, &l, "Gameplay")[..16], ["[Game]", "difficulty", "difficulty-player-damage", "difficulty-npc-damage", "difficulty-kill-xp", "hardcore", "reload-slows", "UsePipBoy", "sound-cover", "npc-weapon-mods", "sneak-bounding-box", "", "[V.A.T.S.]", "vats-style", "vats-slowdown", "kill-camera"]);
-        assert_eq!(keys(&list, &l, "Audio"), ["[Volume]", "volume-master", "volume-music", "volume-footstep", "volume-voice", "volume-effects", "volume-radio", "", "[Sound]", "music", "voice", "reverb", "voice-reverb"]);
+        assert_eq!(keys(&list, &l, "Audio"), ["[Volume]", "volume-master", "volume-music", "volume-footstep", "volume-voice", "volume-effects", "volume-radio", "", "[Sound]", "music", "voice", "reverb", "voice-reverb", "sound-occlusion"]);
         assert_eq!(keys(&list, &l, "Controls")[..9], ["[Input]", "@device", "button-style", "@automatic-input", "@rumble", "@hold-time", "@double-tap", "@combo-window", ""]);
         assert_eq!(
             keys(&list, &l, NVF_FEATURES_TAB),
@@ -1168,7 +1186,7 @@ mod android_profile_tests {
         all.sort_unstable();
         assert_eq!(all, (0..list.len()).collect::<Vec<_>>(), "each registered row once");
         assert_eq!(keys(&list, &l, "Gameplay")[..16], ["[Game]", "difficulty", "difficulty-player-damage", "difficulty-npc-damage", "difficulty-kill-xp", "hardcore", "reload-slows", "UsePipBoy", "sound-cover", "npc-weapon-mods", "sneak-bounding-box", "", "[V.A.T.S.]", "vats-style", "vats-slowdown", "kill-camera"]);
-        assert_eq!(keys(&list, &l, "Audio"), ["[Volume]", "volume-master", "volume-music", "volume-footstep", "volume-voice", "volume-effects", "volume-radio", "", "[Sound]", "music", "voice", "reverb", "voice-reverb"]);
+        assert_eq!(keys(&list, &l, "Audio"), ["[Volume]", "volume-master", "volume-music", "volume-footstep", "volume-voice", "volume-effects", "volume-radio", "", "[Sound]", "music", "voice", "reverb", "voice-reverb", "sound-occlusion"]);
         assert_eq!(keys(&list, &l, "Controls")[..9], ["[Input]", "@device", "button-style", "@automatic-input", "@rumble", "@hold-time", "@double-tap", "@combo-window", ""]);
         assert_eq!(
             keys(&list, &l, NVF_FEATURES_TAB),

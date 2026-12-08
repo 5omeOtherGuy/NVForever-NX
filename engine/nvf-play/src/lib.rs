@@ -88,8 +88,11 @@ pub mod swing_traps;
 pub mod flashlight;
 pub mod free_cam;
 pub mod script_camera;
+pub mod camera_path;
 pub mod photo_lights;
+pub mod photo_path;
 pub mod photo_mode;
+pub mod live_tool;
 pub mod shake;
 pub mod sprint;
 pub mod game_start;
@@ -117,6 +120,7 @@ pub mod knockouts;
 pub mod loading;
 pub mod loading_look;
 pub mod lobby;
+pub mod lobby_settings;
 pub mod split_screen;
 pub mod main_menu;
 pub mod menu_scale;
@@ -147,6 +151,7 @@ pub mod perk_marks;
 pub mod message_menu;
 pub mod moved;
 pub mod music;
+pub mod occlusion;
 pub mod pad;
 pub mod full_screen_key;
 pub mod pause;
@@ -438,8 +443,9 @@ pub struct OpenContainer {
 /// happened now. Visuals and collision follow it all the same; what reads a change as a
 /// deed of this moment (`crate::crime`, `crate::world_sounds`) must not.
 ///
-/// `taker`: an actor other than the player that picked the reference up (a script's
-/// `ref.Activate actor`, #3918), when known; such a pick-up is not the player's theft.
+/// `taker`: the actor that successfully picked up the reference, when known.
+/// A scripted `ref.Activate actor` can credit an NPC (#3918); such a pick-up is not the
+/// player's theft.
 ///
 /// `bought`: the player bought the reference from its owner (a merchant's owned loose
 /// item, `crate::menu::model`'s trade, #5913): gone into the player's inventory, paid
@@ -449,18 +455,25 @@ pub struct RefChanged {
     pub form_id: u32,
     pub restored: bool,
     pub taker: Option<u32>,
+    /// The item and count from the committed pickup outcome, when available.
+    pub transfer: Option<(fnv_sim::FormId, i32)>,
     pub bought: bool,
 }
 
 impl RefChanged {
     /// A change happening now.
     pub fn new(form_id: u32) -> RefChanged {
-        RefChanged { form_id, restored: false, taker: None, bought: false }
+        RefChanged { form_id, restored: false, taker: None, transfer: None, bought: false }
+    }
+
+    /// A successful transfer of a loose reference into an actor's inventory.
+    pub fn picked_up(form_id: u32, taker: u32) -> RefChanged {
+        RefChanged { taker: Some(taker), ..Self::new(form_id) }
     }
 
     /// A load's change: the reference as the save has it.
     pub fn restored(form_id: u32) -> RefChanged {
-        RefChanged { form_id, restored: true, taker: None, bought: false }
+        RefChanged { form_id, restored: true, ..Self::new(form_id) }
     }
 }
 
@@ -576,15 +589,19 @@ impl Plugin for PlayPlugin {
             .add_plugins(free_cam::FreeCamPlugin)
             .add_plugins(script_camera::ScriptCameraPlugin)
             .add_plugins(photo_mode::PhotoModePlugin)
+            // Which live in-game tool (nvforever's visual preset editor) has the screen.
+            .init_resource::<live_tool::LiveTool>()
+            .add_systems(PreUpdate, live_tool::settle)
             .add_plugins(aim_zoom::AimZoomPlugin)
             .add_plugins(save::SavePlugin)
             .add_plugins(main_menu::MainMenuPlugin)
             .add_plugins(lobby::LobbyPlugin)
             // Co-op's social layer: the interaction wheel, one conversation per NPC, name
             // tags and pings, emotes (nothing runs outside a session but the emote wheel).
-            .add_plugins((coop_social::CoopSocialPlugin, coop_companions::CoopCompanionsPlugin, coop_talk::CoopTalkPlugin, extra_games::ExtraGamesPlugin, world_marks::WorldMarksPlugin, emotes::EmotesPlugin, safe_zone::SafeZonePlugin))
+            .add_plugins((coop_social::CoopSocialPlugin, coop_companions::CoopCompanionsPlugin, coop_talk::CoopTalkPlugin, extra_games::ExtraGamesPlugin, lobby_settings::LobbySettingsPlugin, world_marks::WorldMarksPlugin, emotes::EmotesPlugin, safe_zone::SafeZonePlugin))
             // Co-op matches: darts, pool, Five Finger Fillet (extra games, sessions only).
             .add_plugins((coop_tables::matches::MatchViewsPlugin, minigames::MinigamesPlugin, pool::PoolPlugin, match_lobby::MatchLobbyPlugin, table_spots::TableSpotsPlugin))
+
             .add_plugins(ui_pointer::UiPointerPlugin)
             .add_plugins(intro::IntroPlugin)
             .add_plugins(screen_splatter::ScreenSplatterPlugin)

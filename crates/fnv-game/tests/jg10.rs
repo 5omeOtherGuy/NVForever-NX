@@ -3,6 +3,8 @@
 //! part highlights, the land texture underfoot and landscape remaps, the barber menu's
 //! lists, the screen splatter's textures and the requests kept for the engine.
 
+mod apply_weapon_poison;
+
 use crate::common;
 
 use common::*;

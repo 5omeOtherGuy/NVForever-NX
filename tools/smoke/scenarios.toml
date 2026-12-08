@@ -34618,7 +34618,7 @@ expect = [
 name = "native-crash-signal"
 source = "#2167, docs/design/player-reports.md section 3.2 (#1425, #1825): on Linux a native crash writes the signal, the fault address and the top frames into the run log, and the process still ends by the same signal (engine/nvforever/src/native_crash_unix.rs)"
 areas = ["crash"]
-paths = ["engine/nvforever/src/native_crash_unix.rs", "engine/nvforever/src/crash.rs"]
+paths = ["engine/nvforever/src/native_crash_unix.rs", "engine/nvforever/src/crash.rs", "engine/nvforever/src/native_crash.rs"]
 # Linux only: the signal line is the Unix handler's. On Windows the same aid ends the process
 # with 0xC0000005 and the minidump scenario above judges it, so this one must not run there
 # (nor on any later change to crash.rs, which is on both paths).
@@ -34633,6 +34633,8 @@ ends = "test aid NVF_PLAY_TEST_NATIVE_CRASH: an access violation now"
 expect = [
   { re = 'native crash, signal SIGSEGV \(11\), fault address 0x[0-9a-f]+; at 0x[0-9a-f]+ \S+\+0x[0-9a-f]+', label = "the signal, the fault address and the module" },
   { re = 'frame 1: 0x[0-9a-f]+ \S+\+0x[0-9a-f]+', label = "the top frames" },
+  { re = '\+0x[0-9a-f]+; thread [0-9]+$', label = "the signal line ends with the crashing thread's id (#5282)" },
+  { re = '  thread [0-9]+: nvf-test-native$', label = "the crashing thread named on its own line (its 15-byte name, #5282)" },
 ]
 
 [[scenario]]

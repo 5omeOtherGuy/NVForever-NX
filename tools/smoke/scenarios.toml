@@ -12254,6 +12254,34 @@ expect = [
   "photo mode: closed, the view is back on the player",
 ]
 
+[[scenario]]
+name = "photo-mode-path"
+source = "#6182 stage 2: Photo Mode's Path tab adds keys at the camera; a path played once, twice, gives the same camera pose at the same seconds and leaves the camera at its last key; the lock, a mouse bump and a flight half a second into the first replay leave it on the path; a loop goes round and stops on request (docs/design/photo-mode.md \"Camera paths\"). The replay clock is the aid's fixed 0.1 s a frame, so the run holds at any frame rate (about 5 fps on the smoke machine)"
+areas = ["ui"]
+paths = ["engine/nvf-play/src/photo_mode.rs", "engine/nvf-play/src/photo_path_tab.rs", "engine/nvf-play/src/photo_path.rs", "engine/nvf-play/src/camera_path.rs"]
+env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_PHOTO = "10:open,10.2:tab=4,10.3:path=step=1,10.4:path=clock=0.1,10.5:path=samples=0.45:1.05:1.65,11:path=add,11.5:fly=300,12:path=add,12.4:orbit=40,12.6:set=zoom=50,13:path=add,13.4:path=poke=0.5,13.5:path=play,14:path=play,15:path=loop,31:path=stop,31.5:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--fov", "75"]
+run_seconds = 36
+expect = [
+  { re = 'photo mode: open \(the game pauses\)', label = "photo mode opens" },
+  { re = 'photo path: key 1 added at \(', label = "a key is the camera's view" },
+  { re = 'photo path: key 3 added at .* step 1\.0 s', label = "a key takes the step set on the tab" },
+  { text = "photo path: playing 3 keys over 2.00 s (smooth, once)", count = 2, label = "the path plays once, twice" },
+  { re = 'photo path: replay 1 at 1\.65 s: camera .* zoom (?P<n>\d+\.\d)', range = [50.5, 74.5], label = "the zoom rides the path between its keys" },
+  { re = 'photo path: replay [12] at 1\.05 s: camera', count = 2, label = "the pose is logged at a fixed second on both replays" },
+  { re = 'test aid NVF_PLAY_TEST_PHOTO: replay 1 at 0\.\d\d s: the hands press the lock, bump the mouse 30 degrees and fly 200 units', count = 1, label = "the hands act inside the first replay only" },
+  { text = "test aid NVF_PLAY_TEST_PHOTO: the hands during a replay: ignored, the camera stays on the path", label = "the hands reached the replay (the poke's own line; the 0.00 move and the missing lock line prove it ignores them)" },
+  { re = 'photo path: replay [12]: the camera followed the path \(largest difference 0\.00\d\d units, 0\.00\d\d degrees\)', count = 2, label = "the lock, the eased look and the flight stay out of the move" },
+  { text = "photo path: replay 2 matches replay 1 at 3 times", label = "the same pose at the same second on two replays (#6182 done when)" },
+  { re = 'photo path: played to the end; the camera stands at key 3 \(0\.000 units from it\)', count = 2, label = "Photo Mode takes the camera back at the last key" },
+  { text = "photo path: playing 3 keys over 2.00 s (smooth, looping)", label = "the loop begins" },
+  { text = "photo path: loop 2 begins", label = "the loop goes round to its first key (21 frames a lap: by 29.3 s on the aids' clock at its 0.25 s a frame)" },
+  { re = 'photo path: stopped at \d+\.\d\d s; the camera stays there', label = "a stop leaves the camera where it is" },
+  "photo path: 3 keys kept for the next time Photo Mode opens",
+  "photo mode: closed, the view is back on the player",
+]
+forbid = [{ text = "differs from replay", label = "two replays posed apart" }, { text = "photo mode: the camera is locked", label = "the hands' lock is ignored during a replay" }, { text = "no replay to stop", label = "the stop waits for the loop" }, { text = "panicked", label = "no panic" }]
+
 
 [[scenario]]
 name = "console-toggles"
@@ -21212,7 +21240,7 @@ expect = [
   { re = 'combat: 0x00104F0A died: it drops its ', label = "the settler drops the Hunting Rifle as it dies" },
   { re = 'collision of dropped 0xFF[0-9A-F]{6} added: .*\(dynamic\)', min = 2, label = "the player's Hunting Rifle and the settler's get dynamic collision" },
   { re = 'dropped 0xFF[0-9A-F]{6} came to rest at', min = 1, label = "the player's Hunting Rifle comes to rest" },
-  { re = 'dropped 0xFF[0-9A-F]{6} came to rest at', min = 2, label = "both Hunting Rifles come to rest", known_failing = "probes round 5 (d5ebb3ad8): the player's control rifle lay on the ground at the spot, 34 below its start, jittering at 0-10 units/s and never asleep in 30 s (no sink): the never-sleeping clutter of #2663, whose sleep threshold is on its own branch" },
+  { re = 'dropped 0xFF[0-9A-F]{6} came to rest at', min = 2, label = "both Hunting Rifles come to rest" },
   { re = 'collision of dropped 0xFF[0-9A-F]{6} started with its centre .* under the terrain', label = "the settler's Hunting Rifle would start under the terrain and is lifted onto it", known_failing = "hypothesis, #2753 round 3: whether an NPC's death drop starts under the terrain here (50 units ahead, 30 over its feet) is not shown; a 'now passes' line here confirms the dropped weapons' cause" },
 ]
 forbid = [
@@ -30881,6 +30909,23 @@ expect = [
 ]
 
 [[scenario]]
+name = "tiles-dialog-lazy-sync"
+source = "[design, #6541] docs/spec-notes/dialogue-menu.md §6: with TileMenus=DialogMenu off, a script reading a DialogMenu UI path lazily builds DialogMenu and syncs its traits into ui_tree while the hand-built menu still draws the conversation and tile drawing stays off"
+note = "First GetUIString call during Sunny Smiles's conversation latches Game::dialog_menu_queried (1-frame latch delay because publish_system runs before scripts); the second call reads the synced speaker name while DialogTiles stays off"
+areas = ["ui", "dialogue"]
+paths = ["engine/nvf-play/src/tiles/dialog_menu.rs", "engine/nvf-play/src/dialogue.rs", "engine/nvf-play/src/dialogue_menu.rs", "crates/fnv-game/src/game.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_TALK = "8:SunnyRef=leave", NVF_PLAY_TEST_TALK_DELAY = "20", NVF_PLAY_TEST_SCRIPT = "18:call:-:GetUIString:\"DialogMenu/NOGLOW_BRANCH/DM_SpeakerNameLabel/string\",20:call:-:GetUIString:\"DialogMenu/NOGLOW_BRANCH/DM_SpeakerNameLabel/string\"" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--size", "1280x720"]
+run_seconds = 45
+expect = [
+  { text = "dialogue menu: [Tab] Goodbye shown at the left of the choices", min = 1, label = "the hand-built menu still draws the conversation" },
+  { re = 'ui: built DialogMenu \(menus\\[^,]+\.xml, [1-9]\d* tiles\)', label = "DialogMenu is built lazily after the script query" },
+  { re = 'script: test aid calls GetUIString = .*Sunny Smiles', label = "the follow-up read sees the synced speaker name" },
+  { re = 'tiles: DialogMenu', count = 0, label = "tile drawing stays off" },
+  { re = 'ui: dropped DialogMenu', label = "the conversation's end drops the tree" },
+]
+
+[[scenario]]
 name = "tiles-dialog-scroll"
 source = "[design: owner choice 2026-11-05, whole rows, dialogue-menu.md §6.3; the bar and the first Down as the capture of the original read them, §6.6] a list of wrapped and one-line choices that overflows is painted with the bar; the first Down frames the first choice, and the list then scrolls by whole rows, as few as show the framed row whole"
 note = "the aid holds off with a delay longer than the run; the keys go down the list and back; the heights differ when a row wraps; at 1280 x 720 Sunny Smiles's six rows are 96, 58, 96, 58, 58, 58 and the list 250 high at 619 (round 1's logs). The log's scroll is 'scroll <first row shown> of <last first row>': 0 of 3 at the top; Down to choice 3 makes it 1 of 3, choice 4 2 of 3; back up it holds 2 of 3 to choice 2, then 1 of 3 at choice 1 (until 2026-11-05 it counted the original's 56-unit steps; the regexes hold for both)"
@@ -34590,7 +34635,7 @@ expect = [
 name = "native-crash-signal"
 source = "#2167, docs/design/player-reports.md section 3.2 (#1425, #1825): on Linux a native crash writes the signal, the fault address and the top frames into the run log, and the process still ends by the same signal (engine/nvforever/src/native_crash_unix.rs)"
 areas = ["crash"]
-paths = ["engine/nvforever/src/native_crash_unix.rs", "engine/nvforever/src/crash.rs"]
+paths = ["engine/nvforever/src/native_crash_unix.rs", "engine/nvforever/src/crash.rs", "engine/nvforever/src/native_crash.rs"]
 # Linux only: the signal line is the Unix handler's. On Windows the same aid ends the process
 # with 0xC0000005 and the minidump scenario above judges it, so this one must not run there
 # (nor on any later change to crash.rs, which is on both paths).
@@ -34603,8 +34648,10 @@ run_seconds = 30
 exit = -11
 ends = "test aid NVF_PLAY_TEST_NATIVE_CRASH: an access violation now"
 expect = [
-  { re = 'native crash, signal SIGSEGV \(11\), fault address 0x[0-9a-f]+; at 0x[0-9a-f]+ \S+\+0x[0-9a-f]+', label = "the signal, the fault address and the module" },
-  { re = 'frame 1: 0x[0-9a-f]+ \S+\+0x[0-9a-f]+', label = "the top frames" },
+  { re = 'native crash, signal SIGSEGV \(11\), fault address 0x[0-9a-f]+; at 0x[0-9a-f]+ .+?\+0x[0-9a-f]+', label = "the signal, the fault address and the module (a module path may hold spaces, #5352)" },
+  { re = 'frame 1: 0x[0-9a-f]+ .+?\+0x[0-9a-f]+', label = "the top frames" },
+  { re = '\+0x[0-9a-f]+; thread [0-9]+$', label = "the signal line ends with the crashing thread's id (#5282)" },
+  { re = '  thread [0-9]+: nvf-test-native$', label = "the crashing thread named on its own line (its 15-byte name, #5282)" },
 ]
 
 [[scenario]]
@@ -35373,20 +35420,20 @@ run_seconds = 30
 expect = [
   { text = "test aid: real input Stick(Right) pressed", count = 3, label = "three left-stick pushes right" },
   { text = "test aid: real input Pad(DPadRight) pressed", count = 1, label = "one D-pad right press" },
-  { re = 'vigor tester: Strength \d+, \d+ points remaining \(key\)', count = 4, label = "four Strength changes: the held push is one step", known_failing = "#3640: the menu key repeat of #1892 repeats a held sideways push, so the held second steps Strength 7 to 10; #3641 makes it one step again" },
+  { re = 'vigor tester: Strength \d+, \d+ points remaining \(key\)', count = 4, label = "four Strength changes: the held push is one step" },
 ]
 order = [[
   { re = 'vigor tester: page Strength \(sequence \w+, key\)', label = "RT turns to Strength" },
   { text = "vigor tester: Strength 6, 4 points remaining (key)", label = "the stick right raises Strength" },
   { text = "vigor tester: Strength 7, 3 points remaining (key)", label = "a held push raises it once" },
-  { text = "vigor tester: Strength 6, 4 points remaining (key)", label = "the stick left lowers it", known_failing = "#3640: the held sideways push repeats (see the count above); #3641 makes it one step again" },
+  { text = "vigor tester: Strength 6, 4 points remaining (key)", label = "the stick left lowers it" },
   { text = "vigor tester: Strength 7, 3 points remaining (key)", label = "the D-pad right raises it on the attribute page" },
   { re = 'vigor tester: page Review', label = "the review page" },
   { re = 'vigor tester: row \w+ chosen \(key\)', label = "the stick down chooses a row" },
   { re = 'vigor tester: \w+ \d+, 2 points remaining \(key\)', label = "the stick right raises the chosen row" },
 ]]
 forbid = [
-  { text = "vigor tester: Strength 8", label = "a held push repeating", known_failing = "#3640: the held sideways push repeats (see the count above); #3641 makes it one step again" },
+  { text = "vigor tester: Strength 8", label = "a held push repeating" },
 ]
 
 [[scenario]]

@@ -20,6 +20,7 @@ pub(crate) struct ScriptInputSet;
 
 impl Plugin for ScriptInputPlugin {
     fn build(&self, app: &mut App) {
+        crate::os_key_layout::capture_main_thread();
         app.init_resource::<ScriptBlocked>()
             .add_message::<MouseWheel>()
             .configure_sets(PreUpdate, ScriptInputSet.after(bevy::input::InputSystems))
@@ -118,6 +119,7 @@ fn script_input(
     }
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let input = &mut rt.game.input;
+    input.key_layout.get_or_insert_with(crate::os_key_layout::query);
     // Keys scripts held last frame and no longer hold (ReleaseKey, ReleaseControl) are let go.
     for c in script_held.drain(..).filter(|c| !input.script_held.contains(c)) {
         release(c, &mut keys, &mut mouse);
@@ -882,5 +884,13 @@ mod pad_trigger_event_tests {
         page_app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.tick();
         assert_eq!((count(&page_app, "_rtDown"), count(&page_app, "_pageRt")), (1.0, 1.0));
         assert!(!page_app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.menu_open(menus::START));
+    }
+
+    #[test]
+    fn script_input_installs_os_key_layout_query() {
+        let mut app = setup_app(false);
+        assert!(app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.input.key_layout.is_none());
+        app.update();
+        assert!(app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.input.key_layout.is_some());
     }
 }

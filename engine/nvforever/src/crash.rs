@@ -969,6 +969,26 @@ fn set_hook() {
         // frame cannot be finished, and the threads still drawing would only panic too).
         if lost.is_some() && !LOST_ENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
             tell_player_at_start(DEVICE_LOST_TEXT, false);
+            // On Linux the process ends without the C runtime's exit path (#5282): `exit` runs
+            // the libraries' destructors with every other thread still going, and NVIDIA's
+            // driver tore its state down under the `gpu poll` thread's poll [observed: smoke
+            // `device-lost-report`, RTX 4060, driver 615.78.08, 2026-12-01: the poll thread
+            // polled the lost device for 2 s without fault, then SIGSEGV at fault address
+            // 0xa0 in `libnvidia-glcore`, `get_fence_value`, in the second the panic arrived
+            // here]: the #1825 fault on this route, which `main`'s `gpu_poll::stop` never
+            // reaches. The logs are flushed above and the console is unbuffered; the kernel
+            // frees the rest. Elsewhere `exit` stays: Windows ends the other threads before
+            // any DLL detaches (gpu_poll.rs), and `libc` is a Linux-only dependency. A real
+            // loss reaches here by the same gate (wgpu's loss callback logs Bevy's line before
+            // any panic); the smoke scenario covers the test aid's route, which logs it itself.
+            // A loss with no panic first takes `render_error` below instead (#2934): it sends
+            // `AppExit`, so `main` returns and stops the poll thread (`gpu_poll::stop`) first.
+            #[cfg(target_os = "linux")]
+            // SAFETY: libc's `_exit` ends the process at once with status 1; nothing after it runs.
+            unsafe {
+                libc::_exit(1)
+            }
+            #[cfg(not(target_os = "linux"))]
             std::process::exit(1);
         }
     }));

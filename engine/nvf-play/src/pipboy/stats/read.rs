@@ -489,7 +489,8 @@ pub fn hint_item(sim: &SimState, hint: usize) -> Option<FormId> {
 fn shown_and_permanent(g: &mut fnv_game::Game<'_>, code: u16) -> Option<(f64, f64)> {
     let [b, m, d] = gf::actor_value_parts(g, FormId::PLAYER_REF, code).ok()?;
     let t = gf::actor_value_temporary(g, FormId::PLAYER_REF, code);
-    Some((b + m + t - d, b + m))
+    let signed_d = if fnv_game::aid::grows(code) { d } else { -d };
+    Some((b + m + t + signed_d, b + m))
 }
 
 /// The worn apparel's enchantments taking effect on the player now, as the game holds

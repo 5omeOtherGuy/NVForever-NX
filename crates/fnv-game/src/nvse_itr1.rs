@@ -952,6 +952,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // The trait's path is the tile's path and the trait's name.
         "watchtilevalue" => {
             let path = format!("{}/{}", text(args, 0).trim_end_matches(['/', '\\']), text(args, 1));
+            g.note_ui_path_queried(&path);
             let v = g.ui_tree.get(&path).map(TileValue::from);
             if v.is_none() && g.ui_tree.menu(menu_of(&path)).is_none() {
                 return Some(Ok(zero));
@@ -987,6 +988,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // it was [hypothesis].
         "setuialphamap" => {
             let path = text(args, 0);
+            g.note_ui_path_queried(&path);
             let tex = text(args, 1);
             let Some(t) = g.ui_tree.find_tile(&path).filter(|_| !tex.trim().is_empty()) else { return Some(Ok(zero)) };
             if crate::mod_files::knows_archives() && !crate::mod_files::exists(&alpha_map_path(&tex)) {
@@ -1003,6 +1005,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // to no number [decision].
         "setuitexoffset" => {
             let path = text(args, 0);
+            g.note_ui_path_queried(&path);
             let (x, y) = (num(args, 1, 0.0), num(args, 2, 0.0));
             if !x.is_finite() || !y.is_finite() {
                 return Some(Ok(zero));

@@ -689,6 +689,116 @@ pub fn block_alpha(format: Format, b: &[u8]) -> [u8; 16] {
     }
 }
 
+/// The 8-byte PNG signature (`\x89PNG\r\n\x1a\n`) [documented: W3C PNG Specification §5.2].
+pub const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+/// Maximum decoded RGBA8 buffer size for PNG-encoded `.dds` fallback (256 MiB, covering
+/// up to 8192×8192 RGBA8) so malformed headers never trigger huge allocations [design].
+const MAX_PNG_RGBA_BYTES: usize = 256 * 1024 * 1024;
+
+/// Normalize texture bytes for [`Dds::parse`], transparently decoding PNG-encoded files
+/// saved with a `.dds` extension (community mods are suspected to rely on Direct3D 9 /
+/// D3DX9 `D3DXCreateTextureFromFileInMemory` magic-byte sniffing [hypothesis]; transparently
+/// decoding PNG payloads into an uncompressed DDS buffer here is a compatibility choice
+/// [design]).
+///
+/// - Bytes starting with `b"DDS "` are returned borrowed with zero allocation or copy.
+/// - Bytes starting with [`PNG_MAGIC`] are decoded to RGBA8 (preserving alpha across
+///   RGBA, RGB, grayscale, grayscale-alpha, indexed/palette+tRNS, and 16-bit PNGs) and
+///   wrapped in a standard 128-byte uncompressed [`Format::A8B8G8R8`] DDS buffer.
+/// - Any other non-DDS bytes still return [`DdsError::BadMagic`] (or
+///   [`DdsError::Truncated`] when shorter than 4 bytes).
+pub fn normalize_dds(data: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, DdsError> {
+    if data.len() >= 4 && &data[..4] == b"DDS " {
+        return Ok(std::borrow::Cow::Borrowed(data));
+    }
+    if data.starts_with(PNG_MAGIC) {
+        return decode_png_to_dds(data).map(std::borrow::Cow::Owned);
+    }
+    if data.len() >= 4 {
+        Err(DdsError::BadMagic(data[..4].try_into().unwrap()))
+    } else {
+        Err(DdsError::Truncated(data.len()))
+    }
+}
+
+fn encode_rgba8_dds_header(width: u32, height: u32) -> [u8; HEADER_LEN] {
+    let mut header = [0u8; HEADER_LEN];
+    header[0..4].copy_from_slice(b"DDS ");
+    let put = |buf: &mut [u8], off: usize, v: u32| buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    put(&mut header, 4, 124); // dwSize
+    put(&mut header, 8, 0x1 | 0x2 | 0x4 | 0x8 | 0x1000); // CAPS | HEIGHT | WIDTH | PITCH | PIXELFORMAT
+    put(&mut header, 12, height);
+    put(&mut header, 16, width);
+    put(&mut header, 20, width.saturating_mul(4));
+    put(&mut header, 28, 1); // dwMipMapCount
+    put(&mut header, 76, 32); // ddspf.dwSize
+    put(&mut header, 80, PF_RGB | PF_ALPHA_PIXELS);
+    put(&mut header, 88, 32); // dwRGBBitCount
+    put(&mut header, 92, 0x0000_00FF); // R
+    put(&mut header, 96, 0x0000_FF00); // G
+    put(&mut header, 100, 0x00FF_0000); // B
+    put(&mut header, 104, 0xFF00_0000); // A (Format::A8B8G8R8 = RGBA8 byte order)
+    put(&mut header, 108, 0x1000); // DDSCAPS_TEXTURE
+    header
+}
+
+fn decode_png_to_dds(data: &[u8]) -> Result<Vec<u8>, DdsError> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    decoder.set_limits(png::Limits { bytes: MAX_PNG_RGBA_BYTES });
+
+    let mut reader = decoder
+        .read_info()
+        .map_err(|e| DdsError::Unsupported(format!("invalid PNG-encoded DDS: {e}")))?;
+    let (width, height) = (reader.info().width, reader.info().height);
+    if !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&height) {
+        return Err(DdsError::BadSize { width, height });
+    }
+    let rgba_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .filter(|&n| n <= MAX_PNG_RGBA_BYTES)
+        .ok_or(DdsError::BadSize { width, height })?;
+
+    let Some(buf_size) = reader.output_buffer_size().filter(|&n| n <= MAX_PNG_RGBA_BYTES) else {
+        return Err(DdsError::BadSize { width, height });
+    };
+    let mut raw = vec![0u8; buf_size];
+    let info = reader
+        .next_frame(&mut raw)
+        .map_err(|e| DdsError::Unsupported(format!("invalid PNG-encoded DDS: {e}")))?;
+    let frame = &raw[..info.buffer_size()];
+
+    let mut out = Vec::with_capacity(HEADER_LEN + rgba_len);
+    out.extend_from_slice(&encode_rgba8_dds_header(width, height));
+    match info.color_type {
+        png::ColorType::Rgba => out.extend_from_slice(frame),
+        png::ColorType::Rgb => {
+            for px in frame.as_chunks::<3>().0 {
+                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+        }
+        png::ColorType::Grayscale => {
+            for &l in frame {
+                out.extend_from_slice(&[l, l, l, 255]);
+            }
+        }
+        png::ColorType::GrayscaleAlpha => {
+            for px in frame.as_chunks::<2>().0 {
+                out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+            }
+        }
+        png::ColorType::Indexed => {
+            return Err(DdsError::Unsupported("unsupported indexed PNG-encoded DDS".into()));
+        }
+    }
+    if out.len() != HEADER_LEN + rgba_len {
+        return Err(DdsError::SizeMismatch { expected: rgba_len, actual: out.len().saturating_sub(HEADER_LEN) });
+    }
+    Ok(out)
+}
+
 /// Whether every texel of a DDS file's top level is opaque (alpha 255), all of them
 /// looked at: a layout without alpha is, a DX10 header stating opaque alpha is, and one
 /// with alpha is when no texel has less. `None` for a file that does not parse and for
@@ -696,7 +806,8 @@ pub fn block_alpha(format: Format, b: &[u8]) -> [u8; 16] {
 /// large texture is a hole someone drew. (Moved here from nvf-assets `texture.rs`, which
 /// re-exports it, so the pack survey reads alpha as the engine does.)
 pub fn alpha_all_opaque(bytes: &[u8]) -> Option<bool> {
-    let dds = Dds::parse(bytes).ok()?;
+    let bytes = normalize_dds(bytes).ok()?;
+    let dds = Dds::parse(&bytes).ok()?;
     if dds.alpha_opaque() {
         return Some(true);
     }
@@ -1609,6 +1720,96 @@ mod dx10_tests {
             assert!(decode_blocks(f, 4, 4, &two).is_none());
             assert!(decode_bc5(f, 4, 4, &two).is_none());
         }
+    }
+
+    #[test]
+    fn normalize_dds_decodes_png_variants_and_preserves_dds_and_errors() {
+        let make_png = |w: u32, h: u32, color: png::ColorType, depth: png::BitDepth, palette: Option<&[u8]>, trns: Option<&[u8]>, data: &[u8]| -> Vec<u8> {
+            let mut buf = Vec::new();
+            let mut enc = png::Encoder::new(&mut buf, w, h);
+            enc.set_color(color);
+            enc.set_depth(depth);
+            if let Some(p) = palette {
+                enc.set_palette(p.to_vec());
+            }
+            if let Some(t) = trns {
+                enc.set_trns(t.to_vec());
+            }
+            let mut writer = enc.write_header().unwrap();
+            writer.write_image_data(data).unwrap();
+            drop(writer);
+            buf
+        };
+
+        // 1. RGBA8 PNG preserves exact pixels and alpha.
+        let rgba_png = make_png(2, 1, png::ColorType::Rgba, png::BitDepth::Eight, None, None, &[10, 20, 30, 40, 200, 150, 100, 255]);
+        let norm = normalize_dds(&rgba_png).unwrap();
+        assert!(matches!(norm, std::borrow::Cow::Owned(_)));
+        let dds = Dds::parse(&norm).unwrap();
+        assert_eq!((dds.header.width, dds.header.height, dds.header.levels(), dds.format), (2, 1, 1, Format::A8B8G8R8));
+        assert_eq!(to_rgba8(dds.format, dds.levels[0][0]).unwrap(), vec![10, 20, 30, 40, 200, 150, 100, 255]);
+        assert_eq!(alpha_all_opaque(&rgba_png), Some(false));
+
+        // 2. RGB8 PNG expands to opaque RGBA8.
+        let rgb_png = make_png(2, 1, png::ColorType::Rgb, png::BitDepth::Eight, None, None, &[1, 2, 3, 4, 5, 6]);
+        let norm = normalize_dds(&rgb_png).unwrap();
+        let dds = Dds::parse(&norm).unwrap();
+        assert_eq!(to_rgba8(dds.format, dds.levels[0][0]).unwrap(), vec![1, 2, 3, 255, 4, 5, 6, 255]);
+        assert_eq!(alpha_all_opaque(&rgb_png), Some(true));
+
+        // 3. Indexed/palette PNG with tRNS transparency expands to RGBA8 cleanly.
+        let pal_png = make_png(
+            2,
+            1,
+            png::ColorType::Indexed,
+            png::BitDepth::Eight,
+            Some(&[255, 0, 0, 0, 255, 0]),
+            Some(&[128, 255]),
+            &[0, 1],
+        );
+        let norm = normalize_dds(&pal_png).unwrap();
+        let dds = Dds::parse(&norm).unwrap();
+        assert_eq!(to_rgba8(dds.format, dds.levels[0][0]).unwrap(), vec![255, 0, 0, 128, 0, 255, 0, 255]);
+
+        // 4. Grayscale + GrayscaleAlpha + 16-bit RGBA PNGs expand cleanly.
+        let gray_png = make_png(1, 1, png::ColorType::Grayscale, png::BitDepth::Eight, None, None, &[77]);
+        let norm = normalize_dds(&gray_png).unwrap();
+        let dds = Dds::parse(&norm).unwrap();
+        assert_eq!(to_rgba8(dds.format, dds.levels[0][0]).unwrap(), vec![77, 77, 77, 255]);
+
+        let ga_png = make_png(1, 1, png::ColorType::GrayscaleAlpha, png::BitDepth::Eight, None, None, &[88, 99]);
+        let norm = normalize_dds(&ga_png).unwrap();
+        let dds = Dds::parse(&norm).unwrap();
+        assert_eq!(to_rgba8(dds.format, dds.levels[0][0]).unwrap(), vec![88, 88, 88, 99]);
+
+        let rgba16_png = make_png(
+            1,
+            1,
+            png::ColorType::Rgba,
+            png::BitDepth::Sixteen,
+            None,
+            None,
+            &[0x12, 0x00, 0x34, 0x00, 0x56, 0x00, 0x78, 0x00],
+        );
+        let norm = normalize_dds(&rgba16_png).unwrap();
+        let dds = Dds::parse(&norm).unwrap();
+        assert_eq!(to_rgba8(dds.format, dds.levels[0][0]).unwrap(), vec![0x12, 0x34, 0x56, 0x78]);
+
+        // 5. Valid DDS bytes take the zero-copy borrowed fast path untouched.
+        let valid_dds = dx10(ext(28), 2, 2, 1, 0, 16);
+        let borrowed = normalize_dds(&valid_dds).unwrap();
+        assert!(matches!(borrowed, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(&*borrowed, &valid_dds[..]);
+
+        // 6. Truncated/corrupt PNG is rejected cleanly without panicking.
+        assert!(matches!(normalize_dds(&rgba_png[..12]), Err(DdsError::Unsupported(_))));
+        assert!(matches!(normalize_dds(PNG_MAGIC), Err(DdsError::Unsupported(_))));
+
+        // 7. Non-DDS, non-PNG bytes still return BadMagic ("not a DDS file (magic ...)").
+        let err = normalize_dds(b"not an image").unwrap_err();
+        assert_eq!(err, DdsError::BadMagic(*b"not "));
+        assert_eq!(err.to_string(), "not a DDS file (magic [6e, 6f, 74, 20])");
+        assert_eq!(normalize_dds(b"hi").unwrap_err(), DdsError::Truncated(2));
     }
 
     proptest::proptest! {

@@ -4001,6 +4001,23 @@ dlss-model=Preset K
     }
 
     #[test]
+    fn android_launcher_smooth_default_yields_to_saved_fast() {
+        use bevy::light::ShadowFilteringMethod::{Gaussian, Hardware2x2};
+        use clap::Parser;
+
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let path = std::env::temp_dir().join(format!("nvf-android-shadow-{}.ini", uuid::Uuid::new_v4()));
+        let line = crate::android_startup_line(Vec::new());
+        let args = Args::try_parse_from(&line).unwrap();
+        let mut app = ini_app(&path, "[Settings]\nshadow-filter=Fast\n", UpscalerChoice::Off, given_switches(&args, &line));
+        app.insert_resource(Graphics::preset(crate::graphics_preset(&args)));
+        assert_eq!(app.world().resource::<Graphics>().shadow_filter, Gaussian);
+        apply_stored(app.world_mut());
+        assert_eq!(app.world().resource::<Graphics>().shadow_filter, Hardware2x2);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn saved_frame_generation_is_changed_and_defaults_restore_the_command_line() {
         let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
         use crate::frame_gen::{FrameGenKind as K, FrameGeneration};

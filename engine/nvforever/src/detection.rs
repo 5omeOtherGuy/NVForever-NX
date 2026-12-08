@@ -1365,7 +1365,7 @@ fn measure(
         let changes = g.awareness.take_changes();
         // Why each one that went into Combat about someone fights them (#3335: a player's
         // report showed an actor going for the companion and nothing saying why).
-        let why: Vec<Option<String>> = changes.iter().map(|c| (c.to == State::Combat).then_some(c.about).flatten().and_then(|o| g.hostility_text(c.actor, o))).collect();
+        let why: Vec<Option<String>> = changes.iter().map(|c| (c.to == State::Combat).then_some(c.about).flatten().map(|o| g.combat_reason(c.actor, o))).collect();
         // The detectors with the player (teammates, followers: `Game::with_player`), left
         // out of the meter as the HUD's sneak word leaves them out (#1159, #6106).
         let companions: HashSet<u32> = player_bands.iter().map(|(i, _)| people[*i].id).filter(|&id| g.with_player(FormId(id))).collect();

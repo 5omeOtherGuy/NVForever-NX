@@ -369,7 +369,8 @@ fn alpha_unpainted(dds: &Dds) -> bool {
 
 fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, top_only: bool) -> Result<DecodedTexture, String> {
     let srgb = usage == TextureUsage::Color;
-    let dds = Dds::parse(bytes).map_err(|e| e.to_string())?;
+    let bytes = fnv_dds::normalize_dds(bytes).map_err(|e| e.to_string())?;
+    let dds = Dds::parse(&bytes).map_err(|e| e.to_string())?;
     let levels = if top_only { &dds.levels[0][..1] } else { &dds.levels[0][..] };
     colour_shape_ok(&dds, levels.len() as u32)?;
     // The refusals by format and role: fnv-dds `loader_refusal`, shared with `fnvtool pbr
@@ -1104,7 +1105,8 @@ pub const MASK_MAX_PARTIAL: f32 = 0.13;
 /// texels' blocks spread over it. `None` for files that do not parse and for layouts
 /// without alpha.
 pub fn alpha_shares(bytes: &[u8]) -> Option<AlphaShares> {
-    let dds = Dds::parse(bytes).ok()?;
+    let bytes = fnv_dds::normalize_dds(bytes).ok()?;
+    let dds = Dds::parse(&bytes).ok()?;
     let top = *dds.levels.first()?.first()?;
     let (w, h) = (dds.header.width as usize, dds.header.height as usize);
     let mut counts = [0usize; 3];
@@ -1220,7 +1222,8 @@ impl SolidTexels {
 /// solid (a shape with one is drawn opaque already: `nif_spawn::blend_is_opaque`). BC7 cannot be
 /// told here (no CPU decoder). `None` for a file that does not parse.
 pub fn alpha_solidity(bytes: &[u8]) -> Option<SolidTexels> {
-    let dds = Dds::parse(bytes).ok()?;
+    let bytes = fnv_dds::normalize_dds(bytes).ok()?;
+    let dds = Dds::parse(&bytes).ok()?;
     if dds.alpha_opaque() {
         return Some(SolidTexels::Mostly);
     }
@@ -1270,7 +1273,8 @@ pub struct AlphaMap {
 /// The top-level alpha of a DDS file. `None` for files that do not parse and for layouts
 /// without alpha.
 pub fn alpha_map(bytes: &[u8]) -> Option<AlphaMap> {
-    alpha_map_of(&Dds::parse(bytes).ok()?)
+    let bytes = fnv_dds::normalize_dds(bytes).ok()?;
+    alpha_map_of(&Dds::parse(&bytes).ok()?)
 }
 
 /// [`alpha_map`] of a texture already parsed (one parse for the reader and its checks).

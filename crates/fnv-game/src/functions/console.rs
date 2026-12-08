@@ -460,7 +460,8 @@ pub fn get_actor_value_info(g: &mut Game, ctx: &ConsoleCtx, a: &[String]) -> Res
     let [base, modifier, damage] = crate::functions::actor_value_parts(g, r, code)?;
     let now = crate::functions::actor_value(g, r, code)?;
     let av = g.data.table.enum_name("actor_value", code).unwrap_or(name).to_string();
-    Ok(vec![format!("{av} ({code}) on {}: now {now:.2} = base {base:.2} + modifier {modifier:.2} - damage {damage:.2}", label(g, r))])
+    let sign = if crate::aid::grows(code) { '+' } else { '-' };
+    Ok(vec![format!("{av} ({code}) on {}: now {now:.2} = base {base:.2} + modifier {modifier:.2} {sign} damage {damage:.2}", label(g, r))])
 }
 
 /// `PickRefByID <reference>` (`prid`): select it for the console.

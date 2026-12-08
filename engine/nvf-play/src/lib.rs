@@ -92,6 +92,7 @@ pub mod camera_path;
 pub mod photo_lights;
 pub mod photo_path;
 pub mod photo_mode;
+pub mod live_tool;
 pub mod shake;
 pub mod sprint;
 pub mod game_start;
@@ -588,6 +589,9 @@ impl Plugin for PlayPlugin {
             .add_plugins(free_cam::FreeCamPlugin)
             .add_plugins(script_camera::ScriptCameraPlugin)
             .add_plugins(photo_mode::PhotoModePlugin)
+            // Which live in-game tool (nvforever's visual preset editor) has the screen.
+            .init_resource::<live_tool::LiveTool>()
+            .add_systems(PreUpdate, live_tool::settle)
             .add_plugins(aim_zoom::AimZoomPlugin)
             .add_plugins(save::SavePlugin)
             .add_plugins(main_menu::MainMenuPlugin)

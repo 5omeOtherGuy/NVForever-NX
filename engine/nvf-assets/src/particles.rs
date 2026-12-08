@@ -397,6 +397,9 @@ impl Collider {
         if self.die {
             return Some(None);
         }
+        // Back on the plane, a hair to the side it came from ([`put_back`]).
+        let side = if a > 0.0 { 1.0 } else { -1.0 };
+        let at = at + n * (side * put_back(at));
         let across = n * vel.dot(n);
         Some(Some((at, vel - across - across * self.bounce)))
     }
@@ -417,11 +420,23 @@ impl Collider {
             return Some(None);
         }
         let n = (from + (to - from) * (a / (a - b)) - centre).normalize_or(Vec3::Z);
-        // Back on the surface, a hair to the side it came from.
-        let at = centre + n * (r + a.signum() * 1e-3);
+        // Back on the surface, a hair to the side it came from ([`put_back`]).
+        let at = centre + n * (r + a.signum() * put_back(centre + n * r));
         let across = n * vel.dot(n);
         Some(Some((at, vel - across - across * self.bounce)))
     }
+}
+
+/// How far a bounced particle is put back from a collider's surface, on the side it came
+/// from: a thousandth of a unit, or four steps of an `f32` at the particle's place when
+/// those are larger. Particles move in world coordinates, and the Goodsprings snow globe
+/// (x about -62,552) has steps of about 0.004 units: a thousandth rounded to either side,
+/// a flake put back outside the glass then left it with no crossing to bounce it, and its
+/// snow drifted out of the globe (#6192 [observed: a logged run, every
+/// escape began on the glass sphere's surface]). Four steps (0.03 units there) is still
+/// far below a flake's radius.
+pub(crate) fn put_back(at: Vec3) -> f32 {
+    (at.abs().max_element() * f32::EPSILON * 4.0).max(1e-3)
 }
 
 /// `BSStripParticleSystem`: each particle trails a strip of at most `max_points` points,
@@ -2048,7 +2063,8 @@ mod tests {
     fn a_planar_collider_bounces_or_kills_within_its_rectangle() {
         let c = Collider { origin: Vec3::new(0.0, 0.0, -50.0), x_axis: Vec3::X, y_axis: Vec3::Y, half_width: 100.0, half_height: 100.0, sphere: None, bounce: 0.5, die: false };
         let (at, v) = c.hit(&I, Vec3::new(0.0, 0.0, -40.0), Vec3::new(0.0, 0.0, -60.0), Vec3::new(10.0, 0.0, -200.0)).unwrap().unwrap();
-        assert!((at.z + 50.0).abs() < 1e-4 && (v - Vec3::new(10.0, 0.0, 100.0)).length() < 1e-3, "{at} {v}");
+        // Back on the plane, a hair above it: the side it came from.
+        assert!(at.z > -50.0 && at.z < -50.0 + 2e-3 && (v - Vec3::new(10.0, 0.0, 100.0)).length() < 1e-3, "{at} {v}");
         // Outside the rectangle, or not crossing: nothing.
         assert!(c.hit(&I, Vec3::new(300.0, 0.0, -40.0), Vec3::new(300.0, 0.0, -60.0), Vec3::NEG_Z).is_none());
         assert!(c.hit(&I, Vec3::new(0.0, 0.0, -40.0), Vec3::new(0.0, 0.0, -45.0), Vec3::NEG_Z).is_none());
@@ -2069,6 +2085,41 @@ mod tests {
         assert!(c.hit(&I, Vec3::new(0.0, 0.0, 9.0), Vec3::new(0.0, 0.0, 7.0), Vec3::NEG_Z).is_none());
         let big = Affine3A::from_scale(Vec3::splat(2.0));
         assert!(c.hit(&big, Vec3::new(0.0, 0.0, 12.0), Vec3::new(0.0, 0.0, 11.0), Vec3::NEG_Z).is_none());
+    }
+
+    /// #6192: the Goodsprings snow globe at its world place (x about -62,552, where an f32
+    /// steps by about 0.004): a flake bounced at 3 units a second for a minute stays in the
+    /// glass sphere (radius 8.894 about `Deflector_Round04`) and under the base plane's
+    /// side it started on, the globe upright or lying on its side. A put-back of a
+    /// thousandth of a unit rounded to the outside, and the flake left with no hit.
+    #[test]
+    fn a_snow_globe_far_from_the_origin_keeps_its_flakes_at_any_tilt() {
+        let glass = Collider { origin: Vec3::new(0.0, 0.0, 6.862), x_axis: Vec3::X, y_axis: Vec3::Y, half_width: 0.0, half_height: 0.0, sphere: Some(8.894), bounce: 1.0, die: false };
+        let base = Collider { origin: Vec3::new(0.0, 0.0, 4.005), x_axis: Vec3::X, y_axis: Vec3::Y, half_width: 12.0, half_height: 12.0, sphere: None, bounce: 1.0, die: false };
+        let place = Vec3::new(-62552.79, 13706.03, 10267.87);
+        for turn in [Quat::IDENTITY, Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), Quat::from_euler(EulerRot::XYZ, 1.2, 0.4, 3.8)] {
+            let frame = Affine3A::from_rotation_translation(turn, place);
+            let inv = frame.inverse();
+            for k in 0..24 {
+                let a = k as f32 * 0.7;
+                let mut pos = frame.transform_point3(Vec3::new(0.5, -1.0, 8.0));
+                let mut vel = turn * Vec3::new(a.cos() * a.sin(), a.sin(), a.cos()).normalize() * 3.0;
+                for _ in 0..3600 {
+                    let to = pos + vel * (1.0 / 60.0);
+                    match [&glass, &base].iter().find_map(|c| c.hit(&frame, pos, to, vel)) {
+                        None => pos = to,
+                        Some(None) => unreachable!(),
+                        Some(Some((at, v))) => {
+                            pos = at;
+                            vel = v;
+                        }
+                    }
+                    let local = inv.transform_point3(pos);
+                    assert!(local.distance(glass.origin) <= 8.894 + 0.05, "out of the glass at {local} (turn {turn:?}, flake {k})");
+                    assert!(local.z >= 4.005 - 0.05, "through the base at {local} (turn {turn:?}, flake {k})");
+                }
+            }
+        }
     }
 
     #[test]

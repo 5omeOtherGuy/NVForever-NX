@@ -1344,6 +1344,8 @@ below cover them all.
   edges, cheapest), Smooth (as vanilla) or Temporal (soft but grainy unless Anti-aliasing is
   TAA). Under Physical lighting, Fast also keeps the sun's shadows off the softer
   contact-hardening edges that lighting gives them otherwise.
+- Android launcher play defaults to Smooth and respects saved choices. The Battery
+  mobile preset selects Fast. Balanced and Quality select Smooth.
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice.
 - Command-line switches: `--graphics-only` (`shadow-filter-hardware`, `shadow-filter-temporal`)

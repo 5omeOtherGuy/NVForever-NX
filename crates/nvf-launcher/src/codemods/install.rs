@@ -554,7 +554,22 @@ fn disable(home: &EngineHome, id: &str, ini: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn lock(home: &EngineHome) -> Result<File, String> {
+/// RAII guard for the engine-home codemod lock file.
+///
+/// Explicitly calls [`File::unlock`] before closing the handle so an
+/// open-file-description lock (`flock(2)` on Linux, `UnlockFileEx` on Windows)
+/// is released immediately even if a concurrently spawned child process
+/// transiently inherited a duplicate descriptor before `execve` (`O_CLOEXEC`)
+/// [documented: Linux flock(2) / Rust std::fs::File::unlock].
+pub(crate) struct HomeLock(File);
+
+impl Drop for HomeLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+pub(crate) fn lock(home: &EngineHome) -> Result<HomeLock, String> {
     guard_write(&home.root, None).map_err(string)?;
     fs::create_dir_all(&home.root).map_err(string)?;
     let state = home.root.join(BROWSER);
@@ -571,7 +586,7 @@ pub(crate) fn lock(home: &EngineHome) -> Result<File, String> {
     lock.try_lock().map_err(|e| {
         format!("NVForever settings or the Code Mods browser are busy. Try again: {e}")
     })?;
-    Ok(lock)
+    Ok(HomeLock(lock))
 }
 
 fn string(error: impl std::fmt::Display) -> String {

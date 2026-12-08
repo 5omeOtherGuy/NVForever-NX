@@ -21240,7 +21240,7 @@ expect = [
   { re = 'combat: 0x00104F0A died: it drops its ', label = "the settler drops the Hunting Rifle as it dies" },
   { re = 'collision of dropped 0xFF[0-9A-F]{6} added: .*\(dynamic\)', min = 2, label = "the player's Hunting Rifle and the settler's get dynamic collision" },
   { re = 'dropped 0xFF[0-9A-F]{6} came to rest at', min = 1, label = "the player's Hunting Rifle comes to rest" },
-  { re = 'dropped 0xFF[0-9A-F]{6} came to rest at', min = 2, label = "both Hunting Rifles come to rest", known_failing = "probes round 5 (d5ebb3ad8): the player's control rifle lay on the ground at the spot, 34 below its start, jittering at 0-10 units/s and never asleep in 30 s (no sink): the never-sleeping clutter of #2663, whose sleep threshold is on its own branch" },
+  { re = 'dropped 0xFF[0-9A-F]{6} came to rest at', min = 2, label = "both Hunting Rifles come to rest" },
   { re = 'collision of dropped 0xFF[0-9A-F]{6} started with its centre .* under the terrain', label = "the settler's Hunting Rifle would start under the terrain and is lifted onto it", known_failing = "hypothesis, #2753 round 3: whether an NPC's death drop starts under the terrain here (50 units ahead, 30 over its feet) is not shown; a 'now passes' line here confirms the dropped weapons' cause" },
 ]
 forbid = [
@@ -35401,20 +35401,20 @@ run_seconds = 30
 expect = [
   { text = "test aid: real input Stick(Right) pressed", count = 3, label = "three left-stick pushes right" },
   { text = "test aid: real input Pad(DPadRight) pressed", count = 1, label = "one D-pad right press" },
-  { re = 'vigor tester: Strength \d+, \d+ points remaining \(key\)', count = 4, label = "four Strength changes: the held push is one step", known_failing = "#3640: the menu key repeat of #1892 repeats a held sideways push, so the held second steps Strength 7 to 10; #3641 makes it one step again" },
+  { re = 'vigor tester: Strength \d+, \d+ points remaining \(key\)', count = 4, label = "four Strength changes: the held push is one step" },
 ]
 order = [[
   { re = 'vigor tester: page Strength \(sequence \w+, key\)', label = "RT turns to Strength" },
   { text = "vigor tester: Strength 6, 4 points remaining (key)", label = "the stick right raises Strength" },
   { text = "vigor tester: Strength 7, 3 points remaining (key)", label = "a held push raises it once" },
-  { text = "vigor tester: Strength 6, 4 points remaining (key)", label = "the stick left lowers it", known_failing = "#3640: the held sideways push repeats (see the count above); #3641 makes it one step again" },
+  { text = "vigor tester: Strength 6, 4 points remaining (key)", label = "the stick left lowers it" },
   { text = "vigor tester: Strength 7, 3 points remaining (key)", label = "the D-pad right raises it on the attribute page" },
   { re = 'vigor tester: page Review', label = "the review page" },
   { re = 'vigor tester: row \w+ chosen \(key\)', label = "the stick down chooses a row" },
   { re = 'vigor tester: \w+ \d+, 2 points remaining \(key\)', label = "the stick right raises the chosen row" },
 ]]
 forbid = [
-  { text = "vigor tester: Strength 8", label = "a held push repeating", known_failing = "#3640: the held sideways push repeats (see the count above); #3641 makes it one step again" },
+  { text = "vigor tester: Strength 8", label = "a held push repeating" },
 ]
 
 [[scenario]]

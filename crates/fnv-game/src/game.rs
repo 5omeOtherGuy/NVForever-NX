@@ -1936,6 +1936,11 @@ pub struct Game<'a> {
     /// A script called a UI function that reads or changes the tree: the engine writes
     /// the HUD every frame from then on.
     pub ui_used: bool,
+    /// A script queried a `DialogMenu` UI path or registered a menu `1009` hook: allows
+    /// `nvf_play::tiles::dialog_menu` to lazily sync `DialogMenu` traits into `ui_tree`
+    /// even when `TileMenus::dialog` is off, with zero work in vanilla conversations.
+    /// Not saved and not carried across `take_session`/`put_session` [design, #6541].
+    dialog_menu_queried: bool,
     /// Keys MenuTapKey pressed (DirectInput scan codes), for the engine to take as one
     /// frame's presses in the open menu.
     pub ui_taps: Vec<u32>,
@@ -3551,6 +3556,7 @@ impl<'a> Game<'a> {
             ui_hud_pending: None,
             ui_hud_item_preview: Default::default(),
             ui_used: false,
+            dialog_menu_queried: false,
             ui_taps: Vec::new(),
             ui_gradients: Default::default(),
             ui_extra: Default::default(),
@@ -5388,6 +5394,11 @@ impl<'a> Game<'a> {
                     }
                 }
                 self.ext.retain(&h.func);
+                if matches!(h.event.as_str(), "onmenuopen" | "onmenuclose" | "menuopen" | "menuclose")
+                    && h.filters.iter().any(|(_, v)| matches!(v, XVal::Num(n) if *n == f64::from(menus::DIALOGUE)))
+                {
+                    self.note_dialog_menu_queried();
+                }
                 self.handler_seq += 1;
                 self.handlers.push(h);
                 XVal::Num(1.0)
@@ -5543,6 +5554,33 @@ impl<'a> Game<'a> {
         let unit = self.callable_script(id)?;
         let block = unit.program.blocks.iter().find(|b| b.event == fnv_script::ir::FUNCTION_BLOCK)?;
         Some(block.params.iter().flatten().count())
+    }
+
+    /// Whether a script has queried a `DialogMenu` UI path or registered an explicit
+    /// menu `1009` (`DialogMenu`) hook in this run [design, #6541].
+    pub fn dialog_menu_queried(&self) -> bool {
+        self.dialog_menu_queried
+    }
+
+    /// Latch [`Self::dialog_menu_queried`] so vector dialogue mode lazily syncs
+    /// `DialogMenu` traits into `ui_tree` [design, #6541].
+    pub fn note_dialog_menu_queried(&mut self) {
+        self.dialog_menu_queried = true;
+    }
+
+    /// Latch [`Self::dialog_menu_queried`] when `path`'s leading menu segment (before
+    /// `/`, `\`, or `#`, trimming leading separators) equals `"DialogMenu"`
+    /// case-insensitively [design, #6541].
+    pub fn note_ui_path_queried(&mut self, path: &str) {
+        if !self.dialog_menu_queried
+            && path
+                .split(['/', '\\', '#'])
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+                .is_some_and(|menu| menu.eq_ignore_ascii_case("DialogMenu"))
+        {
+            self.dialog_menu_queried = true;
+        }
     }
 
     /// What lasts for the session across a load (task E3): the SetEventHandler

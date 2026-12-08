@@ -95,13 +95,17 @@ pub(crate) fn call(g: &mut Game, lname: &str, args: &[XVal]) -> Option<Result<XV
     let idx = |k: usize| num(a, k) as i64;
     Some(Ok(match base {
         // `index path` [documented: CacheUI]; 1 when the tile is there [design].
-        "cacheui" => match g.ui_tree.find_tile(&text(a, 1)) {
-            Some(t) => {
-                g.ui_extra.cache.entries.insert((key, idx(0)), t);
-                yes(true)
+        "cacheui" => {
+            let path = text(a, 1);
+            g.note_ui_path_queried(&path);
+            match g.ui_tree.find_tile(&path) {
+                Some(t) => {
+                    g.ui_extra.cache.entries.insert((key, idx(0)), t);
+                    yes(true)
+                }
+                None => zero,
             }
-            None => zero,
-        },
+        }
         // `index trait value`, on a trait that is there [documented: CacheUIFloat;
         // hypothesis: as SetUIFloat, none is made].
         "cacheuifloat" | "cacheuistring" | "cacheuimodfloat" => match target(g, &key, idx(0), &text(a, 1)) {

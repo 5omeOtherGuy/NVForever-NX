@@ -68,6 +68,7 @@ fn start_poll(device: Res<RenderDevice>, mut started: Local<bool>) {
         return;
     }
     let device = device.wgpu_device().clone();
+    let aid = exit_race_aid(std::env::var("NVF_PLAY_TEST_EXIT_RACE").ok().as_deref()).then(|| device.clone());
     let spawned = Poller::spawn(move || {
         let _gate = GATE.read().unwrap_or_else(PoisonError::into_inner);
         device.poll(wgpu::PollType::Poll).map(drop).map_err(|e| e.to_string())
@@ -75,6 +76,43 @@ fn start_poll(device: Res<RenderDevice>, mut started: Local<bool>) {
     match spawned {
         Ok(p) => *POLLER.lock().unwrap_or_else(PoisonError::into_inner) = Some(p),
         Err(e) => warn!("gpu poll: no thread, {e}"),
+    }
+    if let Some(device) = aid {
+        start_exit_race(device);
+    }
+}
+
+/// Whether the exit-race test aid is asked for: `NVF_PLAY_TEST_EXIT_RACE=1`.
+fn exit_race_aid(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
+/// Test aid `NVF_PLAY_TEST_EXIT_RACE=1` (#5282): a second thread, `nvf-test-exit-race`, polls the
+/// device as this module's poller does, every [`PERIOD`] under the gate's read side, and is never
+/// stopped or waited for. It stands in for any thread still calling the GPU driver while the
+/// process exits — the class of the exit-time crashes left after #1825's fix (pipeline saves,
+/// compiles and drops on other threads) — so whether an exit route runs the driver's teardown
+/// under live threads shows on every launch rather than on a few in a thousand. On Linux with
+/// NVIDIA's driver, before #1825's fix, the real poller doing this ended every run in SIGSEGV
+/// (the module comment). The smoke scenario `exit-race-aid` runs it.
+fn start_exit_race(device: wgpu::Device) {
+    let spawned = std::thread::Builder::new().name("nvf-test-exit-race".into()).spawn(move || {
+        let mut said = false;
+        loop {
+            std::thread::sleep(PERIOD);
+            let _gate = GATE.read().unwrap_or_else(PoisonError::into_inner);
+            // It goes on after a failed poll (the device may be lost; the driver is still
+            // there), but says so once: a quiet aid would read as an exit that holds.
+            if let Err(e) = device.poll(wgpu::PollType::Poll) {
+                if !std::mem::replace(&mut said, true) {
+                    warn!("test aid NVF_PLAY_TEST_EXIT_RACE: a poll failed ({e}); polling on");
+                }
+            }
+        }
+    });
+    match spawned {
+        Ok(_) => warn!("test aid: a thread polls the GPU device until the process ends (NVF_PLAY_TEST_EXIT_RACE)"),
+        Err(e) => warn!("test aid NVF_PLAY_TEST_EXIT_RACE: no thread, {e}"),
     }
 }
 
@@ -161,6 +199,13 @@ mod tests {
         let after = polls.load(Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(20));
         assert_eq!(polls.load(Ordering::SeqCst), after, "no poll after stop");
+    }
+
+    #[test]
+    fn the_exit_race_aid_starts_only_when_asked() {
+        use super::exit_race_aid;
+        assert!(exit_race_aid(Some("1")) && exit_race_aid(Some(" 1\n")));
+        assert!(!exit_race_aid(None) && !exit_race_aid(Some("0")) && !exit_race_aid(Some("")) && !exit_race_aid(Some("yes")));
     }
 
     #[test]

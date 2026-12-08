@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .expect import Outcome, check_forbid, check_one, check_order, clean
+from .expect import Outcome, check_forbid, check_one, check_order, clean, reason_on
 from .front import Front
 from .plan import Launch, fmt
 from .scenarios import GAME, Scenario
@@ -487,6 +487,7 @@ class Verdict:
     failures: list[Outcome] = field(default_factory=list)
     xpass: list[str] = field(default_factory=list)  # known-failing marks that now pass
     manual: str = ""
+    xpass_note: str = ""  # said beside each pass to drop (the scenario's `xpass_note`)
     reason: str = ""  # for SKIP / launch errors
 
 
@@ -496,8 +497,11 @@ def judge(s: Scenario, lines: list[str], exit_code: int | None, launch_error: st
     if launch_error:
         outs.append(Outcome(False, None, "launch", launch_error))
     elif exit_code != s.exit:
-        outs.append(Outcome(False, None, "exit", f"exit code {exit_code}, want {s.exit}",
+        known = reason_on(s.exit_known_failing, platform) if exit_code == s.known_exit else None
+        outs.append(Outcome(False, known, "exit", f"exit code {exit_code}, want {s.exit}",
                             context=[ln for ln in lines if "error" in ln.lower() or "panicked" in ln][-3:]))
+    elif reason_on(s.exit_known_failing, platform):
+        outs.append(Outcome(True, reason_on(s.exit_known_failing, platform), "ok", f"exit code {s.exit}"))
     outs += [check_one(e, lines, platform) for e in s.expect]
     for seq in s.order:
         outs += check_order(seq, lines, platform)
@@ -506,7 +510,7 @@ def judge(s: Scenario, lines: list[str], exit_code: int | None, launch_error: st
     known = [o for o in outs if not o.ok and o.known]
     xpass = [o.label for o in outs if o.ok and o.known]
     status = "FAIL" if hard else ("KNOWN" if known else "PASS")
-    return Verdict(s.name, status, hard + known, xpass, s.manual)
+    return Verdict(s.name, status, hard + known, xpass, s.manual, xpass_note=s.xpass_note)
 
 
 def read_lines(path: Path) -> list[str]:
@@ -828,7 +832,7 @@ def report(v: Verdict, launch: Launch, secs: float | None, log: Path, say=print,
             for c in o.context[:context]:
                 say(f"        > {c}")
     for x in v.xpass:
-        say(f"      now passes, drop its known_failing: {x!r}")
+        say(f"      now passes, drop its known_failing: {x!r}" + (f" ({v.xpass_note})" if v.xpass_note else ""))
     if v.manual and v.status != "PASS":
         say(f"      by hand: {v.manual}")
 

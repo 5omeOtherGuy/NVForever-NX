@@ -31,6 +31,10 @@ An expectation is written in the scenario file as a string or as a table:
   (`linux`, `windows`, `macos`). On a platform the table does not name the expectation
   is judged as if it had no mark: a missing line is a failure, and a pass is not
   reported as one to drop.
+- A scenario's `exit_known_failing` (a string or the same platform table) with `known_exit`
+  marks its exit code the same way: exactly `known_exit` (the code the known bug gives, e.g.
+  -11 for a crash at exit, #5282) is KNOWN where marked, any other wrong code still fails, and
+  `exit` is reported so the mark can go. A launch error stays a failure.
 """
 from __future__ import annotations
 
@@ -102,6 +106,15 @@ def mark(value, where: str = "") -> str | dict[str, str] | None:
             raise ScenarioError(f"{where}: known_failing.{platform} must be a non-empty string")
         out[platform] = reason
     return out
+
+
+def reason_on(k: str | dict[str, str] | None, platform: str | None = None) -> str | None:
+    """A [`mark`]'s reason on `platform` (default: this one); none when unmarked there."""
+    if isinstance(k, str):
+        return k
+    if isinstance(k, dict):
+        return k.get(platform_name() if platform is None else platform)
+    return None
 
 
 @dataclass
@@ -187,12 +200,7 @@ class Expect:
 
     def known_reason(self, platform: str | None = None) -> str | None:
         """The known-failing reason on `platform` (default: this one); none when unmarked."""
-        k = self.known_failing
-        if isinstance(k, str):
-            return k
-        if isinstance(k, dict):
-            return k.get(platform_name() if platform is None else platform)
-        return None
+        return reason_on(self.known_failing, platform)
 
     def since(self, lines: list[str]) -> int | None:
         """Index of the first line this expectation looks at: past the first line `after`

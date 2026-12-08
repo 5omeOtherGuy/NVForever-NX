@@ -481,6 +481,55 @@ class JudgeTests(unittest.TestCase):
         v = judge(s, LOG, 0, platform="windows")
         self.assertEqual((v.status, v.xpass), ("PASS", []))
 
+    def test_exit_code_mark_is_known_only_where_named(self):
+        # #5282: a crash at exit (-11) that is a known bug must not fail the run where marked.
+        s = self.suite('exit_known_failing = { linux = "bug 2" }\nknown_exit = -11')
+        v = judge(s, LOG, -11, platform="linux")
+        self.assertEqual((v.status, [(o.what, o.known) for o in v.failures]), ("KNOWN", [("exit", "bug 2")]))
+        v = judge(s, LOG, -11, platform="windows")
+        self.assertEqual((v.status, [o.known for o in v.failures]), ("FAIL", [None]))
+
+    def test_exit_code_mark_reports_a_pass_where_named(self):
+        s = self.suite('exit_known_failing = { linux = "bug 2" }\nknown_exit = -11')
+        v = judge(s, LOG, 0, platform="linux")
+        self.assertEqual((v.status, v.xpass), ("PASS", ["exit code 0"]))
+        v = judge(s, LOG, 0, platform="windows")
+        self.assertEqual((v.status, v.xpass), ("PASS", []))
+
+    def test_exit_code_mark_does_not_cover_a_launch_error(self):
+        s = self.suite('exit_known_failing = "bug 2"\nknown_exit = -11')
+        self.assertEqual(judge(s, LOG, None, "timed out", platform="linux").status, "FAIL")
+
+    def test_xpass_note_is_printed_beside_a_pass_to_drop(self):
+        # #5282: a mark that passes by chance (1 run in 10) says how many passes it needs.
+        import types
+        from smoke.runner import report
+        s = self.suite('exit_known_failing = { linux = "bug 2" }\nknown_exit = -11\nxpass_note = "only after 10 passes in a row"')
+        v = judge(s, LOG, 0, platform="linux")
+        out = []
+        report(v, types.SimpleNamespace(name="a", shared=False), 1.0, Path("x.log"), say=out.append)
+        self.assertIn("      now passes, drop its known_failing: 'exit code 0' (only after 10 passes in a row)", out)
+        v = judge(s, LOG, -11, platform="linux")
+        out = []
+        report(v, types.SimpleNamespace(name="a", shared=False), 1.0, Path("x.log"), say=out.append)
+        self.assertFalse(any("10 passes" in line for line in out), out)
+
+    def test_exit_code_mark_covers_only_the_known_code(self):
+        # Another failing code under the mark (an error exit after the clean-exit line) fails.
+        s = self.suite('exit_known_failing = { linux = "bug 2" }\nknown_exit = -11')
+        v = judge(s, LOG, 1, platform="linux")
+        self.assertEqual((v.status, [o.known for o in v.failures]), ("FAIL", [None]))
+        v = judge(s, LOG, -6, platform="linux")
+        self.assertEqual(v.status, "FAIL")
+
+    def test_exit_code_mark_syntax(self):
+        with self.assertRaises(ScenarioError):
+            self.suite('exit_known_failing = { linnux = "why" }\nknown_exit = -11')
+        with self.assertRaises(ScenarioError):
+            self.suite('exit_known_failing = "why"')
+        with self.assertRaises(ScenarioError):
+            self.suite('known_exit = -11')
+
     def test_plain_string_is_known_on_every_platform(self):
         s = self.suite('expect = [{ text = "music summary: 9 started", known_failing = "bug 1" }]')
         for platform in ("linux", "windows", "macos"):

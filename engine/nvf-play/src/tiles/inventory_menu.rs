@@ -960,8 +960,13 @@ pub const HAND_BUILT_KEYS: [&str; 19] = ["W", "S", "A", "D", "E", "R", "X", "xup
 
 /// Whether a click a key made on the page's tiles acts: as `menus::key_click_acts`, and never for
 /// a controller's button the hand-built page answers to, which only a real press can make, stood
-/// in or not (its X drops by `items::keys`, on a controller working the controls alone).
-fn key_acts(key: &str, physical: &[&str]) -> bool {
+/// in or not (its X drops by `items::keys`, on a controller working the controls alone). When
+/// `mod_x` is true (`InventoryMenu/_PCButton_X` rebound to a custom tile), a physical `X` press
+/// flows through to the tile tree instead of being dropped as hand-built [design, #6495].
+fn key_acts(key: &str, physical: &[&str], mod_x: bool) -> bool {
+    if mod_x && key.eq_ignore_ascii_case("X") {
+        return true;
+    }
     menus::key_click_acts(INVENTORY_MENU, key, physical) && !(key.to_ascii_lowercase().starts_with("xbutton") && menus::hand_built_takes(INVENTORY_MENU, key))
 }
 
@@ -1505,7 +1510,8 @@ pub(crate) fn feed(mut script: ResMut<ScriptState>, switch: Res<TileMenus>, from
             // `IM_CancelButton` is hidden so `Back` / `Backspace` leaves the folder.
             let folder_e = matches!(m.folder, Some(crate::menu::model::Folder::Keys | crate::menu::model::Folder::Cards))
                 && k.eq_ignore_ascii_case("E");
-            if !folder_e && !key_acts(k, &physical) {
+            let mod_x = k.eq_ignore_ascii_case("X") && crate::pipboy::item_mod::has_mod_pc_button_x(ui);
+            if !folder_e && !key_acts(k, &physical, mod_x) {
                 continue;
             }
         }
@@ -2342,14 +2348,16 @@ mod tests {
     fn a_physical_key_is_the_hand_built_pages_a_scripts_tap_the_files() {
         // A key the page acts on itself, pressed: not through the file.
         for key in ["R", "X", "E"] {
-            assert!(!key_acts(key, &[key]), "{key}");
-            assert!(key_acts(key, &[]), "a script's tap of {key}");
+            assert!(!key_acts(key, &[key], false), "{key}");
+            assert!(key_acts(key, &[], false), "a script's tap of {key}");
         }
+        // When InventoryMenu rebinds _PCButton_X to a custom tile, physical X flows through.
+        assert!(key_acts("X", &["X"], true));
         // The controller's X has no key stood in for it and drops by `items::keys`: never twice.
-        assert!(!key_acts("xbuttonx", &[]));
-        assert!(!key_acts("xbuttony", &["xbuttony"]));
+        assert!(!key_acts("xbuttonx", &[], false));
+        assert!(!key_acts("xbuttony", &["xbuttony"], false));
         // A key the page does not take is the file's.
-        assert!(key_acts("Q", &["Q"]));
+        assert!(key_acts("Q", &["Q"], false));
     }
 
     #[test]
@@ -2989,6 +2997,92 @@ mod tests {
         // Tab root: Repair shown, Cancel/_KeyringOpen hidden.
         assert_eq!(check(None, 0), (1.0, 0.0, 0.0));
     }
+
+    #[test]
+    fn physical_key_x_reaches_custom_pc_button_x_tile_without_opening_item_mod() {
+        let run_key_x = |rebind_custom: bool| -> (bool, bool, Option<f64>) {
+            let mut app = App::new();
+            let mut state = ScriptState::over_no_plugins();
+            let game = &mut state.rt.as_mut().unwrap().game;
+            game.ui_files = Some(Box::new(MemSource::default()));
+            game.ui_tree = tree_changed(|xml| {
+                if rebind_custom {
+                    xml.replace(
+                        r#"<menu name="InventoryMenu">"#,
+                        r#"<menu name="InventoryMenu"><_PCButton_X>IM_CustomModBtn</_PCButton_X><hotrect name="IM_CustomModBtn"><target>&true;</target><clicked>0</clicked></hotrect>"#,
+                    )
+                } else {
+                    xml.replace(
+                        r#"<menu name="InventoryMenu">"#,
+                        r#"<menu name="InventoryMenu"><_PCButton_X>IM_ModButton</_PCButton_X>"#,
+                    )
+                    .replace(
+                        r#"<image name="IM_ModButton">"#,
+                        r#"<image name="IM_ModButton"><target>&true;</target><clicked>0</clicked>"#,
+                    )
+                }
+            });
+            let s = shown(2, 0);
+            let mut t = InventoryTiles::default();
+            let menu = run(&mut game.ui_tree, Some(s), &mut t).unwrap();
+            t.ready = Some(menu);
+            t.shown = Some(menu);
+
+            let model = MenuModel::empty_inventory();
+            let mut pip = PipBoy::default();
+            pip.page = Page::Items;
+            pip.phase = crate::pipboy::Phase::Up;
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(KeyCode::KeyX);
+
+            app.insert_resource(state)
+                .insert_resource(TileMenus { inventory: true, ..Default::default() })
+                .insert_resource(pip)
+                .insert_resource(PipBoyScreen { image: Handle::default(), camera: Entity::PLACEHOLDER, on_model: true, pointer: None, scale: 1.0 })
+                .insert_resource(PipBoyAid::default())
+                .insert_resource(ActiveMenu(Some(model)))
+                .insert_resource(t)
+                .init_resource::<crate::pipboy::item_mod::PipItemMod>()
+                .init_resource::<crate::pipboy::repair::PipRepair>()
+                .insert_resource(crate::sim::SimState::over_placed([]))
+                .init_resource::<crate::menu::PromptKeys>()
+                .init_resource::<HotkeyHold>()
+                .init_resource::<Hotkeys>()
+                .init_resource::<crate::pipboy::KeysTaken>()
+                .init_resource::<ButtonInput<MouseButton>>()
+                .insert_resource(keys)
+                .add_message::<crate::ui_sounds::UiSound>()
+                .add_message::<PipBoyInput>()
+                .add_message::<TabHovered>()
+                .add_message::<MenuInput>()
+                .add_message::<RepairInput>()
+                .add_message::<ModInput>()
+                .add_systems(Update, (crate::pipboy::item_mod::keys, feed).chain());
+
+            app.update();
+            let taken = app.world().resource::<crate::pipboy::KeysTaken>().taken();
+            let mod_open = app.world().resource::<crate::pipboy::item_mod::PipItemMod>().is_open();
+            let target_path = if rebind_custom {
+                "InventoryMenu/IM_CustomModBtn/clicked"
+            } else {
+                "InventoryMenu/GLOW_BRANCH/IM_MainRect/IM_ButtonRect/IM_ModButton/clicked"
+            };
+            let clicked = app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.ui_tree.get_float(target_path);
+            (taken, mod_open, clicked)
+        };
+
+        // Custom _PCButton_X: item_mod::keys yields KeyX (does not take or open) and feed clicks IM_CustomModBtn.
+        let (taken, mod_open, clicked) = run_key_x(true);
+        assert!(!taken, "custom _PCButton_X must not be taken by item_mod::keys");
+        assert!(!mod_open, "custom _PCButton_X must not open built-in item-mod menu");
+        assert_eq!(clicked, Some(1.0), "physical KeyX must deliver click to custom _PCButton_X tile");
+
+        // Vanilla control (_PCButton_X = IM_ModButton): item_mod::keys takes KeyX and feed does not click tile.
+        let (taken_v, _, clicked_v) = run_key_x(false);
+        assert!(taken_v, "vanilla IM_ModButton keeps KeyX hand-built in item_mod::keys");
+        assert_ne!(clicked_v, Some(1.0), "vanilla physical KeyX must not click IM_ModButton through feed");
+    }
+
     #[test]
     fn hidden_main_rect_overlay_usability_checks() {
         let mut ui = tree_changed(|xml| {

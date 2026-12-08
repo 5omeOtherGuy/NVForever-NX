@@ -452,11 +452,11 @@ pub type Rings<'w, 's> = Query<'w, 's, (&'static mut Node, &'static mut BorderCo
 
 /// Spawns `piece`'s node (an arc's box with its ring inside), hidden; `marker` goes on it.
 pub fn spawn_piece(parent: &mut ChildSpawnerCommands, piece: Piece, marker: impl Bundle) {
-    let mut e = parent.spawn((marker, piece_node(piece), BackgroundColor(Color::NONE), Outline::default(), Visibility::Hidden, Pickable::IGNORE));
+    let mut e = parent.spawn((marker, piece_node(piece), BackgroundColor(Color::NONE), Outline::new(Val::ZERO, Val::ZERO, Color::NONE), Visibility::Hidden, Pickable::IGNORE));
     if let Piece::Arc(_) = piece {
         e.insert(Node { overflow: Overflow::clip(), ..piece_node(piece) });
         e.with_children(|b| {
-            b.spawn((Ring, Node { position_type: PositionType::Absolute, border_radius: BorderRadius::MAX, ..default() }, BorderColor::all(Color::NONE), Outline::default(), Pickable::IGNORE));
+            b.spawn((Ring, Node { position_type: PositionType::Absolute, border_radius: BorderRadius::MAX, ..default() }, BorderColor::all(Color::NONE), Outline::new(Val::ZERO, Val::ZERO, Color::NONE), Pickable::IGNORE));
         });
     }
 }
@@ -485,6 +485,12 @@ pub fn apply(
         return true;
     };
     fill.set_if_neq(BackgroundColor(Color::NONE));
+    // The box only clips its ring: it never draws an edge of its own (a default `Outline`
+    // is a white one).
+    let none = Outline::new(Val::ZERO, Val::ZERO, Color::NONE);
+    if **edge != none {
+        **edge = none;
+    }
     for child in children.iter().flat_map(|c| c.iter()) {
         if let Ok((mut n, mut b, mut o)) = rings.get_mut(child) {
             place(&mut n, ring);

@@ -1446,6 +1446,28 @@ pub fn run_horizon() -> AppExit {
         Ok(text) => args.extend(text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from)),
         Err(_) => args.extend(["--data".to_string(), "sdmc:/switch/fnv-game-link/Data".to_string()]),
     }
+    // `current_exe` does not answer on Horizon, so the schemas beside the program are named here:
+    // the release archive's `schemas/` copied into the port's folder.
+    for (flag, rel) in [("--esm-schema", "schemas/fnv"), ("--nif-schema", "schemas/nif")] {
+        if !args.iter().any(|a| a == flag) {
+            args.extend([flag.to_string(), format!("{SWITCH_DIR}/{rel}")]);
+        }
+    }
+    if std::env::var_os("NVF_PLAY_SCRIPT_FUNCTIONS").is_none() {
+        // SAFETY: at the start of main, before any thread of the game exists.
+        unsafe { std::env::set_var("NVF_PLAY_SCRIPT_FUNCTIONS", format!("{SWITCH_DIR}/schemas/script/functions.json")) };
+    }
+    // `entorno.txt` beside the NRO: one KEY=VALUE a line (# comments), the environment the game
+    // reads (NVF_PLAY_TEST_PROFILE and the like), so a test changes without a new build.
+    if let Ok(text) = std::fs::read_to_string(format!("{SWITCH_DIR}/entorno.txt")) {
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            if let Some((key, value)) = line.split_once('=') {
+                // SAFETY: at the start of main, before any thread of the game exists.
+                unsafe { std::env::set_var(key.trim(), value.trim()) };
+                eprintln!("switch: entorno.txt {}={}", key.trim(), value.trim());
+            }
+        }
+    }
     eprintln!("switch: arguments {:?}, home {:?}", &args[1..], std::env::var("NVFOREVER_HOME"));
     run_with_args(args)
 }

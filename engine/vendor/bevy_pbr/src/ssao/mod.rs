@@ -58,6 +58,14 @@ impl Plugin for ScreenSpaceAmbientOcclusionPlugin {
             return;
         };
 
+        // Horizon (deko3d): UAM rejects the GLSL naga writes for preprocess_depth
+        // (textureGatherOffset on a sampler2DShadow), and the pipeline is queued at start-up even
+        // when no camera uses Bevy's SSAO, which stops the game. NVForever has its own AO pass.
+        if cfg!(target_os = "horizon") {
+            warn!("ScreenSpaceAmbientOcclusionPlugin not loaded on Horizon: UAM rejects preprocess_depth");
+            return;
+        }
+
         if render_app
             .world()
             .resource::<RenderDevice>()

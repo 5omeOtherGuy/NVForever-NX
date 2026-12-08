@@ -106,12 +106,22 @@
 //! turned down leaves to be heard; #1077), then `audio mix: pre peak P, N samples over
 //! full scale; post peak Q, M samples over full scale; K frames limited` (the mix bus's
 //! measurements, peaks to nine decimals: `pre` the summed mix before the limiter, `post`
-//! after it, K the stereo frames it played below unity gain). The stop counts are told
-//! by `crate::sfx`'s report (`sfx hard stops: …`).
+//! after it, K the stereo frames it played below unity gain), then `audio output: the
+//! device got X s, peak P` (what the taps handed the output devices, measured where it
+//! leaves the game, after the mute aid: `(muted: NVF_PLAY_TEST_MUTE)` and a peak of 0 with
+//! it). The stop counts are told by `crate::sfx`'s report (`sfx hard stops: …`).
 //!
-//! Test aid (unattended runs only; no effect unless set):
-//! `NVF_PLAY_TEST_AUDIO_REOPEN=<seconds>[,...]` drops the device and opens the default
-//! one again at each time, as a switch of device would.
+//! Test aids (no effect unless set):
+//! - `NVF_PLAY_TEST_AUDIO_REOPEN=<seconds>[,...]` drops the device and opens the default
+//!   one again at each time, as a switch of device would.
+//! - `NVF_PLAY_TEST_MUTE=1` ([`MUTE_AID`]; the smoke runner sets it for every game it starts,
+//!   `run --audible` leaves it out) [owner 2026-12-05: the tests start with the game muted]:
+//!   the device plays silence and nothing else changes. Every sound plays, ends and is
+//!   logged; the volumes, the mix bus's measurements and the summaries above are those of
+//!   the sound as heard (the device's tap measures each block, then hands the device
+//!   zeros); the device opens and reopens as ever. It drives nothing (one of
+//!   `crate::test_aid`'s measuring aids), so the run stays attended and a load's new run
+//!   keeps it. Log at the start: `test aid: muted (sound systems running): …`.
 
 use std::num::NonZero;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -661,6 +671,8 @@ pub struct AudioOut {
     stats: Arc<Stats>,
     /// The mix bus the watcher's device (or drain) pulls.
     bus: Arc<Mutex<MixBus>>,
+    /// [`MUTE_AID`]: the devices are handed silence (for the report).
+    muted: bool,
 }
 
 impl AudioOut {
@@ -691,7 +703,7 @@ impl AudioOut {
         });
         let (tx, rx) = channel();
         let bus = Arc::new(Mutex::new(MixBus::new(source)));
-        (AudioOut { mixer, categories, watcher: tx, stats: Arc::new(Stats::default()), bus }, rx)
+        (AudioOut { mixer, categories, watcher: tx, stats: Arc::new(Stats::default()), bus, muted: false }, rx)
     }
 
     /// Takes `samples` (even) from the bus at once, as the drain does without a device:
@@ -793,6 +805,10 @@ struct Stats {
     post_peak: AtomicU32,
     post_over: AtomicU64,
     limited: AtomicU64,
+    /// What the taps handed the output devices ([`Tap`]): the samples and the loudest of
+    /// them (bits as the peaks above), after the mute aid.
+    handed: AtomicU64,
+    handed_peak: AtomicU32,
 }
 
 impl Stats {
@@ -1287,13 +1303,20 @@ pub struct AudioOutPlugin;
 impl Plugin for AudioOutPlugin {
     fn build(&self, app: &mut App) {
         let volumes = SoundVolumes::default();
-        let (out, rx) = AudioOut::new(&volumes);
+        let (mut out, rx) = AudioOut::new(&volumes);
+        let muted = mutes(std::env::var(MUTE_AID).ok().as_deref());
+        out.muted = muted;
         let (shared, thread_tx, thread_stats) = (out.bus.clone(), out.watcher.clone(), out.stats.clone());
         if let Err(e) = std::thread::Builder::new()
             .name("audio output".into())
-            .spawn(move || watch(shared, rx, thread_tx, thread_stats))
+            .spawn(move || watch(shared, rx, thread_tx, thread_stats, muted))
         {
             warn!("audio output: no watcher thread ({e}); no sound");
+        }
+        if muted {
+            app.add_systems(Startup, || {
+                info!("test aid: muted (sound systems running): NVF_PLAY_TEST_MUTE gives the output device silence; every sound, volume and measurement is as heard")
+            });
         }
         app.insert_resource(out)
             .insert_resource(volumes)
@@ -1510,18 +1533,29 @@ fn cleanup_finished<T: Decodable + Asset>(
     }
 }
 
+/// Test aid `NVF_PLAY_TEST_MUTE=1` (module notes): the device plays silence, all else as heard.
+pub const MUTE_AID: &str = "NVF_PLAY_TEST_MUTE";
+
+/// Whether [`MUTE_AID`]'s value mutes the device: `1`. Any other value (`0`, as a smoke
+/// scenario that is to be heard sets it) or none leaves the sound on.
+fn mutes(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
 /// The device's view of the run-long mixer: never ends (silence when nothing plays), so
-/// the device mixer keeps it.
+/// the device mixer keeps it. Muted ([`MUTE_AID`]), it hands the device silence once the
+/// bus has measured each block, so the bus runs as for a device that is heard.
 struct Tap {
     shared: Arc<Mutex<MixBus>>,
     stats: Arc<Stats>,
+    muted: bool,
     buf: Vec<f32>,
     pos: usize,
 }
 
 impl Tap {
-    fn new(shared: Arc<Mutex<MixBus>>, stats: Arc<Stats>) -> Tap {
-        Tap { shared, stats, buf: Vec::with_capacity(BLOCK), pos: 0 }
+    fn new(shared: Arc<Mutex<MixBus>>, stats: Arc<Stats>, muted: bool) -> Tap {
+        Tap { shared, stats, muted, buf: Vec::with_capacity(BLOCK), pos: 0 }
     }
 }
 
@@ -1531,7 +1565,12 @@ impl Iterator for Tap {
     fn next(&mut self) -> Option<rodio::Sample> {
         if self.pos == self.buf.len() {
             self.buf.clear();
-            pull(&self.shared, &self.stats, BLOCK, |s| self.buf.push(s));
+            let muted = self.muted;
+            pull(&self.shared, &self.stats, BLOCK, |s| self.buf.push(if muted { 0.0 } else { s }));
+            // What the device gets, measured where it leaves the game.
+            let peak = self.buf.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+            self.stats.handed.fetch_add(self.buf.len() as u64, Ordering::Relaxed);
+            self.stats.handed_peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
             self.pos = 0;
         }
         self.pos += 1;
@@ -1573,8 +1612,9 @@ fn device_name(device: &rodio::cpal::Device) -> String {
     device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "an unnamed device".into())
 }
 
-/// Opens the default output device, else the first other one that opens, and taps the mixer.
-fn open(shared: &Arc<Mutex<MixBus>>, tx: &Sender<Command>, stats: &Arc<Stats>) -> Result<MixerDeviceSink, String> {
+/// Opens the default output device, else the first other one that opens, and taps the mixer
+/// (muted with [`MUTE_AID`]: [`Tap`]).
+fn open(shared: &Arc<Mutex<MixBus>>, tx: &Sender<Command>, stats: &Arc<Stats>, muted: bool) -> Result<MixerDeviceSink, String> {
     let host = rodio::cpal::default_host();
     let mut candidates: Vec<rodio::cpal::Device> = host.default_output_device().into_iter().collect();
     let default = candidates.first().and_then(|d| d.id().ok());
@@ -1605,7 +1645,7 @@ fn open(shared: &Arc<Mutex<MixBus>>, tx: &Sender<Command>, stats: &Arc<Stats>) -
                 sink.log_on_drop(false);
                 let config = sink.config();
                 info!("audio output: opened {name} ({} Hz, {} ch)", config.sample_rate(), config.channel_count());
-                sink.mixer().add(Tap::new(shared.clone(), stats.clone()));
+                sink.mixer().add(Tap::new(shared.clone(), stats.clone(), muted));
                 stats.opens.fetch_add(1, Ordering::Relaxed);
                 stats.frames_at_open.store(stats.frames.load(Ordering::Relaxed), Ordering::Relaxed);
                 return Ok(sink);
@@ -1619,7 +1659,7 @@ fn open(shared: &Arc<Mutex<MixBus>>, tx: &Sender<Command>, stats: &Arc<Stats>) -
 }
 
 /// The watcher thread: owns the device, reopens it on a change, drains the mixer without one.
-fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx: Sender<Command>, stats: Arc<Stats>) {
+fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx: Sender<Command>, stats: Arc<Stats>, muted: bool) {
     let mut device: Option<MixerDeviceSink> = None;
     let mut last_default = default_id();
     let mut next_poll = Instant::now();
@@ -1682,7 +1722,7 @@ fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx:
         // The old stream goes first: one tap pulls the mixer at a time.
         device = None;
         last_drain = Instant::now();
-        match open(&shared, &tx, &stats) {
+        match open(&shared, &tx, &stats, muted) {
             Ok(d) => {
                 device = Some(d);
                 opened_at = Instant::now();
@@ -1735,6 +1775,13 @@ fn report(mut exit: MessageReader<AppExit>, out: Res<AudioOut>, volumes: Res<Sou
         info!(
             "audio mix: pre peak {:.9}, {} samples over full scale; post peak {:.9}, {} samples over full scale; {} frames limited",
             m.pre_peak, m.pre_over, m.post_peak, m.post_over, m.limited
+        );
+        let handed = s.handed.load(Ordering::Relaxed);
+        info!(
+            "audio output: the device got {:.1} s, peak {:.9}{}",
+            (handed / CHANNELS as u64) as f64 / RATE as f64,
+            f32::from_bits(s.handed_peak.load(Ordering::Relaxed)),
+            if out.muted { " (muted: NVF_PLAY_TEST_MUTE)" } else { "" }
         );
     }
 }
@@ -1955,8 +2002,8 @@ mod tests {
         let shared = Arc::new(bus_of(&samples));
         let stats = Arc::new(Stats::default());
         // One device's tap takes a block, then it goes and another taps the same bus.
-        let first: Vec<f32> = Tap::new(shared.clone(), stats.clone()).take(BLOCK).collect();
-        let second: Vec<f32> = Tap::new(shared.clone(), stats.clone()).take(BLOCK).collect();
+        let first: Vec<f32> = Tap::new(shared.clone(), stats.clone(), false).take(BLOCK).collect();
+        let second: Vec<f32> = Tap::new(shared.clone(), stats.clone(), false).take(BLOCK).collect();
         // As one tap pulling the same mix all along: the limiter's delay and gain went on
         // from one tap to the next (its history kept), nothing lost or played twice.
         let (one, one_stats) = (bus_of(&samples), Stats::default());
@@ -1972,6 +2019,36 @@ mod tests {
         assert_eq!(m, one_stats.mix());
         assert!(m.limited > 0);
         assert_eq!(stats.frames.load(Ordering::Relaxed), (2 * BLOCK / CHANNELS as usize) as u64);
+    }
+
+    /// The mute aid ([`MUTE_AID`]): the device gets silence, and the bus measures the mix and
+    /// moves on as it does for a device that is heard, so a smoke run's sound lines (what
+    /// played, the meters, the peaks) are those of the sound as heard.
+    #[test]
+    fn a_muted_tap_gives_the_device_silence_and_measures_the_mix_as_heard() {
+        let samples = known_mix();
+        let tap = |muted| {
+            let stats = Arc::new(Stats::default());
+            let out: Vec<f32> = Tap::new(Arc::new(bus_of(&samples)), stats.clone(), muted).take(2 * BLOCK).collect();
+            (out, stats)
+        };
+        let (heard, heard_stats) = tap(false);
+        let (muted, muted_stats) = tap(true);
+        assert!(heard[2 * LIMIT_LOOKAHEAD..].iter().any(|&s| s != 0.0), "without the aid the mix reaches the device");
+        assert!(muted.iter().all(|&s| s == 0.0), "with it the device gets silence");
+        assert_eq!(muted_stats.mix(), heard_stats.mix(), "the measurements are the heard mix's");
+        assert!(muted_stats.mix().pre_peak > 1.0 && muted_stats.mix().limited > 0);
+        assert_eq!(muted_stats.frames.load(Ordering::Relaxed), heard_stats.frames.load(Ordering::Relaxed));
+        // The report's `the device got` line: the samples handed and their peak, the heard
+        // mix's without the aid, 0 with it.
+        let handed = |s: &Stats| (s.handed.load(Ordering::Relaxed), f32::from_bits(s.handed_peak.load(Ordering::Relaxed)));
+        let peak = heard.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+        assert_eq!(handed(&heard_stats), (2 * BLOCK as u64, peak));
+        assert!(peak > 0.5 && peak <= LIMIT_THRESHOLD);
+        assert_eq!(handed(&muted_stats), (2 * BLOCK as u64, 0.0));
+        // Only `1` mutes: a scenario that is to be heard sets `0`.
+        assert!(mutes(Some("1")) && mutes(Some(" 1 ")));
+        assert!(!mutes(None) && !mutes(Some("0")) && !mutes(Some("")));
     }
 
     /// `frames` through a fresh limiter starting at frame number `start`: what comes out,

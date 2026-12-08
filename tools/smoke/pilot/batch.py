@@ -206,6 +206,9 @@ def run_one(chain: Path, args: argparse.Namespace, slot: int) -> dict:
     if known.exists():
         cmd += ["--pilot-known", str(known)]
     env = dict(os.environ, NVFOREVER_HOME=str(home), **AIDS)
+    # Muted, as every smoke game: the output device plays silence while the sound runs on
+    # as heard (engine/nvf-play/src/audio_out.rs); NVF_PLAY_TEST_MUTE=0 here lets it be heard.
+    env.setdefault("NVF_PLAY_TEST_MUTE", "1")
     env.pop("NVF_REPORTS", None)
     report.unlink(missing_ok=True)
     began = time.monotonic()

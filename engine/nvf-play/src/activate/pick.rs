@@ -429,6 +429,20 @@ pub fn bounding_sphere(to_world: &Affine3A, center: Vec3, half: Vec3) -> (Vec3, 
     (to_world.transform_point3(center), half.length() * scale)
 }
 
+/// [design, #5771] Whether a reference counts for a pick while a seamless door holds a
+/// second place live (`super::PickPlace`): only one in `here`, the current place, does.
+/// Inside, its simulation cell (`cell`) is that interior; outside, its cell belongs to
+/// that worldspace (`world_of`, as `fnv_sim::RefTable::world_of`: `None` for an interior,
+/// so no interior's reference counts outside). A reference with no cell is placed in
+/// neither place and counts.
+pub fn in_place(here: &crate::Location, cell: Option<u32>, world_of: impl FnOnce(u32) -> Option<u32>) -> bool {
+    let Some(cell) = cell else { return true };
+    match here.interior {
+        Some(interior) => cell == interior,
+        None => world_of(cell) == Some(here.world),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -889,5 +903,27 @@ mod tests {
         // Segment beyond max_t clamps to t = max_t.
         let d = ray_segment_distance(Vec3::ZERO, Vec3::X, 50.0, Vec3::new(53.0, 4.0, 0.0), Vec3::new(53.0, 10.0, 0.0));
         assert!((d - 5.0).abs() < 1e-5, "{d}");
+    }
+
+    #[test]
+    fn only_the_current_places_references_count_while_one_is_staged() {
+        // Worldspace 0xA: exterior cell 0xE1 and its persistent cell 0xE0; worldspace 0xB:
+        // 0xE2; interiors 0x11 and 0x12.
+        let world_of = |c: u32| match c {
+            0xE0 | 0xE1 => Some(0xA),
+            0xE2 => Some(0xB),
+            _ => None,
+        };
+        let outside = crate::Location { world: 0xA, interior: None };
+        assert!(in_place(&outside, Some(0xE1), world_of));
+        assert!(in_place(&outside, Some(0xE0), world_of), "the worldspace's persistent cell is outside");
+        assert!(!in_place(&outside, Some(0x11), world_of), "the interior staged behind a door");
+        assert!(!in_place(&outside, Some(0xE2), world_of), "another worldspace");
+        // Inside 0x11, entered from worldspace 0xA, which `Location::world` keeps naming.
+        let inside = crate::Location { world: 0xA, interior: Some(0x11) };
+        assert!(in_place(&inside, Some(0x11), world_of));
+        assert!(!in_place(&inside, Some(0x12), world_of), "another interior staged behind a door");
+        assert!(!in_place(&inside, Some(0xE1), world_of), "the exterior staged behind the door out");
+        assert!(in_place(&outside, None, world_of) && in_place(&inside, None, world_of), "a reference with no cell");
     }
 }

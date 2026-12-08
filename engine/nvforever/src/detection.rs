@@ -754,8 +754,8 @@ type Watched = (&'static ActorRig, &'static GlobalTransform, &'static InheritedV
 
 /// The light sources, the camera and the worldspace's records.
 type Scene<'w, 's> = (
-    Query<'w, 's, (&'static PointLight, &'static GlobalTransform, &'static InheritedVisibility), NotFlashlight>,
-    Query<'w, 's, (&'static SpotLight, &'static GlobalTransform, &'static InheritedVisibility), NotFlashlight>,
+    Query<'w, 's, (Entity, &'static PointLight, &'static GlobalTransform, &'static InheritedVisibility), NotFlashlight>,
+    Query<'w, 's, (Entity, &'static SpotLight, &'static GlobalTransform, &'static InheritedVisibility), NotFlashlight>,
     Query<'w, 's, &'static GlobalTransform, With<PlayerCamera>>,
     Option<Res<'w, WorldData>>,
     Option<Res<'w, crate::coop::LitPuppets>>,
@@ -817,7 +817,8 @@ fn measure(
     (sfx, visuals): (Option<Res<Sfx>>, Option<Res<ShotVisuals>>),
     // Co-op puppets (coop.rs) are other players: on the host, targets as the player is
     // (their actors' AI is off, so they watch nobody); elsewhere, not measured at all.
-    actors: Query<(Watched, Has<crate::coop::Puppet>)>,
+    // The staged place's actors and lights (behind a seamless door) take no part.
+    (actors, staged): (Query<(Entity, Watched, Has<crate::coop::Puppet>)>, crate::world::StagedHold),
     (point_lights, spot_lights, camera, world, lit_puppets): Scene,
     mut gauges: Option<ResMut<nvf_play::sneak_gauges::SneakGauges>>,
     mut cover: Option<ResMut<nvf_play::sound_cover::SoundCover>>,
@@ -885,7 +886,8 @@ fn measure(
     let exterior = location.as_deref().is_none_or(|l| l.interior.is_none());
     let reach = settings.max_distance(exterior) as f32;
 
-    // Who takes part: the player and the living actors of the loaded area (drawn).
+    // Who takes part: the player and the living actors of the loaded area (drawn), not the
+    // staged place's (`world::in_staged_place`).
     let motion = |id: u32, feet: [f32; 3], last: &mut HashMap<u32, ([f32; 3], f32)>| -> f32 {
         let speed = match last.get(&id) {
             Some(&(p, t)) if now > t => distance([p[0], p[1], 0.0], [feet[0], feet[1], 0.0]) / (now - t),
@@ -949,8 +951,8 @@ fn measure(
     // The drawn bodies (dying or dead), measured from the player's camera alone for
     // GetLineOfSight ([`bodies_seen`]), at the point the camera looks for.
     let mut bodies: Vec<(u32, [f32; 3])> = Vec::new();
-    for ((rig, g, vis, dying, corpse, name), puppet) in &actors {
-        if !vis.get() || (puppet && !rt.game.is_coop_actor(FormId(rig.reference))) {
+    for (e, (rig, g, vis, dying, corpse, name), puppet) in &actors {
+        if !vis.get() || (puppet && !rt.game.is_coop_actor(FormId(rig.reference))) || crate::world::in_staged_place(&staged, e) {
             continue;
         }
         if dying || corpse || rt.game.is_dead(FormId(rig.reference)) {
@@ -988,13 +990,13 @@ fn measure(
 
     // The light sources that are on: game-space centre, radius, strength.
     let mut lights = Vec::new();
-    for (l, g, v) in &point_lights {
-        if v.get() {
+    for (e, l, g, v) in &point_lights {
+        if v.get() && !crate::world::in_staged_place(&staged, e) {
             lights.push((bevy_to_game(g.translation()).to_array(), l.range, strength(l.color.to_srgba().to_f32_array_no_alpha())));
         }
     }
-    for (l, g, v) in &spot_lights {
-        if v.get() {
+    for (e, l, g, v) in &spot_lights {
+        if v.get() && !crate::world::in_staged_place(&staged, e) {
             lights.push((bevy_to_game(g.translation()).to_array(), l.range, strength(l.color.to_srgba().to_f32_array_no_alpha())));
         }
     }

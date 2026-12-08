@@ -360,6 +360,18 @@ pub struct Activation {
     pub script: Option<FormId>,
 }
 
+/// How [`World::activate_with`] activates.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ActivateOpts {
+    /// The scripted `Activate` function ([`World::activate_scripted`]) rather than the
+    /// actor's own activation ([`World::activate`]).
+    pub scripted: bool,
+    /// A load door reports where it leads ([`Outcome::Teleported`]) but leaves the actor
+    /// where it is: the engine moves it itself when it crosses (seamless doors,
+    /// docs/design/seamless-doors.md) [design, #5771].
+    pub defer_teleport: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Equip {
     /// Aid items and skill books are used up instead of worn.
@@ -1035,6 +1047,17 @@ impl<'a> World<'a> {
     /// or its placed XLOC at `World::lock_read_level`, without materialising it.
     pub fn lock_of(&self, id: FormId) -> Option<LockState> {
         self.own_lock_of(self.lock_source(id))
+    }
+
+    /// Whether `target`'s lock stops `actor` now ([`World::lock_of`]), as [`World::activate`]
+    /// decides: locked, and `actor` not carrying the key that opens it (a player who ignores
+    /// keys, [`World::set_player_ignores_keys`], carries none). Read from the state `actor`
+    /// has: one never read yet carries nothing.
+    pub fn locked_against(&self, actor: FormId, target: FormId) -> bool {
+        let Some(l) = self.lock_of(target).filter(|l| l.locked) else { return false };
+        let skip_key = actor == FormId::PLAYER_REF && self.player_ignores_keys;
+        let carried = |k| self.peek(actor).and_then(|s| s.inventory.as_ref()).is_some_and(|inv| inv.count(k) > 0);
+        !l.key.is_some_and(|k| !skip_key && carried(k))
     }
 
     /// The reference holding the applicable lock. A load door without its own lock
@@ -3047,7 +3070,7 @@ impl<'a> World<'a> {
     /// references out of reach is the engine's job, not this function's. Otherwise the
     /// same as [`World::activate_scripted`].
     pub fn activate(&mut self, actor: FormId, target: FormId) -> Result<Activation, SimError> {
-        self.activate_as(actor, target, false)
+        self.activate_with(actor, target, ActivateOpts::default())
     }
 
     /// `target` is activated by the scripted `Activate` function with `actor` as the
@@ -3058,10 +3081,12 @@ impl<'a> World<'a> {
     /// activation gave 1 more; dropped stacks of 2 and 3 stimpaks gave 1 each;
     /// documented: GECK wiki Activate notes the loss of a stack]
     pub fn activate_scripted(&mut self, actor: FormId, target: FormId) -> Result<Activation, SimError> {
-        self.activate_as(actor, target, true)
+        self.activate_with(actor, target, ActivateOpts { scripted: true, ..ActivateOpts::default() })
     }
 
-    fn activate_as(&mut self, actor: FormId, target: FormId, scripted: bool) -> Result<Activation, SimError> {
+    /// [`World::activate`] or [`World::activate_scripted`], as `opts` say.
+    pub fn activate_with(&mut self, actor: FormId, target: FormId, opts: ActivateOpts) -> Result<Activation, SimError> {
+        let scripted = opts.scripted;
         self.get(actor)?;
         let t = self.get(target)?.clone();
         let base = self.forms.get(self.activation_base_id(t.base));
@@ -3141,10 +3166,12 @@ impl<'a> World<'a> {
                     // [observed in game: leaving Doc Mitchell's house puts the player in
                     // Goodsprings, WastelandNV grid -18,0]
                     let cell = door_cell.map(|c| self.placed.exterior_cell_at(c, tp.pos).unwrap_or(c));
-                    let a = self.get(actor)?;
-                    a.cell = cell;
-                    a.pos = tp.pos;
-                    a.rot = tp.rot;
+                    if !opts.defer_teleport {
+                        let a = self.get(actor)?;
+                        a.cell = cell;
+                        a.pos = tp.pos;
+                        a.rot = tp.rot;
+                    }
                     Outcome::Teleported { to_door: tp.door, cell, pos: tp.pos, rot: tp.rot }
                 }
                 None => {
@@ -3317,3 +3344,7 @@ impl<'a> World<'a> {
 #[cfg(test)]
 #[path = "non_actor_created_tests.rs"]
 mod non_actor_created_tests;
+
+#[cfg(test)]
+#[path = "activate_tests.rs"]
+mod activate_tests;

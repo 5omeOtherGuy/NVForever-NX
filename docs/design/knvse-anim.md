@@ -31,9 +31,12 @@ original game (kNVSE 37) `[observed]`. No kNVSE source is read.
 - **Engine side, slice 2 (built for locomotion, `nvforever` anim_paths.rs):** an actor
   with replacement paths plays from its own copy of the standing set, a file whose stem
   is `mt` + a move's group taking that move; taking the paths back restores the shared
-  set. Still to build: the idles, script-played sequences and first person. The original
-  plan: the locomotion and idle code asks the game for
-  an actor's replacement of a group before taking the set's clip: a per-actor clip
+  set. The replacement clips are read on the read pool first; the actor keeps the set it
+  plays until they are in, a few frames (read in the frame its body was first drawn, three
+  clips took 25 ms of it [observed 2026-12-06, #5771]). Still to build: the idles,
+  script-played sequences and first person. The original plan: the locomotion and idle
+  code asks the game for an actor's replacement of a group before taking the set's clip:
+  a per-actor clip
   set made from the shared one with the replaced moves (`Locomotion::set` is an
   `Arc<ClipSet>` shared per skeleton and body, so a replacement clones it for that
   actor), and a script-played sequence goes through the idle player as a special idle.

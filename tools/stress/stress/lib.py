@@ -23,19 +23,22 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tools" / "smoke"))
 
 from smoke.expect import clean  # noqa: E402
-from smoke.runner import LOCKED_NOTE, Locks, aid_free_environ, default_lock_paths, session_locked  # noqa: E402
+from smoke.runner import LOCKED_NOTE, MUTE, Locks, aid_free_environ, default_lock_paths, session_locked  # noqa: E402
 from smoke.stacks import dump as dump_stacks  # noqa: E402
 
 EXE_NAME = "nvforever.exe" if os.name == "nt" else "nvforever"
 TOOL_NAME = "fnvtool.exe" if os.name == "nt" else "fnvtool"
 
 # Every stress launch: invulnerable, unseen, script boxes closed, nothing that stops the
-# run (nvf-play stress.rs), and no message boxes.
+# run (nvf-play stress.rs), and muted as every smoke game (the output device plays
+# silence while the sound runs on as heard, engine/nvf-play/src/audio_out.rs; a launch's
+# own aids can set it to "0"); and no message boxes.
 BASE_AIDS = {
     "NVF_PLAY_TEST_GOD": "1",
     "NVF_PLAY_TEST_UNSEEN": "1",
     "NVF_PLAY_TEST_SCRIPT_MENUS": "0.05",
     "NVF_PLAY_TEST_STRESS": "1",
+    MUTE: "1",
 }
 BASE_ARGS = ["--play", "--no-messages"]
 

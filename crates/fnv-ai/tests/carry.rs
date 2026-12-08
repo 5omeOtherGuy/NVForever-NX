@@ -5486,6 +5486,24 @@ fn an_actor_whose_walk_starts_away_from_the_player_is_left_to_the_low_process() 
     assert!(dist(s.feet(R_TRAVEL), [5250.0, 5250.0, 50.0]) < 5.0);
 }
 
+/// #5771: an actor of a place loaded ahead behind a seamless door, the player still on
+/// this side, is put at its package's place only when its walk ends out of the player's
+/// sight: one whose walk ends where the player can see walks it, so nobody appears there.
+#[test]
+fn ahead_of_the_player_a_walk_ending_in_sight_is_walked_not_skipped() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_TRAVEL]);
+    let actor = FormId(R_TRAVEL);
+    // In A, walking to B, where the player is: left where it is.
+    assert_eq!(s.ai.arrive_unseen(&mut s.game, &s.nav, actor, &|p| p.space == A, &|p| p.space != B), None);
+    assert!(dist(s.feet(R_TRAVEL), START) < 1.0);
+    assert_eq!(s.ai.agents[&actor].walker.travelled, 0.0);
+    // B out of sight: put there, as on arrival.
+    let arr = s.ai.arrive_unseen(&mut s.game, &s.nav, actor, &|p| p.space == A, &|p| p.space == B).expect("put at its place");
+    assert_eq!((arr.from.space, arr.to.space, arr.walks), (A, B, 1));
+    assert!(dist(s.feet(R_TRAVEL), [5250.0, 5250.0, 50.0]) < 5.0);
+}
+
 /// An actor whose package's place is the player (a hunter, a hit squad) is not put
 /// beside the player on arrival (coordinator review of #1269).
 #[test]

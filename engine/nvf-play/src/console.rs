@@ -2066,6 +2066,7 @@ fn click(
     free_cam: Res<crate::free_cam::FreeCam>,
     (mut wheel, mut wheel_px): (MessageReader<MouseWheel>, Local<f32>),
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
+    place: crate::activate::PickPlace,
 ) {
     let mouse = mouse.snapshot();
     // The player's tweak: a click never picks the player [design: docs/design/tweaks.md].
@@ -2126,7 +2127,7 @@ fn click(
         let g = space::to_game(o);
         info!("console: the ray from the free camera at ({:.0}, {:.0}, {:.0})", g[0], g[1], g[2]);
     }
-    let Under { hits, bounds, choice, .. } = pick_under(o, d, CLICK_REACH, phys.map(|p| p.into_inner()), &visuals, pickable);
+    let Under { hits, bounds, choice, .. } = pick_under(o, d, CLICK_REACH, phys.map(|p| p.into_inner()), &visuals, pickable, place.get(&sim));
     match choice {
         // Clicking the selected reference again unselects it.
         Some(p) if c.selected == Some(p.form_id) => {
@@ -2166,8 +2167,10 @@ pub struct Under {
 
 /// The reference a ray from `o` along `d` (Bevy space) picks within `reach` game units:
 /// the first collision hit, else the render bounds it enters, as the console's click and
-/// the crosshair pick.
-pub fn pick_under(o: Vec3, d: Vec3, reach: f32, phys: Option<&mut PhysState>, visuals: &crate::PickVisuals, pickable: impl Fn(u32) -> bool + Copy) -> Under {
+/// the crosshair pick. With `place` (a seamless door holds a second place live,
+/// [`crate::activate::PickPlace`]) only the current place's render bounds count, as for
+/// the crosshair; the collision hits are the current place's physics world's alone.
+pub fn pick_under(o: Vec3, d: Vec3, reach: f32, phys: Option<&mut PhysState>, visuals: &crate::PickVisuals, pickable: impl Fn(u32) -> bool + Copy, place: Option<crate::activate::InPlace>) -> Under {
     let (eye, dir) = (space::to_game(o), {
         let p = space::to_game(o + d);
         let e = space::to_game(o);
@@ -2194,7 +2197,7 @@ pub fn pick_under(o: Vec3, d: Vec3, reach: f32, phys: Option<&mut PhysState>, vi
     let hit = hits.iter().find(|(f, _)| f.is_none_or(pickable)).map(|&(form_id, distance)| RayHit { form_id, distance });
     let bounds: Vec<(u32, f32)> = visuals
         .iter()
-        .filter(|(_, _, _, v)| v.get())
+        .filter(|(r, _, _, v)| v.get() && place.is_none_or(|p| p.holds(r.0)))
         .filter_map(|(r, aabb, gt, _)| {
             let t = gt.affine();
             let (ce, he) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));

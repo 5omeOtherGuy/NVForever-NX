@@ -530,7 +530,7 @@ fn open(
     (words, refusals): (Res<Words>, Res<RefusalWords>),
     mut stats: ResMut<WaitStats>,
     mut script: Option<ResMut<ScriptState>>,
-    locks: Option<Res<ControlLocks>>,
+    (locks, crossing): (Option<Res<ControlLocks>>, Option<Res<crate::seamless::fade::Held>>),
     lock_stats: Option<ResMut<LockStats>>,
     (phys, location, actors, mut corner): (Res<crate::phys::PhysState>, Res<crate::Location>, Res<crate::hitvol::HitVolumes>, Option<ResMut<crate::corner_messages::CornerMessages>>),
 ) {
@@ -538,9 +538,11 @@ fn open(
     let Some(asked) = requests.read().last().copied() else { return };
     let by_script = asked.sleep.is_some();
     if !by_script && locks.is_some_and(|l| l.pipboy) {
-        info!("wait menu: stays shut, a script has disabled the player's controls (Pip-Boy)");
+        // The crossing's own hold (`seamless::fade::HELD`) is not a script's lock (#5771).
+        let by = crate::seamless::fade::lock_holder(crossing.as_deref(), group::PIPBOY);
+        info!("wait menu: stays shut, {} (Pip-Boy)", by.why());
         stats.refused += 1;
-        if let Some(mut s) = lock_stats {
+        if let (Some(mut s), crate::seamless::fade::LockHolder::Script) = (lock_stats, by) {
             s.held[group::PIPBOY] += 1;
         }
         return;

@@ -27,6 +27,11 @@ AID_PREFIXES = ("NVF_PLAY_TEST_", "NVF_PLAY_DEBUG_", "NVF_PLAY_AIDS_")
 # before the world can take them (engine/nvf-play/src/pause.rs WorldAidClock). Set for
 # every `--play` launch; a scenario can set it to "0" for the old clock.
 FROM_SCRIPTS = "NVF_PLAY_AIDS_FROM_SCRIPTS"
+# Every game launch plays silence (the owner, 2026-12-05: the tests start with the game
+# muted): the game gives its output device zeros while every sound still plays, ends, is
+# logged and is measured as heard (engine/nvf-play/src/audio_out.rs). `run --audible`
+# (Env.audible) leaves it out; a scenario can set it to "0" to be heard.
+MUTE = "NVF_PLAY_TEST_MUTE"
 OWNER = "smoke-owner.txt"
 
 
@@ -520,6 +525,8 @@ class Env:
     fnvtool: Path | None
     say: object = print
     masters: list[str] = field(default_factory=list)
+    # `run --audible`: the games are heard (no MUTE).
+    audible: bool = False
 
 
 LOCKED_NOTE = ("the Windows session was locked (LogonUI.exe running): frames wait 300-500 ms to be shown "
@@ -548,11 +555,14 @@ def aid_free_environ(extra: dict[str, str]) -> dict[str, str]:
     return env
 
 
-def game_env(launch: Launch) -> dict[str, str]:
-    """The test aids a game launch runs with: its own, and FROM_SCRIPTS on for `--play`."""
+def game_env(launch: Launch, audible: bool = False) -> dict[str, str]:
+    """The test aids a game launch runs with: its own, FROM_SCRIPTS on for `--play`, and
+    MUTE on unless the run is `audible`."""
     env = dict(launch.env)
     if "--play" in launch.args:
         env.setdefault(FROM_SCRIPTS, "1")
+    if not audible:
+        env.setdefault(MUTE, "1")
     return env
 
 
@@ -658,7 +668,7 @@ def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | Non
     started = time.monotonic()
     if launch.kind == GAME:
         aids = {}
-        for key, value in game_env(launch).items():
+        for key, value in game_env(launch, env.audible).items():
             expanded = expand_game_value(value)
             if expanded is None:
                 return None, f"{key}: needs {value}", 0.0

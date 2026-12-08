@@ -2,6 +2,7 @@
 //! references; unload cells that fall out of range.
 
 use crate::fade::CellFade;
+use crate::place_layers::{self, Layered, PlaceRoot, PlaceSlots, Slot};
 use crate::terrain::{prepare_terrain, TerrainCtx, TerrainMaterials, TerrainPrep};
 use crate::water::{cell_water_center, water_material, WaterCtx};
 use bevy::math::Affine3A;
@@ -17,6 +18,7 @@ use nvf_assets::actor::{ActorCtx, ActorParts};
 use nvf_assets::model::{ModelCtx, PreparedModel};
 use nvf_assets::{nif_material, NifMaterial};
 use nvf_play::{RefVisual, RenderCell};
+use nvf_play::seamless::{PlaceSwap, StageEvent, StagedRender};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::path::{Path, PathBuf};
@@ -207,6 +209,31 @@ pub fn enabled(lo: &LoadOrder, schema: &EsmSchema, p: &Placement, depth: usize) 
 #[derive(Component)]
 pub struct WorldRoot;
 
+/// [design, #5771] The second world root, seamless doors': the staged place (the far side
+/// of the door near the player, drawn ahead) hangs under it as the current place hangs
+/// under [`WorldRoot`]. A crossing trades the two markers ([`apply_place_swap`]): every
+/// system that looks the world root up each frame follows the current place, and each
+/// place's entities stay where they are.
+#[derive(Component)]
+pub struct StagedRoot;
+
+/// [design, #5771] What tells the staged place's entities from the current place's: the
+/// staged root while it holds anything, and the links up to it ([`in_staged_place`]).
+pub(crate) type StagedHold<'w, 's> = (Query<'w, 's, Entity, (With<StagedRoot>, With<Children>)>, Query<'w, 's, &'static ChildOf>);
+
+/// [design, #5771] Whether `e` hangs under the staged root: the far side of a seamless door,
+/// drawn ahead, where the player is not. Unloaded, as without seamless doors, its actors
+/// would be measured, fought and heard by nobody here and its lights would light nobody
+/// here; drawn ahead, they stand at their own place's coordinates, which another place's
+/// can share (the Bison Steve hotel's two floors), so what measures who is here leaves
+/// them out (`detection.rs`, `npc_combat.rs`, `use_weapon.rs`, `anim_sounds.rs`).
+pub(crate) fn in_staged_place((root, parents): &StagedHold, e: Entity) -> bool {
+    root.single().is_ok_and(|s| crate::particles::under(e, parents, s))
+}
+
+/// The key of an interior's one cell in [`Streamer::loaded`].
+pub(crate) const INTERIOR_KEY: (i32, i32) = (i32::MIN, i32::MIN);
+
 #[derive(Component)]
 pub struct CellEntity;
 
@@ -275,6 +302,12 @@ pub struct Streamer {
     pub travels: u64,
 }
 
+/// [design, #5771] The staged place's streamer (seamless doors): its place fields hold
+/// the place drawn ahead under [`StagedRoot`] ([`stream_staged`]); a crossing trades them
+/// with the current [`Streamer`]'s ([`Streamer::swap_place`]).
+#[derive(Resource)]
+pub struct StagedStreamer(pub Streamer);
+
 /// `base` drawn with the model `path` (a DMDL replacement model) instead of its own.
 pub fn base_object_with_model(base: BaseObject, path: &str) -> BaseObject {
     BaseObject { world_model: Some(path.to_string()), ..base }
@@ -299,6 +332,76 @@ impl Streamer {
             None if self.loaded.contains_key(&c) => 1.0,
             None => 0.0,
         }
+    }
+
+    /// Cells around the camera, or a door's arrival outdoors, still to draw: 0 once settled;
+    /// an interior not loaded yet is 1.
+    pub fn cells_to_draw(&self) -> u32 {
+        if self.settled {
+            return 0;
+        }
+        if self.interior.is_some() {
+            return u32::from(self.loaded.is_empty());
+        }
+        let Some(c) = self.arrival.or(self.centre) else { return 1 };
+        let r = self.radius;
+        let missing = (-r..=r).flat_map(|dx| (-r..=r).map(move |dy| (c.0 + dx, c.1 + dy))).filter(|k| !self.loaded.contains_key(k)).count();
+        u32::try_from(missing).unwrap_or(u32::MAX)
+    }
+
+    /// [design, #5771] A streamer for the staged place: this one's settings (radius, fade
+    /// time, cells per frame, hidden models, light scale, the references other systems
+    /// draw, destroyed references' models, the travel count) and no place: nothing loaded,
+    /// fading, spawning or dying, a fresh read-ahead, not settled, no interior, centre or
+    /// arrival, no actor waiting, an empty cell buffer, no co-op area, counts at zero.
+    pub fn staged_copy(&self) -> Streamer {
+        Streamer {
+            radius: self.radius,
+            loaded: HashMap::new(),
+            fades: HashMap::new(),
+            fade_secs: self.fade_secs,
+            settled: false,
+            arrival: None,
+            per_frame: self.per_frame,
+            spawning: HashMap::new(),
+            dying: Vec::new(),
+            ahead: ReadAhead::default(),
+            hide: self.hide.clone(),
+            interior: None,
+            light_scale: self.light_scale,
+            managed: self.managed.clone(),
+            manage_actors: self.manage_actors,
+            stats: StreamStats::default(),
+            buffer: Default::default(),
+            centre: None,
+            waiting: Vec::new(),
+            model_overrides: self.model_overrides.clone(),
+            coop_areas: Vec::new(),
+            travels: self.travels,
+        }
+    }
+
+    /// [design, #5771] Trade places with `other` at a seamless crossing: the fields that
+    /// hold the place drawn (those [`Streamer::staged_copy`] leaves empty) are swapped; the
+    /// settings and counts stay with each streamer. The cells waiting for their models start
+    /// their wait again: the staged place waits by the real clock ([`stream_staged`]), the
+    /// current place by the game's.
+    pub fn swap_place(&mut self, other: &mut Streamer) {
+        use std::mem::swap;
+        swap(&mut self.loaded, &mut other.loaded);
+        swap(&mut self.fades, &mut other.fades);
+        swap(&mut self.settled, &mut other.settled);
+        swap(&mut self.arrival, &mut other.arrival);
+        swap(&mut self.spawning, &mut other.spawning);
+        swap(&mut self.dying, &mut other.dying);
+        swap(&mut self.ahead, &mut other.ahead);
+        self.ahead.waiting.clear();
+        other.ahead.waiting.clear();
+        swap(&mut self.interior, &mut other.interior);
+        swap(&mut self.buffer, &mut other.buffer);
+        swap(&mut self.centre, &mut other.centre);
+        swap(&mut self.waiting, &mut other.waiting);
+        swap(&mut self.coop_areas, &mut other.coop_areas);
     }
 }
 
@@ -377,9 +480,15 @@ pub fn bevy_to_game(p: Vec3) -> Vec3 {
 /// The parent has only `World` under it and stays identity: particles.rs and shot_fx.rs read
 /// `World`'s local matrix as the game-to-Bevy conversion. What is directly under `World` stays
 /// so (nav.rs `show_actor` finds a driven body by its parent being `World`).
+///
+/// `Staged world` under `Staged world parent` is the second root, the same way
+/// ([`StagedRoot`], seamless doors, #5771). Each root carries the layer slot of the place
+/// under it ([`PlaceRoot`]): A for both until a place is staged.
 pub fn setup_root(mut commands: Commands) {
     let parent = commands.spawn((Name::new("World parent"), Transform::IDENTITY, Visibility::default())).id();
-    commands.spawn((Name::new("World"), WorldRoot, game_to_bevy(), Visibility::default(), ChildOf(parent)));
+    commands.spawn((Name::new("World"), WorldRoot, PlaceRoot { slot: Slot::A }, game_to_bevy(), Visibility::default(), ChildOf(parent)));
+    let parent = commands.spawn((Name::new("Staged world parent"), Transform::IDENTITY, Visibility::default())).id();
+    commands.spawn((Name::new("Staged world"), StagedRoot, PlaceRoot { slot: Slot::A }, game_to_bevy(), Visibility::default(), ChildOf(parent)));
 }
 
 /// [`stream`]'s actor resources and the frame's pace, as one parameter (a system takes at
@@ -428,7 +537,7 @@ pub fn stream(
             let s = &mut *streamer;
             let e = load_cell(&mut commands, &world, CellKey::Interior(id), &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors, s);
             commands.entity(root).add_child(e);
-            streamer.loaded.insert((i32::MIN, i32::MIN), e);
+            streamer.loaded.insert(INTERIOR_KEY, e);
             streamer.stats.cells_loaded += 1;
             streamer.stats.load_ms += t0.elapsed().as_secs_f64() * 1000.0;
             // The interior is its one cell: in once it is loaded (travellers in it wait
@@ -440,8 +549,59 @@ pub fn stream(
     }
     let g = bevy_to_game(cam.translation());
     let centre = streamer.arrival.unwrap_or_else(|| cell_of(g.x, g.y));
+    // Before the start square is in (or behind a loading screen) cells are drawn whole in
+    // the frame they load, as before; after it, over frames within a time budget, hidden
+    // until all their references are in, then faded in (module docs of `CellSpawn`).
+    let deadline = frame_start + if paced { pace.time(SPAWN_BUDGET) } else { LOADING_SCREEN_FRAME };
+    let frame = CellFrame { start: frame_start, deadline, budgeted: paced, behind_screen, pool_start };
+    let radius = streamer.radius;
+    stream_cells(&mut commands, &world, &mut streamer, root, (centre, radius), frame, &time, &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors);
+    if paced {
+        pace.spent(frame_start.elapsed());
+    }
+    crate::profile::actor_spawns(streamer.stats.actors.equipment_spawns - before.0, streamer.stats.actors.record_spawns - before.1);
+}
+
+/// What [`stream_cells`] may spend of the frame: from `start`, until `deadline` when
+/// `budgeted` (after the start square is in, not behind a loading screen; otherwise cells
+/// are drawn whole in the frame they load); `behind_screen`: a loading screen hides the
+/// frame (as many cells as fit in its loading time); `pool_start`: the cells are the
+/// start's, which wait for the read pool ([`start_pool_cells`]).
+#[derive(Clone, Copy)]
+struct CellFrame {
+    start: std::time::Instant,
+    deadline: std::time::Instant,
+    budgeted: bool,
+    behind_screen: bool,
+    pool_start: bool,
+}
+
+/// The exterior cells within `r` steps of `centre` drawn by `streamer` under `root`: those
+/// beyond one more step unloaded (faded out first), the ring beyond read ahead
+/// ([`read_ahead`]), the cells under way spawned on and the missing ones begun once their
+/// models are prepared (or after waiting [`MAX_WAIT_SECS`]), nearest first, as `frame`
+/// allows; settled once every cell wanted is in. [`stream`] runs it for the current place
+/// around the camera (or a travel's arrival), [`stream_staged`] for the staged place
+/// around the far door's arrival (#5771).
+#[allow(clippy::too_many_arguments)]
+fn stream_cells(
+    commands: &mut Commands,
+    world: &WorldData,
+    streamer: &mut Streamer,
+    root: Entity,
+    (centre, r): ((i32, i32), i32),
+    frame: CellFrame,
+    time: &Time,
+    models: &mut ModelCtx,
+    terrain: &mut TerrainMaterials,
+    water: &mut WaterCtx,
+    trees: &mut crate::tree::TreeCtx,
+    grass: &mut crate::grass::GrassCtx,
+    emittance: &mut crate::emittance::EmittanceState,
+    actors: &mut Option<ActorDraw<'_, '_>>,
+) {
+    let CellFrame { start: frame_start, deadline, budgeted, behind_screen, pool_start } = frame;
     streamer.centre = Some(centre);
-    let r = streamer.radius;
     let want: HashSet<(i32, i32)> =
         (-r..=r).flat_map(|dx| (-r..=r).map(move |dy| (centre.0 + dx, centre.1 + dy))).collect();
     let steps = |c: &(i32, i32)| (c.0 - centre.0).abs().max((c.1 - centre.1).abs());
@@ -454,13 +614,13 @@ pub fn stream(
         if fading {
             streamer.fades.entry(c).or_insert(CellFade::new(1.0, true)).leaving = true;
         } else if let Some(e) = streamer.loaded.remove(&c) {
-            retire(&mut commands, &mut streamer.dying, e);
+            retire(commands, &mut streamer.dying, e);
         }
     }
     let gone: Vec<(i32, i32)> = streamer.spawning.keys().filter(|c| steps(c) > r + 1).copied().collect();
     for c in gone {
         if let Some(sp) = streamer.spawning.remove(&c) {
-            retire(&mut commands, &mut streamer.dying, sp.entity);
+            retire(commands, &mut streamer.dying, sp.entity);
         }
     }
     // Cells wanted again while fading out fade back in.
@@ -480,7 +640,7 @@ pub fn stream(
     for c in gone {
         streamer.fades.remove(&c);
         if let Some(e) = streamer.loaded.remove(&c) {
-            retire(&mut commands, &mut streamer.dying, e);
+            retire(commands, &mut streamer.dying, e);
         }
     }
 
@@ -489,14 +649,9 @@ pub fn stream(
     let tile = terrain.settings.tile;
     {
         let _span = info_span!("world::cell_read_ahead").entered();
-        read_ahead(&world, &mut streamer, centre, r + 1, tile, &mut models);
+        read_ahead(world, streamer, centre, r + 1, tile, models);
     }
 
-    // Before the start square is in (or behind a loading screen) cells are drawn whole in
-    // the frame they load, as before; after it, over frames within a time budget, hidden
-    // until all their references are in, then faded in (module docs of `CellSpawn`).
-    let budgeted = streamer.settled && !behind_screen;
-    let deadline = frame_start + if budgeted { pace.time(SPAWN_BUDGET) } else { LOADING_SCREEN_FRAME };
     // Cells under way first, nearest first.
     let mut order: Vec<(i32, i32)> = streamer.spawning.keys().copied().collect();
     order.sort_by_key(|c| steps(c) * 1000 + (c.0 - centre.0).abs() + (c.1 - centre.1).abs());
@@ -508,22 +663,22 @@ pub fn stream(
         let t0 = std::time::Instant::now();
         let s = &mut *streamer;
         // What is left of its start first (terrain quadrants, grass), then its references.
-        let started = sp.start(&mut commands, &world, &mut models, &mut terrain, &mut grass, budgeted, || budgeted && std::time::Instant::now() >= deadline);
+        let started = sp.start(commands, world, models, terrain, grass, budgeted, || budgeted && std::time::Instant::now() >= deadline);
         if started {
             let _span = info_span!("world::cell_refs").entered();
             let (e, origin) = (sp.entity, sp.origin);
             spawn_until(&sp.refs, &mut sp.next, budgeted.then_some(deadline), |r| {
-                spawn_ref(&mut commands, &world, e, origin, r, &mut models, &mut water, &mut trees, &mut emittance, &mut actors, s)
+                spawn_ref(commands, world, e, origin, r, models, water, trees, emittance, actors, s)
             });
         }
         // All in but its grass, still on a read thread: the cell waits for it.
-        let done = started && sp.next >= sp.refs.len() && sp.grown(&mut commands, &mut grass, &mut models);
+        let done = started && sp.next >= sp.refs.len() && sp.grown(commands, grass, models);
         sp.ms += t0.elapsed().as_secs_f64() * 1000.0;
         sp.frames += 1;
         if !done {
             streamer.spawning.insert(c, sp);
         } else {
-            finish_cell(&mut commands, &mut streamer, c, sp, fading);
+            finish_cell(commands, streamer, c, sp, fading);
         }
     }
 
@@ -539,7 +694,7 @@ pub fn stream(
             break;
         }
         // Drawn once its models are prepared (read ahead), or after waiting long enough.
-        let ready = cell_ready(&world, &mut streamer.ahead, c, &mut models);
+        let ready = cell_ready(world, &mut streamer.ahead, c, models);
         let since = *streamer.ahead.waiting.entry(c).or_insert(now);
         let pool_wait = (pool_start && !budgeted).then(|| streamer.ahead.start.waited(frame_start));
         let forced = !ready && wait_over(budgeted, now - since, pool_wait);
@@ -558,23 +713,23 @@ pub fn stream(
         let s = &mut *streamer;
         let (e, refs, origin, start) = {
             let _span = info_span!("world::cell_start").entered();
-            begin_cell(&mut commands, &world, CellKey::Exterior(c), prep, tile, &mut models, &mut terrain, &mut water, budgeted, s)
+            begin_cell(commands, world, CellKey::Exterior(c), prep, tile, models, terrain, water, budgeted, s)
         };
         commands.entity(root).add_child(e);
         let mut sp = CellSpawn { entity: e, refs, next: 0, origin, ms: 0.0, frames: 1, start, grass: None };
-        let started = sp.start(&mut commands, &world, &mut models, &mut terrain, &mut grass, budgeted, || budgeted && std::time::Instant::now() >= deadline);
+        let started = sp.start(commands, world, models, terrain, grass, budgeted, || budgeted && std::time::Instant::now() >= deadline);
         if started {
             let _span = info_span!("world::cell_refs").entered();
             spawn_until(&sp.refs, &mut sp.next, budgeted.then_some(deadline), |r| {
-                spawn_ref(&mut commands, &world, e, origin, r, &mut models, &mut water, &mut trees, &mut emittance, &mut actors, s)
+                spawn_ref(commands, world, e, origin, r, models, water, trees, emittance, actors, s)
             });
         }
-        let done = started && sp.next >= sp.refs.len() && sp.grown(&mut commands, &mut grass, &mut models);
+        let done = started && sp.next >= sp.refs.len() && sp.grown(commands, grass, models);
         sp.ms = t0.elapsed().as_secs_f64() * 1000.0;
         if !done {
             streamer.spawning.insert(c, sp);
         } else {
-            finish_cell(&mut commands, &mut streamer, c, sp, fading);
+            finish_cell(commands, streamer, c, sp, fading);
         }
     }
     if !streamer.settled && want.iter().all(|c| streamer.loaded.contains_key(c)) {
@@ -584,10 +739,119 @@ pub fn stream(
             info!("{line}");
         }
     }
-    if budgeted {
-        pace.spent(frame_start.elapsed());
+}
+
+/// [design, #5771] The staged place's cells outdoors: those within this many steps of the
+/// far door's arrival (3 x 3), what a cut shows first around the player; the cells beyond
+/// stream in once it is the current place.
+const STAGED_RADIUS: i32 = 1;
+
+/// [design, #5771] Draw the staged place (seamless doors) under [`StagedRoot`]: outdoors
+/// its cells within [`STAGED_RADIUS`] of the far door's arrival, as the current place's
+/// are drawn ([`stream_cells`]); an interior over frames ([`stream_staged_interior`]).
+/// Always budgeted, each cell hidden until it is all in, with half the frame's spawn
+/// budget, and only while the current place is settled and spawns nothing (it comes
+/// first), no loading screen is up and the render side took the staging
+/// ([`stage_events`]); while a crossing holds the screen black for it, with the whole budget
+/// whatever the current place does (nothing of it is seen then). What a release retired is
+/// despawned in slices meanwhile. Its clock is real time, as the crossing's: a held black
+/// stops the game's clock (nvf-play `pause::freeze_picture`), and the place it waits for
+/// must still come in.
+#[allow(clippy::too_many_arguments)]
+pub fn stream_staged(
+    mut commands: Commands,
+    world: Res<WorldData>,
+    (streamer, mut staged, place, render): (Res<Streamer>, ResMut<StagedStreamer>, Res<nvf_play::seamless::Staged>, Res<StagedRender>),
+    root: Query<Entity, With<StagedRoot>>,
+    mut models: ModelCtx,
+    mut terrain: TerrainMaterials,
+    mut water: WaterCtx,
+    mut trees: crate::tree::TreeCtx,
+    mut grass: crate::grass::GrassCtx,
+    mut emittance: ResMut<crate::emittance::EmittanceState>,
+    time: Res<Time<Real>>,
+    (actor_world, sim, mut ahead, pace): StreamActors,
+    mut actor_parts: ResMut<ActorParts>,
+    loading: Option<Res<nvf_play::loading::Loading>>,
+    children: Query<&Children>,
+) {
+    let s = &mut staged.0;
+    despawn_dying_up_to(&mut commands, &mut s.dying, &children, (pace.count(DESPAWN_PER_FRAME) / 2).max(1));
+    let (Some(p), Ok(root)) = (place.place.as_ref(), root.single()) else { return };
+    let holding = place.crossing.is_some_and(|c| c.swapped.is_none());
+    if render.dest != Some(p.link.dest) || (!holding && (!streamer.settled || !streamer.spawning.is_empty())) || loading.is_some_and(|l| l.active()) {
+        return;
     }
-    crate::profile::actor_spawns(streamer.stats.actors.equipment_spawns - before.0, streamer.stats.actors.record_spawns - before.1);
+    let frame_start = std::time::Instant::now();
+    let deadline = frame_start + if holding { pace.time(SPAWN_BUDGET) } else { pace.time(SPAWN_BUDGET) / 2 };
+    let before = (s.stats.actors.equipment_spawns, s.stats.actors.record_spawns);
+    let mut actors = actor_world.as_deref().map(|w| (w, &mut *actor_parts, sim.as_deref().map(|s| &s.world), &mut *ahead));
+    match s.interior {
+        Some(id) => stream_staged_interior(&mut commands, &world, s, root, id, (deadline, time.elapsed_secs_f64()), &mut models, &mut terrain, &mut water, &mut trees, &mut emittance, &mut actors),
+        None => {
+            let [x, y, _] = p.link.arrival.0;
+            let frame = CellFrame { start: frame_start, deadline, budgeted: true, behind_screen: false, pool_start: false };
+            stream_cells(&mut commands, &world, s, root, (cell_of(x, y), STAGED_RADIUS), frame, &time.as_generic(), &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors);
+        }
+    }
+    pace.spent(frame_start.elapsed());
+    crate::profile::actor_spawns(s.stats.actors.equipment_spawns - before.0, s.stats.actors.record_spawns - before.1);
+}
+
+/// [design, #5771] [`stream_staged`] for interior `id`: its references' models read ahead
+/// first ([`read_ahead_interior`], or waited for [`MAX_WAIT_SECS`]), then its one cell
+/// begun hidden under [`INTERIOR_KEY`] and its references spawned until `deadline` each
+/// frame; shown and settled once all are in. Never [`load_cell`], whose whole cell in one
+/// frame would be a hitch in play. `now`: real seconds ([`stream_staged`]).
+#[allow(clippy::too_many_arguments)]
+fn stream_staged_interior(
+    commands: &mut Commands,
+    world: &WorldData,
+    s: &mut Streamer,
+    root: Entity,
+    id: u32,
+    (deadline, now): (std::time::Instant, f64),
+    models: &mut ModelCtx,
+    terrain: &mut TerrainMaterials,
+    water: &mut WaterCtx,
+    trees: &mut crate::tree::TreeCtx,
+    emittance: &mut crate::emittance::EmittanceState,
+    actors: &mut Option<ActorDraw<'_, '_>>,
+) {
+    if s.settled {
+        return;
+    }
+    let t0 = std::time::Instant::now();
+    let mut sp = match s.spawning.remove(&INTERIOR_KEY) {
+        Some(sp) => sp,
+        None => {
+            let ready = read_ahead_interior(world, &mut s.ahead, id, &s.hide, models);
+            let since = *s.ahead.waiting.entry(INTERIOR_KEY).or_insert(now);
+            let forced = !ready && wait_over(true, now - since, None);
+            if !ready && !forced {
+                return;
+            }
+            s.ahead.waiting.remove(&INTERIOR_KEY);
+            s.ahead.listed.remove(&INTERIOR_KEY);
+            s.stats.cells_waited += usize::from(now > since);
+            s.stats.cells_forced += usize::from(forced);
+            let tile = terrain.settings.tile;
+            // An interior has no landscape or grass: no start to take.
+            let (e, refs, origin, start) = begin_cell(commands, world, CellKey::Interior(id), None, tile, models, terrain, water, true, s);
+            commands.entity(root).add_child(e);
+            CellSpawn { entity: e, refs, next: 0, origin, ms: 0.0, frames: 0, start, grass: None }
+        }
+    };
+    let (e, origin) = (sp.entity, sp.origin);
+    spawn_until(&sp.refs, &mut sp.next, Some(deadline), |r| spawn_ref(commands, world, e, origin, r, models, water, trees, emittance, actors, s));
+    sp.ms += t0.elapsed().as_secs_f64() * 1000.0;
+    sp.frames += 1;
+    if sp.next < sp.refs.len() {
+        s.spawning.insert(INTERIOR_KEY, sp);
+        return;
+    }
+    finish_cell(commands, s, INTERIOR_KEY, sp, false);
+    s.settled = true;
 }
 
 /// Spawn the references `refs[*next..]` one at a time with `spawn`, until all are in or,
@@ -917,6 +1181,25 @@ fn read_ahead(world: &WorldData, streamer: &mut Streamer, centre: (i32, i32), ri
     read_ahead_cells(world, ahead, area, |c| loaded.contains_key(c) || spawning.contains_key(c), hide, loaded_models, tile, models);
 }
 
+/// [design, #5771] [`read_ahead`] for interior `id`, whose one cell a staged place spawns
+/// over frames: its references' models listed on the read pool under [`INTERIOR_KEY`],
+/// then asked of the worker threads; whether they are all prepared ([`cell_ready`]). A
+/// cell missing from the index has nothing to read.
+pub(crate) fn read_ahead_interior(world: &WorldData, ahead: &mut ReadAhead, id: u32, hide: &[String], models: &mut ModelCtx) -> bool {
+    if !ahead.listing.contains_key(&INTERIOR_KEY) && !ahead.listed.contains_key(&INTERIOR_KEY) {
+        let Some(cell) = world.index.cells.get(&id) else { return true };
+        let refs = cell.refs.clone();
+        let (lo, schema, index, hide) = (world.lo, world.schema, world.index, hide.to_vec());
+        let task = nvf_assets::read_pool::read_pool().spawn(async move { CellAhead { models: cell_models(lo, schema, index, &refs, &hide, loaded_models), terrain: None, ready: false } });
+        ahead.listing.insert(INTERIOR_KEY, task);
+    }
+    if let Some(a) = ahead.listing.get_mut(&INTERIOR_KEY).and_then(check_ready) {
+        ahead.listing.remove(&INTERIOR_KEY);
+        ahead.listed.insert(INTERIOR_KEY, a);
+    }
+    cell_ready(world, ahead, INTERIOR_KEY, models)
+}
+
 /// The cells a read-ahead covers: those `inner` to `ring` steps from `centre`; `start`:
 /// new readings may begin (otherwise only finished ones are taken in); `deadline`: no new
 /// reading begins and no finished one is looked at past it (the rest wait for a later
@@ -1225,12 +1508,19 @@ pub fn read_ahead_under_hold(
 }
 
 /// Tell the loading screen whether cells around the camera are still to be drawn (runs
-/// after [`stream`]; `travel` has run before it, so a travel sent this frame counts).
+/// after [`stream`]; `travel` has run before it, so a travel sent this frame counts), and a
+/// seamless crossing's black what the place entered still waits for
+/// (`nvf_play::seamless::RenderWait`: the same counts).
 pub fn loading_gate(
     streamer: Res<Streamer>,
     mut loading: ResMut<nvf_play::loading::Loading>,
     gate: Res<crate::pipeline_gate::PipelineGate>,
+    mut wait: ResMut<nvf_play::seamless::RenderWait>,
 ) {
+    let now = nvf_play::seamless::RenderWait { frames: gate.frames(), pipelines: gate.busy_for_travel(), cells: streamer.cells_to_draw() };
+    if *wait != now {
+        *wait = now;
+    }
     let busy = !streamer.settled;
     if loading.render_busy != busy {
         loading.render_busy = busy;
@@ -1385,10 +1675,22 @@ pub fn note_other_cameras(
     }
 }
 
+/// [`travel`]'s part in the layer slots (seamless doors, #5771): the row, the slots, the
+/// current root with its slot, and what a retag walks.
+type TravelSlots<'w, 's> = (
+    Option<Res<'w, nvf_play::seamless::SeamlessSettings>>,
+    Option<ResMut<'w, PlaceSlots>>,
+    Query<'w, 's, (Entity, &'static PlaceRoot), With<WorldRoot>>,
+    Query<'w, 's, &'static Children>,
+    Query<'w, 's, (), Layered>,
+);
+
 /// `nvf_play::Travel` (door teleports): drop the loaded cells, switch between the
 /// worldspace and an interior; streaming reloads around the camera, which the player
 /// systems have moved to the destination. With `--play` this happens behind a loading
-/// screen, which stays until `Streamer::settled` ([`loading_gate`]).
+/// screen, which stays until `Streamer::settled` ([`loading_gate`]). The current root takes
+/// its destination's layer slot ([`place_layers::travel_slot`], seamless doors, #5771: A
+/// with the row off, as before).
 #[allow(clippy::too_many_arguments)]
 pub fn travel(
     mut commands: Commands,
@@ -1399,9 +1701,20 @@ pub fn travel(
     mut lod: ResMut<crate::lod::LodState>,
     args: Res<crate::Args>,
     script: Option<Res<nvf_play::script::ScriptState>>,
+    (seamless, slots, current, children, layered): TravelSlots,
 ) {
     let Some(t) = msgs.read().last().copied() else { return };
     streamer.travels += 1;
+    // [design, #5771] What stays under the root (the player's body) is retagged for its new
+    // slot; the cells despawned below are left out of the walk.
+    if let (Some(mut slots), Ok((root, place))) = (slots, current.single()) {
+        let to = place_layers::travel_slot(t.interior.is_some(), seamless.is_some_and(|s| s.on));
+        if to != place.slot {
+            let cells: HashSet<Entity> = streamer.loaded.values().copied().chain(streamer.spawning.values().map(|sp| sp.entity)).chain(streamer.dying.iter().copied()).collect();
+            place_layers::retag(&mut commands, root, place.slot, to, &children, &layered, |e| cells.contains(&e));
+            slots.current = to;
+        }
+    }
     for (_, e) in streamer.loaded.drain() {
         commands.entity(e).despawn();
     }
@@ -1431,13 +1744,15 @@ pub(crate) fn effective_cell_lighting(world: &WorldData, game: Option<&fnv_game:
 
 type CellLightingKey = (Option<u32>, Option<(u64, u64)>);
 
-/// Reapply interior cell lighting on travel, runtime availability/replacement changes,
-/// or live session lighting edits (`Game::lighting_token` bumped by
-/// `SetCellLightingTemplate`, `SetCellFlag` 8..=16, `SetLightingTemplateTraitNumeric`,
-/// and `SetInteriorLightingTraitNumeric`). Unchanged frames neither resolve fields nor
-/// allocate; edits to unrelated cells/templates leave `SkyState` untouched.
+/// Reapply interior cell lighting on travel or a seamless crossing (#5771), runtime
+/// availability/replacement changes, or live session lighting edits (`Game::lighting_token`
+/// bumped by `SetCellLightingTemplate`, `SetCellFlag` 8..=16,
+/// `SetLightingTemplateTraitNumeric`, and `SetInteriorLightingTraitNumeric`). Unchanged
+/// frames neither resolve fields nor allocate; edits to unrelated cells/templates leave
+/// `SkyState` untouched.
 pub fn cell_lighting(
     mut travels: MessageReader<nvf_play::Travel>,
+    swaps: Option<MessageReader<PlaceSwap>>,
     streamer: Res<Streamer>,
     world: Res<WorldData>,
     script: Option<Res<nvf_play::script::ScriptState>>,
@@ -1446,7 +1761,8 @@ pub fn cell_lighting(
 ) {
     let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
     let key = (streamer.interior, game.map(fnv_game::Game::lighting_token));
-    let travelled = travels.read().count() > 0;
+    let swapped = swaps.is_some_and(|mut s| s.read().count() > 0);
+    let travelled = travels.read().count() > 0 || swapped;
     if *seen == Some(key) && !travelled {
         return;
     }
@@ -1530,9 +1846,10 @@ pub struct CellImageSpaceState {
 ///   when `Game::image_space_sync_token()` advances [hypothesis: docs/spec-notes/world.md §6].
 /// - Does zero work on unchanged frames and resets cleanly on game-instance switches.
 ///
-/// Runs after [`travel`].
+/// Runs after [`travel`]; a seamless crossing (#5771) rebinds as a travel does.
 pub fn cell_image_space(
     mut travels: MessageReader<nvf_play::Travel>,
+    swaps: Option<MessageReader<PlaceSwap>>,
     streamer: Res<Streamer>,
     world: Res<WorldData>,
     script: Option<Res<nvf_play::script::ScriptState>>,
@@ -1564,7 +1881,8 @@ pub fn cell_image_space(
         world: world.world,
         instance_id,
     };
-    let travelled = travels.read().count() > 0;
+    let swapped = swaps.is_some_and(|mut s| s.read().count() > 0);
+    let travelled = travels.read().count() > 0 || swapped;
     let rebind = state.load_key != Some(load_key) || travelled;
     if !rebind && state.trait_rev == trait_rev {
         return;
@@ -1614,6 +1932,231 @@ pub fn cell_image_space(
     if id_changed || sky.image_space != next {
         sky.image_space = next;
         sky.refresh();
+    }
+}
+
+/// [design, #5771] The render side of seamless doors (`--play` only: the messages are
+/// nvf-play's): the staged place drawn under [`StagedRoot`] ([`stream_staged`]), its life
+/// followed ([`stage_events`], [`release_on_travel`]), what it reports
+/// ([`staged_render`]) and a crossing's swap ([`apply_place_swap`]).
+pub struct SeamlessWorldPlugin;
+
+impl Plugin for SeamlessWorldPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<PlaceSlots>()
+            .init_resource::<nvf_play::seamless::RenderWait>()
+            .add_systems(Startup, init_staged_streamer)
+            // The same frame as nvf-play's swap (`seamless::swap`, at the end of
+            // PlaySet::Physics) and its staging, before this frame's streaming.
+            .add_systems(Update, (apply_place_swap, stage_events).chain().after(nvf_play::PlaySet::Physics).before(stream))
+            // The frame `nvf_play::loading` sends the travel (PlaySet::Input), before `travel`.
+            .add_systems(Update, release_on_travel.after(nvf_play::PlaySet::Input).before(travel))
+            .add_systems(Update, (stream_staged.run_if(world_not_held), staged_render).chain().after(stream).after(stage_events))
+            // Once every body of the frame is in and the roots are traded, for the next
+            // frame's hit volumes (nvf-play `hitvol`).
+            .add_systems(PostUpdate, staged_actors);
+    }
+}
+
+/// The staged streamer, empty, with the current one's settings.
+fn init_staged_streamer(mut commands: Commands, streamer: Res<Streamer>) {
+    commands.insert_resource(StagedStreamer(streamer.staged_copy()));
+}
+
+/// [design, #5771] A seamless crossing (`nvf_play::seamless::PlaceSwap`) on the render
+/// side, the frame nvf-play applies it: the streamers trade places
+/// ([`Streamer::swap_place`]), the travel count moves on (what drew the place left goes:
+/// the full-detail ring, the distant objects), the two roots trade [`WorldRoot`] and
+/// [`StagedRoot`] (each keeping its place's entities and slot) and [`PlaceSlots`] follows
+/// them, and the sky's interior lighting and grade and the distant LOD follow the new
+/// current place as [`travel`] sets them. Nothing is despawned, nothing loads.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_place_swap(
+    mut commands: Commands,
+    mut swaps: MessageReader<PlaceSwap>,
+    world: Res<WorldData>,
+    (mut streamer, mut staged): (ResMut<Streamer>, ResMut<StagedStreamer>),
+    mut sky: ResMut<crate::sky::SkyState>,
+    mut lod: ResMut<crate::lod::LodState>,
+    args: Res<crate::Args>,
+    script: Option<Res<nvf_play::script::ScriptState>>,
+    mut slots: ResMut<PlaceSlots>,
+    current: Query<(Entity, &PlaceRoot), With<WorldRoot>>,
+    staged_root: Query<(Entity, &PlaceRoot), With<StagedRoot>>,
+) {
+    let Some(swap) = swaps.read().last().copied() else { return };
+    let (Ok((left, left_place)), Ok((entered, entered_place))) = (current.single(), staged_root.single()) else { return };
+    streamer.swap_place(&mut staged.0);
+    streamer.travels += 1;
+    // Behind a held crossing's black (nvf-play `seamless::fade`, which waits for these cells)
+    // the exterior's cells around the arrival that were not drawn ahead load whole, as behind
+    // a loading screen; after a cut they come in as the player walks, fading in.
+    if swap.mode == nvf_play::seamless::SwapMode::Held && streamer.interior.is_none() {
+        (streamer.settled, streamer.arrival) = (false, Some(cell_of(swap.feet[0], swap.feet[1])));
+    }
+    commands.entity(left).remove::<WorldRoot>().insert(StagedRoot);
+    commands.entity(entered).remove::<StagedRoot>().insert(WorldRoot);
+    *slots = PlaceSlots { current: entered_place.slot, staged: Some(left_place.slot) };
+    let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+    let interior = streamer.interior;
+    sky.set_interior(interior.and_then(|id| effective_cell_lighting(&world, game, id)));
+    sky.interior_grade = interior.and_then(|id| crate::sky::SkyState::cell_grade(world.lo, world.schema, id));
+    lod.set_enabled(&mut commands, interior.is_none() && !args.no_lod);
+    info!("seamless: {:?} drawn as the current place (slot {:?}), {:?} kept as the staged place (slot {:?})", swap.to, slots.current, swap.from, slots.staged);
+}
+
+/// [design, #5771] Follow the staged place's life on the render side
+/// (`nvf_play::seamless::StageEvent`, after this frame's swap):
+/// - `Stage`: what was staged goes ([`release_staged`]); the staged root takes the slot of
+///   the place staged ([`place_layers::stage_slots`]: an interior the session started in
+///   holds A and moves to B first, [`place_layers::retag`]) and the staged streamer its
+///   interior; [`StagedRender`] starts over. An exterior of another worldspace than the one
+///   drawn is not drawn ahead (its sky, LOD and landscape are another world's; nvf-play never
+///   stages one): it is reported back (`StagedRender::declined`), and nvf-play releases it
+///   and sends its doors behind black (`nvf_play::seamless::stage::declined`). The place
+///   staged already, through another of its doors (a building's second door): what is drawn
+///   stays, and outdoors the cells around the new arrival are waited for again.
+/// - `Restaged`: a crossing left the roots and the staged streamer holding the place left
+///   already; only [`StagedRender`] follows.
+/// - `Release`: the staged place goes ([`release_staged`]), the staged root back to A.
+#[allow(clippy::too_many_arguments)]
+pub fn stage_events(
+    mut commands: Commands,
+    mut events: MessageReader<StageEvent>,
+    world: Res<WorldData>,
+    streamer: Res<Streamer>,
+    mut staged: ResMut<StagedStreamer>,
+    mut render: ResMut<StagedRender>,
+    mut slots: ResMut<PlaceSlots>,
+    current: Query<Entity, With<WorldRoot>>,
+    staged_root: Query<Entity, With<StagedRoot>>,
+    (children, layered): (Query<&Children>, Query<(), Layered>),
+) {
+    let (Ok(current), Ok(staged_root)) = (current.single(), staged_root.single()) else { return };
+    for ev in events.read() {
+        match *ev {
+            StageEvent::Stage(link) if render.dest == Some(link.dest) => {
+                if link.dest.interior.is_none() {
+                    staged.0.settled = false;
+                    render.settled = false;
+                }
+            }
+            StageEvent::Stage(link) => {
+                release_staged(&mut commands, &mut staged.0, &streamer);
+                let exterior = link.dest.interior.is_none();
+                if exterior && link.dest.world != world.world {
+                    info!("seamless: {:?} is outdoors in another worldspace than the one drawn: not drawn ahead (door 0x{:08X})", link.dest, link.door);
+                    unstage(&mut commands, staged_root, &mut slots, &mut render);
+                    render.declined = Some(link.dest);
+                    continue;
+                }
+                let (slot, moved) = place_layers::stage_slots(exterior, slots.current);
+                if let Some(to) = moved {
+                    place_layers::retag(&mut commands, current, slots.current, to, &children, &layered, |_| false);
+                    slots.current = to;
+                }
+                commands.entity(staged_root).insert(PlaceRoot { slot });
+                slots.staged = Some(slot);
+                staged.0.interior = link.dest.interior;
+                *render = StagedRender { dest: Some(link.dest), ..default() };
+            }
+            StageEvent::Restaged(link) => *render = StagedRender { dest: Some(link.dest), settled: staged.0.settled, declined: None },
+            StageEvent::Release { .. } => {
+                release_staged(&mut commands, &mut staged.0, &streamer);
+                unstage(&mut commands, staged_root, &mut slots, &mut render);
+            }
+        }
+    }
+}
+
+/// [design, #5771] Any travel behind a loading screen drops the staged place at once (both
+/// doors stay behind): its cells despawned now, as [`travel`] despawns the current
+/// place's, the staged streamer emptied, the staged root back to A. Before [`travel`].
+pub fn release_on_travel(
+    mut commands: Commands,
+    mut travels: MessageReader<nvf_play::Travel>,
+    streamer: Res<Streamer>,
+    mut staged: ResMut<StagedStreamer>,
+    mut render: ResMut<StagedRender>,
+    mut slots: ResMut<PlaceSlots>,
+    staged_root: Query<Entity, With<StagedRoot>>,
+) {
+    if travels.read().count() == 0 {
+        return;
+    }
+    let s = &staged.0;
+    if slots.staged.is_none() && s.loaded.is_empty() && s.spawning.is_empty() && s.dying.is_empty() {
+        return;
+    }
+    release_staged(&mut commands, &mut staged.0, &streamer);
+    despawn_all_dying(&mut commands, &mut staged.0.dying);
+    if let Ok(root) = staged_root.single() {
+        unstage(&mut commands, root, &mut slots, &mut render);
+    }
+}
+
+/// Drop the staged place from `staged`: its cells retired ([`retire`]: hidden now,
+/// despawned in slices by [`stream_staged`]), its read-ahead freed on the read pool
+/// (#3082: freeing what was read for a cell took milliseconds of the frame), the rest of
+/// its place emptied with `config`'s settings ([`Streamer::staged_copy`]).
+fn release_staged(commands: &mut Commands, staged: &mut Streamer, config: &Streamer) {
+    for (_, e) in staged.loaded.drain() {
+        retire(commands, &mut staged.dying, e);
+    }
+    for (_, sp) in staged.spawning.drain() {
+        retire(commands, &mut staged.dying, sp.entity);
+    }
+    let ahead = std::mem::take(&mut staged.ahead);
+    if ahead.busy() || !ahead.listed.is_empty() {
+        nvf_assets::read_pool::read_pool().spawn(async move { drop(ahead) }).detach();
+    }
+    let dying = std::mem::take(&mut staged.dying);
+    *staged = config.staged_copy();
+    staged.dying = dying;
+}
+
+/// Nothing staged on the render side: the staged root back to slot A (both roots are A
+/// with the row off), [`PlaceSlots`] and [`StagedRender`] empty.
+fn unstage(commands: &mut Commands, staged_root: Entity, slots: &mut PlaceSlots, render: &mut StagedRender) {
+    commands.entity(staged_root).insert(PlaceRoot { slot: Slot::A });
+    slots.staged = None;
+    *render = StagedRender::default();
+}
+
+/// [design, #5771] The actors whose bodies are drawn in the staged place
+/// (`nvf_play::seamless::StagedActors`, which nvf-play keeps out of the current physics
+/// world's hit volumes and blocks): bodies directly under [`StagedRoot`] (the residents',
+/// residents.rs) or under one of the staged streamer's cells (a cell's own actors). A
+/// crossing trades the sets by itself: the roots traded, the bodies stay.
+/// Written only when it changes; nothing to look at while the staged root is empty.
+pub fn staged_actors(
+    rigs: Query<(&crate::limbs::ActorRig, &ChildOf)>,
+    staged_root: Query<(Entity, Has<Children>), With<StagedRoot>>,
+    staged: Res<StagedStreamer>,
+    mut out: ResMut<nvf_play::seamless::StagedActors>,
+    mut now: Local<HashSet<u32>>,
+) {
+    now.clear();
+    if let Ok((root, true)) = staged_root.single() {
+        let s = &staged.0;
+        let staged_cell = |e: Entity| s.loaded.values().any(|&c| c == e) || s.spawning.values().any(|sp| sp.entity == e);
+        now.extend(rigs.iter().filter(|(_, p)| p.parent() == root || staged_cell(p.parent())).map(|(r, _)| r.reference));
+    }
+    if out.0 != *now {
+        std::mem::swap(&mut out.0, &mut *now);
+    }
+}
+
+/// [design, #5771] What the render side reports of the staged place (`StagedRender`, read
+/// by nvf-play's staging): settled once its cells are in.
+pub fn staged_render(staged: Res<StagedStreamer>, place: Res<nvf_play::seamless::Staged>, mut render: ResMut<StagedRender>) {
+    let Some(link) = place.place.as_ref().map(|p| p.link).filter(|l| render.dest == Some(l.dest)) else { return };
+    let s = &staged.0;
+    if render.settled != s.settled {
+        render.settled = s.settled;
+        if s.settled {
+            info!("seamless: {:?} drawn ahead behind door 0x{:08X}: {} cells in {:.0} ms of the main thread over {} frames", link.dest, link.door, s.stats.cells_loaded, s.stats.load_ms, s.stats.spawn_frames);
+        }
     }
 }
 
@@ -2454,34 +2997,38 @@ fn spawn_or_wait(
 }
 
 /// Draw the placed actors waiting for their parts ([`Streamer::waiting`]) whose parts
-/// are in; those of cells gone since are dropped.
+/// are in, the staged place's too (#5771); those of cells gone since are dropped.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_waiting_actors(
     mut commands: Commands,
     mut streamer: ResMut<Streamer>,
+    staged: Option<ResMut<StagedStreamer>>,
     actor_world: Option<Res<crate::actors::ActorWorld>>,
     mut ahead: ResMut<crate::readahead::ReadAhead>,
     sim: Option<Res<nvf_play::sim::SimState>>,
     mut parts: ResMut<ActorParts>,
     mut models: ModelCtx,
 ) {
-    if streamer.waiting.is_empty() {
+    let mut staged = staged.filter(|s| !s.0.waiting.is_empty());
+    if streamer.waiting.is_empty() && staged.is_none() {
         return;
     }
     let Some(aw) = actor_world.as_deref() else { return };
-    let s = &mut *streamer;
-    let before = (s.stats.actors.equipment_spawns, s.stats.actors.record_spawns);
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
-    for w in std::mem::take(&mut s.waiting) {
-        if !s.loaded.values().any(|&e| e == w.cell) {
-            continue;
+    for s in std::iter::once(&mut *streamer).chain(staged.as_deref_mut().map(|s| &mut s.0)) {
+        let before = (s.stats.actors.equipment_spawns, s.stats.actors.record_spawns);
+        for w in std::mem::take(&mut s.waiting) {
+            if !s.loaded.values().any(|&e| e == w.cell) {
+                continue;
+            }
+            if !crate::readahead::ready_to_draw(aw, sim.as_deref().map(|s| &s.world), &mut ctx, &mut ahead, w.reference, w.base, w.creature) {
+                s.waiting.push(w);
+                continue;
+            }
+            spawn_or_wait(&mut commands, w, aw, sim.as_deref().map(|s| &s.world), &mut ahead, &mut ctx, None, &mut s.stats.actors);
         }
-        if !crate::readahead::ready_to_draw(aw, sim.as_deref().map(|s| &s.world), &mut ctx, &mut ahead, w.reference, w.base, w.creature) {
-            s.waiting.push(w);
-            continue;
-        }
-        spawn_or_wait(&mut commands, w, aw, sim.as_deref().map(|s| &s.world), &mut ahead, &mut ctx, None, &mut s.stats.actors);
+        crate::profile::actor_spawns(s.stats.actors.equipment_spawns - before.0, s.stats.actors.record_spawns - before.1);
     }
-    crate::profile::actor_spawns(s.stats.actors.equipment_spawns - before.0, s.stats.actors.record_spawns - before.1);
 }
 
 /// Water surface of a cell: cells flagged "has water" get a plane at XCLW, or at the
@@ -3010,6 +3557,302 @@ pub(crate) mod tests {
         assert!((r * Vec3::Z).abs_diff_eq(Vec3::Z, 1e-5), "upright: {}", r * Vec3::Z);
         let level = Vec3::new(eye.x, eye.y, 0.0).normalize();
         assert!((r * Vec3::Y).dot(level) > 0.9999, "+y to the camera: {}", r * Vec3::Y);
+    }
+
+    /// #5771: the staged streamer starts with the current one's settings and no place, and
+    /// a crossing trades the place fields only: each streamer keeps its settings and counts.
+    #[test]
+    fn a_staged_copy_has_no_place_and_a_swap_trades_places_only() {
+        let e = |n: u32| Entity::from_raw_u32(n).unwrap();
+        let mut here = Streamer {
+            radius: 3,
+            loaded: HashMap::from([((1, 2), e(1))]),
+            fades: HashMap::from([((1, 2), CellFade::new(0.5, false))]),
+            fade_secs: 0.5,
+            settled: true,
+            arrival: Some((1, 2)),
+            per_frame: 2,
+            spawning: HashMap::new(),
+            dying: vec![e(2)],
+            ahead: ReadAhead::default(),
+            hide: vec!["marker".into()],
+            interior: None,
+            light_scale: 1.5,
+            managed: HashSet::from([7]),
+            manage_actors: true,
+            stats: StreamStats { cells_loaded: 9, ..default() },
+            buffer: Default::default(),
+            centre: Some((1, 2)),
+            waiting: Vec::new(),
+            model_overrides: HashMap::from([(8, "meshes\\wreck.nif".to_string())]),
+            coop_areas: Vec::new(),
+            travels: 4,
+        };
+        let mut staged = here.staged_copy();
+        assert_eq!((staged.radius, staged.fade_secs, staged.per_frame, staged.light_scale, staged.manage_actors, staged.travels), (3, 0.5, 2, 1.5, true, 4));
+        assert_eq!((&staged.hide, &staged.managed, &staged.model_overrides), (&here.hide, &here.managed, &here.model_overrides));
+        assert!(staged.loaded.is_empty() && staged.fades.is_empty() && staged.dying.is_empty() && staged.waiting.is_empty(), "no place yet");
+        assert_eq!((staged.settled, staged.arrival, staged.centre, staged.interior, staged.stats.cells_loaded), (false, None, None, None, 0));
+        // The staged place: an interior, drawn; its streamer's own setting changed.
+        staged.interior = Some(0x10);
+        staged.loaded.insert(INTERIOR_KEY, e(3));
+        staged.settled = true;
+        staged.radius = 1;
+        here.swap_place(&mut staged);
+        assert_eq!((here.interior, here.loaded.get(&INTERIOR_KEY), here.loaded.len(), here.centre, here.arrival), (Some(0x10), Some(&e(3)), 1, None, None));
+        assert!(here.settled && here.dying.is_empty() && here.fades.is_empty(), "the staged place came over whole");
+        assert_eq!((staged.interior, staged.loaded.get(&(1, 2)), staged.centre, staged.arrival, staged.dying.as_slice(), staged.fades.len()), (None, Some(&e(1)), Some((1, 2)), Some((1, 2)), &[e(2)][..], 1));
+        assert!(staged.settled, "the place left stays settled");
+        assert_eq!((here.radius, here.travels, here.stats.cells_loaded, staged.radius, staged.stats.cells_loaded), (3, 4, 9, 1, 0), "settings and counts stay");
+    }
+
+    /// #5771: an actor under the staged root, its body directly or a part of it (a light on
+    /// its lamp) further down, is the staged place's; one under the world root is not.
+    #[test]
+    fn what_hangs_under_the_staged_root_is_the_staged_places() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let current = world.spawn(WorldRoot).id();
+        let staged = world.spawn(StagedRoot).id();
+        let body = world.spawn(ChildOf(staged)).id();
+        let lamp = world.spawn(ChildOf(staged)).id();
+        let light = world.spawn(ChildOf(lamp)).id();
+        let here = world.spawn(ChildOf(current)).id();
+        let lit_here = world.spawn(ChildOf(here)).id();
+        let check = |world: &mut World, e: Entity| world.run_system_once(move |hold: StagedHold| in_staged_place(&hold, e)).unwrap();
+        assert!(check(&mut world, body) && check(&mut world, light), "the staged place's body and light");
+        assert!(!check(&mut world, here) && !check(&mut world, lit_here), "the current place's");
+    }
+
+    // Seamless doors' render side (#5771): staging and the swap over the two roots and the
+    // two streamers. No game data.
+
+    use crate::sky::cartographer_live_tests::test_streamer;
+    use nvf_play::seamless::{DoorLink, SwapMode};
+    use nvf_play::Location;
+
+    /// The worldspace drawn.
+    const WORLD: u32 = 0x3C;
+    const OUTSIDE: Location = Location { world: WORLD, interior: None };
+    const SALOON: Location = Location { world: WORLD, interior: Some(0x50) };
+    /// The interior the player is in while staging.
+    const SHACK: u32 = 0x60;
+
+    /// A door `door` into `dest`, from the place the player is in.
+    fn door_link(door: u32, dest: Location) -> DoorLink {
+        let frame = |origin| fnv_world::doorway::DoorFrame { origin, n: [0.0, 1.0], half_width: 45.0, height: 140.0 };
+        let kind = if dest.interior.is_some() { fnv_sim::refs::LinkKind::ExteriorInterior } else { fnv_sim::refs::LinkKind::InteriorExterior };
+        DoorLink { door, partner: door + 1, kind, near: frame([0.0; 3]), far: frame([4200.0, 9000.0, 0.0]), dest, cell: dest.interior.unwrap_or(0xE1), arrival: ([4200.0, 9060.0, 0.0], 15.0) }
+    }
+
+    /// `WORLD` drawn, with a worldspace record of its own (the distant LOD looks it up).
+    fn world_data() -> WorldData {
+        static INDEX: std::sync::LazyLock<WorldIndex> = std::sync::LazyLock::new(|| {
+            let mut index = WorldIndex::default();
+            index.worldspaces.insert(WORLD, Default::default());
+            index
+        });
+        WorldData { world: WORLD, index: &INDEX, ..crate::outfits::tests::empty_world_data() }
+    }
+
+    /// The roots and streamers of seamless doors: the current place in slot `current` drawn
+    /// by `here`, the staged one in `staged` (nothing staged: slot A) drawn by `there`.
+    /// Returns the app with the current and the staged root.
+    fn places(current: Slot, staged: Option<Slot>, here: Streamer, there: Streamer) -> (App, Entity, Entity) {
+        let mut app = App::new();
+        app.add_message::<StageEvent>()
+            .add_message::<PlaceSwap>()
+            .insert_resource(world_data())
+            .insert_resource(here)
+            .insert_resource(StagedStreamer(there))
+            .init_resource::<StagedRender>()
+            .insert_resource(PlaceSlots { current, staged });
+        let world = app.world_mut();
+        let roots = (world.spawn((WorldRoot, PlaceRoot { slot: current })).id(), world.spawn((StagedRoot, PlaceRoot { slot: staged.unwrap_or(Slot::A) })).id());
+        (app, roots.0, roots.1)
+    }
+
+    /// [`places`] following the staging's messages.
+    fn staging(current: Slot, staged: Option<Slot>, here: Streamer, there: Streamer) -> (App, Entity, Entity) {
+        let (mut app, current, staged) = places(current, staged, here, there);
+        app.add_systems(Update, stage_events);
+        (app, current, staged)
+    }
+
+    /// A cell entity drawn by the staged streamer at `key`.
+    fn staged_cell(app: &mut App, key: (i32, i32)) -> Entity {
+        let e = app.world_mut().spawn(Visibility::Visible).id();
+        app.world_mut().resource_mut::<StagedStreamer>().0.loaded.insert(key, e);
+        e
+    }
+
+    fn slot(app: &App, root: Entity) -> Slot {
+        app.world().get::<PlaceRoot>(root).expect("a root's slot").slot
+    }
+
+    fn report(app: &App) -> (Option<Location>, bool, Option<Location>) {
+        let r = app.world().resource::<StagedRender>();
+        (r.dest, r.settled, r.declined)
+    }
+
+    /// #5771: staging an interior from an interior in slot B gives the staged root C, never
+    /// the current place's slot (the two places' meshes would draw into each other); the
+    /// staged streamer takes the interior, what was staged before goes (hidden, to be
+    /// despawned), and the report starts over: the new place, not settled, not declined.
+    #[test]
+    fn staging_an_interior_gives_it_a_slot_of_its_own_and_starts_its_report_over() {
+        let (mut app, current, root) = staging(Slot::B, Some(Slot::A), test_streamer(Some(SHACK)), test_streamer(None));
+        // The street was staged and drawn, its report settled.
+        let street = staged_cell(&mut app, (1, 2));
+        *app.world_mut().resource_mut::<StagedRender>() = StagedRender { dest: Some(OUTSIDE), settled: true, declined: None };
+        app.world_mut().write_message(StageEvent::Stage(door_link(0x10, SALOON)));
+        app.update();
+        assert_eq!((slot(&app, current), slot(&app, root)), (Slot::B, Slot::C));
+        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { current: Slot::B, staged: Some(Slot::C) });
+        let s = &app.world().resource::<StagedStreamer>().0;
+        assert_eq!(s.interior, SALOON.interior);
+        assert!(s.loaded.is_empty() && s.dying == [street], "the street goes");
+        assert_eq!(app.world().get::<Visibility>(street), Some(&Visibility::Hidden));
+        assert_eq!(report(&app), (Some(SALOON), false, None));
+    }
+
+    /// #5771: staging the exterior from an interior the session started in (slot A, as the
+    /// exterior always is) moves the interior to B first, its meshes marked to take B's
+    /// layers, so the two places never share a slot.
+    #[test]
+    fn staging_the_exterior_from_an_interior_in_slot_a_moves_the_interior_to_b() {
+        let (mut app, current, root) = staging(Slot::A, None, test_streamer(Some(SHACK)), test_streamer(None));
+        let shape = app.world_mut().spawn((Mesh3d(Handle::default()), ChildOf(current))).id();
+        app.world_mut().write_message(StageEvent::Stage(door_link(0x10, OUTSIDE)));
+        app.update();
+        assert_eq!((slot(&app, current), slot(&app, root)), (Slot::B, Slot::A));
+        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { current: Slot::B, staged: Some(Slot::A) });
+        assert!(app.world().get::<place_layers::Retag>(shape).is_some(), "the interior's meshes take B's layers");
+        assert_eq!(app.world().resource::<StagedStreamer>().0.interior, None);
+        assert_eq!(report(&app), (Some(OUTSIDE), false, None));
+    }
+
+    /// #5771: an exterior of another worldspace than the one drawn is not drawn ahead: what
+    /// was staged goes, the staged root is back in A with nothing staged, and the report
+    /// names the place declined (nvf-play then sends its doors behind black), not as staged.
+    #[test]
+    fn an_exterior_of_another_worldspace_is_declined_not_staged() {
+        let (mut app, _, root) = staging(Slot::B, Some(Slot::C), test_streamer(Some(SHACK)), test_streamer(Some(0x70)));
+        let back_room = staged_cell(&mut app, INTERIOR_KEY);
+        let strip = Location { world: 0x99, interior: None };
+        app.world_mut().write_message(StageEvent::Stage(door_link(0x10, strip)));
+        app.update();
+        assert_eq!(report(&app), (None, false, Some(strip)));
+        assert_eq!((slot(&app, root), *app.world().resource::<PlaceSlots>()), (Slot::A, PlaceSlots { current: Slot::B, staged: None }));
+        let s = &app.world().resource::<StagedStreamer>().0;
+        assert!(s.loaded.is_empty() && s.interior.is_none() && s.dying == [back_room], "what was staged goes");
+    }
+
+    /// #5771: staging the place staged already through another of its doors keeps what is
+    /// drawn; outdoors (only the cells around an arrival are drawn ahead) the staged streamer
+    /// and the report are not settled again until the new arrival's cells are in, while an
+    /// interior, drawn whole, stays settled.
+    #[test]
+    fn staging_the_place_staged_through_another_door_keeps_it_and_outdoors_waits_again() {
+        for (dest, settled) in [(OUTSIDE, false), (SALOON, true)] {
+            let (mut app, _, root) = staging(Slot::B, Some(Slot::A), test_streamer(Some(SHACK)), test_streamer(dest.interior));
+            let cell = staged_cell(&mut app, if dest.interior.is_some() { INTERIOR_KEY } else { (1, 2) });
+            app.world_mut().resource_mut::<StagedStreamer>().0.settled = true;
+            *app.world_mut().resource_mut::<StagedRender>() = StagedRender { dest: Some(dest), settled: true, declined: None };
+            app.world_mut().write_message(StageEvent::Stage(door_link(0x30, dest)));
+            app.update();
+            let s = &app.world().resource::<StagedStreamer>().0;
+            assert_eq!(s.loaded.values().copied().collect::<Vec<_>>(), [cell], "{dest:?}: what is drawn stays");
+            assert!(s.dying.is_empty() && s.interior == dest.interior, "{dest:?}");
+            assert_eq!(s.settled, settled, "{dest:?}");
+            assert_eq!(report(&app), (Some(dest), settled, None));
+            assert_eq!(slot(&app, root), Slot::A, "{dest:?}");
+        }
+    }
+
+    /// #5771: a release empties the staged streamer (its cells hidden, to be despawned), puts
+    /// the staged root back in A with nothing staged and clears the report.
+    #[test]
+    fn a_release_empties_the_staged_place_and_puts_its_root_back_in_a() {
+        let (mut app, current, root) = staging(Slot::B, Some(Slot::C), test_streamer(Some(SHACK)), test_streamer(Some(0x70)));
+        let back_room = staged_cell(&mut app, INTERIOR_KEY);
+        let dest = Location { world: WORLD, interior: Some(0x70) };
+        *app.world_mut().resource_mut::<StagedRender>() = StagedRender { dest: Some(dest), settled: true, declined: None };
+        app.world_mut().write_message(StageEvent::Release { dest });
+        app.update();
+        let s = &app.world().resource::<StagedStreamer>().0;
+        assert!(s.loaded.is_empty() && s.interior.is_none() && !s.settled && s.dying == [back_room]);
+        assert_eq!(app.world().get::<Visibility>(back_room), Some(&Visibility::Hidden));
+        assert_eq!((slot(&app, current), slot(&app, root)), (Slot::B, Slot::A));
+        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { current: Slot::B, staged: None });
+        assert_eq!(report(&app), (None, false, None));
+    }
+
+    /// [`places`] following the crossings: the shack drawn in slot B (`INTERIOR_KEY`), the
+    /// street staged in A around (1, 2) and settled, the sky, the distant LOD (off indoors)
+    /// and no `--no-lod`. Returns the app, the roots and the two places' cells.
+    fn swapping() -> (App, [Entity; 4]) {
+        use clap::Parser;
+        let (mut app, current, staged) = places(Slot::B, Some(Slot::A), Streamer { travels: 2, ..test_streamer(Some(SHACK)) }, test_streamer(None));
+        let street = staged_cell(&mut app, (1, 2));
+        let room = app.world_mut().spawn(Visibility::Visible).id();
+        app.world_mut().resource_mut::<Streamer>().loaded.insert(INTERIOR_KEY, room);
+        let lod = crate::lod::LodState::new(app.world().resource::<WorldData>(), crate::lod::LodSettings::default(), false, None);
+        app.insert_resource(lod).insert_resource(crate::sky::SkyState::default()).insert_resource(crate::Args::parse_from(["nvforever"])).add_systems(Update, apply_place_swap);
+        (app, [current, staged, room, street])
+    }
+
+    /// The crossing out of the shack onto the street at (4200, 9060), cell (1, 2).
+    fn out_of_the_shack(mode: SwapMode) -> PlaceSwap {
+        let link = door_link(0x10, OUTSIDE);
+        PlaceSwap { from: Location { world: WORLD, interior: Some(SHACK) }, to: OUTSIDE, door: link.door, partner: link.partner, cell: link.cell, feet: link.arrival.0, heading_deg: link.arrival.1, mode }
+    }
+
+    /// #5771: a crossing trades the roots' markers (each keeping its place's entities and
+    /// slot), the slots and the streamers' places, and counts a travel (what drew the place
+    /// left goes); the distant LOD follows the place entered. Nothing is despawned. Crossing
+    /// back trades them back.
+    #[test]
+    fn a_crossing_trades_the_roots_slots_and_streamers() {
+        let (mut app, [shack, street_root, room, street]) = swapping();
+        app.world_mut().write_message(out_of_the_shack(SwapMode::Cut));
+        app.update();
+        let w = app.world();
+        assert!(w.get::<WorldRoot>(street_root).is_some() && w.get::<StagedRoot>(street_root).is_none(), "the street is the current place");
+        assert!(w.get::<StagedRoot>(shack).is_some() && w.get::<WorldRoot>(shack).is_none(), "the shack is the staged place");
+        assert_eq!((slot(&app, street_root), slot(&app, shack)), (Slot::A, Slot::B), "each keeps its slot");
+        assert_eq!(*w.resource::<PlaceSlots>(), PlaceSlots { current: Slot::A, staged: Some(Slot::B) });
+        let (here, there) = (w.resource::<Streamer>(), &w.resource::<StagedStreamer>().0);
+        assert_eq!((here.interior, here.loaded.get(&(1, 2)), here.loaded.len()), (None, Some(&street), 1));
+        assert_eq!((there.interior, there.loaded.get(&INTERIOR_KEY), there.loaded.len()), (Some(SHACK), Some(&room), 1));
+        assert_eq!(here.travels, 3, "a travel counted");
+        assert!(w.resource::<crate::lod::LodState>().enabled, "outdoors: the distant LOD on");
+        assert!(w.get_entity(room).is_ok() && w.get_entity(street).is_ok(), "nothing despawned");
+        // Back into the shack.
+        let back = PlaceSwap { from: OUTSIDE, to: Location { world: WORLD, interior: Some(SHACK) }, door: 0x11, partner: 0x10, cell: SHACK, feet: [0.0; 3], heading_deg: 0.0, mode: SwapMode::Cut };
+        app.world_mut().write_message(back);
+        app.update();
+        let w = app.world();
+        assert!(w.get::<WorldRoot>(shack).is_some() && w.get::<StagedRoot>(street_root).is_some());
+        assert_eq!(*w.resource::<PlaceSlots>(), PlaceSlots { current: Slot::B, staged: Some(Slot::A) });
+        assert_eq!((w.resource::<Streamer>().interior, w.resource::<StagedStreamer>().0.loaded.get(&(1, 2))), (Some(SHACK), Some(&street)));
+        assert_eq!(w.resource::<Streamer>().travels, 4);
+        assert!(!w.resource::<crate::lod::LodState>().enabled, "indoors: the distant LOD off");
+    }
+
+    /// #5771: behind a held crossing's black, the exterior entered is waited for around the
+    /// arrival's cell (its cells not drawn ahead load whole, as behind a loading screen); a
+    /// cut keeps what was drawn ahead settled, the rest fading in as the player walks.
+    #[test]
+    fn a_held_crossing_outdoors_waits_for_the_cells_around_the_arrival_and_a_cut_does_not() {
+        for (mode, settled, arrival) in [(SwapMode::Held, false, Some(cell_of(4200.0, 9060.0))), (SwapMode::Cut, true, None)] {
+            let (mut app, _) = swapping();
+            app.world_mut().write_message(out_of_the_shack(mode));
+            app.update();
+            let here = app.world().resource::<Streamer>();
+            assert_eq!((here.interior, here.settled, here.arrival), (None, settled, arrival), "{mode:?}");
+        }
+        assert_eq!(cell_of(4200.0, 9060.0), (1, 2), "the arrival's cell is the one drawn ahead");
     }
 }
 

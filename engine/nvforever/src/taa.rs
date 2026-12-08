@@ -137,13 +137,19 @@ fn clip_from_world(gt: &GlobalTransform, proj: &Projection) -> DMat4 {
 }
 
 /// Per frame: the next jitter step, the reprojection from this frame to the last, and
-/// whether the history starts over (first frame, camera cut, window resized).
+/// whether the history starts over (first frame, camera cut, window resized, a seamless door
+/// crossing: `nvf_play::seamless::SwapCount`, each place keeping coordinates of its own
+/// [design, #5771]).
 #[allow(clippy::type_complexity)]
 fn follow_camera(
     mut cams: Query<(&GlobalTransform, &Projection, &Camera, Mut<TemporalAa>, Option<&mut TemporalJitter>), With<FlyCam>>,
+    swaps: Option<Res<nvf_play::seamless::SwapCount>>,
     mut last: Local<Option<(DMat4, DVec3, UVec2)>>,
     mut step: Local<u32>,
+    mut swaps_seen: Local<u32>,
 ) {
+    let swaps = swaps.map_or(0, |s| s.0);
+    let crossed = std::mem::replace(&mut *swaps_seen, swaps) != swaps;
     let Ok((gt, proj, camera, mut taa, jitter)) = cams.single_mut() else {
         *last = None;
         return;
@@ -157,7 +163,7 @@ fn follow_camera(
     let pos = gt.translation().as_dvec3();
     let size = camera.physical_viewport_size().unwrap_or(UVec2::ONE);
     let (reproject, reset) = match *last {
-        Some((prev, prev_pos, prev_size)) if !taa.is_added() && prev_size == size && prev_pos.distance(pos) < CUT_DISTANCE => ((prev * now.inverse()).as_mat4(), 0.0),
+        Some((prev, prev_pos, prev_size)) if !crossed && !taa.is_added() && prev_size == size && prev_pos.distance(pos) < CUT_DISTANCE => ((prev * now.inverse()).as_mat4(), 0.0),
         _ => (Mat4::IDENTITY, 1.0),
     };
     *last = Some((now, pos, size));

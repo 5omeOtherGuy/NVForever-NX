@@ -80,6 +80,9 @@ pub struct CornerMessages {
     /// True after [`CornerMessages::clear`] dropped an active message whose HUD entity
     /// still needs despawning on the next draw pass [design].
     despawn_needed: bool,
+    /// Another message was put on screen out of turn ([`CornerMessages::show_now`],
+    /// [`CornerMessages::withdraw`]): the next [`CornerMessages::step`] draws it.
+    swapped: bool,
 }
 
 impl CornerMessages {
@@ -93,6 +96,33 @@ impl CornerMessages {
         }
         self.waiting.push_back(note);
         true
+    }
+
+    /// Show `note` at once, before those waiting: the answer to the player's own key (a save
+    /// turned down), which waiting behind other messages came seconds late, after the next
+    /// save had been written [the playtest of #5771, 2026-12-06]. The message on screen goes
+    /// back to the head of the line, to be shown again in full; a copy of `note` waiting is
+    /// dropped.
+    pub fn show_now(&mut self, note: Note) {
+        self.waiting.retain(|w| *w != note);
+        if let Some((was, _)) = self.showing.take().filter(|(was, _)| *was != note) {
+            self.waiting.push_front(was);
+        }
+        self.showing = Some((note, 0.0));
+        self.swapped = true;
+    }
+
+    /// Drop the messages `stale` picks where they show or wait (a refusal the next save has
+    /// made untrue); the next waiting message takes the screen. Returns whether any was there.
+    pub fn withdraw(&mut self, stale: impl Fn(&Note) -> bool) -> bool {
+        let had = self.waiting.len();
+        self.waiting.retain(|w| !stale(w));
+        let showing = self.showing.as_ref().is_some_and(|(n, _)| stale(n));
+        if showing {
+            self.showing = None;
+            self.swapped = true;
+        }
+        showing || self.waiting.len() != had
     }
 
     /// Clear all queued and currently displayed corner messages (`ClearMessageQueue`)
@@ -109,7 +139,7 @@ impl CornerMessages {
 
     /// Let `dt` seconds pass; `true` when another message (or none) is now on screen.
     pub fn step(&mut self, dt: f32) -> bool {
-        let mut changed = false;
+        let mut changed = std::mem::take(&mut self.swapped);
         if let Some((note, age)) = &mut self.showing {
             *age += dt;
             if *age >= seconds(note) + FADE {
@@ -492,6 +522,39 @@ mod tests {
         assert_eq!(c.total(), 1);
         assert!(c.step(0.0));
         assert_eq!(c.showing().unwrap().text, "first");
+    }
+
+    /// A refused save's note comes at once, not behind the messages waiting (#5771): what it
+    /// pushed off the screen is shown again after it, in full; a save that is written after
+    /// all withdraws the note, and the line goes on.
+    #[test]
+    fn a_note_shown_now_jumps_the_line_and_a_withdrawn_one_goes() {
+        let mut c = CornerMessages::default();
+        c.push(note("quest", Some(5.0)));
+        c.push(note("item", Some(5.0)));
+        c.step(0.0);
+        c.step(3.0);
+        c.show_now(note("refused", None));
+        assert!(c.step(0.0), "the note is drawn the next frame");
+        assert_eq!((c.showing().unwrap().text.as_str(), c.strength()), ("refused", 0.0));
+        assert_eq!(c.waiting(), 2);
+        // The same note again restarts it rather than queueing a copy.
+        c.step(1.0);
+        c.show_now(note("refused", None));
+        assert!(c.step(0.0));
+        assert_eq!(c.waiting(), 2);
+        // Withdrawn on screen: the message it pushed off comes back from its start.
+        let refused = |n: &Note| n.text == "refused";
+        assert!(c.withdraw(refused));
+        assert!(c.step(0.0));
+        assert_eq!((c.showing().unwrap().text.as_str(), c.strength(), c.waiting()), ("quest", 0.0, 1));
+        assert!(!c.step(5.0));
+        // Withdrawn while waiting, or not there at all.
+        c.push(note("refused", None));
+        assert!(c.withdraw(refused));
+        assert!(!c.withdraw(refused));
+        assert_eq!(c.waiting(), 1);
+        assert_eq!(c.showing().unwrap().text, "quest");
     }
 
     fn run_query_num(world: &mut World, body: &str) -> f64 {

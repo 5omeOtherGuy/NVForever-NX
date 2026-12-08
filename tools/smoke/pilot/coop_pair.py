@@ -131,6 +131,9 @@ def last_ms(views: dict) -> int | None:
 
 
 def launch(cmd: list[str], env: dict, log: Path) -> subprocess.Popen:
+    # Muted, as every smoke game: the output device plays silence while the sound runs on
+    # as heard (engine/nvf-play/src/audio_out.rs); NVF_PLAY_TEST_MUTE=0 here lets it be heard.
+    env.setdefault("NVF_PLAY_TEST_MUTE", "1")
     f = open(log, "w", encoding="utf-8", errors="replace")
     return subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env)
 

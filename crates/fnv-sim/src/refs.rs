@@ -283,6 +283,38 @@ pub struct RefTable {
     first_by_base: std::sync::RwLock<Option<(usize, HashMap<FormId, FormId>)>>,
 }
 
+/// What a load door joins [design, #5771].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LinkKind {
+    ExteriorInterior,
+    InteriorExterior,
+    InteriorInterior,
+    /// Exterior to an exterior of another worldspace.
+    WorldGate,
+    /// Exterior to another place of the same worldspace.
+    SameWorld,
+}
+
+impl LinkKind {
+    /// An interior on at least one side: the far side of such a link can be loaded ahead
+    /// beside the place the player is in (seamless doors; two exteriors are never drawn at
+    /// once) [design, #5771].
+    pub fn has_interior(self) -> bool {
+        matches!(self, LinkKind::ExteriorInterior | LinkKind::InteriorExterior | LinkKind::InteriorInterior)
+    }
+}
+
+/// A load door's link ([`RefTable::door_link`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DoorLink {
+    pub door: FormId,
+    pub to_door: FormId,
+    pub from_cell: FormId,
+    pub to_cell: FormId,
+    pub kind: LinkKind,
+    pub mutual: bool,
+}
+
 impl RefTable {
     /// The placed reference of `base` with the lowest FormID, as a walk of
     /// [`RefTable::refs`] in order finds it, without the walk: scripts ask this of
@@ -450,6 +482,26 @@ impl RefTable {
     pub fn teleport_cell(&self, tp: &Teleport) -> Option<FormId> {
         let c = self.get(tp.door)?.cell?;
         Some(self.exterior_cell_at(c, tp.pos).unwrap_or(c))
+    }
+
+    /// Where a load door leads: its partner door, both cells and the kind of link, and
+    /// whether the partner's teleport leads back to it (seamless doors,
+    /// docs/design/seamless-doors.md) [design, #5771]. `None` for a door with no
+    /// teleport, or one whose partner is not placed in a cell.
+    pub fn door_link(&self, door: FormId) -> Option<DoorLink> {
+        let p = self.get(door)?;
+        let tp = p.teleport?;
+        let from_cell = p.cell?;
+        let to_cell = self.teleport_cell(&tp)?;
+        let kind = match (self.world_of(from_cell), self.world_of(to_cell)) {
+            (Some(_), None) => LinkKind::ExteriorInterior,
+            (None, Some(_)) => LinkKind::InteriorExterior,
+            (None, None) => LinkKind::InteriorInterior,
+            (Some(a), Some(b)) if a == b => LinkKind::SameWorld,
+            (Some(_), Some(_)) => LinkKind::WorldGate,
+        };
+        let mutual = self.get(tp.door).and_then(|d| d.teleport).is_some_and(|t| t.door == door);
+        Some(DoorLink { door, to_door: tp.door, from_cell, to_cell, kind, mutual })
     }
 
     /// Whether `id` holds a merchant's stock (an actor reference names it in XMRC).
@@ -666,5 +718,56 @@ mod tests {
         assert_eq!(lock(255, true).level_at(30), 255);
         // Level 0 (no level known) counts as the first.
         assert_eq!(lock(50, true).level_at(0), 50);
+    }
+
+    fn door(id: u32, cell: u32, to: Option<u32>) -> PlacedRef {
+        PlacedRef {
+            id: FormId(id), sig: *b"REFR", edid: None, base: FormId(0x100), cell: Some(FormId(cell)), stored_in: Some(FormId(cell)),
+            plugin: 0, flags: 0, in_persistent_group: false, pos: [10.0, 10.0, 0.0], rot: [0.0; 3], scale: None, count: None, ammo: None,
+            health: None, owner: None, lock: None,
+            teleport: to.map(|d| Teleport { door: FormId(d), pos: [10.0, 10.0, 0.0], rot: [0.0; 3], no_alarm: false }),
+            enable_parent: None, linked: None, patrol_idle: None, patrol_topic: None, merchant_container: None, marker_reputation: None,
+            open_by_default: false, primitive: None, activate_parents: Vec::new(), parent_activate_only: false, prompt: None, radiation: None,
+            radius: None, encounter_zone: None, level_modifier: None, map_marker: None, radio: None,
+        }
+    }
+
+    /// #5771: every link kind, and a partner that leads elsewhere.
+    #[test]
+    fn door_links_by_kind() {
+        let mut t = RefTable::default();
+        // Exterior cells 0xE1, 0xE3 (world 0xA, grid (0, 0) is 0xE1) and 0xE2 (world 0xB); interiors 0x11, 0x12.
+        let (ext_a, ext_b, ext_a2, int1, int2) = (0xE1, 0xE2, 0xE3, 0x11, 0x12);
+        t.cell_world.insert(FormId(ext_a), FormId(0xA));
+        t.cell_world.insert(FormId(ext_a2), FormId(0xA));
+        t.cell_world.insert(FormId(ext_b), FormId(0xB));
+        t.world_grid.insert(FormId(0xA), [((0, 0), FormId(ext_a))].into());
+        t.world_grid.insert(FormId(0xB), [((0, 0), FormId(ext_b))].into());
+        for r in [
+            door(1, ext_a, Some(2)),
+            door(2, int1, Some(1)),
+            door(3, int1, Some(4)),
+            door(4, int2, Some(3)),
+            door(5, ext_a, Some(6)),
+            door(6, ext_b, Some(5)),
+            door(7, ext_a2, Some(8)),
+            door(8, ext_a, Some(7)),
+            door(9, int2, Some(1)),
+            door(10, int2, None),
+        ] {
+            t.refs.insert(r.id, r);
+        }
+        let link = |d: u32| t.door_link(FormId(d)).unwrap();
+        assert_eq!(link(1).kind, LinkKind::ExteriorInterior);
+        assert_eq!((link(1).to_door, link(1).to_cell, link(1).mutual), (FormId(2), FormId(int1), true));
+        assert_eq!(link(2).kind, LinkKind::InteriorExterior);
+        assert_eq!(link(3).kind, LinkKind::InteriorInterior);
+        assert_eq!(link(5).kind, LinkKind::WorldGate);
+        // A same-worldspace teleport lands in the exterior cell at the destination.
+        assert_eq!((link(7).kind, link(7).to_cell), (LinkKind::SameWorld, FormId(ext_a)));
+        // Door 9 leads to door 1, which leads back to door 2, not 9.
+        assert_eq!((link(9).kind, link(9).mutual), (LinkKind::InteriorExterior, false));
+        assert!(t.door_link(FormId(10)).is_none());
+        assert!(link(1).kind.has_interior() && link(3).kind.has_interior() && !link(5).kind.has_interior() && !link(7).kind.has_interior());
     }
 }

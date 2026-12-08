@@ -7,7 +7,7 @@
 //! `fnv_game::nvse_anim_folders`).
 
 use crate::limbs::ActorRig;
-use crate::locomotion::{Locomotion, ALERT_STANCE, SNEAK_STANCE, SWIM_STANCES};
+use crate::locomotion::{Locomotion, ALERT_STANCE, SNEAK_STANCE, STANCE, SWIM_STANCES};
 use bevy::prelude::*;
 use fnv_sim::FormId;
 use nvf_assets::actor::{ActorCtx, ActorParts};
@@ -53,9 +53,18 @@ struct SharedSets {
 /// Per actor: the paths applied and the shared posture sets to go back to.
 type Applied = HashMap<u32, (Vec<String>, SharedSets)>;
 
+/// Actors whose replacement files are still being read off the main thread, with whether a
+/// RefreshAnimData asked for their rebuild meanwhile.
+type Reading = HashMap<u32, bool>;
+
 /// Each frame: the files that apply to each drawn actor now. SetActorAnimationPath's
 /// conditional paths count while their condition holds (`Game::anim_overrides_now`, run
-/// only for actors that have one), with the world put back.
+/// only for actors that have one), with the world put back. The clips a change takes are
+/// read on the read pool first (`ActorCtx::clip_ready`); until they are in, the actor
+/// keeps the set it plays. Read here, Sunny Smiles' three replacement clips took 25 ms of
+/// the one frame her body was first drawn, in the saloon loaded ahead behind its door
+/// [observed 2026-12-06: the span profile of a walk down Goodsprings with the Seamless
+/// doors row on, a kNVSE AnimGroupOverride entry giving her 12 files].
 #[allow(clippy::too_many_arguments)]
 fn apply(
     mut script: Option<ResMut<ScriptState>>,
@@ -63,12 +72,12 @@ fn apply(
     parts: Option<ResMut<ActorParts>>,
     mut models: ModelCtx,
     mut actors: Query<(&ActorRig, &mut Locomotion)>,
-    mut applied: Local<Applied>,
+    (mut applied, mut reading): (Local<Applied>, Local<Reading>),
     mut files: Option<ResMut<ActorAnimFiles>>,
 ) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let forced = rt.game.take_npc_anim_refreshes();
-    if rt.game.anim_paths.actor.is_empty() && rt.game.anim_paths.weapon.is_empty() && rt.game.anim_folders.active.is_empty() && applied.is_empty() && forced.is_empty() {
+    if rt.game.anim_paths.actor.is_empty() && rt.game.anim_paths.weapon.is_empty() && rt.game.anim_folders.active.is_empty() && applied.is_empty() && reading.is_empty() && forced.is_empty() {
         if let Some(f) = files.as_mut().filter(|f| !f.0.is_empty()) {
             f.0.clear();
         }
@@ -99,12 +108,15 @@ fn apply(
             f.0 = now;
         }
     }
+    // Those no longer drawn wait for nothing.
+    reading.retain(|a, _| wanted.contains_key(a));
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
     for (rig, mut lo) in &mut actors {
         let paths = wanted.remove(&rig.reference).unwrap_or_default();
         let now = applied.get(&rig.reference).map(|(p, _)| p.clone()).unwrap_or_default();
-        let force = forced.contains(&FormId(rig.reference));
+        let force = forced.contains(&FormId(rig.reference)) || reading.get(&rig.reference).is_some_and(|f| *f);
         if !force && paths == now {
+            reading.remove(&rig.reference);
             continue;
         }
         let shared = match applied.get(&rig.reference) {
@@ -118,11 +130,31 @@ fn apply(
             },
         };
         if paths.is_empty() {
+            reading.remove(&rig.reference);
             info!("anim paths: {:08X} plays its shared set again", rig.reference);
             lo.replace_posture_sets(shared.stand, shared.sneak, shared.hurt, shared.swim, shared.alert);
             applied.remove(&rig.reference);
             continue;
         }
+        // The stances whose sets take replacements (`replace_opt` below), and the files of
+        // theirs not read yet: their reads go on (every one asked) and the actor waits.
+        let stances: Vec<&str> = [(true, &[STANCE][..]), (shared.sneak.is_some(), &[SNEAK_STANCE][..]), (shared.hurt.is_some(), &["hurtmt"][..]), (shared.swim.is_some(), &SWIM_STANCES[..]), (shared.alert.is_some(), &[ALERT_STANCE][..])]
+            .into_iter()
+            .filter(|(has, _)| *has)
+            .flat_map(|(_, s)| s.iter().copied())
+            .collect();
+        let unread = crate::locomotion::replacement_files(&paths, &stances).iter().filter(|(_, f)| !ctx.clip_ready(f)).count();
+        if unread > 0 {
+            match reading.get_mut(&rig.reference) {
+                Some(f) => *f |= force,
+                None => {
+                    reading.insert(rig.reference, force);
+                    info!("anim paths: {:08X} waits for {unread} replacement file(s) read off the main thread", rig.reference);
+                }
+            }
+            continue;
+        }
+        reading.remove(&rig.reference);
         let (stand, n_stand) = shared.stand.with_replacements(&mut ctx, &rig.skel, &paths);
         let mut total = n_stand;
         let replace_opt = |opt: &Option<Arc<crate::locomotion::ClipSet>>, stances: &[&str], ctx: &mut ActorCtx, total: &mut usize| -> Option<Arc<crate::locomotion::ClipSet>> {
@@ -230,10 +262,21 @@ mod tests {
         app.insert_resource(script);
         app.add_systems(Update, apply);
 
-        // Frame 1: initial override builds a fresh ClipSet Arc.
+        // Frame 1: the override's clip (`mtidle.kf`, Idle) is read on the read pool, not in
+        // the frame: the actor keeps the shared set meanwhile.
         app.update();
-        let after1 = app.world().get::<Locomotion>(actor).unwrap().stand_set();
-        assert!(!Arc::ptr_eq(&shared, &after1), "initial override replaces shared ClipSet");
+        assert!(Arc::ptr_eq(&shared, &app.world().get::<Locomotion>(actor).unwrap().stand_set()), "no replacement before its clip is read");
+        // Once the read is in, the override builds a fresh ClipSet Arc.
+        let mut after1 = shared.clone();
+        for _ in 0..2000 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            app.update();
+            after1 = app.world().get::<Locomotion>(actor).unwrap().stand_set();
+            if !Arc::ptr_eq(&shared, &after1) {
+                break;
+            }
+        }
+        assert!(!Arc::ptr_eq(&shared, &after1), "initial override replaces shared ClipSet once its clip is read");
 
         // Frame 2: unchanged paths keep the exact same Arc.
         app.update();

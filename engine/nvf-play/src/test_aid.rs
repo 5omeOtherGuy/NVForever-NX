@@ -19,8 +19,27 @@
 //! the world too) and `_AUDIO_REOPEN`; `_VIGOR` counts from its menu's first frame and
 //! `_RADIO` on the radio's own clock. Without the switch every aid counts from the start.
 //!
+//! With `NVF_PLAY_TEST_WAIT_READY=1` instead (the seamless doors' scenarios, which spawn
+//! the player at the spot they test) the aids that act on the world wait until the game
+//! is fully loaded and count from 0 there, and so do GOTO, FACE, `_PAUSE`, `_PAUSE_MENU`
+//! and `_SETTINGS` (`crate::pause::AidTime::stage_secs`). Fully loaded ([`ReadyLook`],
+//! [`staging_missing`]): playing (no loading screen, no menu, not paused), the player
+//! placed, the scripts made, no cells left to draw or to put in physics, no actor waiting
+//! for its parts, no pipeline compiling; and with the `seamless-doors` row on, a place
+//! staged behind a door ready and its cells streamed; all of it for [`READY_FRAMES`]
+//! frames and [`READY_SECS`] in a row. The log says `test aid: ready after <s> s (…)`;
+//! after [`READY_CAP_SECS`] it says
+//! `test aid: not ready after 60 s; the aids go on (missing: …)` and starts them anyway.
+//! `--run-seconds` is lengthened by the wait.
+//!
+//! - `NVF_PLAY_TEST_START_SETTINGS=<key>[,…]`: switch these rows of the settings page on at
+//!   the start, once the INI is read, as a click on each row would (`settings: <key> on`);
+//!   a row on already stays on.
+//!
 //! - `NVF_PLAY_TEST_SHOT_FLATNESS=1`: each of those shots also logs how much of the view is
-//!   one colour ([`one_colour_percent`]), for a scenario to check without reading the file.
+//!   one colour and that colour's brightest channel ([`one_colour`]: `<n> % of the view is one
+//!   colour (level <l> of 255)`), for a scenario to check without reading the file: a view the
+//!   world is not drawn into is one bright colour, a black one one dark colour.
 //! - `NVF_PLAY_TEST_SHOT_DIFF=1`: each of those shots also logs how far it is from the one before
 //!   and from the one before that ([`picture_difference`]), with the tolerance that gives another
 //!   pair as far apart in time ([`difference_tolerance`]), for a scenario that switches something
@@ -137,6 +156,10 @@
 //!   changes (its name contains a text, any case): its base layer's and fading layer's
 //!   clips and weights, its set, its idle layers, whether it has a character and whether
 //!   that swims and rests on the bed (#2980). It only measures.
+//! - `NVF_PLAY_TEST_BODY_WATCH=<text>[,<text>...]` (nvforever's `body_watch.rs`): a line
+//!   whenever the bodies a watched actor (its name contains a text, any case) is drawn by
+//!   change places, counted under the current place's root and the staged one's (seamless
+//!   doors, #5771), and one for each at the exit. It only measures.
 //!
 //! With any `NVF_PLAY_TEST_*` variable set the run is unattended ([`Unattended`]): the
 //! cursor is not grabbed, so the desktop's mouse neither leaves the user nor turns the
@@ -145,9 +168,25 @@
 //! `NVF_PLAY_TEST_PROFILE_HITCH_MS`, `NVF_PLAY_TEST_PROFILE_HITCH_SPANS`,
 //! `NVF_PLAY_TEST_TILE_COUNTS`, `NVF_PLAY_TEST_HITVOL_SCAN`,
 //! `NVF_PLAY_TEST_HITVOL_COMPARE`, `NVF_PLAY_TEST_MOD_LOG`, `NVF_PLAY_TEST_GAME_DIGEST`,
-//! `NVF_PLAY_TEST_POSE_WATCH`): with them alone the run is played by
+//! `NVF_PLAY_TEST_POSE_WATCH`, `NVF_PLAY_TEST_BODY_WATCH`, and `NVF_PLAY_TEST_MUTE`, which
+//! only silences the output device, `crate::audio_out`): with them alone the run is played by
 //! hand as usual and only logs its frame times, and a load's new run keeps them
 //! (nvforever handoff.rs) [owner 2026-10-27: hitch logging for a session played from MO2].
+//!
+//! An unattended run reads none of the desktop's keys, mouse buttons, touches and
+//! controllers ([`leave_out_desktop_input`]; its pointer is not grabbed, so the mouse turns
+//! no view either): only the aids drive it, and their own input (`NVF_PLAY_TEST_KEYS`, the
+//! pause menu aid's keys, the movement and look aids) still arrives. A dropped press is
+//! logged (`test aid: the desktop's key …`) [design:
+//! keys pressed in smoke runs' windows that had the focus, the owner at the machine while
+//! they ran, walked the player through a seamless door, opened and shut it and started a
+//! conversation, failing three scenarios, 2026-12-05].
+//!
+//! `NVF_PLAY_HANDS_ON=1` (not a test aid; the smoke runner's `--hands-on`): an unattended run
+//! takes the desktop's keys, mouse and controllers and has the mouse grabbed while its window
+//! has the focus, so whoever watches it can look around, aim and play as usual while the aids
+//! drive it ([`HandsOn`]) [owner 2026-12-04: "make it so i can control the smoke test"].
+//! Everything else stays unattended.
 //!
 //! Debug switches for a session played by hand (off unless set; development tools, not
 //! part of a release; the run stays attended):
@@ -495,12 +534,12 @@ fn take_due<T: Clone>(due: &mut Vec<(f32, T)>, now: f32) -> Vec<T> {
 }
 
 /// The test aids that only log what the run costs or does (nvforever stress_sample.rs and
-/// profile.rs, [`crate::tiles`], [`crate::hitvol`]): they leave the run attended, and a
-/// load's new run keeps them. A run that only measures and must not wait for anyone also
-/// sets `NVF_PLAY_TEST_UNATTENDED`, which does nothing but drive the run: `drives_run` looks
-/// at the name alone, so any value counts, and a load's new run drops it like any driving
-/// aid (`profile-slow-frames`).
-pub const MEASURING_AIDS: [&str; 11] = [
+/// profile.rs, [`crate::tiles`], [`crate::hitvol`]), or only silence it: they leave the run
+/// attended, and a load's new run keeps them. A run that only measures and must not wait
+/// for anyone also sets `NVF_PLAY_TEST_UNATTENDED`, which does nothing but drive the run:
+/// `drives_run` looks at the name alone, so any value counts, and a load's new run drops it
+/// like any driving aid (`profile-slow-frames`).
+pub const MEASURING_AIDS: [&str; 13] = [
     "NVF_PLAY_TEST_SAMPLE",
     "NVF_PLAY_TEST_PROFILE",
     "NVF_PLAY_TEST_PROFILE_COUNTS",
@@ -515,6 +554,12 @@ pub const MEASURING_AIDS: [&str; 11] = [
     "NVF_PLAY_TEST_GAME_DIGEST",
     // Logs what watched actors play (nvforever swimming.rs pose watch, #2980).
     "NVF_PLAY_TEST_POSE_WATCH",
+    // Logs where watched actors' bodies hang (nvforever body_watch.rs, seamless doors, #5771).
+    "NVF_PLAY_TEST_BODY_WATCH",
+    // Gives the output device silence, the smoke runner's default for every game it starts
+    // (`crate::audio_out`): a run it is the only aid of is attended as before, and a load's
+    // new run stays muted.
+    crate::audio_out::MUTE_AID,
 ];
 
 /// Whether this environment variable is a test aid that drives the run (any
@@ -531,6 +576,218 @@ pub struct Unattended(pub bool);
 impl Unattended {
     pub fn from_env() -> Unattended {
         Unattended(std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(drives_run)))
+    }
+}
+
+/// `NVF_PLAY_HANDS_ON` set: the desktop's input reaches an unattended run, and the mouse is
+/// grabbed and turns the view (module notes).
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HandsOn(pub bool);
+
+impl HandsOn {
+    pub fn from_env() -> HandsOn {
+        HandsOn(std::env::var("NVF_PLAY_HANDS_ON").is_ok_and(|v| !v.is_empty() && v != "0"))
+    }
+}
+
+/// An unattended run not taken by whoever watches it leaves out the desktop's input (module
+/// notes): each frame's keys, mouse buttons and touches are dropped at the frame's start,
+/// before the aids that type as the window does (the pause menu aid) add theirs and Bevy
+/// reads them, and a controller of the desktop loses its `Gamepad` once Bevy has connected
+/// it, so nothing reads it (the aids' scripted controller keeps its own). The mouse's motion
+/// and wheel stay: the pointer is not grabbed, so the motion turns no view, and the aids'
+/// own wheel notches and scripts' fake mouse moves (`FakeMouseMovement`) come in the same
+/// messages a frame later, from where they could not be told apart.
+fn leave_out_desktop_input(app: &mut App) {
+    app.add_systems(Startup, || info!("test aid: the desktop's keys, mouse buttons and controllers are left out: the aids drive this run (NVF_PLAY_HANDS_ON=1 lets whoever watches it take part)"))
+        .add_systems(First, drop_desktop_input.after(bevy::ecs::message::MessageUpdateSystems))
+        .add_systems(PreUpdate, drop_desktop_pads.after(bevy::input::InputSystems).before(crate::pad::device::automatic).before(crate::pad::menu_keys).before(crate::pad::update_stick_buttons));
+}
+
+fn drop_desktop_input(
+    keys: Option<ResMut<Messages<bevy::input::keyboard::KeyboardInput>>>,
+    buttons: Option<ResMut<Messages<bevy::input::mouse::MouseButtonInput>>>,
+    touches: Option<ResMut<Messages<bevy::input::touch::TouchInput>>>,
+) {
+    use bevy::input::ButtonState::Pressed;
+    if let Some(mut keys) = keys {
+        for k in keys.drain().filter(|k| k.state == Pressed && !k.repeat) {
+            info!("test aid: the desktop's key {:?} left out (an unattended run)", k.key_code);
+        }
+    }
+    if let Some(mut buttons) = buttons {
+        for b in buttons.drain().filter(|b| b.state == Pressed) {
+            info!("test aid: the desktop's mouse button {:?} left out (an unattended run)", b.button);
+        }
+    }
+    if let Some(mut touches) = touches {
+        touches.clear();
+    }
+}
+
+fn drop_desktop_pads(mut commands: Commands, pads: Query<Entity, With<Gamepad>>, presses: Option<Res<RealPresses>>) {
+    let scripted = presses.and_then(|p| p.pad);
+    for pad in pads.iter().filter(|p| Some(*p) != scripted) {
+        info!("test aid: a controller of the desktop ({pad}) left out (an unattended run)");
+        commands.entity(pad).remove::<Gamepad>();
+    }
+}
+
+/// `NVF_PLAY_TEST_START_SETTINGS=<key>[,…]`: switch these rows on at the start, once the
+/// INI is read and before the world is drawn, as a player whose INI has them on: through
+/// `crate::settings::flip`, which logs `settings: <key> on` (module notes).
+fn switch_on_at_start(world: &mut World, keys: &[String]) {
+    for key in keys {
+        let found = world.get_resource::<crate::settings::Settings>().and_then(|s| s.index(key).map(|i| (i, (s.list()[i].get)(world))));
+        match found {
+            None => warn!("test aid NVF_PLAY_TEST_START_SETTINGS: no row {key:?}"),
+            Some((_, true)) => info!("test aid NVF_PLAY_TEST_START_SETTINGS: {key} is on already"),
+            Some((i, false)) => {
+                info!("test aid NVF_PLAY_TEST_START_SETTINGS: {key}");
+                if crate::settings::flip(world, i).is_none() {
+                    warn!("test aid NVF_PLAY_TEST_START_SETTINGS: {key} is not a switch that can be flipped (a list, a slider or greyed)");
+                }
+            }
+        }
+    }
+}
+
+/// `NVF_PLAY_TEST_WAIT_READY`: every condition holds for this many frames in a row
+/// ([`ReadyWatch`]) [design].
+pub const READY_FRAMES: u32 = 30;
+/// ... and for at least this long on the aids' clock (seconds) [design].
+pub const READY_SECS: f32 = 0.5;
+/// After this long on the aids' clock (seconds) the gate gives up and the aids go on,
+/// logged with what is still missing [design: the staged saloon's pipelines took 25-30 s
+/// to compile on a cold start beside two other smoke games, ViewAgent's runs 2026-12-05].
+pub const READY_CAP_SECS: f32 = 60.0;
+/// While it waits, the gate says what is missing this often (seconds) [design].
+pub const READY_TELL_SECS: f32 = 10.0;
+
+/// What a staged place still needs before the game counts as ready (`None`: nothing, the
+/// row is off, or nothing is staged): ready (render and physics in) and its streamer
+/// settled. Nothing staged is not waited for: a spot with no door to stage in reach (a
+/// worldspace gate's) would hold the gate to its cap, and where a door is in reach the
+/// selection (5 Hz) stages it within the frames the gate counts.
+pub fn staging_missing(row_on: bool, staged: Option<(crate::seamless::Phase, crate::Location)>, render: &crate::seamless::StagedRender) -> Option<&'static str> {
+    let (phase, dest) = staged.filter(|_| row_on)?;
+    if phase == crate::seamless::Phase::Loading {
+        return Some("the staged place loading");
+    }
+    if render.dest != Some(dest) || !render.settled {
+        return Some("the staged place's cells streaming");
+    }
+    None
+}
+
+/// One frame's look at whether the game is fully loaded (`NVF_PLAY_TEST_WAIT_READY`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ReadyLook {
+    /// Playing: no loading screen, no menu, the game not paused.
+    pub playing: bool,
+    /// The player's character stands in the world.
+    pub placed: bool,
+    /// The scripts are made (or off), no save waiting for them.
+    pub scripts: bool,
+    /// No cells left to draw around the camera, and every cell in physics.
+    pub cells: bool,
+    /// No actor around the player waiting for its parts (`Loading::actors_busy`).
+    pub actors: bool,
+    /// No pipeline the view asked for still compiling (`Loading::pipelines_busy`, from
+    /// nvforever's pipeline gate).
+    pub pipelines: bool,
+    /// [`staging_missing`].
+    pub staging: Option<&'static str>,
+}
+
+impl ReadyLook {
+    /// What is missing, in the log's words (empty: ready).
+    pub fn missing(&self) -> Vec<&'static str> {
+        let checks = [(self.playing, "play (a screen or a menu is up)"), (self.placed, "the player placed"), (self.scripts, "the scripts"), (self.cells, "cells"), (self.actors, "actors"), (self.pipelines, "pipelines")];
+        checks.into_iter().filter(|(ok, _)| !ok).map(|(_, what)| what).chain(self.staging).collect()
+    }
+}
+
+/// The readiness gate's state from frame to frame.
+#[derive(Debug, Default)]
+pub struct ReadyWatch {
+    /// Frames in a row everything held, and since when (the aids' clock).
+    streak: u32,
+    since: Option<f32>,
+    /// When the gate last said what was missing.
+    told: Option<f32>,
+}
+
+impl ReadyWatch {
+    /// One frame at `now` (the aids' clock) in which everything held or not: whether the
+    /// game counts as ready now ([`READY_FRAMES`] frames in a row over [`READY_SECS`] at
+    /// least).
+    pub fn frame(&mut self, ready: bool, now: f32) -> bool {
+        if !ready {
+            (self.streak, self.since) = (0, None);
+            return false;
+        }
+        self.streak += 1;
+        let since = *self.since.get_or_insert(now);
+        self.streak >= READY_FRAMES && now - since >= READY_SECS
+    }
+}
+
+/// `NVF_PLAY_TEST_WAIT_READY=1`: holds the aids' clocks (`crate::pause::WorldAidClock`,
+/// `AidTime::stage_secs`) until the game is fully loaded ([`ReadyLook`] for
+/// [`READY_FRAMES`] frames and [`READY_SECS`] in a row), then starts them from 0; logs
+/// `test aid: ready after <s> s (…)`, or after [`READY_CAP_SECS`] gives up and starts them
+/// anyway (module notes). It reads the aids' clock from its parts, as
+/// `crate::script::start_world_aids` does (an `AidTime` would hold the clock it writes:
+/// Bevy's B0002).
+#[allow(clippy::type_complexity)] // a Bevy system: its parameters
+pub(crate) fn wait_ready(
+    (time, play_clock, state, paused): (Res<Time>, Res<crate::pause::PlayClock>, Res<State<crate::PlayState>>, Res<crate::pause::Paused>),
+    (loading, phys, script): (Res<crate::loading::Loading>, Res<PhysState>, Option<Res<crate::script::ScriptState>>),
+    (row, staged, render): (Option<Res<crate::seamless::SeamlessSettings>>, Option<Res<crate::seamless::Staged>>, Option<Res<crate::seamless::StagedRender>>),
+    clock: Option<ResMut<crate::pause::WorldAidClock>>,
+    mut watch: Local<ReadyWatch>,
+) {
+    let Some(mut clock) = clock.filter(|c| c.waits_ready()) else { return };
+    // The aids' clock (`AidTime::elapsed_secs`).
+    let now = time.elapsed_secs() + play_clock.stopped_secs();
+    if clock.at(now).is_some() {
+        return;
+    }
+    let place = staged.as_deref().and_then(|s| s.place.as_ref()).map(|s| (s.phase, s.link.dest));
+    let row_on = row.is_some_and(|r| r.on);
+    let look = ReadyLook {
+        playing: *state.get() == crate::PlayState::Playing && !paused.0 && !loading.active(),
+        placed: phys.player.is_some(),
+        scripts: script.as_deref().is_none_or(|s| !s.loading() && !s.pending_game_waiting()),
+        cells: !loading.render_busy && phys.loading_done(),
+        actors: !loading.actors_busy,
+        pipelines: !loading.pipelines_busy,
+        staging: staging_missing(row_on, place, &render.as_deref().copied().unwrap_or_default()),
+    };
+    let missing = look.missing();
+    let residents = || loading.start_actors.map_or("no residents in view at the start".to_string(), |a| format!("{} residents drawn under the start's screen, {} after it", a.placed, a.left));
+    if watch.frame(missing.is_empty(), now) {
+        let staged = match place {
+            _ if !row_on => "none, the row is off".to_string(),
+            Some((_, dest)) => format!("{dest:?}, ready"),
+            None => "none".to_string(),
+        };
+        info!("test aid: ready after {now:.2} s (cells drawn and in physics, {}; no pipeline compiling for {READY_FRAMES} frames; staged {staged}); the aids count from 0", residents());
+        clock.ready(now);
+        return;
+    }
+    if now >= READY_CAP_SECS {
+        warn!("test aid: not ready after {READY_CAP_SECS:.0} s; the aids go on (missing: {}; {})", missing.join(", "), residents());
+        clock.ready(now);
+        return;
+    }
+    clock.waiting(now);
+    if !missing.is_empty() && watch.told.is_none_or(|t| now - t >= READY_TELL_SECS) {
+        if watch.told.is_some() {
+            info!("test aid: waiting for the game to be ready, {now:.1} s: missing {}", missing.join(", "));
+        }
+        watch.told = Some(now);
     }
 }
 
@@ -553,7 +810,20 @@ struct Aids {
 }
 
 pub(crate) fn setup(app: &mut App) {
-    app.insert_resource(Unattended::from_env());
+    app.insert_resource(Unattended::from_env()).insert_resource(HandsOn::from_env());
+    if HandsOn::from_env().0 {
+        app.add_systems(Startup, || info!("test aid: NVF_PLAY_HANDS_ON: the desktop's keys, mouse and controllers reach the run, the mouse grabbed, while the aids drive it"));
+    } else if Unattended::from_env().0 {
+        leave_out_desktop_input(app);
+    }
+    if let Ok(v) = std::env::var("NVF_PLAY_TEST_START_SETTINGS") {
+        let keys: Vec<String> = v.split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect();
+        app.add_systems(PostStartup, (move |world: &mut World| switch_on_at_start(world, &keys)).after(crate::settings::apply_stored));
+    }
+    if crate::pause::WorldAidClock::from_env().waits_ready() {
+        app.add_systems(Startup, || info!("test aid: NVF_PLAY_TEST_WAIT_READY: the aids wait until the game is fully loaded, then count from 0"))
+            .add_systems(Update, wait_ready.in_set(PlaySet::Input).before(crate::control::read_controls));
+    }
     activation_sweep::setup(app);
     // The test aid and the debug switch of the same name do the same; only the test aid
     // makes the run unattended.
@@ -832,7 +1102,8 @@ fn take_shots(time: crate::pause::AidTime, mut aids: ResMut<Aids>, mut commands:
             shot.observe(move |ev: On<ScreenshotCaptured>| {
                 let size = ev.image.texture_descriptor.size;
                 if let Some(data) = ev.image.data.as_deref() {
-                    info!("test aid: {name}: {} % of the view is one colour", one_colour_percent(data, size.width as usize, size.height as usize));
+                    let (percent, level) = one_colour(data, size.width as usize, size.height as usize);
+                    info!("test aid: {name}: {percent} % of the view is one colour (level {level} of 255)");
                 }
             });
         }
@@ -874,9 +1145,11 @@ fn picture_difference(a: &[u8], b: &[u8], width: usize, height: usize) -> (f64, 
 }
 
 /// Test aid `NVF_PLAY_TEST_SHOT_FLATNESS`: the share of the view, its lower fifth left out
-/// (the HUD), taken by its commonest colour at 32 levels a channel. A view the world has not
-/// been drawn into is one colour (#1520). `pixels`: four bytes each, row by row.
-fn one_colour_percent(pixels: &[u8], width: usize, height: usize) -> u32 {
+/// (the HUD), taken by its commonest colour at 32 levels a channel, and that colour's
+/// brightest channel (the lower end of its level, 0-248). A view the world has not been drawn
+/// into is one colour (#1520): the clear colour, bright; a black one is one dark colour.
+/// `pixels`: four bytes each, row by row.
+fn one_colour(pixels: &[u8], width: usize, height: usize) -> (u32, u8) {
     let mut counts = std::collections::HashMap::<[u8; 3], u32>::new();
     let mut seen = 0u32;
     for y in (0..height * 4 / 5).step_by(4) {
@@ -887,11 +1160,12 @@ fn one_colour_percent(pixels: &[u8], width: usize, height: usize) -> u32 {
             }
         }
     }
-    counts.values().max().map_or(0, |n| n * 100 / seen.max(1))
+    counts.into_iter().max_by_key(|&(c, n)| (n, c)).map_or((0, 0), |(c, n)| (n * 100 / seen.max(1), c.into_iter().max().unwrap_or(0) << 3))
 }
 
 fn face_reference(time: crate::pause::AidTime, mut aids: ResMut<Aids>, sim: Res<SimState>, mut phys: ResMut<PhysState>, mut player: ResMut<Player>) {
-    for id in take_due(&mut aids.face, time.elapsed_secs()) {
+    // The stage's clock (`AidTime::stage_secs`): nothing is due before it starts.
+    for id in take_due(&mut aids.face, time.stage_secs().unwrap_or(f32::NEG_INFINITY)) {
         let Some(at) = sim.world.peek(id).map(|s| s.pos).or_else(|| sim.refs.get(id).map(|p| p.pos)) else {
             warn!("test aid: face {id}: unknown reference");
             continue;
@@ -930,7 +1204,7 @@ fn goto_and_look(
     (driven, kill_cam): (Option<Res<crate::player::ViewDriven>>, Option<Res<crate::kill_cam::KillCam>>),
     (state, zoom): (Res<State<crate::PlayState>>, Option<Res<crate::dialogue_zoom::DialogueZoom>>),
 ) {
-    let now = time.elapsed_secs();
+    let now = time.stage_secs().unwrap_or(f32::NEG_INFINITY);
     if phys.player.is_some() {
         for at in take_due(&mut aids.gotos, now) {
             let hit = phys.place_player(at, 60.0, 1000.0);
@@ -950,7 +1224,7 @@ fn goto_and_look(
     }
     // The looks are world aids (`crate::pause::WorldAidClock`, they go with the
     // screenshots); the go-tos set the stage before the scripts' first frame and keep the
-    // aids' clock, as the faces do.
+    // stage's clock, as the faces do.
     let Some(now) = time.world_secs() else { return };
     for (h, p) in take_due(&mut aids.looks, now) {
         // The aid stands in for the mouse, which a zoomed conversation's lock holds
@@ -986,13 +1260,14 @@ mod tests {
     fn a_flat_view_is_one_colour_and_a_varied_one_is_not() {
         let (w, h) = (64, 40);
         let flat = [92u8, 116, 148, 255].repeat(w * h);
-        assert_eq!(one_colour_percent(&flat, w, h), 100);
+        assert_eq!(one_colour(&flat, w, h), (100, 144), "one colour, its brightest channel's level");
         let varied: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i % 127) as u8 * 2, (i % 61) as u8 * 4, 255]).collect();
-        assert!(one_colour_percent(&varied, w, h) < 10);
+        assert!(one_colour(&varied, w, h).0 < 10);
         // The lower fifth is the HUD's: not counted.
         let mut hud = flat.clone();
         hud[(h * 4 / 5) * w * 4..].fill(0);
-        assert_eq!(one_colour_percent(&hud, w, h), 100);
+        assert_eq!(one_colour(&hud, w, h), (100, 144));
+        assert_eq!(one_colour(&[0u8, 0, 0, 255].repeat(w * h), w, h), (100, 0), "a black view: one dark colour");
     }
 
     use super::*;
@@ -1010,6 +1285,40 @@ mod tests {
         assert_eq!(real_input("pad-X:0.2"), Ok((RealInput::Pad(GamepadButton::West), 0.2)));
         assert_eq!(real_input("pad-A"), Ok((RealInput::Pad(GamepadButton::South), 0.0)));
         assert!(real_input("pad-unknown").is_err());
+    }
+
+    /// An unattended run leaves out the desktop's input: a key held down and a mouse button
+    /// pressed in its window and a controller of the desktop reach nothing, while the aids'
+    /// input arrives: `NVF_PLAY_TEST_KEYS`' key, a key the pause menu aid types as the window
+    /// does before Bevy reads it, and the aids' scripted controller.
+    #[test]
+    fn an_unattended_run_leaves_out_the_desktops_input_and_takes_the_aids() {
+        use bevy::input::keyboard::{Key, KeyboardInput};
+        use bevy::input::mouse::MouseButtonInput;
+        use bevy::input::ButtonState;
+        let key = |code: KeyCode| KeyboardInput { key_code: code, logical_key: Key::Character("x".into()), state: ButtonState::Pressed, text: None, repeat: false, window: Entity::PLACEHOLDER };
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin));
+        app.init_resource::<crate::pause::PlayClock>();
+        let scripted = app.world_mut().spawn(Gamepad::default()).id();
+        let desktop = app.world_mut().spawn(Gamepad::default()).id();
+        app.insert_resource(RealPresses { due: vec![(0.0, (RealInput::Key(KeyCode::KeyE), 0.5))], down: Vec::new(), pad: Some(scripted) });
+        app.add_systems(PreUpdate, real_presses.after(bevy::input::InputSystems));
+        // The pause menu aid's way: the window's message, written before Bevy reads it.
+        app.add_systems(PreUpdate, (move |mut out: MessageWriter<KeyboardInput>| {
+            out.write(key(KeyCode::KeyT));
+        })
+        .before(bevy::input::InputSystems));
+        leave_out_desktop_input(&mut app);
+        // The desktop's: W and the left mouse button pressed in the window before the frame.
+        app.world_mut().write_message(key(KeyCode::KeyW));
+        app.world_mut().write_message(MouseButtonInput { button: MouseButton::Left, state: ButtonState::Pressed, window: Entity::PLACEHOLDER });
+        app.update();
+        let keys = app.world().resource::<ButtonInput<KeyCode>>();
+        assert!(keys.pressed(KeyCode::KeyE) && keys.pressed(KeyCode::KeyT), "the aids' keys arrive");
+        assert!(!keys.pressed(KeyCode::KeyW), "the desktop's key is left out");
+        assert!(!app.world().resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left), "and its mouse button");
+        assert!(app.world().get::<Gamepad>(scripted).is_some() && app.world().get::<Gamepad>(desktop).is_none(), "the desktop's controller left out, the scripted one kept");
     }
 
     /// The stick aid pushes the synthetic controller's left stick and lets it go.
@@ -1124,6 +1433,8 @@ mod tests {
         // The mod log's run is the owner's, by hand: with the aid driving it the cursor
         // was not grabbed and the mouse did not turn the view (the first run of 2026-11-12).
         assert!(!drives_run(crate::mod_log::ENV));
+        // The smoke runner mutes every game; a run with no other aid stays as it was.
+        assert!(!drives_run(crate::audio_out::MUTE_AID));
         assert!(drives_run("NVF_PLAY_TEST_UNATTENDED"));
         assert!(drives_run("NVF_PLAY_TEST_GOD"));
         assert!(drives_run("NVF_PLAY_TEST_SAMPLE_X"), "only the exact names measure");
@@ -1161,5 +1472,47 @@ mod tests {
         assert!(press("shoot").is_err());
         assert_eq!(press("orbit=180:0").unwrap(), Press::Orbit(std::f32::consts::PI, 0.0));
         assert_eq!(press("release").unwrap(), Press::Release);
+    }
+
+    #[test]
+    fn the_readiness_gate_needs_an_unbroken_run_of_frames_and_time() {
+        let mut w = ReadyWatch::default();
+        let dt = 1.0 / 60.0;
+        // 30 good frames at 60 a second are only 0.48 s: not yet.
+        let frames: Vec<bool> = (0..READY_FRAMES).map(|n| w.frame(true, 10.0 + n as f32 * dt)).collect();
+        assert!(frames.iter().all(|r| !r), "30 frames over less than {READY_SECS} s");
+        assert!(w.frame(true, 10.0 + 0.5), "30 frames and {READY_SECS} s");
+        // One bad frame starts the count again.
+        let mut w = ReadyWatch::default();
+        for n in 0..40 {
+            w.frame(true, 20.0 + n as f32 * dt);
+        }
+        assert!(!w.frame(false, 20.7));
+        assert!(!w.frame(true, 21.5), "a fresh run of frames");
+        // Slow frames: half a second passes in a few, the frame count still holds it.
+        let mut w = ReadyWatch::default();
+        assert!((0..READY_FRAMES - 1).all(|n| !w.frame(true, 30.0 + n as f32 * 0.25)));
+        assert!(w.frame(true, 40.0));
+    }
+
+    /// The gate waits for a staged place until it is ready and its streamer settled for
+    /// it; with the row off, or nothing staged (a spot with no door in reach), it waits for
+    /// none.
+    #[test]
+    fn a_staged_place_holds_the_gate_until_it_is_ready_and_streamed() {
+        use crate::seamless::{Phase, StagedRender};
+        let saloon = crate::Location { world: 0xDA726, interior: Some(0x106185) };
+        let other = crate::Location { world: 0xDA726, interior: Some(0x1) };
+        let settled = StagedRender { dest: Some(saloon), settled: true, declined: None };
+        assert_eq!(staging_missing(false, Some((Phase::Loading, saloon)), &default()), None, "the row off");
+        assert_eq!(staging_missing(true, None, &default()), None, "nothing staged");
+        assert_eq!(staging_missing(true, Some((Phase::Loading, saloon)), &settled), Some("the staged place loading"));
+        // The streamer settled for another place does not count.
+        let elsewhere = StagedRender { dest: Some(other), ..settled };
+        assert_eq!(staging_missing(true, Some((Phase::Ready, saloon)), &elsewhere), Some("the staged place's cells streaming"));
+        assert_eq!(staging_missing(true, Some((Phase::Ready, saloon)), &settled), None);
+        // What the log lists, in order.
+        let look = ReadyLook { playing: true, placed: true, scripts: true, cells: false, actors: true, pipelines: false, staging: Some("the staged place loading") };
+        assert_eq!(look.missing(), vec!["cells", "pipelines", "the staged place loading"]);
     }
 }

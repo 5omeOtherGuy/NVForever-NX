@@ -198,11 +198,13 @@
 //! conversation's lines run in real time under an `original` menu). `nvforever
 //! --run-seconds` counts real time then as well, so an unattended run always ends. The
 //! test aids that act on the world can count from the scripts' first frame instead
-//! ([`WorldAidClock`], `NVF_PLAY_AIDS_FROM_SCRIPTS=1`; which aids: `crate::test_aid`).
+//! ([`WorldAidClock`], `NVF_PLAY_AIDS_FROM_SCRIPTS=1`; which aids: `crate::test_aid`), or,
+//! with `NVF_PLAY_TEST_WAIT_READY=1`, from when the game is fully loaded, and then the aids
+//! that set the stage count so too ([`AidTime::stage_secs`]).
 //!
 //! Test aid `NVF_PLAY_TEST_PAUSE=<seconds>:<seconds>[,…]`: opens the pause menu at the
 //! first time (as Esc) and resumes at the second (as Esc again, from either page), on
-//! the aids' clock. `NVF_PLAY_TEST_SETTINGS=<seconds>:<key>[,…]`: at each time, with the
+//! the aids' clock ([`AidTime::stage_secs`]). `NVF_PLAY_TEST_SETTINGS=<seconds>:<key>[,…]`: at each time, with the
 //! pause menu open, shows the settings page and flips the switch of that key (as a
 //! click on its row); `<key>=<value>` sets a slider (e.g. `actor-distance=0.5`) or takes a
 //! list's choice (`resolution=1024x768`, as a click on it in the open list); the key
@@ -348,10 +350,22 @@ impl AidTime<'_> {
 
     /// The clock of the test aids that act on the world ([`WorldAidClock`]): the aids'
     /// clock, or, with `NVF_PLAY_AIDS_FROM_SCRIPTS=1`, `None` until the scripts first run
-    /// and then the aids' clock less what the scripts' late start held it back.
+    /// and then the aids' clock less what the scripts' late start held it back (with
+    /// `NVF_PLAY_TEST_WAIT_READY=1`, `None` until the game is ready, then from 0 there).
     pub fn world_secs(&self) -> Option<f32> {
         let now = self.elapsed_secs();
         self.world.as_deref().map_or(Some(now), |w| w.at(now))
+    }
+
+    /// The clock of the test aids that set the stage (the face and go-to aids, the pause
+    /// menu's): the aids' clock, as they also work before the world, or with
+    /// `NVF_PLAY_TEST_WAIT_READY=1` the world aids' clock, held until the game is ready
+    /// ([`WorldAidClock::waits_ready`]).
+    pub fn stage_secs(&self) -> Option<f32> {
+        match self.world.as_deref() {
+            Some(w) if w.waits_ready() => self.world_secs(),
+            _ => Some(self.elapsed_secs()),
+        }
     }
 
     /// The frame's time: the virtual clock's, or real time (at most 0.25 s, the virtual
@@ -389,40 +403,67 @@ pub const SCRIPTS_START_SECONDS: f32 = 6.5;
 /// aids' clock. `nvforever --run-seconds` is lengthened by the held-back seconds, so
 /// the last steps still run.
 ///
-/// Without the switch the world clock is the aids' clock, as before.
+/// `NVF_PLAY_TEST_WAIT_READY=1` (the seamless doors' smoke scenarios): instead, such an aid
+/// waits until the game is fully loaded, as `crate::test_aid`'s readiness gate finds it
+/// ([`WorldAidClock::ready`]: its cells drawn and in physics, its pipelines made, a staged
+/// door's place staged and drawable), and its clock counts from 0 there, as if the run began
+/// then; so do the aids that set the stage ([`AidTime::stage_secs`]). `--run-seconds` is
+/// lengthened by the wait, while it lasts too ([`WorldAidClock::waiting`]).
+///
+/// Without either switch the world clock is the aids' clock, as before.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
 pub struct WorldAidClock {
     from_scripts: bool,
-    /// The seconds held back, once the scripts ran.
+    /// `NVF_PLAY_TEST_WAIT_READY`: the clock starts when the game is ready, not when the
+    /// scripts first run.
+    wait_ready: bool,
+    /// The seconds held back, once the scripts ran (once the game was ready).
     held: Option<f32>,
+    /// With `wait_ready`, until the game is ready: the aids' clock at the gate's last look,
+    /// the wait so far.
+    waited: f32,
 }
 
 impl WorldAidClock {
     pub fn new(from_scripts: bool) -> WorldAidClock {
-        WorldAidClock { from_scripts, held: None }
+        WorldAidClock { from_scripts, ..default() }
+    }
+
+    /// The clock that starts when the game is ready (`NVF_PLAY_TEST_WAIT_READY`).
+    pub fn waiting_ready() -> WorldAidClock {
+        WorldAidClock { wait_ready: true, ..default() }
     }
 
     pub fn from_env() -> WorldAidClock {
-        let on = std::env::var("NVF_PLAY_AIDS_FROM_SCRIPTS").is_ok_and(|v| !matches!(v.trim(), "" | "0" | "off" | "false"));
-        WorldAidClock::new(on)
+        let set = |name: &str| std::env::var(name).is_ok_and(|v| !matches!(v.trim(), "" | "0" | "off" | "false"));
+        if set("NVF_PLAY_TEST_WAIT_READY") {
+            return WorldAidClock::waiting_ready();
+        }
+        WorldAidClock::new(set("NVF_PLAY_AIDS_FROM_SCRIPTS"))
+    }
+
+    /// Whether the clock waits for the game to be ready (`NVF_PLAY_TEST_WAIT_READY`).
+    pub fn waits_ready(&self) -> bool {
+        self.wait_ready
     }
 
     /// The world aids' clock at `now` on the aids' clock (`None`: not started yet).
     pub fn at(&self, now: f32) -> Option<f32> {
-        if !self.from_scripts {
+        if !self.from_scripts && !self.wait_ready {
             return Some(now);
         }
         self.held.map(|h| now - h)
     }
 
-    /// The seconds the world aids' clock was held back (0 without the switch or before
-    /// the start).
+    /// The seconds the world aids' clock was held back (0 without the switches or before
+    /// the start; while it waits for the game to be ready, the wait so far, so
+    /// `--run-seconds` does not run out under it).
     pub fn held_secs(&self) -> f32 {
-        self.held.unwrap_or(0.0)
+        self.held.unwrap_or(self.waited)
     }
 
     /// The scripts first ran at `now` (the aids' clock): starts the clock and returns the
-    /// seconds it is held back, the first time and with the switch only.
+    /// seconds it is held back, the first time and with `NVF_PLAY_AIDS_FROM_SCRIPTS` only.
     pub fn start(&mut self, now: f32) -> Option<f32> {
         if !self.from_scripts || self.held.is_some() {
             return None;
@@ -430,6 +471,26 @@ impl WorldAidClock {
         let held = (now - SCRIPTS_START_SECONDS).max(0.0);
         self.held = Some(held);
         Some(held)
+    }
+
+    /// The game is not ready yet at `now` (the aids' clock; `crate::test_aid`'s gate, each
+    /// frame it waits): the wait so far counts as held back ([`Self::held_secs`]). With
+    /// `NVF_PLAY_TEST_WAIT_READY` only, until [`Self::ready`].
+    pub fn waiting(&mut self, now: f32) {
+        if self.wait_ready && self.held.is_none() {
+            self.waited = now;
+        }
+    }
+
+    /// The game is ready at `now` (the aids' clock; `crate::test_aid`'s gate): starts the
+    /// clock from 0 and returns the seconds held back, the first time and with
+    /// `NVF_PLAY_TEST_WAIT_READY` only.
+    pub fn ready(&mut self, now: f32) -> Option<f32> {
+        if !self.wait_ready || self.held.is_some() {
+            return None;
+        }
+        self.held = Some(now);
+        Some(now)
     }
 }
 
@@ -457,9 +518,11 @@ pub(crate) fn tick_play_clock(virt: Res<Time<Virtual>>, real: Res<Time<Real>>, l
 }
 
 /// Pause the virtual clock while the picture is held ([`picture_held`]), while the
-/// console's free camera holds the world (`crate::free_cam`, mode 1), or while photo mode
-/// does (`crate::photo_mode`, which stands the picture still), and let it run again after.
-/// Nothing else pauses it.
+/// console's free camera holds the world (`crate::free_cam`, mode 1), while photo mode
+/// does (`crate::photo_mode`, which stands the picture still), or while a seamless door's
+/// black holds the game as a loading screen does (`crate::seamless::Staged::holds_world`),
+/// and let it run again after. Nothing else pauses it.
+#[allow(clippy::too_many_arguments)]
 fn freeze_picture(
     mode: Res<MenuPause>,
     paused: Res<Paused>,
@@ -467,17 +530,21 @@ fn freeze_picture(
     free_cam: Option<Res<crate::free_cam::FreeCam>>,
     photo: Option<Res<crate::photo_mode::PhotoMode>>,
     hold: Res<crate::coop_hold::CoopHold>,
+    seamless: Option<Res<crate::seamless::Staged>>,
     mut clock: ResMut<Time<Virtual>>,
 ) {
     let held_by_photo = photo.is_some_and(|p| p.holds_world());
     // In co-op the console's free camera cannot stop the shared world either.
     let held_by_cam = (free_cam.is_some_and(|f| f.holds_world()) && !hold.active) || held_by_photo;
-    let stop = picture_held_in_coop(*mode, paused.0, *state.get(), hold.world_runs()) || held_by_cam;
+    let held_by_door = seamless.is_some_and(|s| s.holds_world());
+    let stop = picture_held_in_coop(*mode, paused.0, *state.get(), hold.world_runs()) || held_by_cam || held_by_door;
     if clock.is_paused() != stop {
         let why = if paused.0 {
             "the pause menu"
         } else if *state.get() == PlayState::Loading {
             "a loading screen"
+        } else if held_by_door {
+            "a seamless door's black"
         } else if held_by_photo {
             "photo mode"
         } else if held_by_cam {
@@ -3367,7 +3434,8 @@ fn open(
     (photo, live_tool): (Option<Res<crate::photo_mode::PhotoMode>>, Option<Res<crate::live_tool::LiveTool>>),
 ) {
     let keys = keys.snapshot();
-    let by_aid = fire(&mut aid.open, time.elapsed_secs());
+    // The stage's clock: nothing is due before it starts (`AidTime::stage_secs`).
+    let by_aid = fire(&mut aid.open, time.stage_secs().unwrap_or(f32::NEG_INFINITY));
     // ShowOff's ShowPauseMenu: each new ask opens the menu, on the page its mode names
     // (1 load, 3 settings; the others the main page) (`fnv_game::nvse_showoff5`).
     let asked = script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| (rt.game.showoff.b5.pause_asks, rt.game.showoff.b5.pause_mode));
@@ -4234,7 +4302,7 @@ fn choose(
     if under_main && *page == Page::Main {
         return;
     }
-    let now = time.elapsed_secs();
+    let now = time.stage_secs().unwrap_or(f32::NEG_INFINITY);
     let by_aid = fire(&mut aid.resume, now);
     if by_aid {
         info!("test aid NVF_PLAY_TEST_PAUSE: Esc (resume)");
@@ -6687,7 +6755,7 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(WorldAidClock::from_env());
         let mut schedule = Schedule::default();
-        schedule.add_systems((crate::script::run_scripts, crate::script::start_world_aids, tick_play_clock).chain());
+        schedule.add_systems((crate::script::run_scripts, crate::script::start_world_aids, crate::test_aid::wait_ready, tick_play_clock).chain());
         schedule.initialize(&mut world).expect("the schedule builds");
         assert!(world.resource::<WorldAidClock>().from_scripts);
     }
@@ -6718,6 +6786,34 @@ mod tests {
         assert_eq!(late.at(20.0), Some(SCRIPTS_START_SECONDS));
         assert_eq!(late.at(26.0), Some(SCRIPTS_START_SECONDS + 6.0));
         assert_eq!(late.held_secs(), 20.0 - SCRIPTS_START_SECONDS);
+    }
+
+    #[test]
+    fn the_world_aids_clock_waits_for_the_game_to_be_ready_and_then_counts_from_0() {
+        // Only with NVF_PLAY_TEST_WAIT_READY: the scripts' clock ignores the gate.
+        let mut scripts = WorldAidClock::new(true);
+        scripts.waiting(8.0);
+        assert_eq!(scripts.ready(9.0), None);
+        assert_eq!(scripts.held_secs(), 0.0);
+        let mut c = WorldAidClock::waiting_ready();
+        assert!(c.waits_ready() && !WorldAidClock::new(true).waits_ready());
+        // Nothing before the game is ready, the scripts' first frame included.
+        assert_eq!(c.at(3.0), None);
+        assert_eq!(c.start(5.0), None);
+        assert_eq!(c.at(12.0), None);
+        // While it waits, the wait counts as held back: --run-seconds does not end the run
+        // under it.
+        c.waiting(12.0);
+        assert_eq!(c.held_secs(), 12.0);
+        // Ready at 20 s: the clock reads 0 there and keeps the steps' distances.
+        assert_eq!(c.ready(20.0), Some(20.0));
+        assert_eq!(c.at(20.0), Some(0.0));
+        assert_eq!(c.at(26.5), Some(6.5));
+        assert_eq!(c.held_secs(), 20.0);
+        // Only the first readiness counts, and a late look changes nothing.
+        assert_eq!(c.ready(30.0), None);
+        c.waiting(31.0);
+        assert_eq!((c.at(26.5), c.held_secs()), (Some(6.5), 20.0));
     }
 
     #[test]

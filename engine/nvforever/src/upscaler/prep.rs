@@ -104,6 +104,10 @@ pub(crate) struct UpscaleCamera {
     pub(crate) frame: u32,
     pub(crate) delta_ms: f32,
     pub(crate) loading_generation: u32,
+    /// Seamless door crossings so far (`nvf_play::seamless::SwapCount`): each is a cut, the
+    /// two places keeping coordinates of their own, so the camera's world position jumps
+    /// [design, #5771].
+    pub(crate) swap_generation: u32,
     pub(crate) play_state: Option<nvf_play::PlayState>,
     /// The Pip-Boy's screen is on its model: the one shape that marks its pixels in the
     /// picture's alpha (`imagespace.wesl` `SCREEN_MARK`), which the upscaler's output has to
@@ -135,6 +139,7 @@ impl UpscaleCamera {
             || self.settings.choice() != previous.settings.choice()
             || self.delta_ms > 250.0
             || self.loading_generation != previous.loading_generation
+            || self.swap_generation != previous.swap_generation
             || play_state_cut(previous.play_state, self.play_state)
     }
 }
@@ -205,6 +210,7 @@ pub(crate) fn extract(
     loading: Extract<Option<Res<nvf_play::loading::Loading>>>,
     play_state: Extract<Option<Res<State<nvf_play::PlayState>>>>,
     pipboy_screen: Extract<Option<Res<nvf_play::pipboy::PipBoyScreen>>>,
+    swaps: Extract<Option<Res<nvf_play::seamless::SwapCount>>>,
 ) {
     let mut active = Vec::new();
     for (entity, camera, projection, transform, fsr, dlss, sgsr2) in &cameras {
@@ -222,6 +228,7 @@ pub(crate) fn extract(
             frame: frame.0,
             delta_ms: (time.delta_secs() * 1000.0).max(1.0),
             loading_generation: loading.as_ref().map_or(0, |loading| loading.shown),
+            swap_generation: swaps.as_ref().map_or(0, |swaps| swaps.0),
             play_state: play_state.as_ref().map(|state| *state.get()),
             screen_mark: pipboy_screen.as_ref().is_some_and(|screen| screen.on_model),
         });
@@ -603,7 +610,7 @@ mod tests {
     use UpscaleQuality::*;
 
     fn camera(settings: UpscaleSettings, frame: u32) -> UpscaleCamera {
-        UpscaleCamera { settings, translation: Vec3::ZERO, rotation: Quat::IDENTITY, near: 5.0, fov: 1.0, frame, delta_ms: 16.0, loading_generation: 0, play_state: None, screen_mark: false }
+        UpscaleCamera { settings, translation: Vec3::ZERO, rotation: Quat::IDENTITY, near: 5.0, fov: 1.0, frame, delta_ms: 16.0, loading_generation: 0, swap_generation: 0, play_state: None, screen_mark: false }
     }
 
     fn fsr(quality: UpscaleQuality) -> UpscaleSettings {

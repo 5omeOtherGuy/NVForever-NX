@@ -96,7 +96,7 @@ use fnv_game::trace::{Event, EventKind};
 use fnv_game::{Game, GameConfig, GameData, InstKey};
 use fnv_script::vm::{ArgValue, Value};
 use fnv_script::FunctionTable;
-use fnv_sim::world::{Activation, Outcome};
+use fnv_sim::world::{ActivateOpts, Activation, Outcome};
 use crate::game_start::GameStart;
 use fnv_sim::{FormId, RefTable, World};
 use fnv_world::WorldIndex;
@@ -1004,13 +1004,20 @@ impl Runtime {
     /// The player is in a new cell: the cells around it load (OnLoad).
     fn follow_player(&mut self) {
         let cell = self.game.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell);
-        if cell.is_some() && cell != self.player_cell {
-            self.player_cell = cell;
+        if let Some(c) = cell.filter(|&c| self.player_cell != Some(c)) {
             self.game.player_entered(cell);
-            self.triggers.prune_unloaded_projectile_zones(&self.game);
             debug!("script: player in cell {:?}; {} cells loaded for scripts", cell, self.game.loaded_cells.len());
-            self.log_level_news();
+            self.crossed_into(c);
         }
+    }
+
+    /// The player is in `cell` and `Game::player_entered` ran for it ([`Runtime::follow_player`],
+    /// or a seamless door crossing's `Game::complete_door_crossing`, #5771): it is not
+    /// entered again, and what the cell load changed is tidied and logged.
+    pub(crate) fn crossed_into(&mut self, cell: FormId) {
+        self.player_cell = Some(cell);
+        self.triggers.prune_unloaded_projectile_zones(&self.game);
+        self.log_level_news();
     }
 
     /// Encounter zones entered and leveled actors fixed by the cell load
@@ -1140,6 +1147,13 @@ impl Runtime {
     }
 
     fn by_hand(&mut self, target: FormId) -> Result<ByHand, String> {
+        self.by_hand_with(target, false)
+    }
+
+    /// [`Runtime::by_hand`]; `defer_door`: a load door's default action leaves the player
+    /// where they are for a seamless crossing (`Game::default_activation_by_hand_with`,
+    /// #5771). An OnActivate block runs as without it.
+    fn by_hand_with(&mut self, target: FormId, defer_door: bool) -> Result<ByHand, String> {
         // A destroyed door or activator cannot be activated (`Game::activation_refused`).
         if self.game.activation_refused(target) {
             return Ok(ByHand::Refused);
@@ -1176,7 +1190,7 @@ impl Runtime {
         } else {
             // The shared default action; what is this path's own is that `activate.rs`
             // applies the outcome, so these events do not become effects as well.
-            match g.default_activation_by_hand(target) {
+            match g.default_activation_by_hand_with(target, defer_door) {
                 Ok(Some(done)) => {
                     self.skip.insert(done.activated_event);
                     self.skip.extend(done.item_added_event);
@@ -1711,9 +1725,29 @@ pub fn script_activate_by_hand(script: Option<&mut ScriptState>, sim: &mut SimSt
 
 /// The player activates `target` by hand (E): through the scripts when they run.
 pub fn activate_by_hand(script: Option<&mut ScriptState>, sim: &mut SimState, target: u32) -> Result<ByHand, String> {
+    hand(script, sim, target, false)
+}
+
+/// [`activate_by_hand`] on a load door whose far side can be staged (seamless doors,
+/// `crate::seamless`) [design, #5771]: its default action reports the teleport but
+/// leaves the player where they are, and nothing of the arrival happens; the crossing
+/// moves them and completes it (`Game::complete_door_crossing`). Its Activated event still
+/// goes into `Runtime::skip`, so no `DoorTravel` comes of it (`script_events`). A door
+/// whose OnActivate block runs instead is not deferred: an `Activate` in it moves the
+/// simulation's player at once, and `run_scripts` crosses into the place staged and ready
+/// behind it (`seamless::Staged::cross_scripted`), or sends that travel behind black.
+pub fn activate_by_hand_deferred(script: Option<&mut ScriptState>, sim: &mut SimState, target: u32) -> Result<ByHand, String> {
+    hand(script, sim, target, true)
+}
+
+/// [`activate_by_hand`]; `defer_door` as in [`activate_by_hand_deferred`].
+fn hand(script: Option<&mut ScriptState>, sim: &mut SimState, target: u32, defer_door: bool) -> Result<ByHand, String> {
     match script.and_then(|s| s.rt.as_mut()) {
-        Some(rt) => with_world(rt, sim, |rt| rt.by_hand(FormId(target))),
-        None => sim.world.activate(FormId::PLAYER_REF, FormId(target)).map(ByHand::Default).map_err(|e| e.to_string()),
+        Some(rt) => with_world(rt, sim, |rt| rt.by_hand_with(FormId(target), defer_door)),
+        None => {
+            let opts = ActivateOpts { scripted: false, defer_teleport: defer_door };
+            sim.world.activate_with(FormId::PLAYER_REF, FormId(target), opts).map(ByHand::Default).map_err(|e| e.to_string())
+        }
     }
 }
 
@@ -2395,6 +2429,12 @@ type UsesAndLoads<'w> = (
 /// [design].
 const START_MENU_FRAMES: u32 = 60;
 
+/// The seamless doors' state, the staged place's physics world and the crossing's clock (real
+/// time): a door a script activated into the place staged and ready is crossed
+/// (`seamless::Staged::cross_scripted`), and the scripts wait while a crossing's black holds
+/// the game (`seamless::Crossing::holds_world`). Absent in tests that build without them.
+type SeamlessScripts<'w> = (Option<ResMut<'w, crate::seamless::Staged>>, Option<Res<'w, crate::phys::StagedPhys>>, Option<Res<'w, Time<Real>>>);
+
 type ScreenAndMenus<'w, 's> = (
     ResMut<'w, crate::loading::Loading>,
     Option<Res<'w, crate::bindings::Bindings>>,
@@ -2511,7 +2551,7 @@ pub(crate) fn run_scripts(
     mut open: MessageWriter<OpenContainer>,
     mut used: MessageReader<ItemUsed>,
     (mut sit, mut terminals, mut lockpicks, mut doors, mut refused, pending_engine, joining, tweak_settings, new_game_clock): UsesAndLoads,
-    (paused, hold): (Res<crate::pause::Paused>, Option<Res<crate::coop_hold::CoopHold>>),
+    (paused, hold, (mut seamless, staged_phys, real)): (Res<crate::pause::Paused>, Option<Res<crate::coop_hold::CoopHold>>, SeamlessScripts),
     (mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open, mut active): ScreenAndMenus,
 ) {
     // Items the player used up in the inventory menu (the menu already removed them),
@@ -2701,14 +2741,18 @@ pub(crate) fn run_scripts(
             *mods_ticks = Default::default();
         }
     }
-    if (paused.0 && !hold.as_deref().is_some_and(|h| h.world_runs())) || screen.active() {
+    let door_holds = seamless.as_deref().is_some_and(|s| s.holds_world());
+    if (paused.0 && !hold.as_deref().is_some_and(|h| h.world_runs())) || screen.active() || door_holds {
         // Under a loading screen the game is held for everyone, not only for the
         // scripts: the AI (`nvforever` residents: packages, Dialogue packages' force
         // greets, hellos, combat) reads `Game::loading` and does nothing until the
         // screen is down [owner's playtest list 7 item 24: Johnson Nash's Dialogue
         // package greeted the player in the Vikki and Vance casino while the loading
-        // screen was still up]. The frozen frames after it (below) clear it again.
-        if screen.active() {
+        // screen was still up]. The frozen frames after it (below) clear it again. A
+        // seamless door's black holds the game the same way (`seamless::Crossing::holds_world`):
+        // no conversation starts and nobody greets or fights the player through it [owner
+        // 2026-12-06, #5771].
+        if screen.active() || door_holds {
             if let Some(rt) = st.rt.as_mut() {
                 rt.game.loading = true;
             }
@@ -3039,7 +3083,7 @@ pub(crate) fn run_scripts(
             let _ = log.out.flush();
         }
     }
-    if loading_menu && !effects.iter().any(|e| matches!(e, ScriptEffect::Travel(_) | ScriptEffect::DoorTravel(_))) {
+    if loading_menu && !effects.iter().any(|e| matches!(e, ScriptEffect::Travel(_) | ScriptEffect::DoorTravel(..))) {
         info!("script: EnableLoadingMenu with no move of the player: no loading screen (a screen without travel is not built)");
     }
     let mut sent = BTreeSet::new();
@@ -3053,7 +3097,10 @@ pub(crate) fn run_scripts(
     let guest = rt.game.coop_guest;
     for e in effects {
         // The player's own trip through a door, not a script's MoveTo (`Loading::arriving`).
-        let door = matches!(e, ScriptEffect::DoorTravel(_));
+        let door = match e {
+            ScriptEffect::DoorTravel(_, d) => Some(d),
+            _ => None,
+        };
         match e {
             ScriptEffect::RefChanged(id) => {
                 if sent.insert(id) {
@@ -3063,10 +3110,10 @@ pub(crate) fn run_scripts(
             ScriptEffect::Fade { form_id, fade_in } => {
                 fades.write(crate::fade::RefFade { form_id, fade_in });
             }
-            ScriptEffect::Travel(t) | ScriptEffect::DoorTravel(t) if crate::stress::holds_player() => {
+            ScriptEffect::Travel(t) | ScriptEffect::DoorTravel(t, _) if crate::stress::holds_player() => {
                 info!("test aid NVF_PLAY_TEST_STRESS: a script's move of the player to {:?} / {:?} at {:?} left out", t.interior, t.world, t.feet);
             }
-            ScriptEffect::Travel(t) | ScriptEffect::DoorTravel(t) => {
+            ScriptEffect::Travel(t) | ScriptEffect::DoorTravel(t, _) => {
                 // A move to where the player already stands (VCG00 stage 0's MoveTo to the
                 // new game's start) needs no loading.
                 let here = t.destination(*location) == *location
@@ -3077,6 +3124,22 @@ pub(crate) fn run_scripts(
                     // `+ 0.0` prints a level -0.0 as 0.0.
                     let pitch = t.pitch_deg.map_or_else(|| "kept".to_string(), |p| format!("{:.1}", p + 0.0));
                     info!("script: travel to {:?} / {:?} at {:?} heading {:.1} pitch {pitch}", t.interior, t.world, t.feet, t.heading_deg);
+                    // With seamless doors on (`crate::seamless`) a door a script activated
+                    // into the place staged and ready is crossed as by hand; any other
+                    // travels behind black, not behind the loading screen [design, #5771].
+                    let crossed = door.filter(|_| seamless.as_deref().is_some_and(|s| s.on)).and_then(|d| {
+                        let s = seamless.as_deref_mut()?;
+                        let link = crate::seamless::stage::stageable(&sim, &play, *location, d)?.ok().filter(|l| !s.declined.contains(&l.dest))?;
+                        let physics = staged_phys.as_deref().and_then(|p| p.0.as_deref()).is_some_and(|p| p.ready_around(link.arrival.0));
+                        let mode = s.cross_scripted(link, physics, real.as_ref().map_or(0.0, |r| r.elapsed_secs()))?;
+                        info!("seamless: door 0x{d:08X}, activated by a script, crosses into {:?} ({mode:?}, {})", link.dest, s.why_held(d, link.dest));
+                        Some(mode)
+                    });
+                    if crossed.is_some() {
+                        // No loading screen comes of it, so none for anywhere either.
+                        loading_menu = false;
+                        continue;
+                    }
                     if loading_menu {
                         // EnableLoadingMenu before the move: its screen is one for
                         // anywhere, not the destination's [documented: GECK wiki
@@ -3085,7 +3148,11 @@ pub(crate) fn run_scripts(
                         screen.generic_next = true;
                         loading_menu = false;
                     }
-                    screen.arriving = door;
+                    screen.arriving = door.is_some();
+                    if let Some(d) = door.filter(|_| seamless.as_deref().is_some_and(|s| s.on)) {
+                        screen.black_next = true;
+                        info!("seamless: door 0x{d:08X}, activated by a script, travels behind black");
+                    }
                     travel.write(TravelRequest(t));
                 }
             }

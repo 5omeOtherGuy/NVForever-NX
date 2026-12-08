@@ -246,6 +246,7 @@ fn zone_app() -> App {
         .add_message::<crate::world_sounds::ImpactPicked>()
         .add_message::<crate::RefChanged>()
         .add_message::<crate::Travel>()
+        .add_message::<crate::seamless::PlaceSwap>()
         .add_message::<CasingFx>()
         .add_message::<LoopSound>()
         .add_systems(Startup, init_combat)

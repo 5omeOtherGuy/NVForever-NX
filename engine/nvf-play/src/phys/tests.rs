@@ -1433,3 +1433,62 @@ fn swapping_equal_ref_count_cells_advances_ref_cell_rev_and_invalidates_mines_id
     let key_b = crate::mines::mines_idle_key(&sim, &p, None);
     assert_ne!(key_a, key_b);
 }
+
+/// A seamless crossing (#5771), with the staged place in another part of the made-up
+/// worldspace: it streams around its arrival from its own loader alone and is ready for
+/// that arrival only; a crossing hands the player's character to the world it arrives in,
+/// put down at the arrival standing still, and out of the one it left, takes the actors'
+/// characters out of the place left while its cells stay loaded, and keeps the step clock
+/// with the player; going back loads nothing.
+#[test]
+fn a_seamless_crossing_hands_the_player_over_and_the_place_left_stays_loaded() {
+    let (d, sim) = (play_data(), sim());
+    let ctx = LoadCtx { d: &d, sim: &sim, data: None };
+    let mut here = state(true);
+    let start = centre(0, 0);
+    here.load(&ctx, PhysCell::Exterior(0, 0));
+    here.place_player(start, 200.0, 1000.0).expect("ground under the start");
+    let npc = [start[0] + 200.0, start[1] + 200.0];
+    let ground = here.ground_below([npc[0], npc[1], 500.0], 0.0, 1000.0).expect("terrain").point[2];
+    assert!(here.add_npc(7, [npc[0], npc[1], ground + 1.0]));
+    here.stepper.accumulated = f64::from(here.world.params.dt) * 0.5;
+    let clock = here.stepper;
+
+    let mut there = here.staged_like(&d, here.location());
+    assert!(Arc::ptr_eq(&there.models, &here.models), "one model cache for both places");
+    there.loader = loader::Loader::manual();
+    let far = centre(5, 5);
+    there.stream_ahead(&ctx, far, CELLS_PER_FRAME);
+    assert!(there.cells.is_empty() && !there.ready_around(far), "nothing is prepared on the main thread for a staged place");
+    there.loader.run_manual(false);
+    for _ in 0..9 {
+        there.stream_ahead(&ctx, far, CELLS_PER_FRAME);
+    }
+    let staged = StagedPhys(Some(Box::new(there)));
+    assert!(staged_ready(&staged, far));
+    assert!(!staged_ready(&staged, centre(9, 9)), "streamed around another arrival");
+    let mut staged = staged.0.expect("staged");
+
+    // Through, to the arrival a little above the ground: put down on it, standing still.
+    let t = staged.terrain_z(far[0], far[1]).expect("terrain at the arrival");
+    let feet = here.swap_place(&mut staged, SwapArrival { feet: [far[0], far[1], t + 20.0], heading_deg: 90.0 });
+    let c = here.player.as_ref().expect("the player's character");
+    assert!(c.velocity == [0.0, 0.0] && feet[2] > t && feet[2] < t + 10.0, "put down by the arrival rule: {feet:?}, terrain {t}");
+    assert_eq!(here.stepper, clock, "the step clock stays with the player");
+    assert!(here.ready_around(feet) && staged.player.is_none() && staged.npcs.is_empty());
+    assert!(staged.cells.contains_key(&PhysCell::Exterior(0, 0)), "the place left stays loaded");
+    let down = [0.0, 0.0, -1.0];
+    let hit = here.world.queries().ray([feet[0], feet[1], feet[2] + 300.0], down, 600.0, &Filter::default()).expect("the player");
+    assert_eq!(hit.owner, Owner::Character { id: 0 });
+    for at in [start, [npc[0], npc[1], ground]] {
+        let hit = staged.world.queries().ray([at[0], at[1], at[2] + 300.0], down, 600.0, &Filter::default()).expect("the ground");
+        assert!(!matches!(hit.owner, Owner::Character { .. }), "no character left behind: {hit:?}");
+    }
+
+    // And back.
+    let back = here.swap_place(&mut staged, SwapArrival { feet: start, heading_deg: 0.0 });
+    assert!(here.cells.contains_key(&PhysCell::Exterior(0, 0)) && staged.cells.contains_key(&PhysCell::Exterior(5, 5)), "going back loads nothing");
+    let floor = here.terrain_z(start[0], start[1]).expect("terrain at the start");
+    let c = here.player.as_ref().expect("the player's character");
+    assert!(c.grounded && c.velocity == [0.0, 0.0] && back[2] > floor && back[2] < floor + 10.0, "put down on the ground by the arrival rule: {back:?}, terrain {floor}");
+}

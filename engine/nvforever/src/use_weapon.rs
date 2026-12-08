@@ -441,7 +441,7 @@ struct Stats {
 /// him into the wall and left the scene waiting for its OnHit (#1550) [design].
 const CHEST_BONES: [&str; 3] = ["Bip01 Spine1", "Bip01 Spine", "Bip01 Pelvis"];
 
-type Shooting<'w> = (&'w ActorRig, &'w GlobalTransform, &'w InheritedVisibility, Option<&'w WeaponHold>, Has<Dying>, Has<Corpse>);
+type Shooting<'w> = (Entity, &'w ActorRig, &'w GlobalTransform, &'w InheritedVisibility, Option<&'w WeaponHold>, Has<Dying>, Has<Corpse>);
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn shoot(
@@ -457,23 +457,26 @@ pub(crate) fn shoot(
     (mut fire, mut strike, mut anims): (MessageWriter<ActorFire>, MessageWriter<ActorStrike>, MessageWriter<PlayAttack>),
     mut times: ResMut<AttackTimes>,
     (blocks, phys): (Option<Res<ActorBlocks>>, Option<Res<PhysState>>),
-    bones: Query<&GlobalTransform>,
+    (bones, staged, door): (Query<&GlobalTransform>, crate::world::StagedHold, Option<Res<nvf_play::seamless::Staged>>),
 ) {
     let dt = time.delta_secs();
     let clock = time.elapsed_secs();
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-    if rt.game.time_held() {
+    // As `npc_combat::fight`: not while a menu, a conversation, a loading screen or a seamless
+    // door's black holds the game (#5771).
+    if rt.game.time_held() || rt.game.loading || door.is_some_and(|d| d.holds_world()) {
         return;
     }
     let c = &*combat;
     let weapons: HashMap<u32, FormId> = held.iter().map(|h| (h.reference, h.weapon)).collect();
     let muzzle_at: HashMap<u32, V3> = muzzles.iter().map(|(m, g)| (m.reference, bevy_to_game(g.translation()).to_array())).collect();
     // Feet and eyes (game space) of everyone standing, and where each one's chest is as
-    // posed now ([`CHEST_BONES`]).
+    // posed now ([`CHEST_BONES`]). Not the staged place's (behind a seamless door,
+    // `world::in_staged_place`), as an unloaded place's actors use no weapon here.
     let mut places: HashMap<u32, (V3, V3)> = HashMap::new();
     let mut chests: HashMap<u32, V3> = HashMap::new();
-    for (rig, g, vis, _, dying, corpse) in &actors {
-        if vis.get() && !dying && !corpse {
+    for (e, rig, g, vis, _, dying, corpse) in &actors {
+        if vis.get() && !dying && !corpse && !crate::world::in_staged_place(&staged, e) {
             let feet = bevy_to_game(g.translation()).to_array();
             let scale = g.affine().transform_vector3(Vec3::Z).length().max(0.1);
             places.insert(rig.reference, (feet, [feet[0], feet[1], feet[2] + EYE_HEIGHT * scale]));
@@ -493,7 +496,7 @@ pub(crate) fn shoot(
     let mut still: Vec<u32> = Vec::new();
     with_world(rt, &mut sim, |rt| {
         let g = &mut rt.game;
-        for (rig, global, _, hold, _, _) in &actors {
+        for (_, rig, global, _, hold, _, _) in &actors {
             let id = rig.reference;
             let me = FormId(id);
             if g.ai_off(me) {

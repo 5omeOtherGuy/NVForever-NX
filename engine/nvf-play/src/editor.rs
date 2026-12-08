@@ -796,6 +796,7 @@ fn pick(
     panel: Query<&PointerState, With<EditorRoot>>,
     sim: Res<SimState>,
     script: Option<ResMut<ScriptState>>,
+    place: crate::activate::PickPlace,
 ) {
     let (Ok(window), Ok((cam, cam_t))) = (windows.single(), camera.single()) else { return };
     let mut st = script.filter(|s| s.rt.is_some());
@@ -869,7 +870,7 @@ fn pick(
     }
     let Some(at) = at else { return };
     let Ok(ray) = cam.viewport_to_world(cam_t, at) else { return };
-    let picked = crate::console::pick_under(ray.origin, *ray.direction, REACH, phys.map(|p| p.into_inner()), &visuals, |_| true).picked;
+    let picked = crate::console::pick_under(ray.origin, *ray.direction, REACH, phys.map(|p| p.into_inner()), &visuals, |_| true, place.get(&sim)).picked;
     let Some(id) = picked else {
         info!("editor: nothing there to select");
         return;

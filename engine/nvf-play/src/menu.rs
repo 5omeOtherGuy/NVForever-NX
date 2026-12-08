@@ -423,7 +423,7 @@ pub(crate) fn open_menus(
     mut active: ResMut<ActiveMenu>,
     mut sim: ResMut<SimState>,
     script: Option<ResMut<crate::script::ScriptState>>,
-    locks: Option<Res<crate::control::ControlLocks>>,
+    (locks, crossing): (Option<Res<crate::control::ControlLocks>>, Option<Res<crate::seamless::fade::Held>>),
     stats: Option<ResMut<crate::control::LockStats>>,
     wait: Option<Res<crate::wait::WaitMenu>>,
     mut fresh: ResMut<FreshMenu>,
@@ -437,8 +437,10 @@ pub(crate) fn open_menus(
     let barter = barters.read().last().copied();
     let mut inv = inventory.read().count() > 0;
     if inv && locks.is_some_and(|l| l.pipboy) {
-        info!("menu: the inventory stays shut, a script has disabled the player's controls (Pip-Boy)");
-        if let Some(mut s) = stats {
+        // The crossing's own hold (`seamless::fade::HELD`) is not a script's lock (#5771).
+        let by = crate::seamless::fade::lock_holder(crossing.as_deref(), crate::control::group::PIPBOY);
+        info!("menu: the inventory stays shut, {} (Pip-Boy)", by.why());
+        if let (Some(mut s), crate::seamless::fade::LockHolder::Script) = (stats, by) {
             s.held[crate::control::group::PIPBOY] += 1;
         }
         inv = false;

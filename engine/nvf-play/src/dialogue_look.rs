@@ -363,6 +363,7 @@ fn face_speaker(
     mut view: ResMut<ViewLook>,
     player: Option<ResMut<Player>>,
     zoom: Res<DialogueZoom>,
+    staged: Option<Res<crate::seamless::Staged>>,
 ) {
     let game = script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
     let Some((game, conv)) = game.and_then(|g| g.dialogue.as_ref().map(|c| (g, c))) else {
@@ -397,7 +398,10 @@ fn face_speaker(
     // The choices are on screen (not under a message box, which takes the keys first).
     let choosing = conv.line.is_none() && !conv.choices.is_empty() && !crate::dialogue::held(game);
     let volume = phys.world.actor_volume(actor.0).map(|v| (v.feet, v.height));
-    let reference = sim.world.peek(actor).map(|s| s.pos).or_else(|| sim.refs.get(actor).map(|p| p.pos));
+    // One standing in the place drawn ahead behind a seamless door has that place's position,
+    // not one of this place's: it is nowhere to be found here, and the view stays (#5771).
+    let elsewhere = staged.as_deref().is_some_and(|s| s.holds_actor(&sim.world, actor));
+    let reference = sim.world.peek(actor).map(|s| s.pos).or_else(|| sim.refs.get(actor).map(|p| p.pos)).filter(|_| !elsewhere);
     let found = match conv.through {
         Some(_) => reference.map(|p| (p, FaceFrom::Activator)),
         None => face_point(actor.0, face.0, volume, reference),

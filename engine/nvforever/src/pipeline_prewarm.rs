@@ -1,6 +1,8 @@
-//! Under a start's or a travel's loading screen, every mesh of the loaded cells is drawn
-//! whatever the view's frustum, so the pipelines of what is behind the camera are compiled
-//! before the screen comes down instead of while the player turns and walks.
+//! Under a start's or a travel's loading screen, and under a seamless door's black once the
+//! place entered is the current one (`nvf_play::seamless::Staged::arrival_black`), every mesh
+//! of the loaded cells is drawn whatever the view's frustum, so the pipelines of what is
+//! behind the camera are compiled before the screen comes down instead of while the player
+//! turns and walks.
 //!
 //! Bevy specializes a mesh's material pipelines only for the views that see it [documented:
 //! bevy_pbr 0.20.1 `material.rs` `specialize_material_meshes`, over each view's visible
@@ -69,11 +71,13 @@ struct PrewarmState {
 }
 
 /// The screen as prewarming sees it: whether one that warms is up (a start's or a
-/// travel's, not a cover's: a save loading in a new run, the main menu), and whether it
-/// only settles before coming down (`Loading::settling`: everything is in and its
-/// pipelines are ready).
-fn screen_up(loading: Option<Res<Loading>>) -> (bool, bool) {
-    loading.map_or((false, false), |l| (l.starting() || l.travelling(), l.settling()))
+/// travel's, not a cover's: a save loading in a new run, the main menu; or a seamless door's
+/// black after its swap), and whether it only settles before coming down (`Loading::settling`:
+/// everything is in and its pipelines are ready; the door's black: its place drawn).
+fn screen_up(loading: Option<Res<Loading>>, staged: Option<Res<nvf_play::seamless::Staged>>) -> (bool, bool) {
+    let (screen, settling) = loading.map_or((false, false), |l| (l.starting() || l.travelling(), l.settling()));
+    let black = staged.as_deref().and_then(nvf_play::seamless::Staged::arrival_black);
+    (screen || black.is_some(), settling || black == Some(true))
 }
 
 /// Marks the meshes while a warming screen is up; takes the marks off once it settles,
@@ -177,5 +181,32 @@ mod tests {
         app.insert_resource(Screen(true, false));
         app.update();
         assert!(app.world().entity(mesh).contains::<Prewarmed>(), "the next screen warms again");
+    }
+
+    /// #5771: a seamless door's black after its swap warms the place entered like a travel's
+    /// screen, and settles once that place is drawn; before the swap, or with no crossing,
+    /// nothing warms.
+    #[test]
+    fn a_seamless_doors_black_after_its_swap_warms_like_a_screen() {
+        use fnv_world::doorway::DoorFrame;
+        use nvf_play::seamless::{DoorLink, Staged};
+        #[derive(Resource, Default)]
+        struct Seen((bool, bool));
+        let mut app = App::new();
+        app.init_resource::<Staged>().init_resource::<Seen>().add_systems(Update, screen_up.pipe(|In(s): In<(bool, bool)>, mut seen: ResMut<Seen>| seen.0 = s));
+        let frame = DoorFrame { origin: [0.0; 3], n: [0.0, 1.0], half_width: 50.0, height: 150.0 };
+        let dest = nvf_play::Location { world: 0xDA726, interior: Some(0x106185) };
+        let link = DoorLink { door: 0x10636F, partner: 0x10618E, kind: fnv_sim::refs::LinkKind::ExteriorInterior, near: frame, far: frame, dest, cell: 0x106185, arrival: ([0.0; 3], 0.0) };
+        let look = |app: &mut App| {
+            app.update();
+            app.world().resource::<Seen>().0
+        };
+        assert_eq!(look(&mut app), (false, false), "no crossing");
+        app.world_mut().resource_mut::<Staged>().cross(link, 0.0);
+        assert_eq!(look(&mut app), (false, false), "held, before its swap");
+        app.world_mut().resource_mut::<Staged>().crossing.as_mut().expect("crossing").swapped = Some(0.2);
+        assert_eq!(look(&mut app), (true, false), "black after the swap: warming");
+        app.world_mut().resource_mut::<Staged>().crossing.as_mut().expect("crossing").drawn = Some(1.4);
+        assert_eq!(look(&mut app), (true, true), "its place drawn: settling");
     }
 }

@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE))
 from smoke import choose, cli, front  # noqa: E402
 from smoke.expect import Expect, ScenarioError, check_forbid, check_one, check_order  # noqa: E402
 from smoke.plan import merge, plan, shift  # noqa: E402
-from smoke.runner import FROM_SCRIPTS, Locks, Queue, aid_free_environ, game_env, judge  # noqa: E402
+from smoke.runner import FROM_SCRIPTS, MUTE, Locks, Queue, aid_free_environ, game_env, judge  # noqa: E402
 from smoke.scenarios import Timed, load, load_text  # noqa: E402
 
 LOG = [
@@ -533,10 +533,26 @@ class GameEnvTests(unittest.TestCase):
                           + game("v", env='{ NVF_PLAY_TEST_SHOTS = "3" }')
                           + game("old", args='["--play"]', env=f'{{ {FROM_SCRIPTS} = "0" }}'))
         p, v, old = plan(suite, suite.scenarios)
-        self.assertEqual(game_env(p), {"NVF_PLAY_TEST_CONSOLE": "3:tgm", FROM_SCRIPTS: "1"})
+        self.assertEqual(game_env(p), {"NVF_PLAY_TEST_CONSOLE": "3:tgm", FROM_SCRIPTS: "1", MUTE: "1"})
         self.assertNotIn(FROM_SCRIPTS, game_env(v))  # no --play: no scripts to wait for
         self.assertEqual(game_env(old)[FROM_SCRIPTS], "0")  # a scenario keeps the old clock
         self.assertNotIn(FROM_SCRIPTS, p.env)  # the plan itself is unchanged
+
+    def test_every_game_launch_starts_muted_unless_the_run_or_the_scenario_is_audible(self):
+        suite = load_text(game("p", args='["--play"]') + game("v", env='{ NVF_PLAY_TEST_SHOTS = "3" }')
+                          + game("heard", args='["--play"]', env=f'{{ {MUTE} = "0" }}'))
+        p, v, heard = plan(suite, suite.scenarios)
+        self.assertEqual(game_env(p)[MUTE], "1")  # a `--play` launch
+        self.assertEqual(game_env(v)[MUTE], "1")  # and any other game launch
+        self.assertNotIn(MUTE, game_env(p, audible=True))  # `run --audible`
+        self.assertEqual(game_env(p, audible=True)[FROM_SCRIPTS], "1")  # the rest is the same
+        self.assertEqual(game_env(heard)[MUTE], "0")  # a scenario that is to be heard keeps it
+        self.assertNotIn(MUTE, p.env)  # the plan itself is unchanged
+        # The switch reaches the launches: `run --audible` makes the run's Env audible.
+        with tempfile.TemporaryDirectory() as d:
+            base = ["run", "--only", "p", "--repo", d, "--out", d, "--exe", "x.exe", "--data", "D", "--fnvtool", "t.exe"]
+            self.assertFalse(cli.resolve(cli.parser().parse_args(base), suite, print).audible)
+            self.assertTrue(cli.resolve(cli.parser().parse_args([*base, "--audible"]), suite, print).audible)
 
     def test_the_callers_switch_does_not_leak_in(self):
         os.environ[FROM_SCRIPTS] = "1"

@@ -41,9 +41,12 @@
 //!   bounds (which references are multibounds in New Vegas is open, §13).
 //!
 //! A culled mesh is moved to render layer [`CULL_LAYER`], which no camera or light sees;
-//! the meshes this module hides are marked [`RoomHidden`] and given back the default
-//! layer when their room is in view again (placed objects' meshes have no layers of
-//! their own). `--no-room-culling` turns rooms and portals off, `--no-occlusion-planes`
+//! the meshes this module hides are marked [`RoomHidden`] with the layers they had and get
+//! them back when their room is in view again: none for a placed object's mesh (it has no
+//! layers of its own), its place's twin layers in a seamless doors place of slot B or C
+//! (`place_layers.rs`). Only the current place is culled: a staged place's meshes get no
+//! rooms, and a crossing gives every hidden mesh back and reads the new place's rooms
+//! [design, #5771]. `--no-room-culling` turns rooms and portals off, `--no-occlusion-planes`
 //! the planes; the test aids
 //! `NVF_PLAY_TEST_ROOM_CULLING_CYCLE=<seconds>` turns it off and on again every that many
 //! seconds of real time (`rooms: culling off|on (test aid)`), and
@@ -61,6 +64,7 @@
 
 use crate::draw_distance::DrawClass;
 use crate::occlusion::{Plane, Shadow};
+use crate::place_layers::{self, PlaceLayered, PlaceRoot, PlaceSlots, Slot};
 use crate::world::{bevy_to_game, Streamer, WorldData};
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::RenderLayers;
@@ -179,6 +183,22 @@ pub struct Rooms {
     pub most_portals_blocked: usize,
 }
 
+impl Rooms {
+    /// Forget the rooms, portals and planes read (another interior, or a seamless door
+    /// crossing).
+    fn forget(&mut self) {
+        self.rooms.clear();
+        self.portals.clear();
+        self.links.clear();
+        self.planes.clear();
+        self.plane_cells.clear();
+        self.plane_grid.clear();
+        self.visible = None;
+        self.logged = None;
+        self.planes_logged = None;
+    }
+}
+
 /// The spaces a mesh belongs to ([`MARGIN`]): the rooms it touches, and whether it is also
 /// in the unbounded space (it touches none, or it reaches out of every room it touches).
 #[derive(Component, Debug, Clone, Default)]
@@ -212,9 +232,10 @@ pub struct GameBounds(pub Vec3, pub Vec3);
 #[derive(Component)]
 pub struct Unroomed;
 
-/// A mesh this module moved to [`CULL_LAYER`].
+/// A mesh this module moved to [`CULL_LAYER`], with the layers it had (`None`: none of its
+/// own), which it gets back when shown.
 #[derive(Component)]
-pub struct RoomHidden;
+pub struct RoomHidden(pub Option<RenderLayers>);
 
 pub struct RoomsPlugin {
     pub off: bool,
@@ -243,7 +264,7 @@ impl Plugin for RoomsPlugin {
         if self.planes_outdoors && !self.planes_off {
             info!("occlusion: --occlusion-planes-outdoors: the planes of exterior cells hide meshes too");
         }
-        app.insert_resource(Rooms { off: self.off, cycle, planes_off: self.planes_off, planes_outdoors: self.planes_outdoors, planes_cycle, ..default() }).add_systems(Update, (load, assign, cull).chain().after(crate::draw_distance::apply_ranges)).add_systems(Last, report);
+        app.insert_resource(Rooms { off: self.off, cycle, planes_off: self.planes_off, planes_outdoors: self.planes_outdoors, planes_cycle, ..default() }).add_systems(Update, (swapped, load, assign, cull).chain().after(crate::draw_distance::apply_ranges)).add_systems(Last, report);
     }
 }
 
@@ -332,15 +353,7 @@ fn load(mut rooms: ResMut<Rooms>, streamer: Option<Res<Streamer>>, world: Option
     let interior = streamer.as_ref().and_then(|s| s.interior);
     if rooms.cell != interior {
         rooms.cell = interior;
-        rooms.rooms.clear();
-        rooms.portals.clear();
-        rooms.links.clear();
-        rooms.planes.clear();
-        rooms.plane_cells.clear();
-        rooms.plane_grid.clear();
-        rooms.visible = None;
-        rooms.logged = None;
-        rooms.planes_logged = None;
+        rooms.forget();
         if let (Some(cell), Some(world)) = (interior, world.as_ref()) {
             let (r, p, l) = read(world, cell);
             if !r.is_empty() {
@@ -381,24 +394,72 @@ fn load(mut rooms: ResMut<Rooms>, streamer: Option<Res<Streamer>>, world: Option
     rooms.plane_grid = grid;
 }
 
-/// Give new meshes of placed objects and items their rooms.
+/// Give new meshes of placed objects and items in the current place their rooms (a seamless
+/// door's staged place is not culled; `place_layers::in_current`).
 #[allow(clippy::type_complexity)]
 fn assign(
     mut commands: Commands,
     rooms: Res<Rooms>,
-    new: Query<(Entity, &DrawClass, &GlobalTransform, &Aabb), (With<RefVisual>, Without<InRooms>, Without<Unroomed>)>,
+    slots: Option<Res<PlaceSlots>>,
+    (parents, roots): (Query<&ChildOf>, Query<&PlaceRoot>),
+    new: Query<(Entity, &DrawClass, &GlobalTransform, &Aabb, Option<&PlaceLayered>), (With<RefVisual>, Without<InRooms>, Without<Unroomed>)>,
 ) {
     if rooms.rooms.is_empty() && rooms.planes.is_empty() {
         return;
     }
-    for (e, class, gt, aabb) in &new {
+    let slots = slots.as_deref().copied().unwrap_or_default();
+    for (e, class, gt, aabb, placed) in &new {
         if !matches!(class, DrawClass::Object | DrawClass::Item) {
             commands.entity(e).insert(Unroomed);
+            continue;
+        }
+        if !place_layers::in_current(e, placed, &slots, &parents, &roots) {
             continue;
         }
         let (min, max) = game_bounds(gt, aabb);
         commands.entity(e).insert((InRooms::of(&rooms.rooms, min, max), GameBounds(min, max)));
     }
+}
+
+/// After a seamless door crossing (`nvf_play::seamless::PlaceSwap`) the current place is
+/// another. Seen here as a change of the current slot ([`PlaceSlots`]): every crossing
+/// changes it (two live places never share a slot), the render side writes it in the system
+/// that trades the world roots and the streamers, so nothing here runs ahead of them, and it
+/// needs no play mode. The place left is culled no more: its hidden meshes get their layers
+/// back and lose their rooms (the left interior's), and the new place's rooms are read
+/// ([`load`]) and given ([`assign`]) anew [design, #5771].
+fn swapped(
+    mut commands: Commands,
+    mut rooms: ResMut<Rooms>,
+    slots: Option<Res<PlaceSlots>>,
+    mut seen: Local<Option<Slot>>,
+    hidden: Query<(Entity, &RoomHidden, Option<&PlaceLayered>)>,
+    roomed: Query<Entity, With<InRooms>>,
+) {
+    let Some(current) = slots.map(|s| s.current) else { return };
+    if seen.replace(current).is_none_or(|was| was == current) {
+        return;
+    }
+    for (e, h, placed) in &hidden {
+        unhide(&mut commands, e, h, placed);
+    }
+    for e in &roomed {
+        commands.entity(e).try_remove::<(InRooms, GameBounds)>();
+    }
+    rooms.forget();
+    rooms.cell = None;
+    rooms.camera_room = None;
+    rooms.hidden_now = 0;
+}
+
+/// Give a mesh this module hid its layers back, as its place's slot wants them now
+/// (`place_layers::restored`).
+fn unhide(commands: &mut Commands, e: Entity, hidden: &RoomHidden, placed: Option<&PlaceLayered>) {
+    let mut c = commands.entity(e);
+    match place_layers::restored(placed, hidden.0.as_ref()) {
+        Some(layers) => c.try_insert(layers).try_remove::<RoomHidden>(),
+        None => c.try_remove::<(RenderLayers, RoomHidden)>(),
+    };
 }
 
 /// A mesh's bounds in game space (axis-aligned).
@@ -517,7 +578,7 @@ fn cull(
     time: Res<Time<Real>>,
     mut rooms: ResMut<Rooms>,
     camera: Query<(&Camera, &GlobalTransform), With<nvf_play::PlayerCamera>>,
-    mut meshes: Query<(Entity, &mut InRooms, &mut GameBounds, Ref<GlobalTransform>, &Aabb, Has<RoomHidden>, Option<&RenderLayers>)>,
+    mut meshes: Query<(Entity, &mut InRooms, &mut GameBounds, Ref<GlobalTransform>, &Aabb, Option<&RoomHidden>, Option<&RenderLayers>, Option<&PlaceLayered>)>,
 ) {
     let rooms = &mut *rooms;
     if rooms.rooms.is_empty() && rooms.planes.is_empty() && rooms.hidden_now == 0 {
@@ -560,7 +621,7 @@ fn cull(
     let mut hidden = 0usize;
     let mut by_planes = 0usize;
     let mut total = 0usize;
-    for (e, mut in_rooms, mut bounds, gt, aabb, was_hidden, layers) in &mut meshes {
+    for (e, mut in_rooms, mut bounds, gt, aabb, was_hidden, layers, placed) in &mut meshes {
         total += 1;
         if gt.is_changed() {
             let (min, max) = game_bounds(&gt, aabb);
@@ -579,12 +640,11 @@ fn cull(
             by_planes += 1;
         }
         match (show, was_hidden) {
-            (false, false) if layers.is_none() => {
-                commands.entity(e).insert((RenderLayers::layer(CULL_LAYER), RoomHidden));
+            // Only a mesh with no layers of its own (its place's twin of the world's layer aside).
+            (false, None) if place_layers::plain(placed, layers) => {
+                commands.entity(e).insert((RenderLayers::layer(CULL_LAYER), RoomHidden(layers.cloned())));
             }
-            (true, true) => {
-                commands.entity(e).remove::<(RenderLayers, RoomHidden)>();
-            }
+            (true, Some(h)) => unhide(&mut commands, e, h, placed),
             _ => {}
         }
     }
@@ -756,6 +816,37 @@ mod tests {
         // Touching no room: the unbounded space's only.
         let far = InRooms::of(&[room], Vec3::splat(500.0), Vec3::splat(600.0));
         assert!(far.0.is_empty() && far.1);
+    }
+
+    /// A seamless door crossing (#5771) gives the place left every mesh the rooms hid, on its
+    /// slot's layers, and drops their rooms and the interior's, so the new place is read anew.
+    #[test]
+    fn a_crossing_gives_back_what_rooms_hid_and_reads_the_new_place() {
+        let mut world = World::new();
+        world.insert_resource(Rooms { cell: Some(0x42), rooms: vec![room(1, [0.0; 3], [100.0; 3])], hidden_now: 2, ..default() });
+        world.insert_resource(PlaceSlots { current: Slot::B, staged: Some(Slot::A) });
+        let mut schedule = Schedule::default();
+        schedule.add_systems(swapped);
+        let hidden = |world: &mut World, before: Option<RenderLayers>, placed: Option<PlaceLayered>| {
+            let mut e = world.spawn((RenderLayers::layer(CULL_LAYER), RoomHidden(before), InRooms(vec![0], false), GameBounds(Vec3::ZERO, Vec3::ONE)));
+            if let Some(p) = placed {
+                e.insert(p);
+            }
+            e.id()
+        };
+        let twin = hidden(&mut world, Some(RenderLayers::layer(5)), Some(PlaceLayered(Slot::B)));
+        let plain = hidden(&mut world, None, None);
+        schedule.run(&mut world);
+        assert!(world.get::<RoomHidden>(twin).is_some(), "no crossing yet");
+        world.insert_resource(PlaceSlots { current: Slot::A, staged: Some(Slot::B) });
+        schedule.run(&mut world);
+        assert_eq!(world.get::<RenderLayers>(twin), Some(&RenderLayers::layer(5)));
+        assert_eq!(world.get::<RenderLayers>(plain), None);
+        for e in [twin, plain] {
+            assert!(world.get::<RoomHidden>(e).is_none() && world.get::<InRooms>(e).is_none() && world.get::<GameBounds>(e).is_none());
+        }
+        let rooms = world.resource::<Rooms>();
+        assert!(rooms.cell.is_none() && rooms.rooms.is_empty() && rooms.hidden_now == 0);
     }
 
     /// Regression test: interior meshes spawn with `Aabb` already present while `GlobalTransform`

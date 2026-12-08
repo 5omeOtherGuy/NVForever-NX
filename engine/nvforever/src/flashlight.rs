@@ -540,7 +540,9 @@ fn sync(mut commands: Commands, mut flashlight: ResMut<Flashlight>, mut runtime:
         return;
     }
     log_beam(&beam);
-    let mut e = commands.spawn((Name::new("Flashlight"), PlayerFlashlight, MadeWith(beam), place));
+    // On the current seamless doors place's slot, as the world's layer it lights and casts
+    // from is (place_layers.rs).
+    let mut e = commands.spawn((Name::new("Flashlight"), PlayerFlashlight, MadeWith(beam), place, crate::place_layers::SlotAware));
     match made(&beam, color, intensity) {
         Made::Spot(l) => e.insert(l),
         Made::Point(l) => e.insert(l),

@@ -627,7 +627,7 @@ pub(crate) fn turn_speaker(
     script: Option<Res<ScriptState>>,
     sim: Res<SimState>,
     player: Option<Res<Player>>,
-    (combat, nav, residents): (Option<Res<Combat>>, Option<Res<NavState>>, Option<Res<crate::residents::Residents>>),
+    (combat, nav, residents, staged): (Option<Res<Combat>>, Option<Res<NavState>>, Option<Res<crate::residents::Residents>>, crate::world::StagedHold),
     mut looks: ResMut<Looks>,
     mut face: ResMut<SpeakerFace>,
     actors: Query<Actor>,
@@ -647,10 +647,13 @@ pub(crate) fn turn_speaker(
     let instant = talking.is_some() && *mode == MenuPause::Original && !paused.0;
     let looks = &mut *looks;
 
-    // A conversation's actor starts facing the player.
+    // A conversation's actor starts facing the player. One drawn behind a seamless door, in the
+    // staged place, is not drawn here: the view does not turn or zoom across places, as with
+    // the door's far side not loaded [owner 2026-12-06, #5771].
+    let here = |e: Entity| !crate::world::in_staged_place(&staged, e);
     if let Some(r) = talking.filter(|r| !looks.by_ref.get(r).is_some_and(|l| l.active)) {
         let name = game.map_or_else(|| format!("{r:08X}"), |g| g.data.name(FormId(r)));
-        match actors.iter().find(|a| a.1.reference == r) {
+        match actors.iter().find(|a| a.1.reference == r && here(a.0)) {
             None => {
                 // Not drawn (or no actor at all): the view finds it by other means.
                 looks.by_ref.remove(&r);
@@ -943,7 +946,7 @@ pub(crate) fn turn_speaker(
     if !settings.enabled {
         let speaker = game.and_then(|g| g.dialogue.as_ref()).filter(|c| c.through.is_none()).map(|c| c.actor.0);
         said = speaker.and_then(|r| {
-            let rig = actors.iter().find(|a| a.1.reference == r)?.1;
+            let rig = actors.iter().find(|a| a.1.reference == r && here(a.0))?.1;
             let human = sim.refs.get(FormId(r)).is_some_and(|p| &p.sig == b"ACHR");
             Some((r, drawn_face(rig, human, &globals)?))
         });

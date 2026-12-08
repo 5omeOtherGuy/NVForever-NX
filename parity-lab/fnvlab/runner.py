@@ -79,6 +79,10 @@ CANDIDATE_KINDS = ("tool", "game")
 # Test aids the lab's own environment may hold are not passed on to a game run: only the
 # scenario's `env` drives it (as the smoke runner's aid_free_environ).
 AID_PREFIXES = ("NVF_PLAY_TEST_", "NVF_PLAY_DEBUG_", "NVF_PLAY_AIDS_")
+# A game run starts muted, as the smoke runner's: the output device plays silence while the
+# sound runs on as heard (engine/nvf-play/src/audio_out.rs); a scenario's `env` can set it
+# to "0".
+MUTE = "NVF_PLAY_TEST_MUTE"
 
 
 def smoke_slot_gate(cfg: LabConfig):
@@ -125,6 +129,7 @@ def _run_game(s: Scenario, cfg: LabConfig, gate) -> Any:
     log = op.with_name(op.name + ".log")
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(AID_PREFIXES)}
     env.update({k: substitute(str(v), cfg.vars) for k, v in s.candidate.get("env", {}).items()})
+    env.setdefault(MUTE, "1")
     cwd = s.candidate.get("cwd")
     cwd = substitute(cwd, cfg.vars) if cwd else str(op.parent)
     with gate(cfg), open(log, "w", encoding="utf-8", errors="replace") as f:

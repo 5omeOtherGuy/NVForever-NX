@@ -178,6 +178,7 @@ pub mod reticle;
 pub mod rumble;
 pub mod safe_zone;
 pub mod save;
+pub mod seamless;
 pub mod screen_splatter;
 pub mod script;
 pub mod script_input;
@@ -389,7 +390,7 @@ pub enum RenderCell {
 /// Where the player is now: the worldspace, and the interior cell when inside one. Set
 /// from [`PlayData`] at the start; physics changes it when it applies a [`Travel`]
 /// (PlaySet::Physics), so later sets of the same frame see the destination.
-#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Location {
     /// The worldspace (FormID): the one being played, or, inside an interior, the one
     /// the player last walked in.
@@ -565,7 +566,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(script_texture_filter::ScriptTextureFilterPlugin)
             .add_plugins((chargen::ChargenPlugin, creator::CreatorPlugin, fade::FadePlugin))
             .add_plugins((levelup::LevelUpPlugin, sneak_gauges::SneakGaugesPlugin, sound_cover::SoundCoverPlugin))
-            .add_plugins(campfire::CampfirePlugin)
+            .add_plugins((campfire::CampfirePlugin, seamless::SeamlessPlugin))
             .add_plugins(perk_marks::PerkMarksPlugin)
             .add_plugins(softlock::SoftlockPlugin)
             .add_plugins(sup_screen::SupScreenPlugin)

@@ -207,6 +207,8 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, data: Option
         Msaa::Off,
         Projection::Orthographic(OrthographicProjection::default_3d()),
         RenderLayers::layer(0),
+        // The current seamless doors place's world layer (place_layers.rs).
+        crate::place_layers::SlotAware,
     ));
     commands.insert_resource(MinimapImage { handle, size });
 }

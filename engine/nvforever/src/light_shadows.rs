@@ -82,7 +82,9 @@
 //!   `HoldLightShadowMaps::fade`, which scales the shadow term (`mix(1, shadow, fade)`).
 //! - **What casts**: the sun's layers (`sky::SHADOW_LAYER`, `sky::BODY_LAYER` and the
 //!   world's layer 0), so the player's body casts a lamp's shadow as it casts the sun's;
-//!   the first-person arms do not.
+//!   the first-person arms do not. A light of a seamless doors place in slot B or C casts
+//!   from that place's layer instead of 0 and goes back to it when it stops casting
+//!   ([`set_casting`], `place_layers.rs`) [design, #5771].
 //! - **Light fixtures cast none** ([`LightFixture`], [`skip_fixtures`]): the shapes of a
 //!   model named as a lamp, and of a light's own model, are taken out of every casting
 //!   light's maps, as is a small shape a light sits in or against. The game hangs its
@@ -191,6 +193,7 @@ use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::transform::TransformSystems;
 
 use crate::lights::{MovingLight, SessionLight};
+use crate::place_layers::{PlaceLayered, Slot};
 
 /// `--light-shadows=<mode>`: the mode lamp shadows start in.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -1639,9 +1642,32 @@ fn holding() -> bool {
     })
 }
 
-/// The layers a casting light draws its shadow casters from (the sun's, sky.rs).
-fn casting_layers() -> RenderLayers {
-    RenderLayers::from_layers(&[0, crate::sky::SHADOW_LAYER, crate::sky::BODY_LAYER])
+/// The layers a casting light draws its shadow casters from (the sun's, sky.rs): its place's
+/// layer (`place`: 0, or the place layer of a seamless doors place of slot B or C,
+/// `place_layers`) and the player's body's. The plain 0 wiped a slot-B or slot-C light's
+/// twin layers [design, #5771].
+fn casting_layers(place: usize) -> RenderLayers {
+    RenderLayers::from_layers(&[place, crate::sky::SHADOW_LAYER, crate::sky::BODY_LAYER])
+}
+
+/// The layers of the shapes whose changes mark the lamps' maps: every slot's place layer, so
+/// the shapes of a seamless doors place of slot B or C cast lamp shadows too [design,
+/// #5771], and the player's body's.
+fn shape_layers() -> RenderLayers {
+    RenderLayers::from_layers(&[Slot::A.place(), Slot::B.place(), Slot::C.place(), crate::sky::SHADOW_LAYER, crate::sky::BODY_LAYER])
+}
+
+/// A placed light starts (`cast`) or stops casting: [`CastingLight`] and the layers it draws
+/// its casters from ([`casting_layers`]), or neither: back on its place's twin of the world's
+/// layer in a seamless doors place of slot B or C (`placed`), else on no layers of its own, as
+/// before it cast. Taking the layers off a twin light put it on the default layer 0, where
+/// it lit the other place [design, #5771].
+fn set_casting(c: &mut EntityCommands, cast: bool, placed: Option<&PlaceLayered>) {
+    match (cast, placed) {
+        (true, _) => c.insert((CastingLight, casting_layers(placed.map_or(0, |p| p.0.place())))),
+        (false, Some(p)) => c.remove::<CastingLight>().insert(crate::place_layers::twin(p.0, &RenderLayers::default())),
+        (false, None) => c.remove::<(CastingLight, RenderLayers)>(),
+    };
 }
 
 /// The sides of the near and the far cube texture (0: no far texture) for a choice
@@ -1842,7 +1868,7 @@ fn shadow_lights(
     skinned: Query<Skinned, Without<NotShadowCaster>>,
     names: Query<&Name>,
     joints: Query<Ref<GlobalTransform>>,
-    (mut removed, every): (RemovedComponents<Mesh3d>, Query<EveryCaster, EveryCasterFilter>),
+    (mut removed, every, twins, staged): (RemovedComponents<Mesh3d>, Query<EveryCaster, EveryCasterFilter>, Query<&PlaceLayered>, crate::world::StagedHold),
     mut logged: Local<Option<Logged>>,
 ) {
     let _timed = Timed::start(0);
@@ -1867,14 +1893,16 @@ fn shadow_lights(
 
     // 1. Which lights cast: the placed ones (with grass fires and attached lights) up to
     // their cap; apart from them, the transients the camera sees, up to theirs within a
-    // shorter reach.
+    // shorter reach. Not the lights of the place staged behind a seamless door: nobody sees
+    // it, and at its own coordinates its lamps can be nearer the camera than the current
+    // place's, which would lose their shadows to them [design, #5771].
     // Sets: every light in the world is looked up in them a few times a frame.
     let (chosen, transients): (EntityHashSet, EntityHashSet) = match (tune, at) {
         (Some(t), Some(at)) if reach > 0.0 => {
             let mut placed: Vec<(Entity, (f32, f32))> = Vec::new();
             let mut quick: Vec<(Entity, (f32, f32))> = Vec::new();
             for (e, place, vis, _, point, spot, moving, _, _, casting, source) in &lights {
-                if !vis.get() {
+                if !vis.get() || crate::world::in_staged_place(&staged, e) {
                     continue;
                 }
                 let (range, intensity) = match (&point, &spot) {
@@ -2166,7 +2194,7 @@ fn shadow_lights(
     // a grid once more than a few shapes moved ([`LampGrid`]), and a lamp that draws in full
     // anyway (fresh or every face marked) and faces already marked are not tested again: a
     // reference toggled or faded in town changes thousands of shapes in a frame.
-    let layers = casting_layers();
+    let layers = shape_layers();
     if tune.is_none() {
         // Off: nothing is followed; switched on again, every caster is looked at anew.
         if state.seeded {
@@ -2674,14 +2702,8 @@ fn shadow_lights(
                 (s.shadow_depth_bias, s.shadow_normal_bias) = bias;
             }
         }
-        match (cast, casting) {
-            (true, false) => {
-                commands.entity(e).insert((CastingLight, casting_layers()));
-            }
-            (false, true) => {
-                commands.entity(e).remove::<(CastingLight, RenderLayers)>();
-            }
-            _ => {}
+        if cast != casting {
+            set_casting(&mut commands.entity(e), cast, twins.get(e).ok());
         }
     }
     if out.slots != state.slots {
@@ -2956,6 +2978,44 @@ mod tests {
         assert!(!app.world().resource::<HoldLightShadowMaps>().active);
         // Bevy's cube side given back.
         assert_eq!(app.world().resource::<PointLightShadowMap>().size, side);
+    }
+
+    /// A placed light in a seamless doors place of slot B (#5771) that starts casting and
+    /// stops again ends on its place's layer 5, where `place_layers::tag` put it: the plain
+    /// casting layers put it on layer 0, and taking them off left it on the default layer 0,
+    /// lighting the other place.
+    #[test]
+    fn a_slot_b_light_that_starts_and_stops_casting_ends_on_its_place_layer() {
+        use crate::place_layers::PlaceRoot;
+        use crate::sky::{BODY_LAYER, SHADOW_LAYER};
+        use bevy::ecs::world::CommandQueue;
+        let mut world = World::new();
+        let mut tag = Schedule::default();
+        tag.add_systems(crate::place_layers::tag);
+        let root = world.spawn(PlaceRoot { slot: Slot::B }).id();
+        let light = world.spawn((PointLight::default(), ChildOf(root))).id();
+        let plain = world.spawn(PointLight::default()).id();
+        tag.run(&mut world);
+        assert_eq!(world.get::<RenderLayers>(light), Some(&RenderLayers::layer(5)));
+        let mut set = |world: &mut World, e: Entity, cast: bool| {
+            let mut queue = CommandQueue::default();
+            let placed = world.get::<PlaceLayered>(e).copied();
+            set_casting(&mut Commands::new(&mut queue, world).entity(e), cast, placed.as_ref());
+            queue.apply(world);
+            tag.run(world);
+        };
+        set(&mut world, light, true);
+        assert_eq!(world.get::<RenderLayers>(light), Some(&RenderLayers::from_layers(&[5, SHADOW_LAYER, BODY_LAYER])));
+        assert!(world.get::<CastingLight>(light).is_some());
+        set(&mut world, light, false);
+        assert_eq!(world.get::<RenderLayers>(light), Some(&RenderLayers::layer(5)));
+        assert!(world.get::<CastingLight>(light).is_none());
+        // Outside the places' roots (slot A as before): the world's layer while it casts, no
+        // layers of its own after.
+        set(&mut world, plain, true);
+        assert_eq!(world.get::<RenderLayers>(plain), Some(&RenderLayers::from_layers(&[0, SHADOW_LAYER, BODY_LAYER])));
+        set(&mut world, plain, false);
+        assert_eq!(world.get::<RenderLayers>(plain), None);
     }
 
     #[test]
@@ -3896,5 +3956,33 @@ mod tests {
         let wall = Aabb::from_min_max(Vec3::new(-128.0, -8.0, -128.0), Vec3::new(128.0, 8.0, 128.0));
         assert_eq!(fixture_gap(Vec3::new(0.0, 12.0, 0.0), &Affine3A::IDENTITY, &wall), None);
         assert!(!is_fixture(Vec3::new(0.0, 12.0, 0.0), &Affine3A::IDENTITY, &wall));
+    }
+
+    /// #5771: the lights of the place staged behind a seamless door take none of the lamp
+    /// shadows' budget: nobody sees that place, and at its own coordinates its lamps can
+    /// stand nearer the camera than the current place's (the Bison Steve hotel's two floors
+    /// share theirs), which lost their shadows to them.
+    #[test]
+    fn the_staged_places_lights_take_none_of_the_shadow_budget() {
+        use crate::world::{StagedRoot, WorldRoot};
+        let mut sky = crate::sky::SkyState::default();
+        (sky.shadow_distance, sky.shadow_reach) = (4000.0, 1.0);
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<PointLightShadowMap>()
+            .insert_resource(sky)
+            .add_plugins(LightShadowsPlugin(LightShadowMode::Quality));
+        let world = app.world_mut();
+        world.spawn((Camera3d::default(), crate::fly::FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }, GlobalTransform::default()));
+        let (current, staged) = (world.spawn(WorldRoot).id(), world.spawn(StagedRoot).id());
+        let mut lamp = |at: f32, root: Entity| {
+            let light = PointLight { range: 600.0, intensity: 1000.0, ..default() };
+            world.spawn((light, ShadowSource(SourceKind::Attached), GlobalTransform::from_translation(Vec3::new(0.0, 0.0, -at)), InheritedVisibility::VISIBLE, ChildOf(root))).id()
+        };
+        let (here, there) = (lamp(300.0, current), lamp(100.0, staged));
+        app.update();
+        let lamps = &app.world().resource::<LampShadowState>().lamps;
+        assert!(lamps.contains_key(&here), "the current place's lamp casts");
+        assert!(!lamps.contains_key(&there), "the staged place's, nearer, does not");
     }
 }

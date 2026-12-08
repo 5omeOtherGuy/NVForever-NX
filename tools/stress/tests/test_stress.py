@@ -817,6 +817,7 @@ class LaunchTest(unittest.TestCase):
                 logs.mkdir(parents=True, exist_ok=True)
                 (logs / "crash-20261018-100000-1.txt").write_text({REPORT!r})
                 assert os.environ["NVF_PLAY_TEST_STRESS"] == "1"
+                assert os.environ["NVF_PLAY_TEST_MUTE"] == "1"
                 sys.exit(101)
                 """)
             ctx = lib.Ctx(d, exe, "Data", Path("fnvtool"), d)

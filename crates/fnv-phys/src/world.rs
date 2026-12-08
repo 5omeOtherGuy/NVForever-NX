@@ -1509,6 +1509,17 @@ impl PhysWorld {
         s
     }
 
+    /// Dynamic bodies awake now: what a step moves by itself. [`Stats::bodies_awake`]
+    /// counts rapier's whole active set, where kinematic bodies (the characters, the
+    /// actors' hit volumes) always are, since their owners move them [documented:
+    /// vendor/rapier3d `island_manager/manager.rs` `active_bodies`, `sleep.rs`: "kinematic
+    /// and fixed bodies don't sleep"]. It looks at the active set only, so it is cheap at
+    /// rest: the engine steps a seamless door's staged place only while it has some or a
+    /// character [design, #5771].
+    pub fn dynamic_bodies_awake(&self) -> usize {
+        self.w.islands.active_bodies().filter(|&h| self.w.bodies.get(h).is_some_and(|b| b.is_dynamic())).count()
+    }
+
     /// A full copy of the world (bodies, colliders, contacts, islands, broad phase and the
     /// tables here). Stepping the copy gives bit-identical results to stepping the
     /// original [observed: test `snapshot_continues_identically`]; characters keep their

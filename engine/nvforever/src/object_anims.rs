@@ -259,14 +259,16 @@ fn describe(clip: &Clip) -> String {
 }
 
 /// Take the game's requests and play them; follow each playing group's end, its queued
-/// successor and its sound keys.
+/// successor and its sound keys. The sound keys of an object in the place staged behind a
+/// seamless door are not sent: nobody hears that place, whose coordinates the listener's
+/// can share (`world::in_staged_place`) [design, #5771].
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn drive(
     mut commands: Commands,
     mut st: ResMut<ObjectAnims>,
     mut script: Option<ResMut<ScriptState>>,
     mut rigs: Query<(Entity, &mut GroupRig, Option<&mut Playing>, Option<&mut RigMaterials>, &GlobalTransform)>,
-    mut sounds: MessageWriter<ObjectSound>,
+    (mut sounds, staged): (MessageWriter<ObjectSound>, crate::world::StagedHold),
     actors: Query<&ActorRig>,
     sim: Option<Res<nvf_play::sim::SimState>>,
     mut for_actors: ResMut<ActorGroups>,
@@ -433,7 +435,7 @@ pub fn drive(
         let ended = clamped_ended(p_ref);
         let wrapped = rig.last.is_some_and(|(_, c)| c != cycles);
         // Sound keys of the group playing, passed since last frame.
-        if let (Some((_, i)), Some((t0, c0))) = (rig.current, rig.last) {
+        if let (Some((_, i)), Some((t0, c0)), false) = (rig.current, rig.last, crate::world::in_staged_place(&staged, root)) {
             if let Some(clip) = rig.clip(i) {
                 for (kt, k) in &clip.text_keys {
                     if passed(*kt, (t0, c0), (t, cycles), p_start) {

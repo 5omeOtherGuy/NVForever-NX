@@ -1367,6 +1367,14 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
   at once per trip, after the cells around the player have loaded; those put somewhere
   join the AI and are drawn under the loading screen, so the screen waits for their
   bodies.
+- **Behind a seamless door** (the Seamless doors row, #5771) [design]: the far side of the
+  door near the player is loaded ahead, out of sight, and gets this arrival once it has
+  loaded, not at the crossing: its residents and those of the interiors behind its doors
+  that the player did not see in the last game hour are put at their package's place by
+  the same rules, except that a walk ending in the place the player is in is walked, not
+  skipped, so nobody appears in sight (`fnv_ai::Ai::arrive_unseen`, engine `residents.rs`
+  `Core::arrive_staged`). The crossing moves nobody; meanwhile the place's residents go on
+  in the high process (observer check 5771-npc-followed-through-a-door).
 - **Open** (docs/handoff/observer-checks.md, check 68): whether the original puts the
   actor exactly at the walk's end or somewhere part-way / within the package's radius;
   whether a short fast travel inside the loaded area moves anybody (ours: nobody,

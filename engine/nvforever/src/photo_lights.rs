@@ -132,7 +132,9 @@ fn sync(mut commands: Commands, photo: Option<Res<PhotoMode>>, mut drawn: Query<
         let t = Transform { translation: space::to_bevy(l.at), rotation: rotation(l, ch, cp), ..default() };
         let vis = if l.on { Visibility::Visible } else { Visibility::Hidden };
         let layers = RenderLayers::from_layers(&[0, crate::sky::SHADOW_LAYER, crate::sky::BODY_LAYER]);
-        let mut e = commands.spawn((Name::new("Photo light"), PhotoLightSource(i), t, vis, layers));
+        // On the current seamless doors place's slot, lighting and casting from its place
+        // (place_layers.rs).
+        let mut e = commands.spawn((Name::new("Photo light"), PhotoLightSource(i), t, vis, layers, crate::place_layers::SlotAware));
         match l.kind {
             Kind::Point => e.insert(point(l)),
             Kind::Spot => e.insert(spot(l)),

@@ -278,8 +278,9 @@ static DOOR_RANGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::
 
 /// The doors leading elsewhere (placed references with a teleport) of the player's place:
 /// the interior's, or the worldspace's cells and its persistent cell; less those hidden
-/// from the local map. FormID and place.
-fn doors_of(refs: &fnv_sim::refs::RefTable, loc: &Location) -> Vec<(u32, [f32; 3])> {
+/// from the local map. FormID and place. Seamless doors weigh the same doors
+/// (`crate::seamless::stage`, #5771).
+pub(crate) fn doors_of(refs: &fnv_sim::refs::RefTable, loc: &Location) -> Vec<(u32, [f32; 3])> {
     let mut cells: Vec<FormId> = match loc.interior {
         Some(c) => vec![FormId(c)],
         None => refs.cell_world.iter().filter(|(_, w)| w.0 == loc.world).map(|(c, _)| *c).chain(refs.world_persistent.get(&FormId(loc.world)).copied()).collect(),

@@ -33,6 +33,16 @@ size: it replaces a scenario's `--size X` / `--size=X`, or is added. `--extra-ar
 arguments to every nvforever launch, e.g. "--graphics enhanced"; fnvtool runs get neither.
 Both go on the summary line and into every game scenario's summary.json row
 (`size`, `extra_args`); <launch>.cmd.txt has the full command line.
+`run --hands-on` lets whoever watches a game play it with the keys, the mouse (looking around
+and aiming) and a controller while its test aids drive it (NVF_PLAY_HANDS_ON=1;
+engine/nvf-play/src/test_aid.rs); the run's results are then the watcher's as much as the
+scenario's. Without it a game takes none of the desktop's keys, mouse buttons or
+controllers and leaves the pointer free, so a key pressed in its window, or a controller in
+use for another game, changes nothing.
+Every game launch starts muted (NVF_PLAY_TEST_MUTE=1; engine/nvf-play/src/audio_out.rs): its
+output device plays silence while every sound still plays, ends, is logged and is measured as
+heard, so the sound scenarios judge it as ever. `run --audible` lets the games be heard; a
+scenario can set NVF_PLAY_TEST_MUTE = "0" to be heard on its own.
 """
 from __future__ import annotations
 
@@ -114,6 +124,15 @@ def parser() -> argparse.ArgumentParser:
             q.add_argument("--context", type=int, default=3, help="log lines shown per failed expectation")
             q.add_argument("--fail-fast", action="store_true",
                            help="start no launch after the first FAIL (the rest are reported as SKIP)")
+            q.add_argument("--hands-on", action="store_true",
+                           help="the games take the desktop's keys, mouse and controllers (the mouse grabbed "
+                                "while their window has the focus), so you can play along while the test aids "
+                                "drive them (NVF_PLAY_HANDS_ON=1); without it they take no keys, mouse buttons "
+                                "or controllers; best with --slots 1")
+            q.add_argument("--audible", action="store_true",
+                           help="the games play their sound out loud; without it each starts muted "
+                                "(NVF_PLAY_TEST_MUTE=1: silence on the output device, every sound still "
+                                "played, logged and measured)")
     return p
 
 
@@ -302,7 +321,7 @@ def resolve(a, suite: Suite, say) -> Env:
     tool = a.fnvtool or (Path(os.environ["NVF_FNVTOOL"]) if os.environ.get("NVF_FNVTOOL") else
                          newest_build(a.repo / "target", TOOL_NAME))
     data = a.data or os.environ.get("NVF_DATA") or os.environ.get("FNVLAB_DATA_DIR")
-    return Env(a.repo, out_dir(a), exe, data, tool, say, suite.masters)
+    return Env(a.repo, out_dir(a), exe, data, tool, say, suite.masters, a.audible)
 
 
 def run_checks(checks, env: Env, say) -> bool:
@@ -342,6 +361,12 @@ def cmd_run(a, suite: Suite, say) -> int:
     env = resolve(a, suite, say)
     opts = window_options(a)
     launches = planned(suite, chosen, a, opts)
+    if a.hands_on:
+        # Inherited by every game launch (`runner.aid_free_environ` keeps it: not a test aid).
+        os.environ["NVF_PLAY_HANDS_ON"] = "1"
+        say("hands on: each game takes the keys, the mouse and controllers while its window has the focus")
+    if a.audible:
+        say("audible: each game plays its sound out loud (not muted)")
     games = [x for x in launches if x.kind == GAME]
     if games:
         if not env.data:

@@ -229,18 +229,7 @@ impl ClipSet {
     pub fn with_replacements_for_stances(&self, ctx: &mut impl ClipSource, skel: &PreparedSkeleton, paths: &[String], stances: &[&str]) -> (ClipSet, usize) {
         let mut set = self.clone();
         let mut n = 0;
-        let stances: Vec<String> = stances.iter().map(|s| s.to_ascii_lowercase()).collect();
-        for p in paths {
-            let p = p.replace('/', "\\");
-            let stem = p.rsplit('\\').next().unwrap_or("").to_ascii_lowercase();
-            let stem = stem.strip_suffix(".kf").unwrap_or(&stem);
-            let Some(m) = Move::ALL.into_iter().find(|m| {
-                let group = m.group().to_ascii_lowercase();
-                stances.iter().any(|stance| stem == format!("{stance}{group}"))
-            }) else {
-                continue;
-            };
-            let path = format!("meshes\\{p}");
+        for (m, path) in replacement_files(paths, stances) {
             let Some(clip) = ctx.clip(&path) else { continue };
             let info = ClipInfo::from_parts(clip.start, clip.stop, &clip.text_keys, clip.accum_track());
             set.clips.insert(m, SetClip { bound: Arc::new(bind_move(skel, clip, m)), info, path });
@@ -394,6 +383,26 @@ impl ClipSet {
         let line = format!("{folder} {what}: {} of {} moves from hurt\\: {}", moves.len(), set.clips.len(), moves.join("; "));
         Some((set, line))
     }
+}
+
+/// The files among `paths` (script replacements, under meshes) that take a move of one of
+/// `stances` in [`ClipSet::with_replacements_for_stances`], with that move, as `meshes\…`
+/// paths: those it reads.
+pub fn replacement_files(paths: &[String], stances: &[&str]) -> Vec<(Move, String)> {
+    let stances: Vec<String> = stances.iter().map(|s| s.to_ascii_lowercase()).collect();
+    paths
+        .iter()
+        .filter_map(|p| {
+            let p = p.replace('/', "\\");
+            let stem = p.rsplit('\\').next().unwrap_or("").to_ascii_lowercase();
+            let stem = stem.strip_suffix(".kf").unwrap_or(&stem);
+            let m = Move::ALL.into_iter().find(|m| {
+                let group = m.group().to_ascii_lowercase();
+                stances.iter().any(|stance| stem == format!("{stance}{group}"))
+            })?;
+            Some((m, format!("meshes\\{p}")))
+        })
+        .collect()
 }
 
 /// Apply the in-place policy for the selected move, including script replacements

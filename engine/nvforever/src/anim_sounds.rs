@@ -657,7 +657,9 @@ fn actor_sound_sources<'a>(bp: &'a BlendPlayer, lo: Option<&'a crate::locomotion
 /// What `actor_keys` reads per animated actor.
 type ActorKeysItem<'a> = (Entity, &'a BlendPlayer, &'a GlobalTransform, Option<&'a ActorRig>, Option<&'a crate::locomotion::Locomotion>);
 
-/// [design: actor_sound_sources] Consume the actors' regular clips and real idle owner.
+/// [design: actor_sound_sources] Consume the actors' regular clips and real idle owner. The
+/// staged place's actors (behind a seamless door, `world::in_staged_place`) are not heard,
+/// as an unloaded place's are not: their own coordinates can lie near the listener's.
 #[allow(clippy::too_many_arguments)]
 fn actor_keys(
     time: Res<Time>,
@@ -670,6 +672,7 @@ fn actor_keys(
     location: Res<Location>,
     actor_world: Option<Res<crate::actors::ActorWorld>>,
     actors: Query<ActorKeysItem>,
+    staged: crate::world::StagedHold,
     script: Option<Res<ScriptState>>,
     (mut out, mut by_actors): (MessageWriter<PlaySound>, MessageWriter<ActorSound>),
     mut loops: MessageWriter<SoundSource>,
@@ -684,6 +687,9 @@ fn actor_keys(
     let listener = Vec3::from_array(player.feet);
     let mut moved: HashMap<Entity, Vec3> = HashMap::new();
     for (e, bp, gt, rig, lo) in &actors {
+        if crate::world::in_staged_place(&staged, e) {
+            continue;
+        }
         let feet = bevy_to_game(gt.translation());
         if out_of_range(feet, listener, second.as_deref()) {
             continue;
@@ -930,12 +936,15 @@ fn actor_jumps(
     }
 }
 
-/// Doors' sounds, where the door is drawn.
+/// Doors' sounds, where the door is drawn; not a door of the place staged behind a seamless
+/// door, whose coordinates the listener's place can share (`world::in_staged_place`): an
+/// unloaded place's doors are heard by nobody [design, #5771].
+#[allow(clippy::too_many_arguments)]
 fn door_sounds(
     mut s: ResMut<AnimSounds>,
     sfx: Option<Res<Sfx>>,
     mut doors: MessageReader<DoorSound>,
-    rigs: Query<(&DoorRig, &GlobalTransform)>,
+    (rigs, staged): (Query<(Entity, &DoorRig, &GlobalTransform)>, crate::world::StagedHold),
     sim: Option<Res<SimState>>,
     d: Res<PlayWorld>,
     mut out: MessageWriter<PlaySound>,
@@ -947,7 +956,11 @@ fn door_sounds(
     let s = &mut *s;
     build(s, &sfx);
     for m in doors.read() {
-        let at = rigs.iter().find(|(r, _)| r.form_id == m.door).map(|(_, g)| bevy_to_game(g.translation()).to_array());
+        let rig = rigs.iter().find(|(_, r, _)| r.form_id == m.door);
+        if rig.is_some_and(|(e, ..)| crate::world::in_staged_place(&staged, e)) {
+            continue;
+        }
+        let at = rig.map(|(_, _, g)| bevy_to_game(g.translation()).to_array());
         let sound = match &m.key {
             Some(edid) => {
                 let found = s.sound(edid);

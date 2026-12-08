@@ -38,7 +38,9 @@ NVFOREVER_HOME=<a folder of its own> nvforever --data <Data> --play --new-game \
 - Set `NVFOREVER_HOME` to a folder of its own: the game autosaves after travel, and early runs
   overwrote the player's own autosave slot.
 - Test aids the runs use: `NVF_PLAY_TEST_SCRIPT_MENUS=900`, `NVF_PLAY_AIDS_FROM_SCRIPTS=1`,
-  `NVF_PLAY_TEST_UNATTENDED=1` (and `NVF_PLAY_TEST_INTRO_SKIP=1` from a new game).
+  `NVF_PLAY_TEST_UNATTENDED=1` (and `NVF_PLAY_TEST_INTRO_SKIP=1` from a new game), and
+  `NVF_PLAY_TEST_MUTE=1` unless the caller's environment sets it (`0` to hear the games): the
+  output device plays silence while the sound runs on as heard (engine/nvf-play/src/audio_out.rs).
 
 ## 3. What a step becomes
 

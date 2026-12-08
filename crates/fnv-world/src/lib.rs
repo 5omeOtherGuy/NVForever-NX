@@ -4,6 +4,7 @@
 //! - [`alt_textures`]: records' alternate textures (MODS…): texture sets on named shapes
 //! - [`audio`]: music types, media sets, acoustic spaces, audio markers and sound markers
 //! - [`bos`]: clean-room `Data/BaseObjectSwapper/*.ini` placement swap rules
+//! - [`doorway`]: door openings and the map between a door pair's places (seamless doors)
 //! - [`fields`]: schema-decoded access to one record's subrecords
 //! - [`image_modifier`]: image space modifiers as animated screen effects
 //! - [`imagespace`]: image spaces and the weather's adapters (the colour grade)
@@ -23,6 +24,7 @@
 pub mod alt_textures;
 pub mod audio;
 pub mod bos;
+pub mod doorway;
 pub mod effect_shader;
 pub mod fields;
 pub mod grass;

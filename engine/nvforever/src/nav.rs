@@ -459,12 +459,14 @@ pub const JUMP_STEP: f32 = 512.0;
 
 /// Keep the visual of an actor that a walker moves in step with it: drawn while
 /// `visible` (its space is the one drawn), spawned on demand (`spawned`, and `root` the
-/// body spawned), placed at the walker's feet and heading, its locomotion fed the speed
-/// and turn rate. An error: the actor cannot be drawn.
+/// body spawned) under `place_root`, the world root of the place it is drawn in (the
+/// current place's, or the staged place's behind a seamless door: residents.rs, #5771),
+/// placed at the walker's feet and heading, its locomotion fed the speed and turn rate.
+/// An error: the actor cannot be drawn.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn show_actor(
     commands: &mut Commands,
-    world_root: Entity,
+    place_root: Entity,
     visible: bool,
     actor_world: Option<&ActorWorld>,
     sim: Option<&fnv_sim::World<'_>>,
@@ -520,9 +522,9 @@ pub(crate) fn show_actor(
         let spawn_span = info_span!("ai::spawn_actor").entered();
         let drawn = crate::readahead::clocked(|| {
             if creature {
-                crate::actors::spawn_creature_body(commands, world_root, rt, reference, base, aw, &mut ctx, stats, false)
+                crate::actors::spawn_creature_body(commands, place_root, rt, reference, base, aw, &mut ctx, stats, false)
             } else {
-                crate::actors::spawn_body(commands, world_root, rt, at, reference, base, aw, sim, &mut ctx, stats, false)
+                crate::actors::spawn_body(commands, place_root, rt, at, reference, base, aw, sim, &mut ctx, stats, false)
             }
         });
         drop(spawn_span);
@@ -540,12 +542,12 @@ pub(crate) fn show_actor(
         return Ok(());
     }
     // Spawned and its root not known (its body was gone, above): the entity of its
-    // reference placed directly under the world root (its parts sit below it).
+    // reference placed directly under the place's root (its parts sit below it).
     let mut found_now = false;
     if root.is_none() {
         crate::profile::ai_count(crate::profile::AiCount::RootScans, 1);
         let _span = info_span!("ai::find_root").entered();
-        let mut found = roots.iter().filter(|(_, v, p)| v.0 == reference && p.parent() == world_root).map(|(e, _, _)| e);
+        let mut found = roots.iter().filter(|(_, v, p)| v.0 == reference && p.parent() == place_root).map(|(e, _, _)| e);
         *root = found.next();
         // More than one body of the reference under the world root: the first is
         // driven, the others stand where they were left (diagnostic for #2461).

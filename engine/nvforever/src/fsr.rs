@@ -915,7 +915,7 @@ mod tests {
 
     #[test]
     fn history_survives_motion_and_zoom_but_resets_on_cuts_and_lens_jumps() {
-        let before = FsrCamera { settings: default(), translation: Vec3::ZERO, rotation: Quat::IDENTITY, near: 5.0, fov: 1.0, frame: 10, delta_ms: 16.0, loading_generation: 0, play_state: None, screen_mark: false };
+        let before = FsrCamera { settings: default(), translation: Vec3::ZERO, rotation: Quat::IDENTITY, near: 5.0, fov: 1.0, frame: 10, delta_ms: 16.0, loading_generation: 0, swap_generation: 0, play_state: None, screen_mark: false };
         let after = FsrCamera { frame: 11, translation: Vec3::X * 20.0, ..before };
         assert!(!after.cut_from(&before));
         assert!(FsrCamera { translation: Vec3::X * 401.0, ..after }.cut_from(&before));
@@ -925,13 +925,15 @@ mod tests {
         assert!(FsrCamera { frame: 14, ..after }.cut_from(&before));
         assert!(FsrCamera { delta_ms: 500.0, ..after }.cut_from(&before));
         assert!(FsrCamera { loading_generation: 1, ..after }.cut_from(&before));
+        // A seamless door crossing: the new place's coordinates are its own (#5771).
+        assert!(FsrCamera { swap_generation: 1, ..after }.cut_from(&before));
         assert!(FsrCamera { play_state: Some(nvf_play::PlayState::Loading), ..after }.cut_from(&before));
     }
 
     #[test]
     fn the_pip_boy_and_menus_keep_the_history_and_dialogue_and_loading_reset_it() {
         use nvf_play::PlayState::{Dialogue, Loading, Menu, Playing};
-        let playing = FsrCamera { settings: default(), translation: Vec3::ZERO, rotation: Quat::IDENTITY, near: 5.0, fov: 1.0, frame: 10, delta_ms: 16.0, loading_generation: 0, play_state: Some(Playing), screen_mark: false };
+        let playing = FsrCamera { settings: default(), translation: Vec3::ZERO, rotation: Quat::IDENTITY, near: 5.0, fov: 1.0, frame: 10, delta_ms: 16.0, loading_generation: 0, swap_generation: 0, play_state: Some(Playing), screen_mark: false };
         let next = |state| FsrCamera { frame: 11, play_state: Some(state), ..playing };
         assert!(!next(Menu).cut_from(&playing), "the Pip-Boy opens");
         assert!(!FsrCamera { play_state: Some(Playing), ..next(Menu) }.cut_from(&FsrCamera { play_state: Some(Menu), ..playing }), "and closes");
@@ -954,7 +956,7 @@ mod tests {
         use nvf_play::aim_zoom::{zoomed_fov, ZOOM_SECONDS};
         use nvf_play::free_cam::vertical_fov;
         let base = vertical_fov(75.0);
-        let start = FsrCamera { settings: default(), translation: Vec3::ZERO, rotation: Quat::IDENTITY, near: 5.0, fov: base, frame: 0, delta_ms: 16.0, loading_generation: 0, play_state: None, screen_mark: false };
+        let start = FsrCamera { settings: default(), translation: Vec3::ZERO, rotation: Quat::IDENTITY, near: 5.0, fov: base, frame: 0, delta_ms: 16.0, loading_generation: 0, swap_generation: 0, play_state: None, screen_mark: false };
         // The 9mm pistol's iron sights (65°), a closer sight and a 20° scope, zoomed in and
         // out again a frame at a time as `aim_zoom::zoom` steps it.
         for sight_deg in [65.0, 55.0, 20.0] {

@@ -79,6 +79,7 @@ fn distance2(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 /// Add-on nodes' sounds (see the module notes).
+#[allow(clippy::too_many_arguments)]
 fn addons(
     mut st: ResMut<OwnSounds>,
     sfx: Option<Res<Sfx>>,
@@ -86,11 +87,15 @@ fn addons(
     emitters: Query<(Entity, &AddonEmitter, Option<&InheritedVisibility>)>,
     transforms: Query<&Transform>,
     parents: Query<&ChildOf>,
+    staged_root: Query<Entity, (With<crate::world::StagedRoot>, With<Children>)>,
     mut out: MessageWriter<SoundSource>,
 ) {
     let (Some(sfx), Ok(root)) = (sfx, root.single()) else { return };
+    // [design, #5771] The staged place (under the other world root, the far side of a
+    // seamless door) is silent until it is the current place.
+    let staged_root = staged_root.single().ok();
     for (e, em, v) in &emitters {
-        if v.is_some_and(|v| !v.get()) {
+        if v.is_some_and(|v| !v.get()) || staged_root.is_some_and(|s| crate::particles::under(e, &parents, s)) {
             continue;
         }
         let Some(sound) = sfx.forms.addons.get(&em.index).and_then(|a| a.sound) else { continue };

@@ -97,7 +97,7 @@ fn light(
     mut took: ResMut<SecondAction>,
     mut sim: ResMut<SimState>,
     script: Option<ResMut<ScriptState>>,
-    locks: Option<Res<crate::control::ControlLocks>>,
+    (locks, crossing): (Option<Res<crate::control::ControlLocks>>, Option<Res<crate::seamless::fade::Held>>),
 ) {
     took.took = false;
     if *state.get() != PlayState::Playing || campfires.cold.is_none() || !input.just_pressed(SECOND) || crate::quick_loot::holds_input() {
@@ -105,9 +105,11 @@ fn light(
     }
     let Some(id) = target.as_ref().and_then(|t| t.0.as_ref()).map(|t| t.form_id).filter(|&id| campfires.cold == Some(id)) else { return };
     took.took = true;
-    // As Activate: nothing while a script has the player's movement off.
+    // As Activate: nothing while a script (or a seamless door's crossing) has the player's
+    // movement off.
     if locks.is_some_and(|l| l.movement) {
-        info!("campfire: 0x{id:08X} not lit: a script has disabled the player's controls (movement)");
+        let by = crate::seamless::fade::lock_holder(crossing.as_deref(), crate::control::group::MOVEMENT);
+        info!("campfire: 0x{id:08X} not lit: {} (movement)", by.why());
         return;
     }
     let Some(mut script) = script else { return };

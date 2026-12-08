@@ -27,8 +27,10 @@ optional caller-supplied `--build-label TEXT`. Repetitions run serially in `run-
 ## 1. How a run is made (tools/stress/stress/lib.py)
 
 - **One launch.** `lib.run` starts nvforever with `--play --no-messages` and these test
-  aids: `NVF_PLAY_TEST_GOD`, `NVF_PLAY_TEST_UNSEEN`, `NVF_PLAY_TEST_SCRIPT_MENUS=0.05`
-  and `NVF_PLAY_TEST_STRESS=1` (§2). The test adds its own aids on top.
+  aids: `NVF_PLAY_TEST_GOD`, `NVF_PLAY_TEST_UNSEEN`, `NVF_PLAY_TEST_SCRIPT_MENUS=0.05`,
+  `NVF_PLAY_TEST_STRESS=1` (§2) and `NVF_PLAY_TEST_MUTE=1` (the output device plays silence
+  while the sound runs on as heard, as in every smoke game; engine/nvf-play/src/audio_out.rs).
+  The test adds its own aids on top.
 - **Its own home.** Each launch gets its own NVForever home, `<run>/<launch>.home`
   (`NVFOREVER_HOME`). Its run log and any crash reports
   (`logs/crash-*.txt`, engine/nvforever/src/crash.rs) stay with it.

@@ -26,7 +26,7 @@ podman run --rm --log-driver=none \
       -p nvforever --bin nvforever
     OUT=target/aarch64-nintendo-horizon/release
     nacptool --create "NVForever (deko3d)" "NVForever + bevy-horizon" "0.9.0-switch" "$OUT/nvforever.nacp"
-    elf2nro "$OUT/nvforever" "$OUT/nvforever.nro" --nacp="$OUT/nvforever.nacp" --icon=/opt/devkitpro/libnx/default_icon.jpg
+    elf2nro "$OUT/nvforever" "$OUT/nvforever.nro" --nacp="$OUT/nvforever.nacp" --icon=/proj/NVForever/switch/icon.jpg
     ls -la "$OUT/nvforever.nro"' >> "$LOG" 2>&1
 rc=$?
 echo "EXIT=$rc $(date -Is)" >> "$LOG"

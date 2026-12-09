@@ -363,8 +363,15 @@ static ALLOC_FAILS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32:
 /// build turns on the opt-in feature `mimalloc` (desktop only, #5244). The maintainer kept
 /// the system allocator as the default (2026-12-06, #5286): mimalloc was faster but held
 /// about 1 GB more committed memory for the whole run.
-#[cfg(not(all(feature = "mimalloc", not(target_os = "android"))))]
+#[cfg(not(any(all(feature = "mimalloc", not(target_os = "android")), target_os = "horizon")))]
 static BACKING_ALLOCATOR: std::alloc::System = std::alloc::System;
+
+/// On the Switch: newlib's malloc behind bevy-horizon's small-block cache. newlib's malloc has
+/// one lock for every thread, and in the console's menu (CPU profile, 9/12/2026) `_free_r` and
+/// `_malloc_r` took 46 % of the CPU time, mostly waiting for it. `BH_ALLOC_CACHE=0` turns the
+/// cache off.
+#[cfg(all(target_os = "horizon", not(feature = "mimalloc")))]
+static BACKING_ALLOCATOR: bevy_horizon::CachedMalloc = bevy_horizon::CachedMalloc;
 
 #[cfg(all(feature = "mimalloc", not(target_os = "android")))]
 static BACKING_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;

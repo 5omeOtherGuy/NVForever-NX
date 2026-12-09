@@ -98,6 +98,10 @@ pub mod logging;
 pub mod notice;
 #[cfg(all(target_os = "horizon", feature = "top_down_alloc"))]
 mod allocator;
+#[cfg(all(target_os = "horizon", feature = "small_block_cache", not(feature = "top_down_alloc")))]
+mod cached_malloc;
+#[cfg(all(target_os = "horizon", feature = "small_block_cache", not(feature = "top_down_alloc")))]
+pub use cached_malloc::CachedMalloc;
 #[cfg(target_os = "horizon")]
 mod memory;
 #[cfg(all(target_os = "horizon", feature = "vulkan"))]
@@ -154,7 +158,11 @@ pub fn release_cached_memory() -> bool {
     {
         allocator::release_cache()
     }
-    #[cfg(not(feature = "top_down_alloc"))]
+    #[cfg(all(feature = "small_block_cache", not(feature = "top_down_alloc")))]
+    {
+        cached_malloc::release_cache()
+    }
+    #[cfg(not(any(feature = "top_down_alloc", feature = "small_block_cache")))]
     {
         false
     }
@@ -189,6 +197,8 @@ impl Plugin for HorizonPlugin {
             // BH_ALLOC_CACHE=0 turns the allocator's small-block cache off.
             #[cfg(feature = "top_down_alloc")]
             allocator::configure_from_env();
+            #[cfg(all(feature = "small_block_cache", not(feature = "top_down_alloc")))]
+            cached_malloc::configure_from_env();
             // ZCULL for Bevy's reversed depth, unless BEVY_HORIZON_ZCULL_DIR=less (nvk_tune.rs).
             #[cfg(feature = "vulkan")]
             nvk_tune::configure_from_env();

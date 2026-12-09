@@ -49,7 +49,18 @@ pub struct Writer<'a, W> {
     /// as plain samplers (`sampler2D`, not `sampler2DShadow`) so they can be loaded, gathered and
     /// sampled for their values; the depth is the `.x` of what those return.
     pub(in crate::back::glsl) depth_values: crate::FastHashSet<Handle<crate::GlobalVariable>>,
+    /// bevy-horizon: compared depth textures (`sampler2DShadow`) that a `textureLoad` also reads.
+    /// GLSL has no `texelFetch` on shadow samplers, so each gets a second, plain declaration at the
+    /// same binding (`<name>_value`) that the loads read; texel fetches ignore the sampler state.
+    pub(in crate::back::glsl) depth_load_aliases: crate::FastHashSet<Handle<crate::GlobalVariable>>,
+    /// bevy-horizon: while writing a load from one of [`Writer::depth_load_aliases`], the global
+    /// whose name gets the `_value` suffix.
+    load_alias: Option<Handle<crate::GlobalVariable>>,
 }
+
+/// bevy-horizon: deko3d's UAM has no `GL_ARB_shader_texture_image_samples`, so on the Switch an
+/// image load's sample index is passed as is, without the `textureSamples` bounds check.
+pub(in crate::back::glsl) const NO_TEXTURE_SAMPLES: bool = cfg!(target_os = "horizon");
 
 impl<'a, W: Write> Writer<'a, W> {
     /// Creates a new [`Writer`] instance.
@@ -119,6 +130,8 @@ impl<'a, W: Write> Writer<'a, W> {
             varying: Default::default(),
             clip_distance_count: 0,
             depth_values: Self::find_depth_values(module),
+            depth_load_aliases: Self::find_depth_load_aliases(module),
+            load_alias: None,
         };
 
         // Find all features required to print this module
@@ -160,6 +173,28 @@ impl<'a, W: Write> Writer<'a, W> {
             })
             .map(|(handle, _)| handle)
             .collect()
+    }
+
+    /// bevy-horizon: the single-sampled depth textures a `textureLoad` reads straight from the
+    /// global, for [`Writer::depth_load_aliases`] (those not in `depth_values` get the alias).
+    fn find_depth_load_aliases(module: &crate::Module) -> crate::FastHashSet<Handle<crate::GlobalVariable>> {
+        let mut loaded = crate::FastHashSet::default();
+        let functions = module.functions.iter().map(|(_, f)| f).chain(module.entry_points.iter().map(|ep| &ep.function));
+        for function in functions {
+            for (_, expr) in function.expressions.iter() {
+                if let crate::Expression::ImageLoad { image, .. } = *expr {
+                    if let crate::Expression::GlobalVariable(global) = function.expressions[image] {
+                        if matches!(
+                            module.types[module.global_variables[global].ty].inner,
+                            TypeInner::Image { class: crate::ImageClass::Depth { multi: false }, .. }
+                        ) {
+                            loaded.insert(global);
+                        }
+                    }
+                }
+            }
+        }
+        loaded
     }
 
     /// bevy-horizon: whether `image` is one of [`Writer::depth_values`].
@@ -440,6 +475,14 @@ impl<'a, W: Write> Writer<'a, W> {
                     // The leading space is important
                     let global_name = self.get_global_name(handle, global);
                     writeln!(self.out, " {global_name};")?;
+                    // bevy-horizon: the plain twin a compared depth texture's loads read.
+                    if shadow && self.depth_load_aliases.contains(&handle) {
+                        if let Some(binding) = layout_binding {
+                            write!(self.out, "layout(binding = {binding}) uniform ")?;
+                            self.write_image_type(dim, arrayed, class, false)?;
+                            writeln!(self.out, " {global_name}_value;")?;
+                        }
+                    }
                     writeln!(self.out)?;
 
                     self.reflection_names_globals.insert(handle, global_name);
@@ -1051,6 +1094,9 @@ impl<'a, W: Write> Writer<'a, W> {
                 "{}",
                 &self.names[&NameKey::GlobalVariable(handle)]
             )?,
+        }
+        if self.load_alias == Some(handle) {
+            write!(self.out, "_value")?;
         }
 
         Ok(())
@@ -4166,6 +4212,22 @@ impl<'a, W: Write> Writer<'a, W> {
             crate::ImageClass::Depth { multi: false } => self.is_depth_value(image, ctx.expressions),
             _ => false,
         };
+        // bevy-horizon: a load from a compared depth texture reads its plain twin.
+        let alias = match (class, &ctx.expressions[image]) {
+            (crate::ImageClass::Depth { multi: false }, &crate::Expression::GlobalVariable(global))
+                if !depth_value && self.load_alias.is_none() && self.depth_load_aliases.contains(&global) =>
+            {
+                Some(global)
+            }
+            _ => None,
+        };
+        if alias.is_some() {
+            self.load_alias = alias;
+            let result = self.write_image_load(handle, ctx, image, coordinate, array_index, sample, level);
+            self.load_alias = None;
+            return result;
+        }
+        let depth_value = depth_value || self.load_alias.is_some();
         if depth_value {
             write!(self.out, "(")?;
         }
@@ -4231,7 +4293,7 @@ impl<'a, W: Write> Writer<'a, W> {
             }
 
             // Check that the sample arguments doesn't exceed the number of samples
-            if let Some(sample_expr) = sample {
+            if let Some(sample_expr) = sample.filter(|_| !NO_TEXTURE_SAMPLES) {
                 self.write_expr(sample_expr, ctx)?;
                 write!(self.out, " < textureSamples(",)?;
                 self.write_expr(image, ctx)?;
@@ -4347,7 +4409,10 @@ impl<'a, W: Write> Writer<'a, W> {
 
             // If a sample argument is needed we need to clamp it between 0 and
             // the number of samples the image has.
-            if let Some(sample_expr) = sample {
+            if let Some(sample_expr) = sample.filter(|_| NO_TEXTURE_SAMPLES) {
+                write!(self.out, ", ")?;
+                self.write_expr(sample_expr, ctx)?;
+            } else if let Some(sample_expr) = sample {
                 write!(self.out, ", clamp(")?;
                 self.write_expr(sample_expr, ctx)?;
                 // Set the min value to 0 and start the call to `textureSamples`

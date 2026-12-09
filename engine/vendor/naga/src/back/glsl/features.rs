@@ -537,7 +537,7 @@ impl<W> Writer<'_, W> {
                     sample, level, ..
                 } => {
                     if policies.image_load != crate::proc::BoundsCheckPolicy::Unchecked {
-                        if sample.is_some() {
+                        if sample.is_some() && !super::writer::NO_TEXTURE_SAMPLES {
                             features.request(Features::TEXTURE_SAMPLES)
                         }
 

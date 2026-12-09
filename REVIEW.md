@@ -2,6 +2,10 @@
 
 Simon asked two AI models, GPT-6.2 Sol and Claude Opus 5.5, to review the port independently. This is what they found, merged and ranked. Neither model could run anything on a Switch. "Verified" means checked by reading the code or the logs in `switch/corridas/`, or, for item 1, reproduced with cargo. "Hypothesis" means a likely cause worth measuring. The branch itself compiles: the CI run in this PR built commits 0008 and 0009.
 
+### 0. Your local build will break on the next GCC update (verified)
+
+`switch/bevy-horizon/crates/bevy_horizon/build.rs:9` hardcodes `/opt/devkitpro/devkitA64/lib/gcc/aarch64-none-elf/16.1.0/pic`. devkitPro's current `devkita64:latest` image ships GCC 15.2.0, and the link then fails with `rust-lld: error: unable to find library -lgcc`. The CI workflow works around it, but your own build will hit the same failure whenever devkitPro changes GCC. Smallest fix: in `build.rs`, ask the compiler for the directory instead of hardcoding it, for example the parent directory of `aarch64-none-elf-gcc -mcmodel=small -fPIC -print-libgcc-file-name`, or list `lib/gcc/aarch64-none-elf/` and take the newest version that has a `pic` folder.
+
 ### 1. The branch breaks desktop builds of `engine/` (verified, reproduced with cargo)
 
 - `engine/nvforever/Cargo.toml:137` points `bevy_horizon` at `../../../bevy-horizon/...`, outside the repository. Cargo loads path dependencies for every target, so on a plain checkout `cargo metadata --locked` in `engine/` fails with "failed to load manifest for dependency bevy_horizon".

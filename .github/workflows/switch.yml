@@ -1,0 +1,117 @@
+# Builds the Nintendo Switch (deko3d) NRO from switch/ and uploads it as an artifact.
+# It follows switch/README.md's "How to rebuild": the toolchain image from
+# switch/bevy-horizon/Containerfile (devkitPro's devkita64 image, libnx and the pinned Rust
+# nightly), switch/bevy-horizon/scripts/build_uam.sh for the native deko3d/UAM libraries, then
+# the cargo build of switch/scripts/nvf-m3-build.sh with more jobs, since the runner has 16 GB.
+name: switch
+
+on:
+  push:
+    branches: [switch-deko3d]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: switch-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Parallel rustc jobs. The nvforever crate itself compiles alone at the end; lower this if a
+  # run is killed for memory (exit 137).
+  JOBS: 4
+
+jobs:
+  nro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: NVForever
+
+      # The layout the scripts expect: bevy-horizon beside the NVForever checkout.
+      - name: Lay out bevy-horizon
+        run: cp -a NVForever/switch/bevy-horizon bevy-horizon
+
+      # The Containerfile as it is, with two allowances for CI:
+      # - pkg.devkitpro.org can refuse downloads from CI (HTTP 403). Then its dkp-pacman upgrade is
+      #   skipped and the devkita64 image's own packages are used (it already has all of them).
+      # - bevy_horizon's build.rs links libgcc from a fixed GCC version. When the image has another
+      #   one (devkita64:latest has 15.2.0, an upgrade brings 16.1.0), that path points at it.
+      - name: Build the toolchain image
+        id: toolchain
+        run: |
+          gcc_ver=$(grep -o 'aarch64-none-elf/[0-9.]*/pic' bevy-horizon/crates/bevy_horizon/build.rs | head -1 | cut -d/ -f2)
+          {
+            awk '/^RUN dkp-pacman/ {run = 1} run && !/\\$/ {print $0 " || echo \"dkp-pacman failed, using the image packages\""; run = 0; next} {print}' bevy-horizon/Containerfile
+            echo "RUN cd /opt/devkitpro/devkitA64/lib/gcc/aarch64-none-elf && if [ -n \"$gcc_ver\" ] && [ ! -e \"$gcc_ver\" ]; then ln -s \"\$(ls | sort -V | tail -1)\" \"$gcc_ver\"; fi"
+          } > /tmp/Containerfile.ci
+          cat /tmp/Containerfile.ci
+          docker build -t bevy-horizon-toolchain:local -f /tmp/Containerfile.ci bevy-horizon
+          echo "gcc=$(docker run --rm bevy-horizon-toolchain:local aarch64-none-elf-gcc -dumpversion)" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Cache the deko3d and UAM libraries
+        id: deko3d
+        uses: actions/cache@v6
+        with:
+          path: bevy-horizon/deko3d/lib
+          key: deko3d-gcc${{ steps.toolchain.outputs.gcc }}-${{ hashFiles('NVForever/switch/bevy-horizon/Containerfile', 'NVForever/switch/bevy-horizon/scripts/build_uam.sh', 'NVForever/switch/bevy-horizon/patches/uam/**', 'NVForever/switch/bevy-horizon/patches/deko3d/**') }}
+
+      - name: Build the deko3d and UAM libraries
+        if: steps.deko3d.outputs.cache-hit != 'true'
+        run: CONTAINER_ENGINE=docker bevy-horizon/scripts/build_uam.sh
+
+      - name: Cache cargo downloads
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/cargo-home/registry
+            ~/cargo-home/git
+          key: cargo-home-${{ hashFiles('NVForever/engine/Cargo.lock', 'NVForever/switch/bevy-horizon/Cargo.lock') }}
+          restore-keys: cargo-home-
+
+      - name: Build the NRO
+        run: |
+          # Peak memory in use on the runner, sampled every 5 s while the build runs.
+          (peak=0; while sleep 5; do
+             used=$(awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}/SwapTotal/{st=$2}/SwapFree/{sf=$2}END{print int((t-a+st-sf)/1024)}' /proc/meminfo)
+             [ "$used" -gt "$peak" ] && peak=$used && echo "$peak" > /tmp/mem-peak-mib
+           done) &
+          mkdir -p ~/cargo-home/registry ~/cargo-home/git
+          docker run --rm \
+            -e JOBS \
+            -e BEVY_HORIZON_UAM_LIB=/proj/bevy-horizon/deko3d/lib \
+            -e CARGO_PROFILE_RELEASE_LTO=off \
+            -e CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
+            -e CARGO_PROFILE_RELEASE_STRIP=none \
+            -v ~/cargo-home/registry:/usr/local/cargo/registry \
+            -v ~/cargo-home/git:/usr/local/cargo/git \
+            -v "$GITHUB_WORKSPACE:/proj" \
+            -w /proj/NVForever/engine \
+            bevy-horizon-toolchain:local sh -lc '
+              set -e
+              export PATH=/opt/devkitpro/devkitA64/bin:/opt/devkitpro/tools/bin:$PATH
+              STD_LIB="$(rustc --print sysroot)/lib/rustlib/src/rust/library"
+              CFG="--config /proj/bevy-horizon/.cargo/config.toml --config /proj/bevy-horizon/.cargo/bevy-0.20.toml"
+              cargo update -p libc --precise 0.2.190 $CFG
+              cargo update -p libc --manifest-path "$STD_LIB/Cargo.toml" $CFG
+              if grep -A2 "^name = \"libc\"" "$STD_LIB/Cargo.lock" | grep -q "^source = "; then
+                echo "ERROR: std would use crates.io libc" >&2; exit 1
+              fi
+              cargo build --release -j "$JOBS" -Z build-std=core,alloc,std,panic_abort -Z json-target-spec \
+                --target /proj/bevy-horizon/aarch64-nintendo-horizon.json $CFG \
+                -p nvforever --bin nvforever
+              OUT=target/aarch64-nintendo-horizon/release
+              nacptool --create "NVForever (deko3d)" "NVForever + bevy-horizon" "0.9.0-switch" "$OUT/nvforever.nacp"
+              elf2nro "$OUT/nvforever" "$OUT/nvforever.nro" --nacp="$OUT/nvforever.nacp" --icon=/opt/devkitpro/libnx/default_icon.jpg
+              ls -la "$OUT/nvforever.nro"'
+          echo "Peak memory in use (RAM + swap): $(cat /tmp/mem-peak-mib 2>/dev/null) MiB" | tee -a "$GITHUB_STEP_SUMMARY"
+          df -h / | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nvforever-nro-${{ github.sha }}
+          path: NVForever/engine/target/aarch64-nintendo-horizon/release/nvforever.nro
+          if-no-files-found: error

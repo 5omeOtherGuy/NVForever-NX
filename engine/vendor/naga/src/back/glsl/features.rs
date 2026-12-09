@@ -549,7 +549,8 @@ impl<W> Writer<'_, W> {
                 Expression::ImageSample { image, level, offset, depth_ref, gather, .. } => {
                     // bevy-horizon: a depth texture sampled for its value is a plain sampler.
                     let depth_value = depth_ref.is_none()
-                        && matches!(expressions[image], Expression::GlobalVariable(global) if self.depth_values.contains(&global));
+                        && matches!(expressions[image], Expression::GlobalVariable(global)
+                            if self.depth_values.contains(&global) || self.depth_load_aliases.contains(&global));
                     if let TypeInner::Image {
                         dim,
                         arrayed,

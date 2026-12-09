@@ -175,14 +175,19 @@ impl<'a, W: Write> Writer<'a, W> {
             .collect()
     }
 
-    /// bevy-horizon: the single-sampled depth textures a `textureLoad` reads straight from the
-    /// global, for [`Writer::depth_load_aliases`] (those not in `depth_values` get the alias).
+    /// bevy-horizon: the single-sampled depth textures a `textureLoad`, or a sample without a
+    /// comparison, reads straight from the global, for [`Writer::depth_load_aliases`] (those not in `depth_values` get the alias).
     fn find_depth_load_aliases(module: &crate::Module) -> crate::FastHashSet<Handle<crate::GlobalVariable>> {
         let mut loaded = crate::FastHashSet::default();
         let functions = module.functions.iter().map(|(_, f)| f).chain(module.entry_points.iter().map(|ep| &ep.function));
         for function in functions {
             for (_, expr) in function.expressions.iter() {
-                if let crate::Expression::ImageLoad { image, .. } = *expr {
+                let image = match *expr {
+                    crate::Expression::ImageLoad { image, .. } => Some(image),
+                    crate::Expression::ImageSample { image, depth_ref: None, .. } => Some(image),
+                    _ => None,
+                };
+                if let Some(image) = image {
                     if let crate::Expression::GlobalVariable(global) = function.expressions[image] {
                         if matches!(
                             module.types[module.global_variables[global].ty].inner,
@@ -2656,11 +2661,26 @@ impl<'a, W: Write> Writer<'a, W> {
                     } => (dim, class, arrayed),
                     _ => unreachable!(),
                 };
+                // bevy-horizon: a compared depth texture sampled without a comparison reads its
+                // plain twin (see `depth_load_aliases`).
+                if let (crate::ImageClass::Depth { multi: false }, None, &Expression::GlobalVariable(global)) =
+                    (class, depth_ref, &ctx.expressions[image])
+                {
+                    if self.load_alias.is_none()
+                        && !self.is_depth_value(image, ctx.expressions)
+                        && self.depth_load_aliases.contains(&global)
+                    {
+                        self.load_alias = Some(global);
+                        let result = self.write_expr(expr, ctx);
+                        self.load_alias = None;
+                        return result;
+                    }
+                }
                 // bevy-horizon: a depth texture sampled for its value (no comparison) is a plain
                 // sampler in GLSL; the depth is the `.x` of the result.
                 let depth_value = matches!(class, crate::ImageClass::Depth { .. })
                     && depth_ref.is_none()
-                    && self.is_depth_value(image, ctx.expressions);
+                    && (self.is_depth_value(image, ctx.expressions) || self.load_alias.is_some());
                 // bevy-horizon: level-0 comparisons on `samplerCubeArrayShadow` need
                 // GL_EXT_texture_shadow_lod for `textureLod`, and `textureGrad` doesn't exist for
                 // it. Core GLSL's implicit-LOD `texture` takes the base level outside fragment
@@ -4656,6 +4676,19 @@ impl<'a, W: Write> Writer<'a, W> {
                 }
                 hash_map::Entry::Occupied(e) => {
                     if e.get().sampler != Some(sampling.sampler) {
+                        // bevy-horizon: deko3d binds one sampler per texture slot, so a texture
+                        // sampled through two keeps one: a comparison sampler if it has one (its
+                        // other samples read the plain twin, `depth_load_aliases`), else the first.
+                        if NO_TEXTURE_SAMPLES {
+                            let comparison = |s: Handle<crate::GlobalVariable>| {
+                                matches!(self.module.types[self.module.global_variables[s].ty].inner, TypeInner::Sampler { comparison: true })
+                            };
+                            log::warn!("{}: sampled through two samplers; GLSL keeps one", e.key());
+                            if comparison(sampling.sampler) {
+                                e.into_mut().sampler = Some(sampling.sampler);
+                            }
+                            continue;
+                        }
                         log::error!("Conflicting samplers for {}", e.key());
                         return Err(Error::ImageMultipleSamplers);
                     }

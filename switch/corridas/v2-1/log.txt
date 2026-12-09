@@ -1,0 +1,490 @@
+==== bevy_horizon log: nvforever-dk3d ====
+opened by:      userAppInit, before Rust's runtime setup and main
+log file:       sdmc:/switch/nvforever-dk3d/log.txt (fd 3)
+fsdevMountSdmc: 0x559 (0x559 = already mounted by libnx, which is normal)
+stdout -> log:  ok
+stderr -> log:  ok
+log writes:     one at a time, so threads' lines can't overwrite each other
+nro base:       0x67afef2000 (crash address - base = address in the ELF)
+========================================
+[Boot] launched from sdmc:/switch/nvforever-dk3d/nvforever.nro
+[Boot] TPIDR_EL0 = 0x67ba8fe220 (Rust's thread-local base, copied from libnx ThreadVars.tls_tp)
+[Boot] TLS template at nro+0xa95ad70, align 16: Rust and libnx agree on thread-local addresses
+[Memory] applet type 0 = Application: running as a game (a forwarder icon or title override), so it gets a game's memory
+[Memory] process: 3189.0 MiB in total, 3185.0 MiB used (svcGetInfo; "used" already counts the whole malloc heap below)
+[Memory] malloc heap: 3013.9 MiB, set up by the homebrew loader; malloc has 0.0 MiB in use, 0.0 MiB taken from the 3013.9 MiB heap; 3013.9 MiB free at the top, 0.0 MiB free in holes below it
+[Assets] BEVY_ASSET_ROOT = sdmc:/switch/nvforever-dk3d (Bevy's default asset folder is sdmc:/switch/nvforever-dk3d/assets)
+[Boot] next: C constructors, Rust's runtime setup (std::rt::lang_start), then main
+[Main] init_switch_logging("nvforever-dk3d"): Rust's runtime is up and main is running
+[Thread] #1: threadCreate with a 64 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #1: running on core 1, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x247be36ff0, so thread_local! works
+[Log] log writer started: threads queue their log.txt text (up to 512 KiB) and go on, and it writes it to the SD card and syncs once a second. Panic, crash, abort and exit reports are still written on their own thread
+switch: entorno.txt NVF_PLAY_TEST_PROFILE=10
+switch: entorno.txt NVF_PLAY_TEST_PROFILE_HITCH_MS=5000
+switch: arguments ["--data", "sdmc:/switch/fnv-game-link/Data", "--esm-schema", "sdmc:/switch/nvforever-dk3d/schemas/fnv", "--nif-schema", "sdmc:/switch/nvforever-dk3d/schemas/nif"], home Ok("sdmc:/switch/nvforever-dk3d/home")
+[Thread] #2: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #2: running on core 0, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x24782d3ff0, so thread_local! works
+[Thread] #3: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #3: running on core 0, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x24624e5ff0, so thread_local! works
+[Thread] #4: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #4: running on core 0, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x2447514ff0, so thread_local! works
+start: before the window: 44.95 s (plugins 13.99 s, archives 1.86 s, index 2.35 s, lod 0.06 s, actors 6.73 s, residents 12.43 s, furniture 1.05 s, nav 6.15 s, other 0.32 s)
+[Thread] #5: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #5: running on core 0, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x245a293ff0, so thread_local! works
+[Thread] #6: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #6: running on core 0, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x245fea2ff0, so thread_local! works
+[Thread] #7: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #7: running on core 0, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x249fe7eff0, so thread_local! works
+[Thread] #8: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #8: running on core 0, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x2443398ff0, so thread_local! works
+[Thread] #9: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #9: running on core 0, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x2456fbfff0, so thread_local! works
+2026-12-08T13:40:11.028752Z  WARN bevy_horizon::lifecycle: romfsMountSelf: 0x1559 = 2345-0010 (libnx IoError): this NRO has no RomFS, which is normal unless elf2nro was given --romfsdir
+2026-12-08T13:40:11.046086Z  INFO bevy_horizon::lifecycle: [Applet] focus handling: NoSuspend, so HOME sends FocusStateChanged; the app is suspended after its last frame
+2026-12-08T13:40:11.048675Z  INFO bevy_horizon::lifecycle: BSD socket layer initialized successfully
+[Thread] #10: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #10: running on core 2, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x2443a54ff0, so thread_local! works
+[Thread] #11: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #11: running on core 0, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x248359eff0, so thread_local! works
+[Audio] audio thread priority 0x3b -> 0x2b
+[Audio] audren output: 48000 Hz, 2 channels, f32 to 16-bit, 3 buffers of 2048 frames (42.7 ms); audio thread priority 0x2b
+2026-12-08T13:40:11.114049Z  INFO nvf_play::audio_out: audio output: opened Nintendo Switch (48000 Hz, 2 ch)
+2026-12-08T13:40:29.634487Z  INFO nvf_play::phys: actor hit volumes: standalone colliders (NVF_PHYS_HITVOL_ATTACHED=1 attaches them)
+[Thread] #12: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #12: running on core 0, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x248f322ff0, so thread_local! works
+2026-12-08T13:40:29.655653Z  INFO nvf_play::game_start: game start: sCharGenQuest=VCG00 sIntroMovie=video\fnvintro.bik (sdmc:/switch/nvforever-dk3d/home/NVForever.ini)
+2026-12-08T13:40:30.381064Z  INFO nvforever::head_look: head tracking: on (switch off with --no-head-tracking)
+2026-12-08T13:40:30.393687Z  INFO nvforever::foot_ik: foot ik: on (--no-foot-ik)
+2026-12-08T13:40:30.530055Z  INFO nvforever::profile: test aid NVF_PLAY_TEST_PROFILE: a span profile every 10 s
+2026-12-08T13:40:30.822359Z  INFO nvf_play::script: script build: functions.json read and parsed: 1170 ms
+2026-12-08T13:40:30.884432Z  INFO nvforever::quality: quality presets: Low, Medium, High, Very High, Steam Deck from sdmc:/switch/fnv-game-link; 9 key(s) set rows, 32 not used
+2026-12-08T13:40:30.921442Z  INFO bevy_pbr::cluster: GPU clustering is supported on this device.
+2026-12-08T13:40:30.922706Z  INFO bevy_render::batching::gpu_preprocessing: Some GPU preprocessing are limited on this device.
+2026-12-08T13:40:30.933655Z  WARN bevy_pbr::ssao: ScreenSpaceAmbientOcclusionPlugin not loaded on Horizon: UAM rejects preprocess_depth
+2026-12-08T13:40:30.949689Z  INFO bevy_horizon::uploads: [Upload] GPU uploads a frame: new meshes at most 32.0 MiB, other render assets at most 64.0 MiB (RenderAssetBytesPerFrame); waits for the GPU after frames that upload 8.0 MiB or more
+2026-12-08T13:40:30.960761Z  INFO nvforever::fsr: FSR 3.1 unavailable: Vulkan native SPIR-V and the required storage/filterable texture formats are needed; using native rendering
+2026-12-08T13:40:30.966059Z  INFO nvforever::perf_overlay::split: fps counter: GPU timestamps are taken all the time (the render diagnostics are also a measuring path's)
+2026-12-08T13:40:30.967170Z  INFO nvforever::anti_lag: latency reduction: not available on Nintendo Switch Tegra X1 (deko3d) (Noop, deko3d wgpu-hal on deko3d, shaders compiled by UAM on the console): no AMD Anti-Lag (its Vulkan driver has no VK_AMD_anti_lag) and no NVIDIA low latency (it does not run on Vulkan)
+2026-12-08T13:40:30.968739Z  INFO nvforever::frame_gen: frame generation: not available on this GPU (needs Vulkan 1.3 with SPIR-V passthrough, read-write storage textures, and Rgba16Float storage read and written without a format)
+2026-12-08T13:40:31.036260Z  INFO nvforever::pipeline_disk_cache: pipeline cache: cleared (2 files), written by an earlier build; this is 0.9.2
+2026-12-08T13:40:31.037788Z  INFO nvforever::pipeline_disk_cache: composed shaders: 0 kept at sdmc:/switch/nvforever-dk3d/home/cache/pipelines/composed-shaders.bin (read in 1 ms)
+2026-12-08T13:40:31.038340Z  INFO nvforever::pipeline_disk_cache: pipeline cache: the device has none
+2026-12-08T13:40:31.043034Z  INFO nvforever::pipeline_disk_cache: pipeline list: none yet at sdmc:/switch/nvforever-dk3d/home/cache/pipelines/pipeline-list.bin
+[Thread] #13: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #13: running on core 2, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x2470faeff0, so thread_local! works
+2026-12-08T13:40:31.071720Z  INFO nvforever::start_times: start: before the window: 44.95 s (plugins 13.99 s, archives 1.86 s, index 2.35 s, lod 0.06 s, actors 6.73 s, residents 12.43 s, furniture 1.05 s, nav 6.15 s, other 0.32 s)
+2026-12-08T13:40:31.098171Z  INFO nvf_play::tiles::vanilla: tiles: [UI] TileMenus=StatsMenu,InventoryMenu,RepairMenu,ItemModMenu,MapMenu,QuantityMenu (from default): QuantityMenu, StatsMenu, InventoryMenu, RepairMenu, ItemModMenu, MapMenu drawn from tiles; StartMenu's Mods page on
+2026-12-08T13:40:31.315026Z  INFO nvf_play::script: script build: function table: 493 ms
+2026-12-08T13:40:31.339119Z  INFO fnv_game::data: script build: condition parameter types: 24 ms
+2026-12-08T13:40:32.381494Z  INFO nvf_play::combat: combat: 496 weapons, 145 ammo, 155 projectiles, 223 explosions read in 1283 ms
+2026-12-08T13:40:32.381805Z  INFO nvforever::nav: nav: graph of 6129 navmeshes, 826351 triangles, 105088 portal and 4943 ledge links (106 unresolved), 1357 doors (3 unresolved), built in 6.04s
+2026-12-08T13:40:32.381880Z  INFO nvforever::nav: nav: 122 obstacles that can be enabled or disabled stand on the navmesh, 107 enabled as placed, 0 triangles cut
+2026-12-08T13:40:32.388638Z  INFO nvf_play::control: player controls: the game's bindings; sneak speed × 0.57, third-person shoulder offset [40.0, -10.0]
+[Thread] #14: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #14: running on core 1, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x2492b1fff0, so thread_local! works
+2026-12-08T13:40:32.402139Z  INFO nvf_play::player: player speeds: walk 86.8, run 344 units/s (measured in game; fMoveBaseSpeed and fMoveRunMult give 77 and 308)
+[Thread] #15: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #15: running on core 0, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x247a767ff0, so thread_local! works
+2026-12-08T13:40:32.508509Z  INFO fnv_game::data: script build: 628464 winning records listed and sorted: 1169 ms
+2026-12-08T13:41:38.258197Z  INFO nvf_play::radio: radio: 49 stations (75 placed, 13 on the Pip-Boy), 39 receiver forms, 392 receivers read in 65855 ms
+[Thread] #16: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #16: running on core 0, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x2457bf2ff0, so thread_local! works
+2026-12-08T13:41:48.026951Z  INFO nvf_play::phys: physics: worldspace 000DA726: 20757 references reach beyond their own square (30927 square entries), indexed in 75624 ms
+2026-12-08T13:41:50.238273Z  INFO nvforever::residents: ai: 0 named residents and every actor of the loaded cells; the package choice is the game's (--play)
+2026-12-08T13:41:50.238763Z  INFO nvforever::cpu_placement: cpu placement: only done on Windows so far, nothing to do
+[Thread] #17: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #17: running on core 1, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x2486e7cff0, so thread_local! works
+2026-12-08T13:41:50.308807Z  WARN nvforever: weapon 0x001735D4: its mods' model weapons\1handpistol\10mmPistolPOExtMag.nif is in no archive or folder; that combination draws the plain model (#6087)
+2026-12-08T13:41:50.314637Z  WARN nvforever: weapon 0x001735D4: its mods' model weapons\1handpistol\10mmPistolPOExtMagLaserSight.nif is in no archive or folder; that combination draws the plain model (#6087)
+2026-12-08T13:41:50.320284Z  WARN nvforever: weapon 0x001735D4: its mods' model weapons\1handpistol\10mmPistolPOExtMagLaserSightSilencer.nif is in no archive or folder; that combination draws the plain model (#6087)
+2026-12-08T13:41:50.325924Z  WARN nvforever: weapon 0x001735D4: its mods' model weapons\1handpistol\10mmPistolPOExtMagSilencer.nif is in no archive or folder; that combination draws the plain model (#6087)
+2026-12-08T13:41:50.333041Z  WARN nvforever: weapon 0x001735D4: its mods' model weapons\1handpistol\10mmPistolPOLaserSight.nif is in no archive or folder; that combination draws the plain model (#6087)
+2026-12-08T13:41:50.338699Z  WARN nvforever: weapon 0x001735D4: its mods' model weapons\1handpistol\10mmPistolPOSilencer.nif is in no archive or folder; that combination draws the plain model (#6087)
+2026-12-08T13:41:50.344986Z  WARN nvforever: weapon 0x001735D4: its mods' model weapons\1handpistol\10mmPistolPOSilencerLaserSight.nif is in no archive or folder; that combination draws the plain model (#6087)
+2026-12-08T13:41:50.345803Z  INFO nvforever: archives: Fallout - Textures.bsa, Fallout - Textures2.bsa, Fallout - Meshes.bsa, Fallout - Voices1.bsa, Fallout - Sound.bsa, Fallout - Misc.bsa, Update.bsa, DeadMoney - Main.bsa, DeadMoney - Sounds.bsa, HonestHearts - Main.bsa, HonestHearts - Sounds.bsa, OldWorldBlues - Main.bsa, OldWorldBlues - Sounds.bsa, LonesomeRoad - Main.bsa, LonesomeRoad - Sounds.bsa, GunRunnersArsenal - Main.bsa, GunRunnersArsenal - Sounds.bsa, ClassicPack - Main.bsa, MercenaryPack - Main.bsa, TribalPack - Main.bsa, CaravanPack - Main.bsa
+2026-12-08T13:41:50.346386Z  INFO nvforever::crash: run log: sdmc:/switch/nvforever-dk3d/home/logs/nvforever-20261208-133925-4294967295.log
+2026-12-08T13:41:50.347027Z  INFO nvforever::crash: events log: sdmc:/switch/nvforever-dk3d/home/logs/events-20261208-133925-4294967295.jsonl
+2026-12-08T13:41:50.353120Z  WARN nvforever::crash: run log: the previous run did not end normally and left no crash report (a native crash, or the process was ended): sdmc:/switch/nvforever-dk3d/home/logs/nvforever-20261208-060036-4294967295.log
+2026-12-08T13:41:50.360067Z  WARN nvforever::crash: run log: the previous run's exit code was not recorded
+2026-12-08T13:41:50.548250Z  INFO nvforever::anim_objects: anim objects: 161 records, 159 with an idle and a model, for 132 idles
+2026-12-08T13:41:57.161353Z  INFO nvf_play::world_sounds: world sounds: items (records, with a pick-up sound, with a drop sound): ALCH 226 24 24, AMMO 145 144 144, ARMO 489 427 425, BOOK 27 0 0, CCRD 324 0 0, CHIP 6 1 1, CMNY 6 0 0, IMOD 112 0 0, KEYM 313 283 283, MISC 603 53 42, NOTE 1225 0 0, WEAP 496 221 221; 1249 containers with open or close sounds, 116 activators with an activation sound; sounds of their own: 617 activators (SNAM), 184 containers (RNAM), 6 doors (BNAM), 58 moveable statics (SNAM), 941 statics (RNAM), 17 lights (SNAM), 367 terminals (SNAM), 1 misc items (RNAM), 0 keys (RNAM); read in 6498 ms
+2026-12-08T13:42:32.610643Z  INFO nvf_play::music: music: 143 media sets, 93 controllers, 145 acoustic spaces, 17 regions with music, 689 audio markers and 1469 sound markers read in 42358 ms
+2026-12-08T13:42:35.633790Z  INFO fnv_game::data: script build: 40714 records with script units read: 123126 ms
+2026-12-08T13:42:35.767401Z  INFO fnv_game::data: script build: item order: 134 ms
+2026-12-08T13:42:36.242736Z  INFO fnv_game::data: script build: object bounds: 475 ms
+2026-12-08T13:42:36.462600Z  INFO fnv_game::data: script build: form flags, record field handles: 220 ms
+2026-12-08T13:42:36.577268Z  INFO fnv_game::data: script build: radiation markers: 115 ms
+2026-12-08T13:42:37.327032Z  INFO fnv_game::data: script build: 80627 units decoded: 749 ms
+2026-12-08T13:42:38.039465Z  INFO nvf_play::sfx: sfx: 3646 sounds, 147 impacts in 73 sets, 38 add-on nodes read in 40877 ms
+2026-12-08T13:42:38.181832Z  INFO nvforever::memory_budget: memory budget: RAM not read, GPU budget not read: an integrated GPU: its memory is the RAM; caches keep unused models and textures 300 s, at most 2048 per cache
+2026-12-08T13:42:38.182444Z  INFO nvforever: lights: clustered on the CPU (GPU clustering made new buffers every frame)
+2026-12-08T13:42:38.182949Z  INFO nvforever::gpu_occlusion: occlusion culling: off
+2026-12-08T13:42:38.304404Z  INFO nvf_play::terminal: terminal: 4709 words in menus\falloutdict.txt
+2026-12-08T13:42:38.304960Z  INFO nvforever::graphics: graphics: light glow
+2026-12-08T13:42:38.313150Z  INFO fnv_game::data: script build: units indexed: 987 ms
+[Thread] #18: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #18: running on core 1, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x244d81bff0, so thread_local! works
+2026-12-08T13:42:38.416567Z  INFO nvf_play::ui_sounds: ui sounds: 226 ALCH records, 219 name a consume sound
+2026-12-08T13:42:38.433793Z  INFO fnv_game::source_compile: script build: source compile: 1 of 80627 units picked, mode Auto
+2026-12-08T13:42:38.490787Z  INFO nvforever::terrain: terrain: height blend parameters algorithm=depth depth=0.1 gain=8 source=global height_limit=0.25 (start-up configuration; graphics switch enables)
+2026-12-08T13:42:38.825557Z  INFO nvf_play::loading: loading screens: 283 in the plugins, 87 of them for particular places
+2026-12-08T13:42:38.829623Z  INFO nvforever::furniture: furniture: 256 bases, 414 idles for using them, read in 0.42s
+2026-12-08T13:42:38.830245Z  INFO nvforever::furniture: furniture: eligibility facts: 256 bases, markers read of 255, tree clips in 1 skeleton folders, in 0.61s
+2026-12-08T13:42:38.830701Z  INFO nvforever: upscaler: Off chosen at start: Streamline not loaded (DLSS needs Windows and the Vulkan renderer)
+2026-12-08T13:42:38.831206Z  INFO nvf_play::creator: creator: data: 4 races, 115 sliders, 4180 authored faces
+2026-12-08T13:42:38.831628Z  INFO nvforever: authored reflections: on (authored materials reflect the world camera's cube where the mount has authored sets)
+2026-12-08T13:42:38.832097Z  INFO nvforever: authored materials: on (sets under textures\pbr\ are used where a pack has them)
+2026-12-08T13:42:38.906224Z  INFO nvforever: physical PBR: off
+2026-12-08T13:42:38.906930Z  INFO nvforever: subsurface scattering: off
+2026-12-08T13:42:38.970613Z  INFO nvf_play::bindings: controls: 148 of 156 line(s) read from sdmc:/switch/nvforever-dk3d/home/NVForever.ini, 1 changed: Input Device Controller; input device Controller
+2026-12-08T13:42:39.301497Z  INFO nvf_play::bindings: controls: the 8 missing line(s) written to [Controls] and [Controller]
+2026-12-08T13:42:39.584720Z  INFO nvf_play::settings: settings: 0 of 793 switch(es) read from sdmc:/switch/nvforever-dk3d/home/NVForever.ini, 0 changed
+2026-12-08T13:42:39.599794Z  INFO nvf_play::settings: settings: 793 notes checked, 0 over the budget (200 characters)
+2026-12-08T13:42:39.600342Z  INFO nvf_play::settings: settings: 165 sliders checked, 0 with 7 or fewer values
+2026-12-08T13:42:40.654608Z  INFO nvf_play::settings_menu: settings: menu for the launcher written: sdmc:/switch/nvforever-dk3d/home/settings-menu.json (8 tabs, 793 rows)
+2026-12-08T13:42:40.723172Z  INFO nvf_play::interface: interface: UI scale 100% (the HUD drawn at 100%, the menus at 100% of the original's size)
+2026-12-08T13:42:40.730613Z  INFO nvf_play::lobby_settings: lobby settings: 0 row(s) of 5 read from sdmc:/switch/nvforever-dk3d/home/coop-lobby.ini
+2026-12-08T13:42:40.731654Z  INFO nvf_play::settings: terrain: mode=detail(2:6) subdiv=4 bound=8 land-shift=4; drawing, collision and queries use this surface
+2026-12-08T13:42:40.735213Z  INFO nvforever::quality: quality presets: the Quality row reads Very High
+2026-12-08T13:42:40.758016Z  INFO bevy_horizon::window: primary window attached to libnx's default NWindow
+2026-12-08T13:42:40.914021Z  INFO bevy_horizon::input: [Input] HID configured: 1 player, standard controllers; reading player 1 and handheld
+2026-12-08T13:42:40.914742Z  INFO bevy_horizon::input: [Input] controller styles now 0x3 (0 = none, 0x1 = Pro Controller, 0x2 = handheld, 0x4 = dual Joy-Con)
+2026-12-08T13:42:40.915458Z  INFO bevy_horizon::lifecycle: [Applet] AppLifecycle::WillResume
+2026-12-08T13:42:40.918736Z  INFO nvf_play::stance: controls: Sprint off; Sprint's key None, Run's Left Shift
+2026-12-08T13:42:40.926261Z  INFO bevy_input::gamepad: Gamepad 1262v0 connected.
+2026-12-08T13:42:40.928614Z  INFO nvf_play::pad::pointer: pointer: asleep (the controller has the controls)
+2026-12-08T13:42:40.929517Z  INFO nvf_play::pad: controller: Nintendo Switch Controller in use (Xbox names)
+2026-12-08T13:42:40.930656Z  INFO nvf_play::pad: hints: Xbox labels
+2026-12-08T13:42:46.344227Z  INFO nvf_play::pad: controller: Nintendo Switch Controller connected (1262v0)
+2026-12-08T13:42:46.344515Z  INFO nvf_play::reverb: reverb: interior 00103DF9: acoustic space INTRuralHouse (001046FE) environment Small Room -> Small Room
+2026-12-08T13:42:46.345016Z  INFO nvf_play::inertia: advanced movement: Global Toggle on, Movement Inertia off, Weapon Handling off, Advanced Recoil on, Animation Smoothing off, Sprint off
+2026-12-08T13:42:46.350465Z  INFO nvf_play::inertia: weapon handling: draws at x1.00 before perks, aims in 0.35s (- lb, Agility 5, Strength 5, Movement Weight 100%, Weapon Handling off)
+2026-12-08T13:42:46.350676Z  INFO nvf_play::player: pointer: hidden (the controller has the controls)
+2026-12-08T13:42:46.354325Z  INFO nvf_play::cursor: pointer: the game's arrow textures\interface\icons\misc\cursor.dds (21x29, tip at (0, 0), matching_cursor=false)
+2026-12-08T13:42:46.378084Z  INFO nvforever::upscaler: upscaler: Off asked for, Off draws
+2026-12-08T13:42:46.378358Z  INFO nvforever::mobile_performance: mobile performance: Custom; frame cap 0; requested world Native (100%)
+2026-12-08T13:42:46.378466Z  INFO nvforever::hdr: hdr: output off
+2026-12-08T13:42:46.379062Z  INFO nvforever::frame_pace: frame pace: vsync on
+2026-12-08T13:42:46.379474Z  INFO nvf_play::phys_rate: phys: physics rate 60 Hz (the setting)
+2026-12-08T13:42:46.379600Z  INFO nvforever::window_mode: window: windowed, 1280x800
+2026-12-08T13:42:46.379713Z  INFO nvforever::window_mode: window: surface 1280x800 physical, 1280x800 logical, scale 1.000
+2026-12-08T13:42:47.551591Z  INFO nvf_play::phys::prepare: phys: 0x001059AF meshes\clutter\junk\bucket01.nif: collision posed from XRGD (2 bodies)
+2026-12-08T13:42:48.111243Z  INFO nvf_play::player: player placed: feet (2257, 2318, 7360.7), ground z 7360.0 (Ref { form_id: 1064482, object: 0, layer: 1 }), terrain z -
+2026-12-08T13:42:48.114785Z  INFO nvforever::player_body: player body: armour drawn ["PipBoy", "PipBoyGlove"]
+2026-12-08T13:42:48.557800Z  INFO actor::part_swapped: nvf_assets::tangents: models: normal-map tangents of static models read from their files where stored and usable (NVF_STORED_TANGENTS=0 generates them all)
+2026-12-08T13:42:48.774388Z  INFO actor::part_swapped: nvf_assets::data: authored materials: 0 sets under textures\pbr\ (0 with _orm, 0 height only; files: 0 _orm, 0 _n, 0 _p, 0 .toml, 0 _albedo reserved), 0 incomplete sets and 0 unmatched files ignored
+2026-12-08T13:42:51.172947Z  INFO nvforever::player_body: player body: third-person rig 66 nodes (eye Vec3(7.1, 6.6, -0.0) in the head's space), first-person rig 74 nodes from meshes\characters\_1stperson\, wearing ["0x00015038", "0x00025B83"] with the addons []
+2026-12-08T13:42:51.173052Z  INFO nvforever::player_body: player weapon: none (fists), animations h2h
+2026-12-08T13:42:51.661251Z  INFO nvforever::player_body: player Third rig weapon none: now on Some("Bip01 R ForeTwist")
+2026-12-08T13:42:51.661337Z  INFO nvforever::player_body: player First rig weapon none: now on Some("Bip01 Translate")
+2026-12-08T13:42:51.669438Z  INFO nvf_play::control: crosshair: the eye's view
+2026-12-08T13:42:51.670159Z  INFO nvforever::sky: weather: the sky starts on day 5 at 12:00
+2026-12-08T13:42:51.670278Z  INFO nvforever::sky: weather: 7 region(s) override the climate here: VMapTheFortRegion (priority 100, 1 weathers), MapHooverDam (priority 100, 2 weathers), NVLegateRegion (priority 100, 1 weathers), NVBlackMountainRegion (priority 100, 1 weathers), NVJacobstownRegion (priority 100, 1 weathers), NVSearchlightRegion (priority 100, 1 weathers), NVUrbanRegion (priority 100, 2 weathers)
+2026-12-08T13:42:51.670390Z  INFO nvforever::sky: weather roll: NVWastelandClear (100 of 100 among 1 eligible) from climate NVDefaultClimate at the start, at 12:00
+2026-12-08T13:42:51.670590Z  INFO nvforever::sky: interior lighting: fog 64..5000 power 0.60
+2026-12-08T13:42:51.670747Z  INFO nvforever::imagespace: depth of field: off
+2026-12-08T13:42:51.670823Z  INFO nvforever::imagespace: motion blur: off
+2026-12-08T13:42:51.670979Z  INFO nvforever::sky: sky: the camera's far plane at 5000 units (the cell's fog clip distance)
+2026-12-08T13:42:51.671250Z  INFO nvf_play::combat: combat: weapon Fists (0x000001F4), ammo none, magazine 0/12, 1 projectile(s) per shot
+2026-12-08T13:42:51.753216Z  INFO nvf_play::mines: mines: 12 mine projectile(s), 297 placed mine(s)
+2026-12-08T13:42:51.753674Z  INFO nvf_play::grab: grab: picks up up to 100 kg, runs with up to 25 kg (fGrabMaxWeightWalking, fGrabMaxWeightRunning or the guesses)
+2026-12-08T13:42:51.959967Z  INFO nvf_assets::model: meshes\dungeons\nv_craftsmanhomesinterior\nvcraftsmanrmcorinwindowl01b.nif: 1 shape(s) with a window environment map (textures\effects\shinybright_e.dds, scale 1.00, over the blend): NVCraftsmanRmCorInWindowL01B:7
+2026-12-08T13:42:52.053507Z  INFO nvf_assets::model: meshes\dungeons\nv_craftsmanhomesinterior\nvcraftsmanrmcorinexsmr01b.nif: 1 shape(s) with an environment map, no window flag: NVCraftsmanRmCorInExSmR01B:5 (textures\effects\ShinyBright_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:52.062032Z  INFO nvf_assets::model: meshes\dungeons\nv_craftsmanhomesinterior\nvcraftsmanrmendb.nif: 1 shape(s) with an environment map, no window flag: NVCraftsmanRmEndB:5 (textures\effects\ShinyBright_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:52.074146Z  INFO nvf_assets::model: meshes\dungeons\nv_craftsmanhomesinterior\nvcraftsmanrmcorinwindowr01b.nif: 1 shape(s) with a window environment map (textures\effects\shinybright_e.dds, scale 1.00, over the blend): NVCraftsmanRmCorInWindowR01B:7
+2026-12-08T13:42:52.097327Z  INFO nvf_assets::model: meshes\dungeons\nv_craftsmanhomesinterior\nvcraftsmanrmend2wayb.nif: 1 shape(s) with an environment map, no window flag: NVCraftsmanRmEnd2WayB:5 (textures\effects\ShinyBright_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:52.120095Z  INFO nvf_assets::model: meshes\dungeons\nv_craftsmanhomesinterior\nvcraftsmanrmcorinexsml01b.nif: 1 shape(s) with an environment map, no window flag: NVCraftsmanRmCorInExSmL01B:5 (textures\effects\ShinyBright_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:52.147193Z  INFO nvf_assets::model: meshes\dungeons\nv_craftsmanhomesinterior\nvcraftsmanrmcorinwindowl02b.nif: 1 shape(s) with a window environment map (textures\effects\shinybright_e.dds, scale 1.00, over the blend): NVCraftsmanRmCorInWindowL02B:7
+2026-12-08T13:42:52.177027Z  INFO nvf_assets::model: meshes\dungeons\nv_craftsmanhomesinterior\nvcraftsmanrmwallglassb.nif: 1 shape(s) with a window environment map (textures\effects\shinybright_e.dds, scale 1.00, over the blend): NVCraftsmanRmWallGlassB:7
+2026-12-08T13:42:52.215714Z  INFO nvf_assets::model: meshes\dungeons\nv_craftsmanhomesinterior\nvcraftsmanrmwallexsmb.nif: 1 shape(s) with an environment map, no window flag: NVCraftsmanRmWallExSmB:5 (textures\effects\ShinyBright_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:52.563326Z  INFO nvf_assets::model: meshes\clutter\guncabinet\guncabinet01.nif: 2 shape(s) with a window environment map (textures\effects\ShinyBright_e.dds, scale 1.00, added): Door:0, GunCabinet01:0
+2026-12-08T13:42:53.161325Z  INFO nvf_assets::model: meshes\clutter\fridge\fridgeclosed01.nif: 1 shape(s) drawn over an earlier shape they lie on: FridgeDoor:0 (11 triangles)
+2026-12-08T13:42:53.588109Z  INFO nvf_assets::model: meshes\clutter\bathroom\toiletclean01.nif: 1 shape(s) with an environment map, no window flag: ToiletClean01:0 (textures\effects\ShinyBright_e.dds, scale 1.00, masked, alpha-tested, by scene light)
+2026-12-08T13:42:53.620322Z  INFO nvf_assets::model: meshes\dungeons\nv_craftsmanhomesinterior\nvcraftsmanrmcorinwindowr01.nif: 1 shape(s) with a window environment map (textures\effects\shinybright_e.dds, scale 1.00, over the blend): NVCraftsmanRmCorInWindowR01:7
+2026-12-08T13:42:53.880000Z  INFO nvf_assets::model: meshes\clutter\hospital\ivstand01.nif: 1 shape(s) with an environment map, no window flag: IvStand01:97 (textures\effects\Chrome_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:54.099202Z  INFO nvf_assets::model: meshes\clutter\junk\opthamoscope01.nif: 1 shape(s) with an environment map, no window flag: Opthamoscope:0 (textures\effects\Chrome_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:54.667154Z  INFO nvf_assets::model: meshes\clutter\lab\chemistryexperiment01.nif: 8 shape(s) with an environment map, no window flag: glass01 (textures\effects\ShinyBright_e.dds, scale 1.00, normal-map alpha as mask, weighted by alpha, by scene light); glass07 (textures\effects\ShinyBright_e.dds, scale 1.00, normal-map alpha as mask, weighted by alpha, by scene light); glass05:0 (textures\effects\ShinyBright_e.dds, scale 1.00, normal-map alpha as mask, weighted by alpha, by scene light); glass03:0 (textures\effects\ShinyBright_e.dds, scale 1.00, normal-map alpha as mask, weighted by alpha, by scene light); glass06:0 (textures\effects\ShinyBright_e.dds, scale 1.00, normal-map alpha as mask, weighted by alpha, by scene light); glass02 (textures\effects\ShinyBright_e.dds, scale 1.00, normal-map alpha as mask, weighted by alpha, by scene light); glass04 (textures\effects\ShinyBright_e.dds, scale 1.00, normal-map alpha as mask, weighted by alpha, by scene light); ChemistryExperiment01:0 (textures\effects\ShinyBright_e.dds, scale 1.00, normal-map alpha as mask, weighted by alpha, by scene light)
+2026-12-08T13:42:54.726374Z  INFO nvf_assets::model: meshes\clutter\restroommirror03.nif: 1 shape(s) with an environment map, no window flag: RestroomMirror03:1 (textures\effects\shinybright_e.dds, scale 1.00, masked, alpha-tested, by scene light)
+2026-12-08T13:42:54.761132Z  INFO nvforever::world: clutter pose: 0x001059AF meshes\clutter\junk\bucket01.nif drawn in its stored pose (2 bodies)
+2026-12-08T13:42:54.808209Z  INFO nvf_assets::model: meshes\clutter\health\radx01.nif: 1 shape(s) with an environment map, no window flag: Object01:0 (textures\effects\Bronze_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:55.105114Z  INFO nvf_assets::model: meshes\dungeons\caves\lamplight\lamplightchandelier.nif: shapes sharing a driven material are driven with it: LamplightChandelier:5
+2026-12-08T13:42:55.245247Z  INFO nvf_assets::model: meshes\clutter\museum\emptyframe01.nif: 1 shape(s) with an environment map, no window flag: EmptyFrame01:0 (textures\effects\Bronze_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:55.415236Z  INFO nvf_assets::model: meshes\clutter\questitems\emptyframeback.nif: 1 shape(s) with an environment map, no window flag: EmptyFrameBack:0 (textures\effects\Bronze_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:55.427570Z  INFO nvf_assets::model: meshes\clutter\museum\tornpaintinglg03.nif: 1 shape(s) with an environment map, no window flag: TornPaintingLg03:0 (textures\effects\Bronze_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:55.435224Z  INFO nvf_assets::model: meshes\clutter\museum\tornpaintingsm01.nif: 1 shape(s) with an environment map, no window flag: TornPaintingSm01:0 (textures\effects\Bronze_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:55.742095Z  INFO nvf_assets::model: meshes\dungeons\vaultruined\clutter\terminaldeskr01.nif: 1 material and 0 transform track(s) of controllers of their own, played on their own cycles
+2026-12-08T13:42:55.792887Z  INFO nvf_assets::model: meshes\clutter\lab\chemtuberack01.nif: 1 shape(s) with an environment map, no window flag: ChemTubeRack01:89 (textures\effects\ShinyBright_e.dds, scale 1.00, normal-map alpha as mask, weighted by alpha, by scene light)
+2026-12-08T13:42:55.910142Z  INFO nvf_assets::model: meshes\clutter\lab\hotplate01.nif: 1 shape(s) drawn over an earlier shape they lie on: Hotplate01:96 (4 triangles)
+2026-12-08T13:42:55.910295Z  INFO nvf_assets::model: meshes\clutter\lab\hotplate01.nif: 1 shape(s) with an environment map, no window flag: glass08 (textures\effects\ShinyBright_e.dds, scale 1.00, normal-map alpha as mask, opaque, by scene light)
+2026-12-08T13:42:56.239219Z  INFO nvf_assets::model: meshes\clutter\junk\pressurecooker01.nif: 1 shape(s) with an environment map, no window flag: PressureCooker01:0 (textures\effects\ShinyBright_e.dds, scale 1.00, masked, weighted by alpha, by scene light)
+2026-12-08T13:42:56.249674Z  INFO nvf_assets::model: meshes\clutter\junk\metalpot.nif: 1 shape(s) with an environment map, no window flag: metalPot:0 (textures\effects\ShinyBright_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:56.257735Z  INFO nvf_assets::model: meshes\clutter\junk\cookingpan01.nif: 1 shape(s) with an environment map, no window flag: CookingPan:0 (textures\effects\ShinyBright_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:56.335334Z  INFO nvf_assets::model: meshes\clutter\junk\dinnerplate01.nif: 1 shape(s) with an environment map, no window flag: Plate01:0 (textures\effects\ShinyBright_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:56.485754Z  INFO nvf_assets::model: meshes\clutter\office\typewriter01.nif: 1 shape(s) with an environment map, no window flag: Typewriter:0 (textures\effects\ShinyDull_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:56.541898Z  INFO nvf_assets::model: meshes\clutter\office\clock01.nif: 1 shape(s) with an environment map, no window flag: Clock01:6 (textures\effects\ShinyDull_e.dds, scale 1.00, masked, weighted by alpha, by scene light)
+2026-12-08T13:42:56.679639Z  INFO nvf_assets::model: meshes\clutter\junk\coffeepot01.nif: 1 shape(s) with an environment map, no window flag: CoffeePot01:0 (textures\effects\ShinyBright_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:56.744102Z  INFO nvf_assets::model: meshes\clutter\junk\cuttingboard01.nif: 1 shape(s) with an environment map, no window flag: woodboard:0 (textures\effects\ShinyBright_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:56.890215Z  WARN nvf_play::clutter_pose: clutter pose: meshes\clutter\school\globe01.nif: its XRGD does not fit (a body's node is not in the model; 2 entries, 2 bodies); left in the file's pose
+2026-12-08T13:42:57.230987Z  WARN nvf_play::clutter_pose: clutter pose: meshes\clutter\junk\whetstone.nif: its XRGD does not fit (one body, but more XRGD entries than it can hold; 2 entries, 1 body); left in the file's pose
+2026-12-08T13:42:57.278578Z  INFO nvf_assets::model: meshes\clutter\junk\camera01.nif: 1 shape(s) with a window environment map (textures\effects\ShinyBright_e.dds, scale 0.50, over the blend): Camera:0
+2026-12-08T13:42:57.334254Z  INFO nvf_assets::model: meshes\clutter\footlocker\footlocker01.nif: 1 shape(s) drawn over an earlier shape they lie on: Footlocker01:2 (12 triangles)
+2026-12-08T13:42:57.401635Z  INFO nvf_assets::model: meshes\clutter\health\firstaidkit01.nif: 1 shape(s) drawn over an earlier shape they lie on: FirstAidKit01:0 (38 triangles)
+2026-12-08T13:42:57.435641Z  INFO nvf_assets::model: meshes\clutter\junk\porknbeans.nif: 1 shape(s) drawn over an earlier shape they lie on: Pork N Beans:1 (7 triangles)
+2026-12-08T13:42:57.578886Z  WARN nvf_play::clutter_pose: clutter pose: meshes\clutter\junk\microscope01.nif: its XRGD does not fit (one body, but more XRGD entries than it can hold; 2 entries, 1 body); left in the file's pose
+2026-12-08T13:42:57.647054Z  INFO nvf_assets::model: meshes\dungeons\nv_craftsmanhomesinterior\nvcraftsmanroom01.nif: 1 shape(s) with an environment map, no window flag: NVCraftsmanRoom01:5 (textures\effects\ShinyBright_e.dds, scale 1.00, masked, opaque, by scene light)
+2026-12-08T13:42:57.657634Z  INFO nvf_play::script: player controls: all held until the new game's opening starts
+2026-12-08T13:42:57.658146Z  INFO nvforever::pipboy_arm: pipboy: buttons lit: STATS, ITEMS, DATA
+2026-12-08T13:42:57.658374Z  INFO nvforever::pipboy_controls: pipboy: TabKnob bound at Vec3(5.918179, -0.45920396, 3.315647), rotation XYZ (-10.9, 0.0, 0.0) deg, scale Vec3(1.0, 1.0, 1.0); mesh 79 vertices, bounds Vec3(-0.4182862, -0.49249968, -0.18977347) to Vec3(0.41066995, 0.4037119, 0.60647047), first Some([0.3960907, -0.100783944, -0.038968623])
+2026-12-08T13:42:57.658504Z  INFO nvforever::pipboy_controls: pipboy: Needle bound at Vec3(6.529158, 3.1706517, 3.7186906), rotation XYZ (4.0, -1.5, -3.3) deg, scale Vec3(1.0000001, 1.0000001, 1.0000001); mesh 5 vertices, bounds Vec3(-0.01836218, -0.027358565, 0.021745682) to Vec3(0.38842726, 0.028095756, 0.021745682), first Some([0.38842726, 0.00036859512, 0.021745682])
+2026-12-08T13:42:57.658623Z  INFO nvforever::pipboy_controls: pipboy: Needle bound at Vec3(6.529158, 3.1706517, 3.7186906), rotation XYZ (4.0, -1.5, -3.3) deg, scale Vec3(1.0000001, 1.0000001, 1.0000001); mesh 26 vertices, bounds Vec3(-0.05109525, -0.04424979, 0.0) to Vec3(0.05109525, 0.044249788, 0.05244295), first Some([0.017979313, -0.031141073, 0.05244295])
+2026-12-08T13:42:57.658738Z  INFO nvforever::pipboy_controls: pipboy: ScrollKnob bound at Vec3(7.686217, 1.2374818, 3.136852), rotation XYZ (4.0, -1.5, -3.3) deg, scale Vec3(1.0000001, 1.0000001, 1.0000001); mesh 110 vertices, bounds Vec3(-0.1470064, -1.1965336, -1.2006825) to Vec3(0.14700583, 1.1965326, 1.2006835), first Some([-0.14594685, 0.8213686, 0.8758156])
+2026-12-08T13:42:57.659146Z  INFO nvf_play::music: music: in marker 00174A8B of musCtrlDocMitchell, 452 of 2500 units from it, 1 sets to choose from (faction 0x00104C6E neutral)
+2026-12-08T13:42:57.688736Z  INFO nvforever::imposters: imposters: 0 drawn (0 added, 0 removed) for regions []
+2026-12-08T13:42:57.688904Z  INFO nvf_assets::read_pool: read pool threads: 1
+2026-12-08T13:42:57.841109Z  INFO nvf_play::file_bytes: music: read music\loc\corporateruins\mus_loc_corpruins_day_1low.mp3 off the main thread: 2851 KB in 181.7 ms
+[Thread] #19: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+2026-12-08T13:42:57.971294Z  INFO nvf_play::file_bytes: music: read music\loc\corporateruins\mus_loc_corpruins_day_2mid.mp3 off the main thread: 2851 KB in 128.9 ms
+2026-12-08T13:42:58.137556Z  INFO nvf_play::file_bytes: music: read music\loc\corporateruins\mus_loc_corpruins_day_3high.mp3 off the main thread: 2851 KB in 165.1 ms
+[Thread] #19: running on core 2, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x24a2afdff0, so thread_local! works
+[Thread] #20: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #20: running on core 0, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x245dbc3ff0, so thread_local! works
+2026-12-08T13:42:58.603003Z  INFO nvf_play::main_menu: main menu: 33 loading screens flagged Displays In Main Menu of 283
+2026-12-08T13:42:58.887504Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:42:58.888554Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:42:58.900313Z  INFO nvf_play::main_menu: main menu: theme music\special\maintitle.mp3
+2026-12-08T13:42:58.901817Z  INFO nvf_play::main_menu: main menu: entries Continue, New Game, Load Game, Settings, Quit
+2026-12-08T13:42:58.902497Z  INFO nvf_play::main_menu: main menu: open (22 loading screens, 3 saves, newest sdmc:/switch/nvforever-dk3d/home/saves/autosave.nvfsave)
+2026-12-08T13:42:58.916114Z  INFO nvf_play::emotes: emotes: 28 of 28 available: 1 wave (once, 2 clips), 2 salute (once, 2 clips), 3 sit (loop), 4 lay (loop), 5 pushups (loop), 6 shrug (once, 1 clips), 7 cheer (once, 2 clips), 8 dance (loop), 9 sit-cross (loop), 10 lay-back (loop), 11 kneel (loop), 12 meditate (loop), 13 depressed (loop), 14 situps (loop), 15 warmup (loop), 16 tap-dance (loop), 17 booty-shake (loop), 18 arms-crossed (loop), 19 hands-up (loop), 20 cower (loop), 21 clap (once, 1 clips), 22 laugh (once, 2 clips), 23 laugh-point (once, 1 clips), 24 point (once, 1 clips), 25 point-self (once, 1 clips), 26 cry (once, 1 clips), 27 yawn (once, 1 clips), 28 hands-on-hips (once, 1 clips)
+2026-12-08T13:42:58.989494Z  INFO nvf_play::main_menu: main menu: slide interface\loading\loading_desktop06.dds
+2026-12-08T13:42:59.345807Z  INFO nvf_play::main_menu: main menu: Continue glyph colour rgba [255, 182, 66, 255] (8 glyphs)
+2026-12-08T13:42:59.346454Z  INFO nvf_play::main_menu: main menu: New Game glyph colour rgba [255, 182, 66, 255] (7 glyphs)
+2026-12-08T13:42:59.348073Z  INFO nvf_play::main_menu: main menu: Load Game glyph colour rgba [255, 182, 66, 255] (8 glyphs)
+2026-12-08T13:42:59.348740Z  INFO nvf_play::main_menu: main menu: Settings glyph colour rgba [255, 182, 66, 255] (8 glyphs)
+2026-12-08T13:42:59.349260Z  INFO nvf_play::main_menu: main menu: Join Lobby glyph colour rgba [127, 91, 33, 127] (9 glyphs)
+2026-12-08T13:42:59.349973Z  INFO nvf_play::main_menu: main menu: Split Screen glyph colour rgba [127, 91, 33, 127] (11 glyphs)
+2026-12-08T13:42:59.350586Z  INFO nvf_play::main_menu: main menu: Quit glyph colour rgba [255, 182, 66, 255] (4 glyphs)
+2026-12-08T13:42:59.601888Z  INFO nvf_play::ui_sounds: ui sounds: pause opened: UIMenuMode
+2026-12-08T13:42:59.602615Z  INFO nvf_play::pause: menu pause: the picture stands still (the pause menu)
+2026-12-08T13:42:59.610560Z  INFO nvf_play::world_sounds: world sounds: actors' impact materials (NPC_ and CREA NAM4): grass 3, hollow_metal 40, metal 487, organic 5565, organic_bug 318, organic_glow 34, stone 8
+2026-12-08T13:42:59.847163Z  INFO nvf_play::world_sounds: world sounds: 46996 placed objects with a sound of their own
+2026-12-08T13:42:59.850426Z  INFO nvforever::lights: lights: game attenuation and display-value Fresnel installed
+2026-12-08T13:42:59.854752Z  INFO nvforever::lights: lights: display-value lighting sum installed
+2026-12-08T13:42:59.855340Z  INFO nvforever::lights: lights: ambient occlusion hook installed
+2026-12-08T13:42:59.855906Z  INFO nvforever::lights: lights: RTGI volume hook installed
+2026-12-08T13:42:59.856570Z  INFO nvforever::lights: lights: reflection gate installed (the environment map light reaches opted-in fragments only)
+2026-12-08T13:42:59.859475Z  INFO nvforever::foot_ik: foot ik: meshes\characters\_male\skeleton.nif: lowers Bip01 NonAccum and bends both legs
+2026-12-08T13:42:59.862403Z  INFO nvf_play::ambient: ambient: world sounds held (the game is held, 0 loops)
+2026-12-08T13:42:59.866501Z  INFO nvforever::reflection_sky: reflection sky: off (no authored sets in the mount); no reflection cube is made
+2026-12-08T13:42:59.877269Z  INFO nvf_play::file_bytes: ambient: read sound\fx\amb\~regions\goodsprings\amb_gsinteriorloop.ogg off the main thread: 83 KB in 11.9 ms
+2026-12-08T13:43:00.682834Z  INFO nvforever::eye_adapt: eye adaptation: Target LUM 1.00, brightens pictures averaging under -7.3 EV, modifiers +0.00 EV
+2026-12-08T13:43:00.683544Z  INFO nvforever::eye_adapt: eye adaptation: speed 1.00 EV/s (Eye Adapt Speed 0.30)
+2026-12-08T13:43:00.691600Z  INFO nvforever::tone_presets: tonemapping presets: Default (exposure +0.00 EV, contrast 1.00, highlights 0.00)
+2026-12-08T13:43:00.692378Z  INFO bevy_horizon::lifecycle: [Heartbeat] frame 0, 0.0 s after the first frame, 0.0 fps on average
+2026-12-08T13:43:00.813763Z  INFO bevy_horizon::lifecycle: [Memory] malloc has 1867.3 MiB in use, 2025.7 MiB taken from the 3013.9 MiB heap; 988.2 MiB free at the top, 158.3 MiB free in holes below it
+2026-12-08T13:43:00.814520Z  INFO bevy_horizon::lifecycle: [Threads] 20 created since launch; detached: 0 closed after exiting, 10 still running
+2026-12-08T13:43:00.816052Z  INFO nvforever::graphics: sun shadows: maps 2048 x 2048 texels
+2026-12-08T13:43:00.817917Z  INFO nvforever::post: light glow: bright pass 0.16 (Bright Scale 2.4)
+2026-12-08T13:43:00.831320Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:43:00.832311Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:43:00.842255Z  INFO nvforever::sky: sun shadows: cascades far bounds [700, 2000, 5000, 8000] texels [0.743, 2.121, 5.302, 8.483] units
+2026-12-08T13:43:00.843015Z  INFO nvforever::shadow_anchor: sun shadows: cascades snapped to a grid anchored near the camera
+2026-12-08T13:43:00.844010Z  INFO nvforever::light_shadows: light shadows: off
+2026-12-08T13:43:01.295858Z  INFO nvforever::menu_view: main menu: 3D view off (1 cameras)
+2026-12-08T13:43:01.322709Z  INFO nvforever::start_times: start: Startup 129.67 s; frame 1 20.58 s: 0.21 s before Update, 18.92 s in Update, 1.45 s after it
+2026-12-08T13:43:02.531117Z  INFO nvforever::fog: fog: the game's fog curve installed
+2026-12-08T13:43:02.532458Z  INFO nvforever::lights: lights: display values shown clipped (in Tony McMapface's place)
+2026-12-08T13:43:02.533660Z  INFO bevy_horizon::lifecycle: [Applet] AppLifecycle::Running
+2026-12-08T13:43:02.548187Z  INFO nvforever::coop: co-op: pause state: 0 other player(s) present, 0 in play, this player in a menu: the world runs
+2026-12-08T13:43:02.574008Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:43:02.575132Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:43:02.577627Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:43:02.578834Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:43:02.580463Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:43:02.581608Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:43:02.583660Z  INFO nvf_play::music: music: musSetLOCCorpRuinsDayABC day started, layers outer+middle+inner
+2026-12-08T13:43:03.189708Z  INFO nvf_play::pause: pause menu: the original's look (band true, pause screen true)
+2026-12-08T13:43:03.957570Z  INFO nvf_play::pause: settings: 793 rows laid out, 0 cut to fit (a list 1063 units wide in a 16:9 view)
+2026-12-08T13:43:03.966899Z  WARN nvf_play::pause: settings: note of `fps-counter-gpu` over the budget: 3 lines at the page's width
+2026-12-08T13:43:03.974668Z  WARN nvf_play::pause: settings: note of `mobile-performance` over the budget: 3 lines at the page's width
+2026-12-08T13:43:03.980315Z  WARN nvf_play::pause: settings: note of `mobile-resolution` over the budget: 3 lines at the page's width
+2026-12-08T13:43:04.000262Z  WARN nvf_play::pause: settings: note of `dialogue-look` over the budget: 3 lines at the page's width
+2026-12-08T13:43:04.155137Z  INFO nvf_play::pause: settings: 793 notes checked, 4 over the budget (200 characters, two lines)
+2026-12-08T13:43:04.180574Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:43:04.181542Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:43:04.182772Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:43:04.184158Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:43:04.186184Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:43:04.187590Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:43:04.219050Z  INFO nvforever::profile: profile particles: 2 frames; per frame: regular 0.00 published, 0.00 culled; effect 0.00 published, 0.00 culled
+2026-12-08T13:43:04.265131Z  INFO nvforever::profile: profile: 21.8 s, 2 frames, frame mean 10882.7 ms; per frame ms: texture::read 2077.65, actor::part_swapped 1147.17, actor::facegen_morph 214.46, actor::face_tint 127.96, sfx::folders 91.79, texture::decode 24.75, phys::query_refresh 9.72, phys::refresh_detect 9.38, actor::material_with_texture 8.50, actor::skin_tint 3.11, sfx::read 1.25, actor::material_mesh_copy 1.04, phys::refresh_repair 0.25, sfx::decode 0.07, phys::after 0.00
+2026-12-08T13:43:04.267586Z  INFO nvforever::profile: profile scene: 782 mesh entities (3 visible, 11 moved this frame), 437 distinct meshes, 454 distinct materials in use (495 material assets); 2 solid cores besides
+2026-12-08T13:43:04.268590Z  INFO nvforever::profile: profile visibility: 1368 entities with visibility (1057 not hidden), 367 with neither a mesh nor children
+2026-12-08T13:43:04.270551Z  INFO nvforever::profile: profile transforms: 24 of 1007 written this frame (11 with a mesh; 11 not yet propagated), most: (no name) 9, Cloud layer  8, Stars 1, Moon disc 1, Arms lens 1, Sun 1, Sky 1, Player body (Third person) 1
+2026-12-08T13:43:04.271541Z  INFO nvforever::profile: profile shadows: casters per cascade, nearest first: 
+2026-12-08T13:43:04.272512Z  INFO nvforever::profile: profile outfits: 0 NPCs spawned (0 simulation equipment, 0 record fallback); 0 follow_inventory replacements (0.00 ms)
+2026-12-08T13:43:04.273596Z  INFO nvforever::profile: profile changes: per frame: meshes 227.0 made 0.0 changed 1.0 dropped (3.36 MB of vertices), images 209.0 made 4.5 changed 2.0 dropped (53.49 MB of pixels), materials 253.0 made 9.5 changed 13.0 dropped
+2026-12-08T13:43:04.275201Z  INFO nvforever::profile: profile change sources: per frame: meshes changed: none; game materials changed: rig material animation 5.50, emittance 4.00; other material types changed: none
+2026-12-08T13:43:08.131426Z  INFO nvforever::frame_pace: frame pace: the surface (Noop) supports present modes [Fifo]; vsync presents as Fifo
+2026-12-08T13:43:08.152576Z  INFO bevy_horizon::compat::horizon_stubs: [Window] producer 1 before its first frame: the window gave out slots 0, 1, 2 (it configured slots 0b111); they went straight back
+2026-12-08T13:43:08.163972Z  INFO nvforever::blit_warm: blit warm: 12 upscaling pipelines queued for compiling at start-up
+2026-12-08T13:43:09.188367Z  INFO bevy_render::render_resource::pipeline_cache: pipeline compile pool: 2 threads (4 logical cores)
+[Thread] #21: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #21: running on core 0, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x2495e38ff0, so thread_local! works
+[Thread] #22: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #22: running on core 0, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x24791c6ff0, so thread_local! works
+2026-12-08T13:43:09.214851Z  INFO bevy_render::render_resource::pipeline_cache: pipeline list pool: 1 threads
+[Thread] #23: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #23: running on core 0, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x242befdff0, so thread_local! works
+2026-12-08T13:43:09.625202Z  INFO bevy_horizon::compat::horizon_stubs: [Window] producer 1's first frame: it configured 3 buffers (slots 0b111); the window lets it dequeue 3
+[Thread] #24: threadCreate with a 2048 KiB stack, priority 0x3b, core -2 (the process's default core): created; core policy Default: ideal core 0, may run on cores 0b0001
+[Thread] #24: running on core 0, ideal core -1, may run on cores 0b0111; TPIDR_EL0 = libnx tls_tp = 0x243e400ff0, so thread_local! works
+2026-12-08T13:43:10.109296Z  INFO nvforever::hdr: hdr: HDR off: SDR output
+2026-12-08T13:43:10.626063Z  INFO nvforever::solid_cores: solid shapes: 2 (draws of 2 materials whose texture is nearly all solid)
+warning: program uses non-constant integer division/modulo, which is unsupported by hardware; floating point emulation with resulting loss of precision has been applied
+2026-12-08T13:43:10.665048Z  INFO nvforever::profile: profile hitch: 6400 ms; no spans seen (build with --features profile); pipelines 0 (0 new since the frame before, 0 waiting)
+2026-12-08T13:43:10.666091Z  INFO nvforever::start_times: start: first render frame finished 9.34 s after frame 1 ended
+2026-12-08T13:43:10.690083Z  INFO deko3d::shader_cache: compute 7fd0795dbdd806c805f7398fbe8cb76b: compiled 1736 bytes of GLSL in 534 ms and stored it; 0 read and 3 compiled this launch, 0.58 s compiling
+2026-12-08T13:43:18.135575Z  INFO deko3d::shader_cache: compute ff8db4ea3aa87c981c0ac1aacd9b2501: compiled 10963 bytes of GLSL in 7614 ms and stored it; 0 read and 4 compiled this launch, 8.19 s compiling
+2026-12-08T13:43:18.299276Z  INFO deko3d::shader_cache: vertex 3bf8e1ef5b5d9af34322fcad9aa87e45: compiled 546 bytes of GLSL in 6998 ms and stored it; 0 read and 5 compiled this launch, 15.19 s compiling
+2026-12-08T13:43:20.459037Z  INFO deko3d::shader_cache: fragment 60dde88f685ecabf04ed36bfffa6d7ee: compiled 1956 bytes of GLSL in 2122 ms and stored it; 0 read and 6 compiled this launch, 17.31 s compiling
+2026-12-08T13:43:20.565687Z  INFO nvforever::profile: profile batches: shadow 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; transparent 0 views, 0 sorted draws
+2026-12-08T13:43:21.455973Z  INFO bevy_horizon::lifecycle: [Heartbeat] frame 3, 20.8 s after the first frame, 0.1 fps on average
+2026-12-08T13:43:21.456889Z  INFO bevy_horizon::lifecycle: [Heartbeat] work per frame over the last 3 frames: 7633.14 ms on average, 20581.56 ms at worst (60 fps allows 16.67 ms); the worst was frame 0, which spent 122.88 ms of it in flush_logs_system (heartbeat lines and [Memory]; the log writer thread writes and syncs log.txt)
+2026-12-08T13:43:21.457724Z  INFO bevy_horizon::lifecycle: [Threads] 24 created since launch; detached: 0 closed after exiting, 10 still running
+2026-12-08T13:43:21.469166Z  INFO nvforever::profile: profile particles: 2 frames; per frame: regular 0.00 published, 0.00 culled; effect 0.00 published, 0.00 culled
+2026-12-08T13:43:21.504618Z  INFO nvforever::profile: profile hitch: 10840 ms; no spans seen (build with --features profile); pipelines 44 (44 new since the frame before, 41 waiting)
+2026-12-08T13:43:21.505485Z  INFO nvforever::profile: profile: 18.1 s, 2 frames, frame mean 9062.6 ms; no spans seen (build with --features profile)
+2026-12-08T13:43:21.507671Z  INFO nvforever::profile: profile scene: 782 mesh entities (3 visible, 10 moved this frame), 437 distinct meshes, 454 distinct materials in use (495 material assets); 2 solid cores besides
+2026-12-08T13:43:21.508611Z  INFO nvforever::profile: profile visibility: 1368 entities with visibility (1057 not hidden), 367 with neither a mesh nor children
+2026-12-08T13:43:21.510088Z  INFO nvforever::profile: profile transforms: 22 of 1007 written this frame (10 with a mesh; 11 not yet propagated), most: (no name) 9, Cloud layer  8, Player body (First person) 1, Moon disc 1, Player body (Third person) 1, Arms lens 1, Stars 1
+2026-12-08T13:43:21.510883Z  INFO nvforever::profile: profile shadows: casters per cascade, nearest first: 
+2026-12-08T13:43:21.511737Z  INFO nvforever::profile: profile outfits: 0 NPCs spawned (0 simulation equipment, 0 record fallback); 0 follow_inventory replacements (0.00 ms)
+2026-12-08T13:43:21.512554Z  INFO nvforever::profile: profile changes: per frame: meshes 0.0 made 0.0 changed 0.0 dropped (0.00 MB of vertices), images 0.0 made 0.0 changed 0.0 dropped (0.00 MB of pixels), materials 1.0 made 0.0 changed 0.0 dropped
+2026-12-08T13:43:21.513476Z  INFO nvforever::profile: profile gpu: ms a frame: auxiliary_views 0.01, zz:frame_gpu_wall 0.01
+2026-12-08T13:43:21.514546Z  INFO nvforever::profile: profile change sources: per frame: meshes changed: none; game materials changed: none; other material types changed: none
+2026-12-08T13:43:26.282680Z  INFO nvf_play::voice: voice ready in 27.83 s: 28896 lines, 153 voice types, 5863 speakers with a voice type
+2026-12-08T13:43:30.845044Z  INFO nvforever::profile: profile batches: shadow 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; transparent 0 views, 0 sorted draws
+2026-12-08T13:43:31.796109Z  INFO bevy_horizon::lifecycle: [Heartbeat] frame 23, 31.1 s after the first frame, 0.7 fps on average
+2026-12-08T13:43:31.797031Z  INFO bevy_horizon::lifecycle: [Heartbeat] work per frame over the last 20 frames: 513.88 ms on average, 564.20 ms at worst (60 fps allows 16.67 ms); the worst was frame 3, which spent 2.80 ms of it in flush_logs_system (heartbeat lines and [Memory]; the log writer thread writes and syncs log.txt)
+2026-12-08T13:43:31.797845Z  INFO bevy_horizon::lifecycle: [Threads] 24 created since launch; detached: 1 closed after exiting, 9 still running
+2026-12-08T13:43:31.807482Z  INFO nvforever::profile: profile particles: 20 frames; per frame: regular 0.00 published, 0.00 culled; effect 0.00 published, 0.00 culled
+2026-12-08T13:43:31.813258Z  INFO nvforever::profile: profile: 10.2 s, 20 frames, frame mean 511.0 ms; no spans seen (build with --features profile)
+2026-12-08T13:43:31.815362Z  INFO nvforever::profile: profile scene: 782 mesh entities (3 visible, 10 moved this frame), 437 distinct meshes, 454 distinct materials in use (495 material assets); 2 solid cores besides
+2026-12-08T13:43:31.816243Z  INFO nvforever::profile: profile visibility: 1368 entities with visibility (1057 not hidden), 367 with neither a mesh nor children
+2026-12-08T13:43:31.817706Z  INFO nvforever::profile: profile transforms: 22 of 1007 written this frame (10 with a mesh; 11 not yet propagated), most: (no name) 9, Cloud layer  8, Arms lens 1, Moon disc 1, Player body (First person) 1, Player body (Third person) 1, Stars 1
+2026-12-08T13:43:31.818469Z  INFO nvforever::profile: profile shadows: casters per cascade, nearest first: 
+2026-12-08T13:43:31.819210Z  INFO nvforever::profile: profile outfits: 0 NPCs spawned (0 simulation equipment, 0 record fallback); 0 follow_inventory replacements (0.00 ms)
+2026-12-08T13:43:31.819971Z  INFO nvforever::profile: profile changes: per frame: meshes 0.0 made 0.0 changed 0.0 dropped (0.00 MB of vertices), images 0.0 made 0.0 changed 0.0 dropped (0.00 MB of pixels), materials 0.0 made 0.0 changed 0.0 dropped
+2026-12-08T13:43:31.820941Z  INFO nvforever::profile: profile gpu: ms a frame: zz:frame_gpu_wall 3.31, sparse buffer updates 0.02, auxiliary_views 0.01, main_opaque_pass_2d 0.00, ui 0.00
+2026-12-08T13:43:31.822002Z  INFO nvforever::profile: profile change sources: per frame: meshes changed: none; game materials changed: none; other material types changed: none
+2026-12-08T13:43:33.643262Z  INFO deko3d::shader_cache: compute 209d368ee1eba5896ece93abb5ad19ba: compiled 10368 bytes of GLSL in 13824 ms and stored it; 0 read and 7 compiled this launch, 31.13 s compiling
+2026-12-08T13:43:34.231000Z  INFO deko3d::shader_cache: vertex f42bd14d334b5b21e092eb2f3160907d: compiled 3260 bytes of GLSL in 13078 ms and stored it; 0 read and 8 compiled this launch, 44.21 s compiling
+2026-12-08T13:43:34.686486Z  INFO fnv_game::source_compile: script build: source compile: load order indexed: 56359 ms
+2026-12-08T13:43:34.786627Z  INFO fnv_game::source_compile: script build: source compile: done: 56459 ms
+2026-12-08T13:43:41.059724Z  INFO nvforever::profile: profile batches: shadow 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; transparent 0 views, 0 sorted draws
+2026-12-08T13:43:42.755942Z  INFO bevy_horizon::lifecycle: [Heartbeat] frame 36, 42.1 s after the first frame, 0.9 fps on average
+2026-12-08T13:43:42.765025Z  INFO bevy_horizon::lifecycle: [Heartbeat] work per frame over the last 13 frames: 733.25 ms on average, 1522.55 ms at worst (60 fps allows 16.67 ms); the worst was frame 35, which spent 0.04 ms of it in flush_logs_system (heartbeat lines and [Memory]; the log writer thread writes and syncs log.txt)
+2026-12-08T13:43:42.770445Z  INFO bevy_horizon::lifecycle: [Threads] 24 created since launch; detached: 1 closed after exiting, 9 still running
+2026-12-08T13:43:45.449581Z  INFO nvforever::profile: profile particles: 14 frames; per frame: regular 0.00 published, 0.00 culled; effect 0.00 published, 0.00 culled
+2026-12-08T13:43:45.689639Z  INFO nvforever::profile: profile: 10.3 s, 14 frames, frame mean 733.9 ms; no spans seen (build with --features profile)
+2026-12-08T13:43:45.703118Z  INFO nvforever::profile: profile scene: 782 mesh entities (3 visible, 10 moved this frame), 437 distinct meshes, 454 distinct materials in use (495 material assets); 2 solid cores besides
+2026-12-08T13:43:45.710187Z  INFO nvforever::profile: profile visibility: 1368 entities with visibility (1057 not hidden), 367 with neither a mesh nor children
+2026-12-08T13:43:45.722122Z  INFO nvforever::profile: profile transforms: 22 of 1007 written this frame (10 with a mesh; 11 not yet propagated), most: (no name) 9, Cloud layer  8, Arms lens 1, Player body (First person) 1, Moon disc 1, Stars 1, Player body (Third person) 1
+2026-12-08T13:43:45.727995Z  INFO nvforever::profile: profile shadows: casters per cascade, nearest first: 
+2026-12-08T13:43:45.739692Z  INFO nvforever::profile: profile outfits: 0 NPCs spawned (0 simulation equipment, 0 record fallback); 0 follow_inventory replacements (0.00 ms)
+2026-12-08T13:43:45.750838Z  INFO nvforever::profile: profile changes: per frame: meshes 0.0 made 0.0 changed 0.0 dropped (0.00 MB of vertices), images 0.0 made 0.0 changed 0.0 dropped (0.00 MB of pixels), materials 0.0 made 0.0 changed 0.0 dropped
+2026-12-08T13:43:45.763035Z  INFO nvforever::profile: profile gpu: ms a frame: zz:frame_gpu_wall 3.38, sparse buffer updates 0.02, auxiliary_views 0.01, main_opaque_pass_2d 0.00, ui 0.00
+2026-12-08T13:43:45.778108Z  INFO nvforever::profile: profile change sources: per frame: meshes changed: none; game materials changed: none; other material types changed: none
+2026-12-08T13:43:52.782083Z  INFO deko3d::shader_cache: fragment 57e34dc2020f78d7a8abb7726766d6e8: compiled 7502 bytes of GLSL in 18424 ms and stored it; 0 read and 9 compiled this launch, 62.64 s compiling
+2026-12-08T13:43:54.365240Z  INFO bevy_horizon::lifecycle: [Heartbeat] frame 39, 53.7 s after the first frame, 0.7 fps on average
+2026-12-08T13:43:54.376019Z  INFO bevy_horizon::lifecycle: [Heartbeat] work per frame over the last 3 frames: 3088.84 ms on average, 4432.61 ms at worst (60 fps allows 16.67 ms); the worst was frame 38, which spent 0.03 ms of it in flush_logs_system (heartbeat lines and [Memory]; the log writer thread writes and syncs log.txt)
+2026-12-08T13:43:54.384763Z  INFO bevy_horizon::lifecycle: [Threads] 24 created since launch; detached: 1 closed after exiting, 9 still running
+2026-12-08T13:43:55.041197Z  INFO nvforever::profile: profile batches: shadow 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; transparent 0 views, 0 sorted draws
+2026-12-08T13:44:01.961046Z  INFO nvforever::profile: profile particles: 4 frames; per frame: regular 0.00 published, 0.00 culled; effect 0.00 published, 0.00 culled
+2026-12-08T13:44:02.198555Z  INFO nvforever::profile: profile: 14.1 s, 4 frames, frame mean 3535.6 ms; no spans seen (build with --features profile)
+2026-12-08T13:44:02.217918Z  INFO nvforever::profile: profile scene: 782 mesh entities (3 visible, 10 moved this frame), 437 distinct meshes, 454 distinct materials in use (495 material assets); 2 solid cores besides
+2026-12-08T13:44:02.226083Z  INFO nvforever::profile: profile visibility: 1368 entities with visibility (1057 not hidden), 367 with neither a mesh nor children
+2026-12-08T13:44:02.245299Z  INFO nvforever::profile: profile transforms: 22 of 1007 written this frame (10 with a mesh; 11 not yet propagated), most: (no name) 9, Cloud layer  8, Moon disc 1, Player body (First person) 1, Arms lens 1, Player body (Third person) 1, Stars 1
+2026-12-08T13:44:02.254135Z  INFO nvforever::profile: profile shadows: casters per cascade, nearest first: 
+2026-12-08T13:44:02.262636Z  INFO nvforever::profile: profile outfits: 0 NPCs spawned (0 simulation equipment, 0 record fallback); 0 follow_inventory replacements (0.00 ms)
+2026-12-08T13:44:02.271013Z  INFO nvforever::profile: profile changes: per frame: meshes 0.0 made 0.0 changed 0.0 dropped (0.00 MB of vertices), images 0.0 made 0.0 changed 0.0 dropped (0.00 MB of pixels), materials 0.0 made 0.0 changed 0.0 dropped
+2026-12-08T13:44:02.284161Z  INFO nvforever::profile: profile gpu: ms a frame: zz:frame_gpu_wall 3.38, sparse buffer updates 0.02, auxiliary_views 0.01, main_opaque_pass_2d 0.00, ui 0.00
+2026-12-08T13:44:02.296780Z  INFO nvforever::profile: profile change sources: per frame: meshes changed: none; game materials changed: none; other material types changed: none
+2026-12-08T13:44:06.145259Z  INFO bevy_horizon::lifecycle: [Heartbeat] frame 42, 65.4 s after the first frame, 0.6 fps on average
+2026-12-08T13:44:06.156754Z  INFO bevy_horizon::lifecycle: [Heartbeat] work per frame over the last 3 frames: 3990.70 ms on average, 4391.96 ms at worst (60 fps allows 16.67 ms); the worst was frame 39, which spent 25.89 ms of it in flush_logs_system (heartbeat lines and [Memory]; the log writer thread writes and syncs log.txt)
+2026-12-08T13:44:06.391337Z  INFO bevy_horizon::lifecycle: [Memory] malloc has 2245.3 MiB in use, 2460.3 MiB taken from the 3013.9 MiB heap; 553.7 MiB free at the top, 214.8 MiB free in holes below it
+2026-12-08T13:44:06.398793Z  INFO bevy_horizon::lifecycle: [Threads] 24 created since launch; detached: 1 closed after exiting, 9 still running
+2026-12-08T13:44:07.038422Z  INFO nvforever::profile: profile batches: shadow 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; transparent 0 views, 0 sorted draws
+2026-12-08T13:44:15.698335Z  INFO nvforever::profile: profile particles: 3 frames; per frame: regular 0.00 published, 0.00 culled; effect 0.00 published, 0.00 culled
+2026-12-08T13:44:16.019581Z  INFO nvforever::profile: profile: 12.0 s, 3 frames, frame mean 3992.3 ms; no spans seen (build with --features profile)
+2026-12-08T13:44:16.041865Z  INFO nvforever::profile: profile scene: 782 mesh entities (3 visible, 10 moved this frame), 437 distinct meshes, 454 distinct materials in use (495 material assets); 2 solid cores besides
+2026-12-08T13:44:16.050886Z  INFO nvforever::profile: profile visibility: 1368 entities with visibility (1057 not hidden), 367 with neither a mesh nor children
+2026-12-08T13:44:16.067979Z  INFO nvforever::profile: profile transforms: 22 of 1007 written this frame (10 with a mesh; 11 not yet propagated), most: (no name) 9, Cloud layer  8, Player body (First person) 1, Arms lens 1, Moon disc 1, Stars 1, Player body (Third person) 1
+2026-12-08T13:44:16.078197Z  INFO nvforever::profile: profile shadows: casters per cascade, nearest first: 
+2026-12-08T13:44:16.089548Z  INFO nvforever::profile: profile outfits: 0 NPCs spawned (0 simulation equipment, 0 record fallback); 0 follow_inventory replacements (0.00 ms)
+2026-12-08T13:44:16.100409Z  INFO nvforever::profile: profile changes: per frame: meshes 0.0 made 0.0 changed 0.0 dropped (0.00 MB of vertices), images 0.0 made 0.0 changed 0.0 dropped (0.00 MB of pixels), materials 0.0 made 0.0 changed 0.0 dropped
+2026-12-08T13:44:16.117482Z  INFO nvforever::profile: profile gpu: ms a frame: zz:frame_gpu_wall 4.14, ui 0.76, sparse buffer updates 0.02, auxiliary_views 0.01, main_opaque_pass_2d 0.00
+2026-12-08T13:44:16.133670Z  INFO nvforever::profile: profile change sources: per frame: meshes changed: none; game materials changed: none; other material types changed: none
+2026-12-08T13:44:22.052579Z  INFO bevy_horizon::lifecycle: [Heartbeat] frame 45, 81.3 s after the first frame, 0.6 fps on average
+2026-12-08T13:44:22.069763Z  INFO bevy_horizon::lifecycle: [Heartbeat] work per frame over the last 3 frames: 4582.71 ms on average, 4934.35 ms at worst (60 fps allows 16.67 ms); the worst was frame 44, which spent 0.03 ms of it in flush_logs_system (heartbeat lines and [Memory]; the log writer thread writes and syncs log.txt)
+2026-12-08T13:44:22.087068Z  INFO bevy_horizon::lifecycle: [Threads] 24 created since launch; detached: 1 closed after exiting, 9 still running
+2026-12-08T13:44:22.634575Z  INFO nvforever::profile: profile hitch: 6607 ms; no spans seen (build with --features profile); pipelines 44 (0 new since the frame before, 39 waiting)
+2026-12-08T13:44:23.359166Z  INFO nvforever::profile: profile batches: shadow 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; transparent 0 views, 0 sorted draws
+2026-12-08T13:44:28.488031Z  INFO deko3d::shader_cache: compute 2380314cc827a4531657c25fbe5b99d0: compiled 6467 bytes of GLSL in 53821 ms and stored it; 0 read and 10 compiled this launch, 116.46 s compiling
+2026-12-08T13:44:30.291802Z  INFO nvforever::profile: profile hitch: 7667 ms; no spans seen (build with --features profile); pipelines 44 (0 new since the frame before, 39 waiting)
+2026-12-08T13:44:35.916080Z  INFO bevy_horizon::lifecycle: [Heartbeat] frame 47, 95.2 s after the first frame, 0.5 fps on average
+2026-12-08T13:44:35.929811Z  INFO bevy_horizon::lifecycle: [Heartbeat] work per frame over the last 2 frames: 7037.86 ms on average, 7601.90 ms at worst (60 fps allows 16.67 ms); the worst was frame 46, which spent 0.03 ms of it in flush_logs_system (heartbeat lines and [Memory]; the log writer thread writes and syncs log.txt)
+2026-12-08T13:44:35.943713Z  INFO bevy_horizon::lifecycle: [Threads] 24 created since launch; detached: 1 closed after exiting, 9 still running
+2026-12-08T13:44:36.003154Z  INFO nvforever::profile: profile particles: 3 frames; per frame: regular 0.00 published, 0.00 culled; effect 0.00 published, 0.00 culled
+2026-12-08T13:44:36.295099Z  INFO nvforever::profile: profile hitch: 6004 ms; no spans seen (build with --features profile); pipelines 44 (0 new since the frame before, 39 waiting)
+2026-12-08T13:44:36.305981Z  INFO nvforever::profile: profile: 16.5 s, 3 frames, frame mean 5504.0 ms; no spans seen (build with --features profile)
+2026-12-08T13:44:36.328960Z  INFO nvforever::profile: profile scene: 782 mesh entities (3 visible, 10 moved this frame), 437 distinct meshes, 454 distinct materials in use (495 material assets); 2 solid cores besides
+2026-12-08T13:44:36.339693Z  INFO nvforever::profile: profile visibility: 1368 entities with visibility (1057 not hidden), 367 with neither a mesh nor children
+2026-12-08T13:44:36.367308Z  INFO nvforever::profile: profile transforms: 22 of 1007 written this frame (10 with a mesh; 11 not yet propagated), most: (no name) 9, Cloud layer  8, Moon disc 1, Player body (First person) 1, Arms lens 1, Stars 1, Player body (Third person) 1
+2026-12-08T13:44:36.380965Z  INFO nvforever::profile: profile shadows: casters per cascade, nearest first: 
+2026-12-08T13:44:36.396398Z  INFO nvforever::profile: profile outfits: 0 NPCs spawned (0 simulation equipment, 0 record fallback); 0 follow_inventory replacements (0.00 ms)
+2026-12-08T13:44:36.406738Z  INFO nvforever::profile: profile changes: per frame: meshes 0.0 made 0.0 changed 0.0 dropped (0.00 MB of vertices), images 0.0 made 0.0 changed 0.0 dropped (0.00 MB of pixels), materials 0.0 made 0.0 changed 0.0 dropped
+2026-12-08T13:44:36.418479Z  INFO nvforever::profile: profile gpu: ms a frame: zz:frame_gpu_wall 4.81, ui 1.42, sparse buffer updates 0.02, auxiliary_views 0.01, main_opaque_pass_2d 0.00
+2026-12-08T13:44:36.430223Z  INFO nvforever::profile: profile change sources: per frame: meshes changed: none; game materials changed: none; other material types changed: none
+2026-12-08T13:44:36.940490Z  INFO nvforever::profile: profile batches: shadow 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; transparent 0 views, 0 sorted draws
+2026-12-08T13:44:42.466581Z  INFO nvforever::profile: profile hitch: 6166 ms; no spans seen (build with --features profile); pipelines 44 (0 new since the frame before, 38 waiting)
+2026-12-08T13:44:48.060201Z  INFO bevy_horizon::lifecycle: [Heartbeat] frame 49, 107.4 s after the first frame, 0.5 fps on average
+2026-12-08T13:44:48.080214Z  INFO bevy_horizon::lifecycle: [Heartbeat] work per frame over the last 2 frames: 6051.49 ms on average, 6105.12 ms at worst (60 fps allows 16.67 ms); the worst was frame 47, which spent 36.44 ms of it in flush_logs_system (heartbeat lines and [Memory]; the log writer thread writes and syncs log.txt)
+2026-12-08T13:44:48.096134Z  INFO bevy_horizon::lifecycle: [Threads] 24 created since launch; detached: 1 closed after exiting, 9 still running
+2026-12-08T13:44:48.167906Z  INFO nvforever::profile: profile particles: 2 frames; per frame: regular 0.00 published, 0.00 culled; effect 0.00 published, 0.00 culled
+2026-12-08T13:44:48.554909Z  INFO nvforever::profile: profile hitch: 6089 ms; no spans seen (build with --features profile); pipelines 44 (0 new since the frame before, 38 waiting)
+2026-12-08T13:44:48.566891Z  INFO nvforever::profile: profile: 13.5 s, 2 frames, frame mean 6738.8 ms; no spans seen (build with --features profile)
+2026-12-08T13:44:48.591898Z  INFO nvforever::profile: profile scene: 782 mesh entities (3 visible, 10 moved this frame), 437 distinct meshes, 454 distinct materials in use (495 material assets); 2 solid cores besides
+2026-12-08T13:44:48.603094Z  INFO nvforever::profile: profile visibility: 1368 entities with visibility (1057 not hidden), 367 with neither a mesh nor children
+2026-12-08T13:44:48.624335Z  INFO nvforever::profile: profile transforms: 22 of 1007 written this frame (10 with a mesh; 11 not yet propagated), most: (no name) 9, Cloud layer  8, Moon disc 1, Player body (Third person) 1, Player body (First person) 1, Arms lens 1, Stars 1
+2026-12-08T13:44:48.632894Z  INFO nvforever::profile: profile shadows: casters per cascade, nearest first: 
+2026-12-08T13:44:48.648230Z  INFO nvforever::profile: profile outfits: 0 NPCs spawned (0 simulation equipment, 0 record fallback); 0 follow_inventory replacements (0.00 ms)
+2026-12-08T13:44:48.664218Z  INFO nvforever::profile: profile changes: per frame: meshes 0.0 made 0.0 changed 0.0 dropped (0.00 MB of vertices), images 0.0 made 0.0 changed 0.0 dropped (0.00 MB of pixels), materials 0.0 made 0.0 changed 0.0 dropped
+2026-12-08T13:44:48.676908Z  INFO nvforever::profile: profile gpu: ms a frame: zz:frame_gpu_wall 5.19, ui 1.81, sparse buffer updates 0.02, auxiliary_views 0.01, main_opaque_pass_2d 0.00
+2026-12-08T13:44:48.699743Z  INFO nvforever::profile: profile change sources: per frame: meshes changed: none; game materials changed: none; other material types changed: none
+2026-12-08T13:44:49.172700Z  INFO nvforever::profile: profile batches: shadow 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; transparent 0 views, 0 sorted draws
+2026-12-08T13:44:54.757954Z  INFO nvforever::profile: profile hitch: 6199 ms; no spans seen (build with --features profile); pipelines 44 (0 new since the frame before, 38 waiting)
+2026-12-08T13:45:00.428018Z  INFO bevy_horizon::lifecycle: [Heartbeat] frame 51, 119.7 s after the first frame, 0.4 fps on average
+2026-12-08T13:45:00.447855Z  INFO bevy_horizon::lifecycle: [Heartbeat] work per frame over the last 2 frames: 6109.11 ms on average, 6203.27 ms at worst (60 fps allows 16.67 ms); the worst was frame 49, which spent 53.97 ms of it in flush_logs_system (heartbeat lines and [Memory]; the log writer thread writes and syncs log.txt)
+2026-12-08T13:45:00.466506Z  INFO bevy_horizon::lifecycle: [Threads] 24 created since launch; detached: 1 closed after exiting, 9 still running
+2026-12-08T13:45:00.532182Z  INFO nvforever::profile: profile particles: 2 frames; per frame: regular 0.00 published, 0.00 culled; effect 0.00 published, 0.00 culled
+2026-12-08T13:45:00.890995Z  INFO nvforever::profile: profile hitch: 6134 ms; no spans seen (build with --features profile); pipelines 44 (0 new since the frame before, 38 waiting)
+2026-12-08T13:45:00.906689Z  INFO nvforever::profile: profile: 12.2 s, 2 frames, frame mean 6104.7 ms; no spans seen (build with --features profile)
+2026-12-08T13:45:00.929978Z  INFO nvforever::profile: profile scene: 782 mesh entities (3 visible, 10 moved this frame), 437 distinct meshes, 454 distinct materials in use (495 material assets); 2 solid cores besides
+2026-12-08T13:45:00.944866Z  INFO nvforever::profile: profile visibility: 1368 entities with visibility (1057 not hidden), 367 with neither a mesh nor children
+2026-12-08T13:45:00.959656Z  INFO nvforever::profile: profile transforms: 22 of 1007 written this frame (10 with a mesh; 11 not yet propagated), most: (no name) 9, Cloud layer  8, Arms lens 1, Stars 1, Player body (First person) 1, Moon disc 1, Player body (Third person) 1
+2026-12-08T13:45:00.978329Z  INFO nvforever::profile: profile shadows: casters per cascade, nearest first: 
+2026-12-08T13:45:00.992597Z  INFO nvforever::profile: profile outfits: 0 NPCs spawned (0 simulation equipment, 0 record fallback); 0 follow_inventory replacements (0.00 ms)
+2026-12-08T13:45:01.007710Z  INFO nvforever::profile: profile changes: per frame: meshes 0.0 made 0.0 changed 0.0 dropped (0.00 MB of vertices), images 0.0 made 0.0 changed 0.0 dropped (0.00 MB of pixels), materials 0.0 made 0.0 changed 0.0 dropped
+2026-12-08T13:45:01.030022Z  INFO nvforever::profile: profile gpu: ms a frame: zz:frame_gpu_wall 5.54, ui 2.17, sparse buffer updates 0.02, auxiliary_views 0.01, main_opaque_pass_2d 0.00
+2026-12-08T13:45:01.044277Z  INFO nvforever::profile: profile change sources: per frame: meshes changed: none; game materials changed: none; other material types changed: none
+2026-12-08T13:45:01.500691Z  INFO nvforever::profile: profile batches: shadow 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; opaque prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; alpha-mask prepass 0 views, 0 multi-drawn sets, 0 batched bins, 0 unbatched bins; transparent 0 views, 0 sorted draws
+2026-12-08T13:45:05.989668Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:45:06.000595Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:45:06.017656Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:45:06.030108Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:45:06.043801Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:45:06.054705Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:45:06.382609Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:45:06.397829Z  INFO symphonia_metadata::id3v2: unsupported frame GEOB
+2026-12-08T13:45:07.193321Z  INFO nvforever::profile: profile hitch: 6297 ms; no spans seen (build with --features profile); pipelines 44 (0 new since the frame before, 38 waiting)

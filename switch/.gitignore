@@ -1,0 +1,11 @@
+# Built outputs (too big for git; rebuild with the scripts)
+*.nro
+*.nacp
+*.elf
+target/
+bevy-horizon/deko3d/
+# Never commit game data
+Data/
+*.esm
+*.esp
+*.bsa

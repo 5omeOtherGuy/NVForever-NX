@@ -1,0 +1,35 @@
+[package]
+name = "hello_switch"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Minimal 3D Bevy test application for Nintendo Switch"
+
+[dependencies]
+bevy = { version = "0.19", default-features = false, features = [
+    "bevy_window",
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_pbr",
+    "bevy_asset",
+    "bevy_log",
+    "bevy_text",
+    "bevy_ui",
+    "bevy_ui_render",
+    "default_font",
+    "png",
+    # TonyMcMapface, Camera3d's default tonemapper, needs these; Bevy's `3d` feature set brings
+    # them (`3d_api`). Without them Bevy logs an error and samples a 1-texel placeholder LUT.
+    "tonemapping_luts",
+    "ktx2",
+    "zstd_rust",
+] }
+# `fps_overlay` adds Bevy's FPS overlay: hold (−) and press (+) to show or hide it.
+bevy_horizon = { path = "../../crates/bevy_horizon", features = ["fps_overlay", "render"] }
+
+[features]
+default = ["vulkan"]
+# Links NVK, so bevy_render draws through wgpu's Vulkan backend.
+vulkan = ["bevy_horizon/vulkan"]
+# Draws through deko3d instead (docs/deko3d.md): FEATURES=deko3d scripts/build_example.sh
+deko3d = ["bevy_horizon/deko3d"]

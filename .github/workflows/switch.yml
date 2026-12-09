@@ -115,3 +115,12 @@ jobs:
           name: nvforever-nro-${{ github.sha }}
           path: NVForever/engine/target/aarch64-nintendo-horizon/release/nvforever.nro
           if-no-files-found: error
+
+      # The ELF the NRO was made from, for naming the offsets of bevy_horizon's CPU profile
+      # (switch/bevy-horizon/scripts/symbolize_cpu_profile.py) and of crash reports.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nvforever-elf-${{ github.sha }}
+          path: NVForever/engine/target/aarch64-nintendo-horizon/release/nvforever
+          if-no-files-found: error
+          retention-days: 14

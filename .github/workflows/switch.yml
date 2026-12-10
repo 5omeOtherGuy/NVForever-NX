@@ -35,19 +35,11 @@ jobs:
       - name: Lay out bevy-horizon
         run: cp -a NVForever/switch/bevy-horizon bevy-horizon
 
-      # The Containerfile as it is, with two allowances for CI:
-      # - pkg.devkitpro.org can refuse downloads from CI (HTTP 403). Then its dkp-pacman upgrade is
-      #   skipped and the devkita64 image's own packages are used (it already has all of them).
-      # - bevy_horizon's build.rs links libgcc from a fixed GCC version. When the image has another
-      #   one (devkita64:latest has 15.2.0, an upgrade brings 16.1.0), that path points at it.
+      # Fall back to the base image's packages if pkg.devkitpro.org refuses the upgrade (HTTP 403).
       - name: Build the toolchain image
         id: toolchain
         run: |
-          gcc_ver=$(grep -o 'aarch64-none-elf/[0-9.]*/pic' bevy-horizon/crates/bevy_horizon/build.rs | head -1 | cut -d/ -f2)
-          {
-            awk '/^RUN dkp-pacman/ {run = 1} run && !/\\$/ {print $0 " || echo \"dkp-pacman failed, using the image packages\""; run = 0; next} {print}' bevy-horizon/Containerfile
-            echo "RUN cd /opt/devkitpro/devkitA64/lib/gcc/aarch64-none-elf && if [ -n \"$gcc_ver\" ] && [ ! -e \"$gcc_ver\" ]; then ln -s \"\$(ls | sort -V | tail -1)\" \"$gcc_ver\"; fi"
-          } > /tmp/Containerfile.ci
+          awk '/^RUN dkp-pacman/ {run = 1} run && !/\\$/ {print $0 " || echo \"dkp-pacman failed, using the image packages\""; run = 0; next} {print}' bevy-horizon/Containerfile > /tmp/Containerfile.ci
           cat /tmp/Containerfile.ci
           docker build -t bevy-horizon-toolchain:local -f /tmp/Containerfile.ci bevy-horizon
           echo "gcc=$(docker run --rm bevy-horizon-toolchain:local aarch64-none-elf-gcc -dumpversion)" | tee -a "$GITHUB_OUTPUT"

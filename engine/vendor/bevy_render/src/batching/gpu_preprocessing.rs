@@ -1780,6 +1780,7 @@ impl FromWorld for GpuPreprocessingSupport {
             GpuPreprocessingMode::None
         } else if !(culling_feature_support && limit_support && downlevel_support)
             || is_preprocessing_only_android_device(&adapter_info)
+            || horizon_without_gpu_culling()
         {
             info_once!("Some GPU preprocessing are limited on this device.");
             GpuPreprocessingMode::PreprocessingOnly
@@ -1790,6 +1791,19 @@ impl FromWorld for GpuPreprocessingSupport {
 
         GpuPreprocessingSupport { max_supported_mode }
     }
+}
+
+/// NVForever on the Switch (deko3d): GPU culling off, CPU culling and GPU preprocessing kept.
+///
+/// [observed 2026-12-09, NVForever-NX `1df51aa5`] With GPU culling the opaque pass drew nothing
+/// (0.01 ms, 259 opaque bins queued) once the loading screen took its `NoFrustumCulling` marks
+/// off; with every mesh unculled it drew 6-22 ms. So the frustum test in mesh_preprocess culls
+/// every mesh on the console. The CPU frustum culling still runs either way, so this loses only
+/// the GPU's second pass; and each indirect draw costs deko3d a NoPrefetch gpfifo entry pair
+/// (maxwell/gpu_3d_base.cpp), which the direct draws of this mode do not.
+/// `NVF_GPU_CULLING=1` turns GPU culling back on, to test a fix.
+fn horizon_without_gpu_culling() -> bool {
+    cfg!(target_os = "horizon") && std::env::var("NVF_GPU_CULLING").as_deref() != Ok("1")
 }
 
 impl<BD, BDI> BatchedInstanceBuffers<BD, BDI>

@@ -59,6 +59,13 @@ pub fn get_or_compile(stage: i32, glsl: &str, compile: impl FnOnce() -> Result<A
     };
     let key = fnv128(&[&FORMAT.to_le_bytes()[..], UAM.as_bytes(), &stage.to_le_bytes(), glsl.as_bytes()]);
     let path = DIR.as_ref().map(|dir| dir.join(format!("{key:032x}.dksh")));
+    // Test aid: DKP_KEEP_ALL_GLSL=1 leaves the GLSL of every program, read or compiled, so the PC
+    // can look at what naga made of a shader the console already has.
+    if let Some(dir) = DIR.as_ref()
+        && std::env::var("DKP_KEEP_ALL_GLSL").as_deref() == Ok("1")
+    {
+        keep_glsl(dir, key, stage, glsl);
+    }
     if let Some(path) = &path {
         let start = Instant::now();
         if let Some((dksh, compiled_in)) = load(path, key, stage, glsl.len()) {

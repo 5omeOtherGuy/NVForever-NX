@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::process::Command;
 
 fn main() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -6,7 +7,27 @@ fn main() {
         println!("cargo:rustc-link-search=native=/opt/devkitpro/libnx/lib");
         println!("cargo:rustc-link-search=native=/opt/devkitpro/portlibs/switch/lib");
         println!("cargo:rustc-link-search=native=/opt/devkitpro/devkitA64/aarch64-none-elf/lib/pic");
-        println!("cargo:rustc-link-search=native=/opt/devkitpro/devkitA64/lib/gcc/aarch64-none-elf/16.1.0/pic");
+        println!("cargo:rerun-if-env-changed=PATH");
+        let output = Command::new("aarch64-none-elf-gcc")
+            .arg("-print-file-name=pic/libgcc.a")
+            .output()
+            .expect("run aarch64-none-elf-gcc (devkitA64)");
+        assert!(
+            output.status.success(),
+            "devkitA64 libgcc lookup failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        let libgcc = PathBuf::from(std::str::from_utf8(&output.stdout).unwrap().trim());
+        assert!(
+            libgcc.is_absolute() && libgcc.is_file(),
+            "devkitA64 could not find PIC libgcc: {}",
+            libgcc.display()
+        );
+        println!("cargo:rerun-if-changed={}", libgcc.display());
+        println!(
+            "cargo:rustc-link-search=native={}",
+            libgcc.parent().unwrap().display()
+        );
         println!("cargo:rustc-link-lib=nx");
         println!("cargo:rustc-link-lib=sysbase");
         println!("cargo:rustc-link-lib=c");

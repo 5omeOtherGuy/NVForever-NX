@@ -428,6 +428,9 @@ fn input(
                     }
                 }
             }
+            if enter_done && keys.just_pressed(Enter) && !typed.iter().any(|k| k.state.is_pressed() && k.logical_key == Key::Enter) {
+                ops.push((Op::Done, "Enter"));
+            }
             for i in &ok {
                 hover_ok = Some(*i != PointerState::None);
                 if *i == PointerState::Pressed {
@@ -895,6 +898,45 @@ pub fn report_special_progress_fixture(step: usize) -> ChargenMenus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translated_enter_confirms_a_nonempty_name_without_a_keyboard_message() {
+        for (offered, enter_closes, accepted) in [("  Courier  ", true, true), ("   ", true, false), ("Courier", false, false)] {
+            let mut script = ScriptState::over_no_plugins();
+            let rt = script.rt.as_mut().unwrap();
+            rt.game.menu = Some(menus::NAME);
+            let sim = SimState {
+                forms: rt.game.world.forms,
+                refs: rt.game.world.placed,
+                world: fnv_sim::World::new(rt.game.world.forms, rt.game.world.placed, fnv_sim::SimConfig::default()),
+            };
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(KeyCode::Enter);
+            let mut name = NameMenu::open(offered.into(), None);
+            if !enter_closes {
+                name.script = Some(name::ScriptInput { size: name::BOX, min: 1, max: 30, digits_only: false, enter_closes });
+            }
+            let mut app = App::new();
+            app.add_plugins(MinimalPlugins)
+                .insert_resource(script)
+                .insert_resource(sim)
+                .insert_resource(keys)
+                .insert_resource(ChargenMenus {
+                    open: Some(OpenMenu::Name(name)),
+                    ..Default::default()
+                })
+                .init_resource::<ChargenAid>()
+                .init_resource::<crate::pause::PlayClock>()
+                .add_message::<KeyboardInput>()
+                .add_message::<MouseWheel>()
+                .add_message::<UiSound>()
+                .add_systems(Update, input);
+            app.update();
+            assert_eq!(app.world().resource::<ChargenMenus>().name_open(), !accepted);
+            let game = &app.world().resource::<ScriptState>().rt.as_ref().unwrap().game;
+            assert_eq!(game.player.name.as_deref(), accepted.then_some("Courier"));
+        }
+    }
 
     #[test]
     fn the_test_aid_reads() {

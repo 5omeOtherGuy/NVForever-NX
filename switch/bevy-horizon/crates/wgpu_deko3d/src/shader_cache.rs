@@ -73,6 +73,9 @@ pub fn get_or_compile(stage: i32, glsl: &str, compile: impl FnOnce() -> Result<A
         }
     }
 
+    if let Some(dir) = DIR.as_ref() {
+        keep_glsl(dir, key, stage, glsl);
+    }
     let start = Instant::now();
     let dksh = compile()?;
     let took = start.elapsed();
@@ -89,6 +92,19 @@ pub fn get_or_compile(stage: i32, glsl: &str, compile: impl FnOnce() -> Result<A
                glsl.len(), ms(took), if stored { " and stored it" } else { "" },
                stats.read, stats.compiled, stats.compiling.as_secs_f64());
     Ok(dksh)
+}
+
+/// Leaves the GLSL of a program the cache lacks in `<dir>/glsl/<key>-<stage>.glsl`, so the PC can
+/// compile it with its own UAM and put the program in the cache (NVForever's `precompilar.sh`):
+/// NVForever's lit fragment shaders are 150 KB of GLSL and take UAM 3 to 8 minutes on the console
+/// [observed 9/12], against seconds on a PC. The file stays after the console stores its own
+/// program, so the PC can check that its UAM makes the same bytes; the PC script deletes it.
+fn keep_glsl(dir: &Path, key: u128, stage: i32, glsl: &str) {
+    let folder = dir.join("glsl");
+    let path = folder.join(format!("{key:032x}-{stage}.glsl"));
+    if let Err(e) = fs::create_dir_all(&folder).and_then(|()| fs::write(&path, glsl)) {
+        log::warn!(target: LOG, "keeping the GLSL in {}: {e}", path.display());
+    }
 }
 
 fn load(path: &Path, key: u128, stage: i32, glsl_len: usize) -> Option<(Arc<[u8]>, Duration)> {

@@ -1451,9 +1451,30 @@ fn switch_dir() -> String {
         .unwrap_or_else(|| SWITCH_DIR_DEFAULT.to_string())
 }
 
+/// The command line a Switch run starts with. A run the loader started again for a load or
+/// the main menu (`handoff::horizon_next_load`) has its whole line after `argv[0]`, built from
+/// the earlier run's, and takes it as it is: adding `args.txt` would give clap its flags twice.
+/// A run started from the menu has only `argv[0]` and reads `args.txt` (one argument a line,
+/// `#` comments), or else only the game's Data folder (the one the nv-rs port reads,
+/// `sdmc:/switch/fnv-game-link/Data`).
+#[cfg(any(target_os = "horizon", test))]
+fn horizon_start_line(argv: Vec<String>, args_txt: impl FnOnce() -> Option<String>) -> Vec<String> {
+    let mut args = vec!["nvforever".to_string()];
+    if argv.len() > 1 {
+        args.extend(argv.into_iter().skip(1));
+        return args;
+    }
+    match args_txt() {
+        Some(text) => args.extend(
+            text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from),
+        ),
+        None => args.extend(["--data".to_string(), "sdmc:/switch/fnv-game-link/Data".to_string()]),
+    }
+    args
+}
+
 /// Start the engine on the Switch: the log in the NRO's folder, the home beside it, and the
-/// command line from `args.txt` there (one argument a line, `#` comments), or else only the
-/// game's Data folder (the one the nv-rs port reads, `sdmc:/switch/fnv-game-link/Data`).
+/// command line from [`horizon_start_line`].
 #[cfg(target_os = "horizon")]
 pub fn run_horizon() -> AppExit {
     bevy_horizon::init_switch_logging("nvforever-dk3d");
@@ -1462,11 +1483,9 @@ pub fn run_horizon() -> AppExit {
         // SAFETY: at the start of main, before any thread of the game exists.
         unsafe { std::env::set_var("NVFOREVER_HOME", format!("{dir}/home")) };
     }
-    let mut args = vec!["nvforever".to_string()];
-    match std::fs::read_to_string(format!("{dir}/args.txt")) {
-        Ok(text) => args.extend(text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from)),
-        Err(_) => args.extend(["--data".to_string(), "sdmc:/switch/fnv-game-link/Data".to_string()]),
-    }
+    // libnx's crt0 passes the argvSetup arguments to Rust's main.
+    let argv = std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let mut args = horizon_start_line(argv, || std::fs::read_to_string(format!("{dir}/args.txt")).ok());
     // `current_exe` does not answer on Horizon, so the schemas beside the program are named here:
     // the release archive's `schemas/` copied into the port's folder.
     for (flag, rel) in [("--esm-schema", "schemas/fnv"), ("--nif-schema", "schemas/nif")] {
@@ -3846,6 +3865,24 @@ fn screenshot_and_exit(
 mod tests {
     use super::{restart_args, start_days, vertical_fov, with_default_mode, with_schemas_beside, Args};
     use clap::Parser;
+
+    #[test]
+    fn switch_restart_uses_only_the_loader_arguments() {
+        for request in [&["--load", "Before Primm.nvfsave"][..], &["--menu"][..]] {
+            let argv = ["sdmc:/switch/nvforever.nro", "--play", "--data", "Game Data"]
+                .into_iter().chain(request.iter().copied()).map(String::from).collect();
+            let line = super::horizon_start_line(argv, || panic!("restart must not read args.txt"));
+            assert_eq!(line, [&["nvforever", "--play", "--data", "Game Data"][..], request].concat());
+        }
+    }
+
+    #[test]
+    fn switch_cold_start_reads_args_txt_or_uses_default_data() {
+        let argv = vec!["sdmc:/switch/nvforever.nro".to_string()];
+        let line = super::horizon_start_line(argv, || Some(" # settings\r\n\r\n --data \r\n Game Data \r\n".into()));
+        assert_eq!(line, ["nvforever", "--data", "Game Data"]);
+        assert_eq!(super::horizon_start_line(Vec::new(), || None), ["nvforever", "--data", "sdmc:/switch/fnv-game-link/Data"]);
+    }
 
     fn parse(a: &[&str]) -> Args {
         let line: Vec<String> = std::iter::once("nvforever").chain(a.iter().copied()).map(String::from).collect();

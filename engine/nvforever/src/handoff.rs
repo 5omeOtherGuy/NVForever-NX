@@ -1013,6 +1013,63 @@ pub fn reveal(
     }
 }
 
+/// The loader's buffers for the next NRO's path and its argument line, each with its final
+/// NUL [documented: switchbrew nx-hbloader `source/main.c`, `g_nextNroPath[512]` and
+/// `g_nextArgv[2048]`]. libnx's `envSetNextLoad` copies into them with `strcpy`, unchecked.
+#[cfg(any(target_os = "horizon", test))]
+const NEXT_LOAD_PATH_MAX: usize = 512;
+#[cfg(any(target_os = "horizon", test))]
+const NEXT_LOAD_ARGV_MAX: usize = 2048;
+
+/// The argument line for `envSetNextLoad`: argv[0] is the NRO's path; an argument with white
+/// space goes in double quotes. libnx's `argvSetup` splits it on white space outside quotes and
+/// has no escape for a quote, so an argument with `"` in it, or an empty one, cannot get there
+/// whole, and neither can a path or line too long for the loader's buffers.
+#[cfg(any(target_os = "horizon", test))]
+fn next_load_line(path: &str, args: &[String]) -> Result<String, String> {
+    if path.len() >= NEXT_LOAD_PATH_MAX {
+        return Err(format!("the NRO's path is {} bytes; the loader takes {}", path.len(), NEXT_LOAD_PATH_MAX - 1));
+    }
+    let mut parts = Vec::with_capacity(args.len() + 1);
+    for a in std::iter::once(path).chain(args.iter().map(String::as_str)) {
+        if a.is_empty() || a.contains(['"', '\0']) {
+            return Err(format!("the argument {a:?} cannot be passed to the next run"));
+        }
+        parts.push(if a.contains(|c: char| c.is_ascii_whitespace() || c == '\x0b') {
+            format!("\"{a}\"")
+        } else {
+            a.to_string()
+        });
+    }
+    let line = parts.join(" ");
+    if line.len() >= NEXT_LOAD_ARGV_MAX {
+        return Err(format!("the next run's arguments are {} bytes; the loader takes {}", line.len(), NEXT_LOAD_ARGV_MAX - 1));
+    }
+    Ok(line)
+}
+
+/// Asks the homebrew loader to start this NRO again with `args` once this run ends
+/// (libnx `envSetNextLoad`; argv[0] is the NRO's path, arguments with spaces quoted).
+#[cfg(target_os = "horizon")]
+fn horizon_next_load(args: &[String]) -> Result<(), String> {
+    unsafe extern "C" {
+        fn envHasNextLoad() -> bool;
+        fn envSetNextLoad(path: *const std::ffi::c_char, argv: *const std::ffi::c_char) -> u32;
+    }
+    if !unsafe { envHasNextLoad() } {
+        return Err("the loader that started this NRO cannot start another one".into());
+    }
+    let path = std::env::args().next().filter(|p| p.ends_with(".nro"))
+        .unwrap_or_else(|| "sdmc:/switch/nvforever-dk3d/nvforever.nro".into());
+    let line = next_load_line(&path, args)?;
+    let c_path = std::ffi::CString::new(path.clone()).map_err(|e| e.to_string())?;
+    let c_line = std::ffi::CString::new(line).map_err(|e| e.to_string())?;
+    match unsafe { envSetNextLoad(c_path.as_ptr(), c_line.as_ptr()) } {
+        0 => Ok(()),
+        rc => Err(format!("envSetNextLoad({path}) failed: 0x{rc:x}")),
+    }
+}
+
 pub mod cover;
 
 #[cfg(test)]
@@ -1041,7 +1098,7 @@ mod tests {
         assert!(next_load_line(&"p".repeat(512), &[]).is_err());
         // One byte for the path, one space, two quotes, and 2043 bytes inside them.
         let token = format!(" {}", "é".repeat(1021));
-        assert_eq!(next_load_line("p", &[token.clone()]).unwrap().len(), 2047);
+        assert_eq!(next_load_line("p", std::slice::from_ref(&token)).unwrap().len(), 2047);
         assert!(next_load_line("p", &[format!("{token}x")]).is_err());
     }
 
@@ -1134,62 +1191,5 @@ mod tests {
         assert_eq!(give_up(SHOW_AFTER_SECS, true), None);
         assert!(give_up(SHOW_AFTER_SECS + GIVE_UP_MARGIN_SECS, true).is_some());
         assert_eq!(started_marker(Path::new("/tmp/nvforever-handoff-1-2.ready")), PathBuf::from("/tmp/nvforever-handoff-1-2.ready.started"));
-    }
-}
-
-/// The loader's buffers for the next NRO's path and its argument line, each with its final
-/// NUL [documented: switchbrew nx-hbloader `source/main.c`, `g_nextNroPath[512]` and
-/// `g_nextArgv[2048]`]. libnx's `envSetNextLoad` copies into them with `strcpy`, unchecked.
-#[cfg(any(target_os = "horizon", test))]
-const NEXT_LOAD_PATH_MAX: usize = 512;
-#[cfg(any(target_os = "horizon", test))]
-const NEXT_LOAD_ARGV_MAX: usize = 2048;
-
-/// The argument line for `envSetNextLoad`: argv[0] is the NRO's path; an argument with white
-/// space goes in double quotes. libnx's `argvSetup` splits it on white space outside quotes and
-/// has no escape for a quote, so an argument with `"` in it, or an empty one, cannot get there
-/// whole, and neither can a path or line too long for the loader's buffers.
-#[cfg(any(target_os = "horizon", test))]
-fn next_load_line(path: &str, args: &[String]) -> Result<String, String> {
-    if path.len() >= NEXT_LOAD_PATH_MAX {
-        return Err(format!("the NRO's path is {} bytes; the loader takes {}", path.len(), NEXT_LOAD_PATH_MAX - 1));
-    }
-    let mut parts = Vec::with_capacity(args.len() + 1);
-    for a in std::iter::once(path).chain(args.iter().map(String::as_str)) {
-        if a.is_empty() || a.contains(['"', '\0']) {
-            return Err(format!("the argument {a:?} cannot be passed to the next run"));
-        }
-        parts.push(if a.contains(|c: char| c.is_ascii_whitespace() || c == '\x0b') {
-            format!("\"{a}\"")
-        } else {
-            a.to_string()
-        });
-    }
-    let line = parts.join(" ");
-    if line.len() >= NEXT_LOAD_ARGV_MAX {
-        return Err(format!("the next run's arguments are {} bytes; the loader takes {}", line.len(), NEXT_LOAD_ARGV_MAX - 1));
-    }
-    Ok(line)
-}
-
-/// Asks the homebrew loader to start this NRO again with `args` once this run ends
-/// (libnx `envSetNextLoad`; argv[0] is the NRO's path, arguments with spaces quoted).
-#[cfg(target_os = "horizon")]
-fn horizon_next_load(args: &[String]) -> Result<(), String> {
-    unsafe extern "C" {
-        fn envHasNextLoad() -> bool;
-        fn envSetNextLoad(path: *const std::ffi::c_char, argv: *const std::ffi::c_char) -> u32;
-    }
-    if !unsafe { envHasNextLoad() } {
-        return Err("the loader that started this NRO cannot start another one".into());
-    }
-    let path = std::env::args().next().filter(|p| p.ends_with(".nro"))
-        .unwrap_or_else(|| "sdmc:/switch/nvforever-dk3d/nvforever.nro".into());
-    let line = next_load_line(&path, args)?;
-    let c_path = std::ffi::CString::new(path.clone()).map_err(|e| e.to_string())?;
-    let c_line = std::ffi::CString::new(line).map_err(|e| e.to_string())?;
-    match unsafe { envSetNextLoad(c_path.as_ptr(), c_line.as_ptr()) } {
-        0 => Ok(()),
-        rc => Err(format!("envSetNextLoad({path}) failed: 0x{rc:x}")),
     }
 }

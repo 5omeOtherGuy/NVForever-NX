@@ -28,6 +28,8 @@ set -euo pipefail
 #     - release-reports.patch: the release library hands its fatal errors and warnings (a GPU
 #       fault's details, a failed kickoff's result) to dkBhReport, which the backend's bridge
 #       writes to sdmc:/switch/deko3d.log; upstream's release library aborts without a word.
+#     - kickoff-in-parts.patch: the queue kicks off at most 256 gpfifo entries at a time and
+#       retries a part the kernel refuses (0xd5c), instead of one kickoff of up to ~2000 entries.
 #   Its build generates headers with dekomme/dekodef (https://github.com/fincs/dekotools), which
 #   devkitPro doesn't package; they are built for the container from deko3d/src/dekotools.
 IMAGE_NAME="bevy-horizon-uam:local"
@@ -40,7 +42,8 @@ PATCH="$WORKSPACE_DIR/patches/uam/console-library.patch"
 UAM_TAG="v1.1.0"
 DEKO3D_SRC_DIR="$OUT_DIR/src/deko3d"
 DEKO3D_PATCHES=("$WORKSPACE_DIR/patches/deko3d/alpha-dst-blend-factor.patch"
-                "$WORKSPACE_DIR/patches/deko3d/release-reports.patch")
+                "$WORKSPACE_DIR/patches/deko3d/release-reports.patch"
+                "$WORKSPACE_DIR/patches/deko3d/kickoff-in-parts.patch")
 DEKO3D_TAG="v0.5.0"
 DEKOTOOLS_SRC_DIR="$OUT_DIR/src/dekotools"
 # dekotools has no tags; this is its master, whose only change since 2019 is an include newer

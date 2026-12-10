@@ -1431,9 +1431,25 @@ fn target_render_plugin(benchmarking: bool) -> bevy::render::RenderPlugin {
     dlss::render_plugin(benchmarking)
 }
 
-/// The Switch's folder for this port: the NRO, its log, `args.txt` and the home.
+/// The Switch's folder for this port when the NRO is not in a folder of its own under
+/// `sdmc:/switch/`: the NRO, its log, `args.txt` and the home.
 #[cfg(target_os = "horizon")]
-const SWITCH_DIR: &str = "sdmc:/switch/nvforever-dk3d";
+const SWITCH_DIR_DEFAULT: &str = "sdmc:/switch/nvforever-dk3d";
+
+/// The NRO's own folder (`sdmc:/switch/<name>`, as `argv[0]` gives it), or the default one, so a
+/// second copy of the port in another folder keeps its own home, `args.txt` and `entorno.txt`.
+#[cfg(target_os = "horizon")]
+fn switch_dir() -> String {
+    std::env::args()
+        .next()
+        .filter(|p| p.ends_with(".nro"))
+        .and_then(|p| {
+            let (dir, _) = p.rsplit_once('/')?;
+            let (parent, name) = dir.rsplit_once('/')?;
+            (parent.ends_with("/switch") && !name.is_empty()).then(|| dir.to_string())
+        })
+        .unwrap_or_else(|| SWITCH_DIR_DEFAULT.to_string())
+}
 
 /// Start the engine on the Switch: the log in the NRO's folder, the home beside it, and the
 /// command line from `args.txt` there (one argument a line, `#` comments), or else only the
@@ -1441,12 +1457,13 @@ const SWITCH_DIR: &str = "sdmc:/switch/nvforever-dk3d";
 #[cfg(target_os = "horizon")]
 pub fn run_horizon() -> AppExit {
     bevy_horizon::init_switch_logging("nvforever-dk3d");
+    let dir = switch_dir();
     if std::env::var_os("NVFOREVER_HOME").is_none_or(|h| h.is_empty()) {
         // SAFETY: at the start of main, before any thread of the game exists.
-        unsafe { std::env::set_var("NVFOREVER_HOME", format!("{SWITCH_DIR}/home")) };
+        unsafe { std::env::set_var("NVFOREVER_HOME", format!("{dir}/home")) };
     }
     let mut args = vec!["nvforever".to_string()];
-    match std::fs::read_to_string(format!("{SWITCH_DIR}/args.txt")) {
+    match std::fs::read_to_string(format!("{dir}/args.txt")) {
         Ok(text) => args.extend(text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from)),
         Err(_) => args.extend(["--data".to_string(), "sdmc:/switch/fnv-game-link/Data".to_string()]),
     }
@@ -1454,16 +1471,16 @@ pub fn run_horizon() -> AppExit {
     // the release archive's `schemas/` copied into the port's folder.
     for (flag, rel) in [("--esm-schema", "schemas/fnv"), ("--nif-schema", "schemas/nif")] {
         if !args.iter().any(|a| a == flag) {
-            args.extend([flag.to_string(), format!("{SWITCH_DIR}/{rel}")]);
+            args.extend([flag.to_string(), format!("{dir}/{rel}")]);
         }
     }
     if std::env::var_os("NVF_PLAY_SCRIPT_FUNCTIONS").is_none() {
         // SAFETY: at the start of main, before any thread of the game exists.
-        unsafe { std::env::set_var("NVF_PLAY_SCRIPT_FUNCTIONS", format!("{SWITCH_DIR}/schemas/script/functions.json")) };
+        unsafe { std::env::set_var("NVF_PLAY_SCRIPT_FUNCTIONS", format!("{dir}/schemas/script/functions.json")) };
     }
     // `entorno.txt` beside the NRO: one KEY=VALUE a line (# comments), the environment the game
     // reads (NVF_PLAY_TEST_PROFILE and the like), so a test changes without a new build.
-    if let Ok(text) = std::fs::read_to_string(format!("{SWITCH_DIR}/entorno.txt")) {
+    if let Ok(text) = std::fs::read_to_string(format!("{dir}/entorno.txt")) {
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
             if let Some((key, value)) = line.split_once('=') {
                 // SAFETY: at the start of main, before any thread of the game exists.

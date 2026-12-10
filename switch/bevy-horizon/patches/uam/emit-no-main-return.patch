@@ -1,0 +1,12 @@
+diff --git a/source/glsl_frontend.cpp b/source/glsl_frontend.cpp
+index 5e940ca..16a9f73 100644
+--- a/source/glsl_frontend.cpp
++++ b/source/glsl_frontend.cpp
+@@ -268,6 +268,7 @@ initialize_context(struct gl_context *ctx, gl_api api)
+ 		options->MaxUnrollIterations = 16384;
+ 		options->LowerCombinedClipCullDistance = GL_TRUE;
+ 		options->LowerBufferInterfaceBlocks = GL_TRUE;
++		options->EmitNoMainReturn = GL_TRUE;
+ 	}
+ 
+ 	ctx->Const.MaxUserAssignableUniformLocations =

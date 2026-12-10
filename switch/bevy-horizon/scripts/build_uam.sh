@@ -20,6 +20,8 @@ set -euo pipefail
 #       block's waits aren't known yet;
 #     - no dual issue: Mesa never dual-issues on GM107+, and UAM's experimental scheduling of it
 #       has been reported to corrupt lighting on hardware.
+#   and then patches/uam/emit-no-main-return.patch: the GLSL frontend sets Mesa's
+#   EmitNoMainReturn, lowering a `return` from main() into the end of main().
 #
 #   deko3d (https://github.com/devkitPro/deko3d, fincs; zlib) is v0.5.0, the source of devkitPro's
 #   deko3d 0.5.0-1 package, cloned into deko3d/src/deko3d with patches/deko3d applied:
@@ -38,7 +40,10 @@ BASE_IMAGE="bevy-horizon-toolchain:local"
 WORKSPACE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="$WORKSPACE_DIR/deko3d"
 SRC_DIR="$OUT_DIR/src/uam"
-PATCH="$WORKSPACE_DIR/patches/uam/console-library.patch"
+UAM_PATCHES=("$WORKSPACE_DIR/patches/uam/console-library.patch"
+             "$WORKSPACE_DIR/patches/uam/emit-no-main-return.patch")
+# Parallel compile jobs in the containers (ninja and make); JOBS=1 for a memory-bound machine.
+JOBS="${JOBS:-$(nproc)}"
 UAM_TAG="v1.1.0"
 DEKO3D_SRC_DIR="$OUT_DIR/src/deko3d"
 DEKO3D_PATCHES=("$WORKSPACE_DIR/patches/deko3d/alpha-dst-blend-factor.patch"
@@ -81,13 +86,13 @@ clone_patched() {
         fi
     done
 }
-clone_patched "$SRC_DIR" https://github.com/devkitPro/uam "$UAM_TAG" "$PATCH"
+clone_patched "$SRC_DIR" https://github.com/devkitPro/uam "$UAM_TAG" "${UAM_PATCHES[@]}"
 clone_patched "$DEKO3D_SRC_DIR" https://github.com/devkitPro/deko3d "$DEKO3D_TAG" "${DEKO3D_PATCHES[@]}"
 clone_patched "$DEKOTOOLS_SRC_DIR" https://github.com/fincs/dekotools "$DEKOTOOLS_COMMIT"
 
 echo "==> Cross-compiling UAM for the console..."
 mkdir -p "$OUT_DIR/lib"
-"$ENGINE" run --rm --network none -v "$OUT_DIR:/deko3d:z" -w /deko3d "$IMAGE_NAME" bash -euo pipefail -c '
+"$ENGINE" run --rm --network none -e JOBS="$JOBS" -v "$OUT_DIR:/deko3d:z" -w /deko3d "$IMAGE_NAME" bash -euo pipefail -c '
     export PATH=/opt/devkitpro/devkitA64/bin:$PATH
     flags="'\''-march=armv8-a+crc+crypto'\'', '\''-mtune=cortex-a57'\'', '\''-mtp=soft'\'', '\''-fPIE'\'', '\''-D__SWITCH__'\'', '\''-isystem'\'', '\''/opt/devkitpro/libnx/include'\'', '\''-ffunction-sections'\'', '\''-fdata-sections'\''"
     link="'\''-specs=/opt/devkitpro/libnx/switch.specs'\'', '\''-L/opt/devkitpro/libnx/lib'\''"
@@ -118,26 +123,28 @@ EOF
     else
         meson setup --cross-file /tmp/cross.ini --buildtype release -Db_ndebug=true -Dstrip=false build src/uam
     fi
-    ninja -C build
+    ninja -j"$JOBS" -C build
     # Meson makes a thin archive for an uninstalled library; the linker needs the objects themselves.
     rm -f lib/libuam.a
     aarch64-none-elf-gcc-ar crs lib/libuam.a build/libuam.a.p/*.o
 '
 
 echo "==> Building deko3d for the console..."
-"$ENGINE" run --rm --network none -v "$OUT_DIR:/deko3d:z" -w /deko3d "$IMAGE_NAME" bash -euo pipefail -c '
+"$ENGINE" run --rm --network none -e JOBS="$JOBS" -v "$OUT_DIR:/deko3d:z" -w /deko3d "$IMAGE_NAME" bash -euo pipefail -c '
     if [[ ! -d build-dekotools ]]; then
         meson setup build-dekotools src/dekotools
     fi
-    ninja -C build-dekotools
+    ninja -j"$JOBS" -C build-dekotools
     export PATH=/deko3d/build-dekotools:/opt/devkitpro/devkitA64/bin:$PATH
-    make -C src/deko3d -j"$(nproc)"
+    make -C src/deko3d -j"$JOBS"
     cp src/deko3d/lib/libdeko3d.a lib/libdeko3d_bh.a
     cp src/deko3d/lib/libdeko3dd.a lib/libdeko3dd_bh.a
 '
 {
     echo "uam $UAM_TAG $(git -C "$SRC_DIR" rev-parse HEAD)"
-    echo "patch $(sha256sum "$PATCH" | cut -d' ' -f1) patches/uam/console-library.patch"
+    for patch in "${UAM_PATCHES[@]}"; do
+        echo "patch $(sha256sum "$patch" | cut -d' ' -f1) patches/uam/$(basename "$patch")"
+    done
     echo "deko3d $DEKO3D_TAG $(git -C "$DEKO3D_SRC_DIR" rev-parse HEAD)"
     for patch in "${DEKO3D_PATCHES[@]}"; do
         echo "patch $(sha256sum "$patch" | cut -d' ' -f1) patches/deko3d/$(basename "$patch")"

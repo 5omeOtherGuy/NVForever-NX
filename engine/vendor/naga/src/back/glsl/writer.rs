@@ -1454,7 +1454,12 @@ impl<'a, W: Write> Writer<'a, W> {
                             if index != 0 {
                                 write!(self.out, ", ")?;
                             }
-                            write!(self.out, "{varying_name}")?;
+                            // bevy-horizon: `gl_SampleMaskIn` is `int[]`, the WGSL input a `u32`.
+                            if matches!(member.binding, Some(crate::Binding::BuiltIn(crate::BuiltIn::SampleMask))) {
+                                write!(self.out, "uint({varying_name}[0])")?;
+                            } else {
+                                write!(self.out, "{varying_name}")?;
+                            }
                         }
                         writeln!(self.out, ");")?;
                     }
@@ -1464,7 +1469,12 @@ impl<'a, W: Write> Writer<'a, W> {
                             stage,
                             options: VaryingOptions::from_writer_options(self.options, false),
                         };
-                        writeln!(self.out, "{varying_name};")?;
+                        // bevy-horizon: `gl_SampleMaskIn` is `int[]`, the WGSL input a `u32`.
+                        if matches!(arg.binding, Some(crate::Binding::BuiltIn(crate::BuiltIn::SampleMask))) {
+                            writeln!(self.out, "uint({varying_name}[0]);")?;
+                        } else {
+                            writeln!(self.out, "{varying_name};")?;
+                        }
                     }
                 }
             }
@@ -2023,7 +2033,16 @@ impl<'a, W: Write> Writer<'a, W> {
                                                 true,
                                             ),
                                         };
-                                        write!(self.out, "{varying_name} = ")?;
+                                        // bevy-horizon: `gl_SampleMask` is `int[]`, the WGSL output a `u32`.
+                                        let sample_mask = matches!(
+                                            member.binding,
+                                            Some(crate::Binding::BuiltIn(crate::BuiltIn::SampleMask))
+                                        );
+                                        if sample_mask {
+                                            write!(self.out, "{varying_name}[0] = int(")?;
+                                        } else {
+                                            write!(self.out, "{varying_name} = ")?;
+                                        }
 
                                         if let Some(struct_name) = temp_struct_name {
                                             write!(self.out, "{struct_name}")?;
@@ -2034,9 +2053,10 @@ impl<'a, W: Write> Writer<'a, W> {
                                         // Write field name
                                         writeln!(
                                             self.out,
-                                            ".{};",
+                                            ".{}{};",
                                             &self.names
-                                                [&NameKey::StructMember(result.ty, index as u32)]
+                                                [&NameKey::StructMember(result.ty, index as u32)],
+                                            if sample_mask { ")" } else { "" }
                                         )?;
                                         write!(self.out, "{level}")?;
                                     }
@@ -2050,9 +2070,19 @@ impl<'a, W: Write> Writer<'a, W> {
                                             true,
                                         ),
                                     };
-                                    write!(self.out, "{name} = ")?;
-                                    self.write_expr(value, ctx)?;
-                                    writeln!(self.out, ";")?;
+                                    // bevy-horizon: `gl_SampleMask` is `int[]`, the WGSL output a `u32`.
+                                    if matches!(
+                                        result.binding,
+                                        Some(crate::Binding::BuiltIn(crate::BuiltIn::SampleMask))
+                                    ) {
+                                        write!(self.out, "{name}[0] = int(")?;
+                                        self.write_expr(value, ctx)?;
+                                        writeln!(self.out, ");")?;
+                                    } else {
+                                        write!(self.out, "{name} = ")?;
+                                        self.write_expr(value, ctx)?;
+                                        writeln!(self.out, ";")?;
+                                    }
                                     write!(self.out, "{level}")?;
                                 }
                             }

@@ -49,6 +49,19 @@ jobs:
       # The contributor's AI-generated Classic frame is project-owned art (see its README).
       - name: Verify Classic dialogue artwork
         run: echo '8c84a4dffd64c6ef85a560a355da5c11d08db9ece1af4f5f1519a428c4561b46  engine/nvf-play/assets/dialogue/classic.png' | sha256sum --check --strict
+      # Synthetic captest gradient and demo console artwork, unchanged from MIT-licensed
+      # JohnUzoka/bevy-horizon at 989c23af6580bb5d73e9dddcfec955e5ce2e97eb.
+      # switch/icon.jpg is the port's own icon (94a2b82d8); no console captures are allowed.
+      - name: Verify Switch test artwork and icon
+        run: |
+          sha256sum --check --strict <<'EOF'
+          f1222f2f8b4d749c7aed756d88f97161ff39ac1707a4768572e3e39323f6b086  switch/bevy-horizon/examples/switch_captest/assets/captest.png
+          f1222f2f8b4d749c7aed756d88f97161ff39ac1707a4768572e3e39323f6b086  switch/bevy-horizon/examples/switch_captest/romfs/assets/captest.png
+          f1222f2f8b4d749c7aed756d88f97161ff39ac1707a4768572e3e39323f6b086  switch/bevy-horizon/examples/switch_captest/romfs/captest.png
+          0b942950df9fb30f08336b681e24a3ceeeaa6f0915d7dd404d5ebb9bd4e15214  switch/bevy-horizon/examples/switch_captest/assets/captest.jpg
+          0b942950df9fb30f08336b681e24a3ceeeaa6f0915d7dd404d5ebb9bd4e15214  switch/bevy-horizon/examples/switch_captest/romfs/assets/captest.jpg
+          3046277971deff07a9ddaeee1adc56373189534e4582ad99cf5a1ed771874a8b  switch/icon.jpg
+          EOF
       - name: No images outside the allow-list
         run: |
           found=$(git ls-files -- \
@@ -76,6 +89,12 @@ jobs:
             ':(exclude)crates/nvf-launcher/assets/icon-64.png' \
             ':(exclude)crates/nvf-launcher/assets/logo-256.png' \
             ':(exclude)crates/nvf-launcher/assets/nvf-launcher.ico' \
+            ':(exclude)switch/bevy-horizon/examples/switch_captest/assets/captest.png' \
+            ':(exclude)switch/bevy-horizon/examples/switch_captest/romfs/assets/captest.png' \
+            ':(exclude)switch/bevy-horizon/examples/switch_captest/romfs/captest.png' \
+            ':(exclude)switch/bevy-horizon/examples/switch_captest/assets/captest.jpg' \
+            ':(exclude)switch/bevy-horizon/examples/switch_captest/romfs/assets/captest.jpg' \
+            ':(exclude)switch/icon.jpg' \
             ':(exclude)engine/vendor/*')
           if [ -n "$found" ]; then
             echo "::error::Images may be screenshots or textures from the game; only the allow-list in game-data-guard.yml is accepted:"

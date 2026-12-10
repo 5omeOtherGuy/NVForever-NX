@@ -16,14 +16,6 @@ Switch homebrew can help. The "Where help is wanted" section has the details.
 > No game data is included and none is needed to read the code. To run it you need your own
 > legal copy of Fallout: New Vegas. The engine reads it from `sdmc:/switch/fnv-game-link/Data`.
 
-## Screenshots (Switch, 2026-12-08)
-
-| Main menu | Settings | Settings, a category open |
-|---|---|---|
-| ![Main menu](../switch/capturas/menu-principal.jpg) | ![Settings, V.A.T.S. style](../switch/capturas/ajustes-vats.jpg) | ![Settings, the V.A.T.S. category](../switch/capturas/ajustes-categoria.jpg) |
-
-Taken with the console's capture button while NVForever 0.9.2 ran on the Switch through deko3d.
-
 ## What's in this repository
 
 | Path | What it is |
@@ -32,7 +24,7 @@ Taken with the console's capture button while NVForever 0.9.2 ran on the Switch 
 | `bevy-horizon/` | A copy of [bevy-horizon](https://github.com/JohnUzoka/bevy-horizon) (its deko3d variant) with my changes: Bevy 0.20 / wgpu 30 support, `wgpu_deko3d` for wgpu 30, a getrandom 0.3 Horizon backend, rustix `sockaddr` for Horizon, a std built against the patched `libc`, input changes and logging. Its own licenses and `CREDITS.md` are kept. |
 | `scripts/` | The build scripts I used: `nvf-m1-build.sh` (the `hello_switch` example), `nvf-m2-engine.sh` (`cargo check` of the engine), and `nvf-m3-build*.sh` (the engine NRO, plain, with `--features profile`, and without debug info). |
 | `docs/` | Step-by-step notes, in Spanish: `REGLAS.md` (working rules), `plan-m1-m2.md`, and `pasos/00–05.md`. Each step has its evidence: commands, exact errors and the headers that decided each fix. |
-| `corridas/` | Logs from two runs on the console (2026-12-08). The screenshots in `v2-1/` came out black; the ones that worked are in `capturas/`. |
+| `corridas/` | Logs from two runs on the console (2026-12-08). |
 
 ## How to rebuild
 

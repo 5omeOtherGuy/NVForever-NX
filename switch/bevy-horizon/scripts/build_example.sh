@@ -95,6 +95,9 @@ echo "==> Packaging into $EXAMPLE.nro Homebrew binary${ROMFS:+ with romfs from $
     -w /workspace \
     "$IMAGE_NAME" \
     sh -c 'set -e
+        if [ "$EXAMPLE" = switch_captest ]; then
+            python3 scripts/generate_captest_audio.py
+        fi
         OUT=target/aarch64-nintendo-horizon/release
         nacptool --create "$TITLE" "bevy-horizon" "0.1.0" "$OUT/$EXAMPLE.nacp"
         elf2nro "$OUT/$EXAMPLE" "$EXAMPLE.nro" \

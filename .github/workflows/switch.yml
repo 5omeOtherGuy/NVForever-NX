@@ -69,7 +69,7 @@ jobs:
           path: |
             ~/cargo-home/registry
             ~/cargo-home/git
-          key: cargo-home-${{ hashFiles('NVForever/engine/Cargo.lock', 'NVForever/switch/bevy-horizon/Cargo.lock') }}
+          key: cargo-home-${{ hashFiles('NVForever/engine/horizon/Cargo.lock', 'NVForever/switch/bevy-horizon/Cargo.lock') }}
           restore-keys: cargo-home-
 
       - name: Build the NRO
@@ -89,18 +89,18 @@ jobs:
             -v ~/cargo-home/registry:/usr/local/cargo/registry \
             -v ~/cargo-home/git:/usr/local/cargo/git \
             -v "$GITHUB_WORKSPACE:/proj" \
+            -v "$GITHUB_WORKSPACE/NVForever/engine/horizon/Cargo.lock:/proj/NVForever/engine/Cargo.lock:ro" \
             -w /proj/NVForever/engine \
             bevy-horizon-toolchain:local sh -lc '
               set -e
               export PATH=/opt/devkitpro/devkitA64/bin:/opt/devkitpro/tools/bin:$PATH
               STD_LIB="$(rustc --print sysroot)/lib/rustlib/src/rust/library"
               CFG="--config /proj/bevy-horizon/.cargo/config.toml --config /proj/bevy-horizon/.cargo/bevy-0.20.toml"
-              cargo update -p libc --precise 0.2.190 $CFG
               cargo update -p libc --manifest-path "$STD_LIB/Cargo.toml" $CFG
               if grep -A2 "^name = \"libc\"" "$STD_LIB/Cargo.lock" | grep -q "^source = "; then
                 echo "ERROR: std would use crates.io libc" >&2; exit 1
               fi
-              cargo build --release -j "$JOBS" -Z build-std=core,alloc,std,panic_abort -Z json-target-spec \
+              cargo build --locked --release -j "$JOBS" -Z build-std=core,alloc,std,panic_abort -Z json-target-spec \
                 --target /proj/bevy-horizon/aarch64-nintendo-horizon.json $CFG \
                 -p nvforever --bin nvforever
               OUT=target/aarch64-nintendo-horizon/release

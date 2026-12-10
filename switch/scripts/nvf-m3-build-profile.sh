@@ -10,18 +10,18 @@ podman run --rm --log-driver=none \
   -e CARGO_PROFILE_RELEASE_STRIP=none \
   -v bh-cargo-registry:/usr/local/cargo/registry \
   -v "${NVF_ROOT:-$HOME/fnv/nvforever-switch-dk3d}:/proj:z" \
+  -v "$PWD/NVForever/engine/horizon/Cargo.lock:/proj/NVForever/engine/Cargo.lock:ro" \
   -w /proj/NVForever/engine \
   bevy-horizon-toolchain:local sh -lc '
     set -e
     export PATH=/opt/devkitpro/devkitA64/bin:/opt/devkitpro/tools/bin:$PATH
     STD_LIB="$(rustc --print sysroot)/lib/rustlib/src/rust/library"
     CFG="--config /proj/bevy-horizon/.cargo/config.toml --config /proj/bevy-horizon/.cargo/bevy-0.20.toml"
-    cargo update -p libc --precise 0.2.190 $CFG
     cargo update -p libc --manifest-path "$STD_LIB/Cargo.toml" $CFG
     if grep -A2 "^name = \"libc\"" "$STD_LIB/Cargo.lock" | grep -q "^source = "; then
       echo "ERROR: std usaria el libc de crates.io" >&2; exit 1
     fi
-    cargo build --release -j 1 --features profile -Z build-std=core,alloc,std,panic_abort -Z json-target-spec \
+    cargo build --release --locked -j 1 --features profile -Z build-std=core,alloc,std,panic_abort -Z json-target-spec \
       --target /proj/bevy-horizon/aarch64-nintendo-horizon.json $CFG \
       -p nvforever --bin nvforever
     OUT=target/aarch64-nintendo-horizon/release

@@ -92,6 +92,8 @@ bevy_post_process = { path = "vendor/bevy_post_process" }
 bevy_render = { path = "vendor/bevy_render" }
 bevy_shader = { path = "vendor/bevy_shader" }
 bevy_transform = { path = "vendor/bevy_transform" }
+# Engine crates declare Bevy in target tables, so derives must look there on desktop too.
+bevy_macro_utils = { path = "../switch/bevy-horizon/patches/bevy-0.20/bevy_macro_utils" }
 wgpu-hal = { path = "vendor/wgpu-hal" }
 naga = { path = "vendor/naga" }
 

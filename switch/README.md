@@ -52,6 +52,8 @@ NVF_ROOT=$PWD NVForever/switch/scripts/nvf-m3-build.sh
 # -> NVForever/engine/target/aarch64-nintendo-horizon/release/nvforever.nro (~170 MB)
 ```
 
+The engine takes `bevy_horizon` and `wgpu_deko3d` from the checkout. The sibling copy supplies the target specification, Cargo patch configs, and native libraries. The container mounts `engine/horizon/Cargo.lock` read-only over `engine/Cargo.lock` and builds with `--locked`. On the host, desktop and Android builds still use `engine/Cargo.lock`. The scripts update the toolchain's own standard-library lock separately so `std` uses the same Horizon-patched `libc` as the engine.
+
 To run it, copy the NRO and NVForever's `schemas/` to `sdmc:/switch/nvforever-dk3d/` and put the
 game's `Data` folder in `sdmc:/switch/fnv-game-link/`. Launch it **as an application** (a
 forwarder, or hold R on a game), not from the album applet: the engine needs about 3 GiB.

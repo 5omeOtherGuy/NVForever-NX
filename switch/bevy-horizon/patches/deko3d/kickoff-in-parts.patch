@@ -3,11 +3,12 @@ kernel can refuse a large one with 0xd5c: NVForever's world load on the Switch (
 with 1633 and then 1976 entries queued, even with the bridge waiting for an empty ring first, and
 deko3d stopped the program (LIBNX ABORT 2359-0001). With this patch a kickoff goes in parts of at
 most 256 entries, a refused part is retried for up to about a second, and the queue kicks off in
-parts once 1024 entries are waiting instead of letting libnx kick a nearly full queue at once. Only
-the last part carries the fence increments.
+parts once 1024 entries are waiting instead of letting libnx kick a nearly full queue at once. The
+fence increments go with the first part, so the kernel raises the syncpoint's maximum before any
+of the commands that increment it can run.
 
 diff --git a/source/dk_queue.cpp b/source/dk_queue.cpp
-index f1cc27c..72235a4 100644
+index f1cc27c..e617309 100644
 --- a/source/dk_queue.cpp
 +++ b/source/dk_queue.cpp
 @@ -1,4 +1,5 @@
@@ -16,28 +17,29 @@ index f1cc27c..72235a4 100644
  #include "dk_device.h"
  #include "queue_compute.h"
  
-@@ -165,11 +166,61 @@ void Queue::onCmdBufAddMem(size_t minReqSize)
+@@ -165,11 +166,60 @@ void Queue::onCmdBufAddMem(size_t minReqSize)
  	}
  }
  
 +// bevy-horizon patch: the kernel can refuse a kickoff of many gpfifo entries with 0xd5c (seen with
 +// 1633 and 1976 entries, NVForever's world load, 9/12/2026; NoXblivion saw the same at ~2046), and
 +// deko3d then stops the program (2359-0001). Kickoffs go in parts of at most kKickPart entries;
-+// a refused part is retried for up to ~1 s, while the GPU drains the ring. Only the last part
-+// carries the fence increments, so the fences deko3d handed out keep their values.
++// a refused part is retried for up to ~1 s, while the GPU drains the ring.
++// The fence increments all go with the FIRST part: the kernel raises the syncpoint's maximum by
++// them before any of the commands that increment it can run (a later part would let the GPU pass
++// the maximum, and a part without entries is never sent, so its increments would be lost).
++// libnx adds them to c->fence and clears fence_incr when that part succeeds, so the values of
++// the fences deko3d handed out (c->fence + fence_incr) do not change.
 +static constexpr u32 kKickPart = 256;
 +
-+static Result kickoffInParts(NvGpuChannel* c, bool keepFenceIncr)
++static Result kickoffInParts(NvGpuChannel* c)
 +{
-+	const u32 incr = c->fence_incr;
 +	Result rc = 0;
 +	while (c->num_entries)
 +	{
 +		const u32 total = c->num_entries;
-+		const bool last = total <= kKickPart && !keepFenceIncr;
 +		const u32 part = total <= kKickPart ? total : kKickPart;
 +		c->num_entries = part;
-+		c->fence_incr = last ? incr : 0;
 +		for (int tries = 0; tries < 1000; tries ++)
 +		{
 +			rc = nvGpuChannelKickoff(c);
@@ -48,13 +50,11 @@ index f1cc27c..72235a4 100644
 +		if (R_FAILED(rc))
 +		{
 +			c->num_entries = total;
-+			c->fence_incr = incr;
 +			return rc;
 +		}
 +		memmove(&c->entries[0], &c->entries[part], (total - part) * sizeof(c->entries[0]));
 +		c->num_entries = total - part;
 +	}
-+	c->fence_incr = keepFenceIncr ? incr : 0;
 +	return rc;
 +}
 +
@@ -66,7 +66,7 @@ index f1cc27c..72235a4 100644
 +		// bevy-horizon patch: kick in parts well before libnx's own kickoff of a full queue.
 +		if (m_gpuChannel.num_entries >= 4 * kKickPart)
 +		{
-+			Result rc = kickoffInParts(&m_gpuChannel, true);
++			Result rc = kickoffInParts(&m_gpuChannel);
 +			if (R_FAILED(rc))
 +			{
 +				DK_WARNING("nvGpuChannelKickoff (in parts) failed: 0x%x, with %u entries queued", rc, m_gpuChannel.num_entries);
@@ -78,12 +78,12 @@ index f1cc27c..72235a4 100644
  #ifdef DK_QUEUE_DEBUG
  		printf("  [%u]: iova 0x%010lx numCmds %u flags %x\n", i, ent.iova, ent.numCmds, ent.flags);
  #endif
-@@ -346,7 +397,7 @@ void Queue::flush()
+@@ -346,7 +396,7 @@ void Queue::flush()
  		// TODO:
  		// - Do the ZBC shit
  		u32 queued = m_gpuChannel.num_entries;
 -		Result rc = nvGpuChannelKickoff(&m_gpuChannel);
-+		Result rc = kickoffInParts(&m_gpuChannel, false);
++		Result rc = kickoffInParts(&m_gpuChannel);
  		if (R_FAILED(rc))
  		{
  			DK_WARNING("nvGpuChannelKickoff failed: 0x%x, with %u entries queued", rc, queued);

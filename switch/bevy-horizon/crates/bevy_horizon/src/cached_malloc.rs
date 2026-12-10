@@ -17,17 +17,11 @@ use std::alloc::System;
 
 use small_blocks::{Backend, Cache};
 
-// newlib's own functions. The target links with `--wrap=_malloc_r`, `_calloc_r`, `_realloc_r`
-// and `_free_r` (aarch64-nintendo-horizon.json), so every malloc and free of the program, C and
-// C++ included, comes to the `__wrap_` functions below; the cache's blocks come from and go back
-// to the `__real_` ones, so they never come back here.
 unsafe extern "C" {
-    fn __real__malloc_r(reent: *mut c_void, size: usize) -> *mut c_void;
-    fn __real__calloc_r(reent: *mut c_void, count: usize, size: usize) -> *mut c_void;
-    fn __real__realloc_r(reent: *mut c_void, ptr: *mut c_void, size: usize) -> *mut c_void;
-    fn __real__free_r(reent: *mut c_void, ptr: *mut c_void);
-    fn _malloc_usable_size_r(reent: *mut c_void, ptr: *mut c_void) -> usize;
-    fn __getreent() -> *mut c_void;
+    fn malloc(size: usize) -> *mut c_void;
+    fn calloc(count: usize, size: usize) -> *mut c_void;
+    fn free(ptr: *mut c_void);
+    fn malloc_usable_size(ptr: *mut c_void) -> usize;
 }
 
 struct Newlib;
@@ -35,20 +29,17 @@ struct Newlib;
 impl Backend for Newlib {
     #[inline]
     unsafe fn alloc(size: usize, zeroed: bool) -> *mut u8 {
-        unsafe {
-            let r = __getreent();
-            if zeroed { __real__calloc_r(r, 1, size) } else { __real__malloc_r(r, size) }.cast()
-        }
+        unsafe { if zeroed { calloc(1, size) } else { malloc(size) }.cast() }
     }
 
     #[inline]
     unsafe fn free(ptr: *mut u8) {
-        unsafe { __real__free_r(__getreent(), ptr.cast()) }
+        unsafe { free(ptr.cast()) }
     }
 
     #[inline]
     unsafe fn usable_size(ptr: *mut u8) -> usize {
-        unsafe { _malloc_usable_size_r(__getreent(), ptr.cast()) }
+        unsafe { malloc_usable_size(ptr.cast()) }
     }
 
     /// The thread's local region (`tpidrro_el0`), 0x200 bytes apart per thread.
@@ -144,80 +135,4 @@ unsafe impl GlobalAlloc for CachedMalloc {
         }
         new
     }
-}
-
-// C's malloc and free through the same cache (#: the Switch's CPU profile of 9/12/2026 had
-// `_free_r` at 30 % of all the CPU time, 67-74 % of each shader-compiling thread's, inside
-// mesa's register allocator, which only C reaches). A block C frees goes in the largest class it
-// can hold (its usable size, not the size it was asked for, which free doesn't know); every block
-// in a class can hold the class's size, so any block of the class serves a request of that class,
-// from Rust or from C. `BH_ALLOC_CACHE=0` turns this off with the rest of the cache.
-
-/// The largest class whose size fits in `usable` bytes, if any.
-#[inline]
-fn class_held(usable: usize) -> Option<usize> {
-    let up = small_blocks::class_of(usable, 1)?;
-    if small_blocks::class_size(up) <= usable { Some(up) } else { up.checked_sub(1) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn __wrap__malloc_r(reent: *mut c_void, size: usize) -> *mut c_void {
-    match CACHE.class_for(size, small_blocks::MAX_ALIGN) {
-        Some(class) if size > 0 => {
-            let once = || unsafe { CACHE.alloc(class, size, false) };
-            or_after_drain(once(), once).cast()
-        }
-        _ => unsafe { __real__malloc_r(reent, size) },
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn __wrap__calloc_r(reent: *mut c_void, count: usize, size: usize) -> *mut c_void {
-    let Some(total) = count.checked_mul(size) else { return unsafe { __real__calloc_r(reent, count, size) } };
-    match CACHE.class_for(total, small_blocks::MAX_ALIGN) {
-        Some(class) if total > 0 => {
-            let once = || unsafe { CACHE.alloc(class, total, true) };
-            or_after_drain(once(), once).cast()
-        }
-        _ => unsafe { __real__calloc_r(reent, count, size) },
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn __wrap__free_r(reent: *mut c_void, ptr: *mut c_void) {
-    if ptr.is_null() {
-        return;
-    }
-    let usable = unsafe { _malloc_usable_size_r(reent, ptr) };
-    match class_held(usable).filter(|_| CACHE.class_for(usable.min(small_blocks::MAX_SIZE), 1).is_some()) {
-        Some(class) => unsafe { CACHE.free(ptr.cast(), class) },
-        None => unsafe { __real__free_r(reent, ptr) },
-    }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn __wrap__realloc_r(reent: *mut c_void, ptr: *mut c_void, size: usize) -> *mut c_void {
-    if ptr.is_null() {
-        return unsafe { __wrap__malloc_r(reent, size) };
-    }
-    if size == 0 {
-        unsafe { __wrap__free_r(reent, ptr) };
-        return core::ptr::null_mut();
-    }
-    let usable = unsafe { _malloc_usable_size_r(reent, ptr) };
-    let big = small_blocks::MAX_SIZE;
-    if usable > big && size > big {
-        return unsafe { __real__realloc_r(reent, ptr, size) };
-    }
-    if size <= usable && usable <= big {
-        return ptr;
-    }
-    let new = unsafe { __wrap__malloc_r(reent, size) };
-    if !new.is_null() {
-        unsafe {
-            core::ptr::copy_nonoverlapping(ptr.cast::<u8>(), new.cast::<u8>(), usable.min(size));
-            __wrap__free_r(reent, ptr);
-        }
-    }
-    new
 }

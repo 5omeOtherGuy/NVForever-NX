@@ -33,11 +33,7 @@
       "--wrap=nwindowConfigureBuffer",
       "--wrap=nwindowQueueBuffer",
       "--wrap=nwindowReleaseBuffers",
-      "--wrap=bqDequeueBuffer",
-      "--wrap=_malloc_r",
-      "--wrap=_calloc_r",
-      "--wrap=_realloc_r",
-      "--wrap=_free_r"
+      "--wrap=bqDequeueBuffer"
     ]
   },
   "relocation-model": "pic",

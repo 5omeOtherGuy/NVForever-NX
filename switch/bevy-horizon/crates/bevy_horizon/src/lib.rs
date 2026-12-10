@@ -102,35 +102,6 @@ mod allocator;
 mod cached_malloc;
 #[cfg(all(target_os = "horizon", feature = "small_block_cache", not(feature = "top_down_alloc")))]
 pub use cached_malloc::CachedMalloc;
-/// The target links with `--wrap` on newlib's `_malloc_r`, `_calloc_r`, `_realloc_r` and
-/// `_free_r` (aarch64-nintendo-horizon.json) for `cached_malloc`'s C side; without that module
-/// the wrappers only pass the call on.
-#[cfg(all(target_os = "horizon", not(all(feature = "small_block_cache", not(feature = "top_down_alloc")))))]
-mod c_malloc_passthrough {
-    use core::ffi::c_void;
-    unsafe extern "C" {
-        fn __real__malloc_r(reent: *mut c_void, size: usize) -> *mut c_void;
-        fn __real__calloc_r(reent: *mut c_void, count: usize, size: usize) -> *mut c_void;
-        fn __real__realloc_r(reent: *mut c_void, ptr: *mut c_void, size: usize) -> *mut c_void;
-        fn __real__free_r(reent: *mut c_void, ptr: *mut c_void);
-    }
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn __wrap__malloc_r(reent: *mut c_void, size: usize) -> *mut c_void {
-        unsafe { __real__malloc_r(reent, size) }
-    }
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn __wrap__calloc_r(reent: *mut c_void, count: usize, size: usize) -> *mut c_void {
-        unsafe { __real__calloc_r(reent, count, size) }
-    }
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn __wrap__realloc_r(reent: *mut c_void, ptr: *mut c_void, size: usize) -> *mut c_void {
-        unsafe { __real__realloc_r(reent, ptr, size) }
-    }
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn __wrap__free_r(reent: *mut c_void, ptr: *mut c_void) {
-        unsafe { __real__free_r(reent, ptr) }
-    }
-}
 #[cfg(target_os = "horizon")]
 mod memory;
 #[cfg(all(target_os = "horizon", feature = "vulkan"))]

@@ -424,12 +424,13 @@ impl hal::Instance for Instance {
 
     unsafe fn enumerate_adapters(&self, _surface_hint: Option<&Surface>) -> Vec<hal::ExposedAdapter<Api>> {
         use wgt::DownlevelFlags as D;
+        // Buffer-image copies use the packed format; they cannot isolate a depth or stencil aspect.
         let downlevel = D::COMPARISON_SAMPLERS | D::INDEPENDENT_BLEND | D::VERTEX_STORAGE | D::FRAGMENT_STORAGE
             | D::FRAGMENT_WRITABLE_STORAGE | D::INDIRECT_EXECUTION | D::BASE_VERTEX
             | D::NON_POWER_OF_TWO_MIPMAPPED_TEXTURES | D::CUBE_ARRAY_TEXTURES | D::ANISOTROPIC_FILTERING
             | D::BUFFER_BINDINGS_NOT_16_BYTE_ALIGNED | D::UNRESTRICTED_INDEX_BUFFER | D::FULL_DRAW_INDEX_UINT32
             | D::DEPTH_BIAS_CLAMP | D::VIEW_FORMATS | D::SURFACE_VIEW_FORMATS | D::READ_ONLY_DEPTH_STENCIL
-            | D::DEPTH_TEXTURE_AND_BUFFER_COPIES | D::COMPUTE_SHADERS;
+            | D::COMPUTE_SHADERS;
         vec![hal::ExposedAdapter {
             adapter: Adapter,
             info: wgt::AdapterInfo {

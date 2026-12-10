@@ -107,6 +107,15 @@ fn prewarm(
             state.marked += 1;
         }
     } else if state.marked > 0 {
+        // Test aid: NVF_KEEP_UNCULLED=1 leaves the marks on, so the world stays drawn unculled
+        // after the screen. On the Switch (9/12) the opaque pass drew under the screen and
+        // nothing once culling came back, with 259 opaque bins still queued; this tells
+        // whether frustum culling is what empties it.
+        if std::env::var("NVF_KEEP_UNCULLED").as_deref() == Ok("1") {
+            info!("pipeline prewarm: {} meshes stay unculled (NVF_KEEP_UNCULLED=1)", state.marked);
+            state.marked = 0;
+            return;
+        }
         for e in &marked {
             commands.entity(e).try_remove::<(NoFrustumCulling, Prewarmed)>();
         }

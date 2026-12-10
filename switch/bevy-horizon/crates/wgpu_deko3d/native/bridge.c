@@ -31,6 +31,12 @@ enum {
     kick_slots = 16,
 };
 
+// 1: dkp_submit starts a batch once the estimated entries fit the ring budget; 0 (default): once
+// the ring is empty.
+#ifndef DKP_GPFIFO_BUDGET
+#define DKP_GPFIFO_BUDGET 0
+#endif
+
 // Retired command-memory chunks kept for reuse. 0 restores per-encoder create/destroy.
 #ifndef DKP_CHUNK_POOL
 #define DKP_CHUNK_POOL 64
@@ -1196,6 +1202,11 @@ bool dkp_submit(void *ptr, const void *const *commands, size_t count, void *fenc
         return false;
 
     uint64_t started = armGetSystemTick();
+#if DKP_GPFIFO_BUDGET
+    const uint32_t room_for_batch = gpfifo_batch_entries;
+#else
+    const uint32_t room_for_batch = ring_budget; // waits until no kickoff is outstanding
+#endif
     mutexLock(&ctx->queue_lock);
     bool ok = false;
     PendingFence *pending = NULL;
@@ -1215,8 +1226,11 @@ bool dkp_submit(void *ptr, const void *const *commands, size_t count, void *fenc
     pending->next = NULL;
     pending->value = value;
     // Segments go to the queue in batches of at most gpfifo_batch_entries gpfifo entries, each
-    // started once the ring has room for a whole batch.
-    if (!make_room_locked(ctx, gpfifo_batch_entries))
+    // started once the ring is empty. The estimates can miss: NVForever's world load (9/12) had
+    // one kickoff of 1633 entries, which failed (nvGpuChannelKickoff 0xd5c, LIBNX ABORT
+    // 2359-0001) with earlier kickoffs still on the ring. An empty ring (GPFIFO_QUEUE_SIZE 0x800)
+    // takes any kickoff deko3d makes. DKP_GPFIFO_BUDGET=1 goes back to budgeting by estimate.
+    if (!make_room_locked(ctx, room_for_batch))
         goto done;
     uint32_t batched = 0;
     for (size_t i = 0; i < count; ++i) {
@@ -1225,7 +1239,7 @@ bool dkp_submit(void *ptr, const void *const *commands, size_t count, void *fenc
             // The queue adds an entry or two of its own per list.
             const uint32_t entries = cmd->list_entries[j] + 2;
             if (batched && batched + entries > gpfifo_batch_entries) {
-                if (!kick_locked(ctx, batched) || !make_room_locked(ctx, gpfifo_batch_entries))
+                if (!kick_locked(ctx, batched) || !make_room_locked(ctx, room_for_batch))
                     goto done;
                 batched = 0;
             }

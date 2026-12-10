@@ -228,6 +228,8 @@ impl Plugin for HorizonPlugin {
             allocator::configure_from_env();
             #[cfg(all(feature = "small_block_cache", not(feature = "top_down_alloc")))]
             cached_malloc::configure_from_env();
+            #[cfg(all(feature = "small_block_cache", not(feature = "top_down_alloc"), feature = "deko3d"))]
+            cached_malloc::register_alloc_diag_hooks();
             // ZCULL for Bevy's reversed depth, unless BEVY_HORIZON_ZCULL_DIR=less (nvk_tune.rs).
             #[cfg(feature = "vulkan")]
             nvk_tune::configure_from_env();

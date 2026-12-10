@@ -7,20 +7,31 @@ fn main() {
         return;
     }
     println!("cargo:rerun-if-changed=native/bridge.c");
+    println!("cargo:rerun-if-changed=native/region.c");
     println!("cargo:rerun-if-env-changed=BEVY_HORIZON_UAM_LIB");
     println!("cargo:rerun-if-env-changed=BEVY_HORIZON_DEKO3D_DEBUG");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let object = out.join("bridge.o");
-    let status = Command::new("aarch64-none-elf-gcc")
-        .args(["-march=armv8-a+crc+crypto", "-mtune=cortex-a57", "-mtp=soft", "-fPIE", "-D__SWITCH__", "-O2",
-               "-Wall", "-Wextra", "-Werror", "-I/opt/devkitpro/libnx/include", "-c", "native/bridge.c", "-o"])
-        .arg(&object)
-        .status()
-        .expect("run aarch64-none-elf-gcc (devkitA64)");
-    assert!(status.success(), "compiling native/bridge.c failed");
+    // The bridge, and region.c: the top-down region its memory blocks and bevy_horizon's large
+    // Rust blocks share.
+    let objects: Vec<PathBuf> = ["bridge", "region"]
+        .iter()
+        .map(|name| {
+            let object = out.join(format!("{name}.o"));
+            let status = Command::new("aarch64-none-elf-gcc")
+                .args(["-march=armv8-a+crc+crypto", "-mtune=cortex-a57", "-mtp=soft", "-fPIE", "-D__SWITCH__", "-O2",
+                       "-Wall", "-Wextra", "-Werror", "-I/opt/devkitpro/libnx/include", "-c"])
+                .arg(format!("native/{name}.c"))
+                .arg("-o")
+                .arg(&object)
+                .status()
+                .expect("run aarch64-none-elf-gcc (devkitA64)");
+            assert!(status.success(), "compiling native/{name}.c failed");
+            object
+        })
+        .collect();
     let archive = out.join("libdeko3d_bridge.a");
     let _ = std::fs::remove_file(&archive);
-    let status = Command::new("aarch64-none-elf-ar").arg("crs").arg(&archive).arg(&object).status().expect("run aarch64-none-elf-ar");
+    let status = Command::new("aarch64-none-elf-ar").arg("crs").arg(&archive).args(&objects).status().expect("run aarch64-none-elf-ar");
     assert!(status.success(), "archiving the bridge failed");
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=deko3d_bridge");

@@ -1,7 +1,10 @@
 // Native side of the deko3d wgpu-hal backend: thin wrappers over deko3d taking plain structs.
 // wgpu-core validates the API usage; these functions keep only cheap structural checks.
 #include <deko3d.h>
+#include <errno.h>
+#include <malloc.h>
 #include <math.h>
+#include <reent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -298,6 +301,175 @@ void dkBhReport(DkResult result, const char *message) {
     debug_message(NULL, "deko3d", result, message);
 }
 
+// BEGIN alloc-diag
+// Diagnostic build: deko3d's allocation callback is its defaultAllocFunc (dk_device.cpp: round the
+// size up to the alignment, aligned_alloc), except that a failed allocation writes what was asked,
+// errno and newlib's heap to sdmc:/switch/deko3d-alloc.log and svcOutputDebugString. Successful
+// allocations write nothing. The log is opened with a static buffer before the device exists, and
+// a report formats into static memory, so reporting a failure allocates nothing on the heap.
+// Retry build: after the first failure of a call, and only then, it gives the small-block cache's
+// blocks back to malloc once (alloc_retry) and asks aligned_alloc once more for the same size.
+extern char *fake_heap_start, *fake_heap_end;
+static FILE *alloc_log;
+static char alloc_log_buffer[1024];
+static char alloc_line[512];
+static Mutex alloc_line_lock;
+
+static size_t alloc_put(size_t at, const char *name, uint64_t value) {
+    char digits[16];
+    int count = 0;
+    do {
+        digits[count++] = "0123456789abcdef"[value & 15];
+        value >>= 4;
+    } while (value);
+    while (*name && at < sizeof(alloc_line) - 2)
+        alloc_line[at++] = *name++;
+    while (count && at < sizeof(alloc_line) - 2)
+        alloc_line[at++] = digits[--count];
+    return at;
+}
+
+// heap and brk are read before alloc_line_lock is taken: mallinfo takes malloc's lock.
+static size_t alloc_put_heap(size_t at, const struct mallinfo *heap, const char *brk) {
+    at = alloc_put(at, " heap_start=", (uintptr_t)fake_heap_start);
+    at = alloc_put(at, " heap_end=", (uintptr_t)fake_heap_end);
+    at = alloc_put(at, " brk=", (uintptr_t)brk);
+    at = alloc_put(at, " heap_left=", (uintptr_t)fake_heap_end - (uintptr_t)brk);
+    at = alloc_put(at, " arena=", heap->arena);
+    at = alloc_put(at, " ordblks=", heap->ordblks);
+    at = alloc_put(at, " uordblks=", heap->uordblks);
+    at = alloc_put(at, " fordblks=", heap->fordblks);
+    return alloc_put(at, " keepcost=", heap->keepcost);
+}
+
+// Ends the line in alloc_line and writes it; alloc_line_lock is held, and released here.
+static void alloc_emit(size_t at) {
+    alloc_line[at++] = '\n';
+    alloc_line[at] = 0;
+    svcOutputDebugString(alloc_line, at);
+    if (alloc_log) {
+        fwrite(alloc_line, 1, at, alloc_log);
+        fflush(alloc_log);
+    }
+    mutexUnlock(&alloc_line_lock);
+}
+
+// Values are hex; errno 0xc is ENOMEM. heap_left is what sbrk can still give newlib's malloc.
+static void alloc_report(const char *what, size_t size, size_t rounded, size_t alignment, int errno_before, int errno_alloc) {
+    const struct mallinfo heap = mallinfo();
+    const char *brk = _sbrk_r(_REENT, 0);
+    const uint64_t tick = armGetSystemTick();
+    mutexLock(&alloc_line_lock);
+    size_t at = alloc_put(0, what, tick);
+    at = alloc_put(at, " size=", size);
+    at = alloc_put(at, " rounded=", rounded);
+    at = alloc_put(at, " align=", alignment);
+    at = alloc_put(at, " errno_before=", (uint32_t)errno_before);
+    at = alloc_put(at, " errno_alloc=", (uint32_t)errno_alloc);
+    alloc_emit(alloc_put_heap(at, &heap, brk));
+}
+
+// bevy_horizon's CachedMalloc registers these when it is the game's allocator (cached_malloc.rs).
+// cache_bytes reads relaxed counters without waiting, so it is approximate while other threads
+// allocate. cache_release is release_cached_memory(): bounded (it waits up to about 10 ms for each
+// shard or depot slot another thread holds) and it frees through malloc, so no lock of this file
+// is held across it.
+typedef size_t (*AllocCacheBytes)(void);
+typedef bool (*AllocCacheRelease)(void);
+static AllocCacheBytes alloc_cache_bytes;
+static AllocCacheRelease alloc_cache_release;
+
+void dkp_alloc_diag_cache_hooks(AllocCacheBytes bytes, AllocCacheRelease release) {
+    __atomic_store_n(&alloc_cache_bytes, bytes, __ATOMIC_RELEASE);
+    __atomic_store_n(&alloc_cache_release, release, __ATOMIC_RELEASE);
+}
+
+// After a call's first aligned_alloc failed: gives the cache's blocks back once and retries the same
+// allocation once. Without the hooks it neither releases nor retries. Returns the retry's errno
+// (0 if it left errno alone), or errno_alloc when there was no retry.
+static int alloc_retry(size_t alignment, size_t size, size_t rounded, AllocCacheBytes bytes, AllocCacheRelease release,
+                       size_t cached_at_fail, int errno_alloc, void **out) {
+    if (!bytes || !release) {
+        const uint64_t tick = armGetSystemTick();
+        mutexLock(&alloc_line_lock);
+        size_t at = alloc_put(0, "deko3d alloc cache-release: tick=", tick);
+        alloc_emit(alloc_put(at, " hooks=0 released=0 retry=0 size=", size));
+        return errno_alloc;
+    }
+    const bool released = release();
+    const size_t cached_after = bytes();
+    const struct mallinfo heap = mallinfo();
+    const char *brk = _sbrk_r(_REENT, 0);
+    uint64_t tick = armGetSystemTick();
+    mutexLock(&alloc_line_lock);
+    size_t at = alloc_put(0, "deko3d alloc cache-release: tick=", tick);
+    at = alloc_put(at, " hooks=1 cache_at_fail_approx=", cached_at_fail);
+    at = alloc_put(at, " released=", released);
+    at = alloc_put(at, " cache_after_approx=", cached_after);
+    alloc_emit(alloc_put_heap(at, &heap, brk));
+
+    errno = 0;
+    *out = aligned_alloc(alignment, rounded);
+    const int errno_retry = errno;
+    tick = armGetSystemTick();
+    mutexLock(&alloc_line_lock);
+    at = alloc_put(0, "deko3d alloc retry: tick=", tick);
+    at = alloc_put(at, " size=", size);
+    at = alloc_put(at, " rounded=", rounded);
+    at = alloc_put(at, " align=", alignment);
+    at = alloc_put(at, " retry_ok=", *out != NULL);
+    alloc_emit(alloc_put(at, " errno_retry=", (uint32_t)errno_retry));
+    return errno_retry;
+}
+
+// region.c: memory blocks of 64 KiB and up come from the top-down region when it's on, so they don't
+// sit between malloc's small blocks; the rest, and blocks the region can't place, from malloc.
+void *bh_region_alloc(size_t align, size_t size, bool gpu);
+bool bh_region_free_unsized(void *ptr);
+
+static DkResult alloc_diag(void *user, size_t alignment, size_t size, void **out) {
+    (void)user;
+    const size_t rounded = (size + alignment - 1) & ~(alignment - 1);
+    if (alignment == DK_MEMBLOCK_ALIGNMENT && rounded >= 0x10000) {
+        *out = bh_region_alloc(alignment, rounded, true);
+        if (*out)
+            return DkResult_Success;
+    }
+    const int errno_before = errno;
+    errno = 0;
+    *out = aligned_alloc(alignment, rounded);
+    int errno_alloc = errno;
+    if (!*out) {
+        const AllocCacheBytes bytes = __atomic_load_n(&alloc_cache_bytes, __ATOMIC_ACQUIRE);
+        const AllocCacheRelease release = __atomic_load_n(&alloc_cache_release, __ATOMIC_ACQUIRE);
+        const size_t cached_at_fail = bytes && release ? bytes() : 0;
+        alloc_report("deko3d alloc failed: tick=", size, rounded, alignment, errno_before, errno_alloc);
+        errno_alloc = alloc_retry(alignment, size, rounded, bytes, release, cached_at_fail, errno_alloc, out);
+    }
+    // What defaultAllocFunc leaves: the last aligned_alloc's errno if it set one, otherwise the caller's.
+    errno = errno_alloc ? errno_alloc : errno_before;
+    return *out ? DkResult_Success : DkResult_OutOfMemory;
+}
+
+// deko3d frees without a size: a region block by its lowest granule's mark, anything else is malloc's.
+static void alloc_free(void *user, void *mem) {
+    (void)user;
+    if (!bh_region_free_unsized(mem))
+        free(mem);
+}
+
+static void alloc_log_open(void) {
+    if (alloc_log)
+        return;
+    const int saved = errno;
+    alloc_log = fopen("sdmc:/switch/deko3d-alloc.log", "a");
+    if (alloc_log)
+        setvbuf(alloc_log, alloc_log_buffer, _IOFBF, sizeof(alloc_log_buffer));
+    alloc_report("deko3d alloc-diag open: tick=", 0, 0, 0, saved, 0);
+    errno = saved;
+}
+// END alloc-diag
+
 static DkMemBlock make_memory(DkDevice device, uint64_t size, uint32_t flags) {
     const uint64_t mask = DK_MEMBLOCK_ALIGNMENT - 1;
     if (!size || size > UINT32_MAX - mask)
@@ -349,6 +521,9 @@ void *dkp_open(void) {
     dkDeviceMakerDefaults(&device_maker);
     device_maker.flags = DkDeviceFlags_DepthZeroToOne | DkDeviceFlags_OriginUpperLeft;
     device_maker.cbDebug = debug_message;
+    alloc_log_open();
+    device_maker.cbAlloc = alloc_diag;
+    device_maker.cbFree = alloc_free;
     ctx->device = dkDeviceCreate(&device_maker);
     if (!ctx->device) {
         free(ctx);

@@ -52,6 +52,15 @@ mod ffi {
             gpu_fallbacks: *mut u64,
         );
     }
+
+    // The top-down region without NVK (wgpu_deko3d's native/region.c), which deko3d's memory
+    // blocks and CachedMalloc's large Rust blocks share.
+    #[cfg(all(feature = "deko3d", not(feature = "vulkan")))]
+    unsafe extern "C" {
+        /// The region's extent, the bytes in its blocks now and at the most, and the deko3d and
+        /// Rust blocks it couldn't place. Takes the region's lock; doesn't allocate.
+        pub fn bh_region_stats(size: *mut u64, used: *mut u64, peak: *mut u64, gpu_fallbacks: *mut u64, cpu_fallbacks: *mut u64);
+    }
 }
 
 /// `fake_heap_end` now: where `sbrk`, and with it malloc, has to stop. NVK lowers and raises it
@@ -209,14 +218,14 @@ pub(crate) struct MallocFigures {
     holes: usize,
     /// The top-down region at the top of the heap, free runs in it included.
     region: u64,
-    #[cfg(feature = "vulkan")]
+    #[cfg(any(feature = "vulkan", feature = "deko3d"))]
     region_blocks: RegionBlocks,
     #[cfg(feature = "top_down_alloc")]
     rust: crate::allocator::Figures,
 }
 
-/// The region's blocks, from `nouveau_horizon_region_stats`.
-#[cfg(feature = "vulkan")]
+/// The region's blocks, from `nouveau_horizon_region_stats` or region.c's `bh_region_stats`.
+#[cfg(any(feature = "vulkan", feature = "deko3d"))]
 #[derive(Default)]
 struct RegionBlocks {
     /// Bytes in blocks, GPU and Rust's, now and at the most.
@@ -224,6 +233,8 @@ struct RegionBlocks {
     peak: u64,
     /// GPU blocks the region couldn't place, which came from malloc.
     gpu_fallbacks: u64,
+    /// Rust blocks the region couldn't place, which came from malloc (region.c only).
+    cpu_fallbacks: u64,
 }
 
 impl MallocFigures {
@@ -244,6 +255,20 @@ impl MallocFigures {
             };
             blocks
         };
+        #[cfg(all(feature = "deko3d", not(feature = "vulkan")))]
+        let region_blocks = {
+            let (mut extent, mut blocks) = (0u64, RegionBlocks::default());
+            unsafe {
+                ffi::bh_region_stats(
+                    &mut extent,
+                    &mut blocks.used,
+                    &mut blocks.peak,
+                    &mut blocks.gpu_fallbacks,
+                    &mut blocks.cpu_fallbacks,
+                )
+            };
+            blocks
+        };
         Self {
             in_use: info.uordblks,
             taken: info.arena,
@@ -252,7 +277,7 @@ impl MallocFigures {
                 + info.keepcost as u64,
             holes: info.fordblks.saturating_sub(info.keepcost),
             region,
-            #[cfg(feature = "vulkan")]
+            #[cfg(any(feature = "vulkan", feature = "deko3d"))]
             region_blocks,
             #[cfg(feature = "top_down_alloc")]
             rust: crate::allocator::figures(),
@@ -288,13 +313,28 @@ impl core::fmt::Display for MallocFigures {
                 )?;
                 write!(f, ", {:.1} MiB at the most", mib(blocks.peak))?;
             }
+            #[cfg(all(feature = "deko3d", not(feature = "vulkan")))]
+            write!(
+                f,
+                ", {:.1} MiB of it in deko3d's and Rust's blocks, {:.1} MiB at the most",
+                mib(self.region_blocks.used),
+                mib(self.region_blocks.peak)
+            )?;
         }
-        #[cfg(feature = "vulkan")]
+        #[cfg(any(feature = "vulkan", feature = "deko3d"))]
         if self.region_blocks.gpu_fallbacks != 0 {
             write!(
                 f,
                 "; {} GPU blocks the region couldn't place came from malloc",
                 self.region_blocks.gpu_fallbacks
+            )?;
+        }
+        #[cfg(all(feature = "deko3d", not(feature = "vulkan")))]
+        if self.region_blocks.cpu_fallbacks != 0 {
+            write!(
+                f,
+                "; {} Rust blocks the region couldn't place came from malloc",
+                self.region_blocks.cpu_fallbacks
             )?;
         }
         #[cfg(feature = "top_down_alloc")]

@@ -1,0 +1,30 @@
+[package]
+name = "depth_stencil_copy"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+pollster = "0.4"
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl"] }
+
+[target.'cfg(not(target_os = "horizon"))'.dependencies]
+wgpu = { version = "=30.0.1", default-features = false, features = ["vulkan"] }
+wgpu-hal = "=30.0.1"
+
+[target.'cfg(target_os = "horizon")'.dependencies]
+bevy_horizon = { path = "../../crates/bevy_horizon", default-features = false, features = ["bevy_0_20"] }
+# The game supplies std for glam and ECS reflection for bevy_input's gamepad module.
+bevy_window = { version = "0.20.1", default-features = false, features = ["std", "bevy_reflect"] }
+wgpu_deko3d = { path = "../../crates/wgpu_deko3d" }
+
+[patch.crates-io]
+bevy_tasks = { path = "../../patches/bevy-0.20/bevy_tasks" }
+naga = { path = "../../../../engine/vendor/naga" }
+raw-window-handle = { path = "../../patches/raw-window-handle" }
+wgpu = { path = "../../patches/bevy-0.20/wgpu" }
+wgpu-core = { path = "../../patches/bevy-0.20/wgpu-core" }
+wgpu-core-deps-windows-linux-android = { path = "../../patches/bevy-0.20/wgpu-core-deps-windows-linux-android" }
+wgpu-hal = { path = "../../../../engine/vendor/wgpu-hal" }

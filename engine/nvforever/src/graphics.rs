@@ -1205,7 +1205,11 @@ fn apply(
         // the glow and the upscaler say [design, #3032 decision 10]; the light in the air of
         // stage 3 likewise.
         // Physical lighting works on linear light up to the tonemapper (§3.25).
-        if temporal || g.volumetric_clouds || hdr || air || nvf_assets::authored::physical_pbr() || crate::ssgi::effective_enabled(g.ssgi) {
+        // On the Switch the view stays HDR whatever the glow says: without it Bevy tonemaps in
+        // each material's shader and binds the tonemapping LUT's sampler in the view, the 17th
+        // sampler of the forward PBR fragment stage, over deko3d's 16 (Too many bindings of type
+        // Samplers; console runs of 10/12/2026 with Light glow off stopped there).
+        if cfg!(target_os = "horizon") || temporal || g.volumetric_clouds || hdr || air || nvf_assets::authored::physical_pbr() || crate::ssgi::effective_enabled(g.ssgi) {
             e.insert(bevy::camera::Hdr);
         }
         // Eye adaptation (eye_adapt.rs) and the bright pass need the HDR view; each has

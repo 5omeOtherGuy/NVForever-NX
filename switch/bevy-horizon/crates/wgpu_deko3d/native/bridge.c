@@ -9,6 +9,10 @@
 
 enum {
     command_chunk_size = 16 * DK_MEMBLOCK_ALIGNMENT,
+    command_headroom_words = 64,
+    // libnx puts the entry's word count in bits 10..30 of its high word. Round down
+    // to a memory-block boundary so even a full chunk fits one entry.
+    command_chunk_max_size = (((1u << 21) - 1) * sizeof(uint32_t)) & ~(DK_MEMBLOCK_ALIGNMENT - 1u),
     zero_block_size = 16 * DK_MEMBLOCK_ALIGNMENT,
     // A single dkCmdBufCopyBuffer command fits one copy-engine launch at this size.
     copy_chunk_size = 0x3ffffc,
@@ -839,21 +843,23 @@ static bool require(Command *cmd, bool ok) {
     return ok;
 }
 
-// Pops a retired chunk, or makes one. Callers' fences guarantee the GPU is done with pooled chunks.
-static CommandChunk *take_chunk(Context *ctx) {
-    mutexLock(&ctx->alloc_lock);
-    CommandChunk *chunk = ctx->free_chunks;
-    if (chunk) {
-        ctx->free_chunks = chunk->previous;
-        --ctx->free_count;
+// Callers' fences guarantee the GPU is done with pooled chunks. Only standard chunks are pooled.
+static CommandChunk *take_chunk(Context *ctx, uint32_t size) {
+    if (size == command_chunk_size) {
+        mutexLock(&ctx->alloc_lock);
+        CommandChunk *chunk = ctx->free_chunks;
+        if (chunk) {
+            ctx->free_chunks = chunk->previous;
+            --ctx->free_count;
+        }
+        mutexUnlock(&ctx->alloc_lock);
+        if (chunk)
+            return chunk;
     }
-    mutexUnlock(&ctx->alloc_lock);
-    if (chunk)
-        return chunk;
-    chunk = malloc(sizeof(*chunk));
+    CommandChunk *chunk = malloc(sizeof(*chunk));
     if (!chunk)
         return NULL;
-    chunk->memory = make_memory(ctx->device, command_chunk_size, gpu_flags);
+    chunk->memory = make_memory(ctx->device, size, gpu_flags);
     if (!chunk->memory) {
         free(chunk);
         return NULL;
@@ -861,20 +867,27 @@ static CommandChunk *take_chunk(Context *ctx) {
     return chunk;
 }
 
-// Reserve conservative upper bounds for these fixed-size deko3d commands. Grow before
+// Reserve conservative upper bounds for deko3d commands. Grow before
 // recording, since deko3d treats failure inside its add-memory callback as fatal.
-static bool reserve(Command *cmd, uint32_t words) {
+static bool reserve(Command *cmd, uint64_t words) {
     if (words > cmd->remaining_words) {
-        CommandChunk *chunk = take_chunk(cmd->ctx);
+        if (words > command_chunk_max_size / sizeof(uint32_t) - command_headroom_words)
+            return require(cmd, false);
+        uint32_t size = (uint32_t)((words + command_headroom_words) * sizeof(uint32_t));
+        if (size <= command_chunk_size)
+            size = command_chunk_size;
+        else
+            size = (size + DK_MEMBLOCK_ALIGNMENT - 1u) & ~(DK_MEMBLOCK_ALIGNMENT - 1u);
+        CommandChunk *chunk = take_chunk(cmd->ctx, size);
         if (!chunk)
             return require(cmd, false);
         chunk->previous = cmd->chunk;
         cmd->chunk = chunk;
-        dkCmdBufAddMemory(cmd->buffer, chunk->memory, 0, command_chunk_size);
-        cmd->remaining_words = command_chunk_size / sizeof(uint32_t) - 64;
+        dkCmdBufAddMemory(cmd->buffer, chunk->memory, 0, size);
+        cmd->remaining_words = size / sizeof(uint32_t) - command_headroom_words;
         cmd->entries += 1; // ends the entry the last chunk was filling
     }
-    cmd->remaining_words -= words;
+    cmd->remaining_words -= (uint32_t)words;
     return true;
 }
 
@@ -905,7 +918,7 @@ static bool end_segment(Command *cmd) {
 // heaps and invalidates the descriptor cache: descriptors may have been rewritten since the
 // last list ran (only for slots no submitted work still uses). The GPU runs a recording's
 // segments back to back, so its state carries across them.
-static bool begin(Command *cmd, uint32_t words) {
+static bool begin(Command *cmd, uint64_t words) {
     if (!require(cmd, true))
         return false;
     if (cmd->entries >= segment_entries && !end_segment(cmd))
@@ -970,18 +983,19 @@ void dkp_cmd_free(void *ptr) {
     while (cmd->chunk) {
         CommandChunk *chunk = cmd->chunk;
         cmd->chunk = chunk->previous;
-        mutexLock(&ctx->alloc_lock);
-        bool pooled = ctx->free_count < chunk_pool_limit;
-        if (pooled) {
-            chunk->previous = ctx->free_chunks;
-            ctx->free_chunks = chunk;
-            ++ctx->free_count;
+        if (dkMemBlockGetSize(chunk->memory) == command_chunk_size) {
+            mutexLock(&ctx->alloc_lock);
+            if (ctx->free_count < chunk_pool_limit) {
+                chunk->previous = ctx->free_chunks;
+                ctx->free_chunks = chunk;
+                ++ctx->free_count;
+                mutexUnlock(&ctx->alloc_lock);
+                continue;
+            }
+            mutexUnlock(&ctx->alloc_lock);
         }
-        mutexUnlock(&ctx->alloc_lock);
-        if (!pooled) {
-            destroy_memory(chunk->memory);
-            free(chunk);
-        }
+        destroy_memory(chunk->memory);
+        free(chunk);
     }
     free(cmd->lists);
     free(cmd->list_entries);
@@ -1589,13 +1603,17 @@ static void region_view(DkImageView *view, const Texture *texture, const DkpRegi
     *rect = (DkImageRect){region->x, region->y, region->z, region->width, region->height, region->depth};
 }
 
+// With flags 0, all three v0.5.0 image copy paths call BlitCopyEngine once per slice.
+// Its writer reserves 2*7 + 4 + 10 words (maxwell/gpu_transfer.cpp), even for linear buffers.
+enum { image_copy_words_per_slice = 2 * 7 + 4 + 10 };
+
 // row_bytes and layer_bytes describe the buffer side; 0 means tightly packed.
 void dkp_copy_buffer_image(void *command, bool to_image, uint64_t address, uint32_t row_bytes, uint32_t layer_bytes,
                            void *texture_ptr, const DkpRegion *region) {
     Command *cmd = command;
     Texture *texture = texture_ptr;
     if (!require(cmd, !cmd->in_pass && texture && region && region->width && region->height && region->depth) ||
-        !begin(cmd, 96))
+        !begin(cmd, (uint64_t)region->depth * image_copy_words_per_slice))
         return;
     DkImageView view;
     DkImageRect rect;
@@ -1612,7 +1630,8 @@ void dkp_copy_image(void *command, void *src_ptr, const DkpRegion *src_region, v
     Command *cmd = command;
     Texture *src = src_ptr;
     Texture *dst = dst_ptr;
-    if (!require(cmd, !cmd->in_pass && src && dst && src_region && dst_region) || !begin(cmd, 128))
+    if (!require(cmd, !cmd->in_pass && src && dst && src_region && dst_region) ||
+        !begin(cmd, (uint64_t)dst_region->depth * image_copy_words_per_slice))
         return;
     DkImageView src_view, dst_view;
     DkImageRect src_rect, dst_rect;

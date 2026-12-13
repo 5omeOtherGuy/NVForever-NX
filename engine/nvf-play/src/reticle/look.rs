@@ -470,7 +470,7 @@ pub fn apply(
     look: &CrosshairLook,
     spread: f32,
     colour: Color,
-    (node, fill, edge): (&mut Node, &mut Mut<BackgroundColor>, &mut Mut<Outline>),
+    (node, fill, edge): (&mut Mut<Node>, &mut Mut<BackgroundColor>, &mut Mut<Outline>),
     children: Option<&Children>,
     rings: &mut Rings,
 ) -> bool {
@@ -507,8 +507,9 @@ pub fn apply(
     true
 }
 
-/// The node's place and size for `r`, changed only where it differs.
-pub fn place(node: &mut Node, r: Rect) {
+/// The node's place and size for `r`, changed only where it differs (without
+/// triggering `Changed<Node>` when already equal).
+pub fn place(node: &mut Mut<Node>, r: Rect) {
     let want = [u(r.min.x), u(r.min.y), u(r.width()), u(r.height())];
     if [node.left, node.top, node.width, node.height] != want {
         [node.left, node.top, node.width, node.height] = want;

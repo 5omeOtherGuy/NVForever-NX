@@ -100,6 +100,7 @@ struct Memory {
     /// transforms/hierarchy/visibility did not change skip `compute_node_bounds` and
     /// `Vec<SceneNode>` rebuilding [design].
     published_models: HashMap<(u32, ModelView), PublishedModelKey>,
+    frame_counter: u32,
 }
 
 /// A node of a model file: its name, its parent's index, its local transform.
@@ -1078,7 +1079,10 @@ fn mirror_game_impl(
         flat_published,
         bounds_scratch,
         published_models,
+        frame_counter,
     } = mem;
+    *frame_counter = frame_counter.wrapping_add(1);
+    let cur_frame = *frame_counter;
     game.scene.use_separate_player_models();
     let edits = game.scene.take_targeted_edits();
     let mut dirty_refs: HashSet<u32> = HashSet::with_capacity(edits.len());
@@ -1097,6 +1101,7 @@ fn mirror_game_impl(
     // Collect watched refs and wanted vertices upfront so a single per-frame pass
     // indexes rigs, flat drops, and RefVisual roots for every ref touched this frame.
     let mut watched: Vec<FormId> = game.scene.watched().collect();
+    let explicit_watched_count = watched.len();
     // The player's and created references' trees, every frame from the first, when the
     // load order's scripts use NIF block functions; a load order without them walks
     // only the watched trees (docs/design/nif-blocks.md, #2133, #5247).
@@ -1458,8 +1463,13 @@ fn mirror_game_impl(
     // set's first reads of the player, of Doc's copy and of the pistol, #2132]. Any other
     // reference is told from the frame after a script first asks about it. A game whose
     // scripts never use them walks no tree here.
-    let placed_particle_refs: HashSet<u32> = particles.as_deref().map(crate::particles::placed_ref_set).unwrap_or_default();
-    for r in watched {
+    let placed_particle_refs: HashSet<u32> = if watched.is_empty() {
+        HashSet::new()
+    } else {
+        particles.as_deref().map(crate::particles::placed_ref_set).unwrap_or_default()
+    };
+    for (watched_idx, r) in watched.into_iter().enumerate() {
+        let explicit_watch = watched_idx < explicit_watched_count;
         if let Some(model) = index.drawn_flat(r.0) {
             if flat_published.get(&r.0).is_some_and(|(m, rev)| m == model && *rev == *flat_revision)
                 && game.scene.has_tree(r, ModelView::Reference)
@@ -1495,6 +1505,24 @@ fn mirror_game_impl(
             if nodes.get(root).is_err() {
                 published_models.remove(&(r.0, view));
                 game.scene.forget_model(r, view);
+                continue;
+            }
+            #[cfg(target_os = "horizon")]
+            if (!explicit_watch || (r == FormId::PLAYER_REF && !game.scene.tells_created_trees()))
+                && !dirty_refs.contains(&r.0)
+                && (cur_frame & 3) != 0
+                && published_models.get(&(r.0, view)).is_some_and(|k| k.root == root)
+                && game.scene.has_tree(r, view)
+            {
+                continue;
+            }
+            #[cfg(target_os = "horizon")]
+            if r == FormId::PLAYER_REF
+                && !game.scene.tells_created_trees()
+                && !dirty_refs.contains(&r.0)
+                && published_models.get(&(r.0, view)).is_some_and(|k| k.root == root)
+                && game.scene.has_tree(r, view)
+            {
                 continue;
             }
             // A player rig's root is told in the reference's own frame (its position and

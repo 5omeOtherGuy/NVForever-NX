@@ -2930,6 +2930,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         if benchmarking {
             app.insert_resource(nvf_play::BenchmarkRun);
         }
+        if let Some(r) = residents.as_ref() {
+            app.insert_resource(nvf_play::sim::SharedRefs(r.refs()));
+        }
         app.add_plugins(nvf_play::PlayPlugin(data))
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
             // Seamless doors' render side: the staged place, its swap (#5771).

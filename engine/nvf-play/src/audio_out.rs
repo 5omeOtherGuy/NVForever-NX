@@ -340,12 +340,19 @@ struct Gain {
     batch_frames: u64,
     heard_pending: u64,
     audible_pending: u64,
+    /// Bumped whenever a new source may have been attached to this category's mixer.
+    activity: Option<Arc<AtomicU64>>,
+    seen_activity: u64,
+    /// True after an entire block produced pure silence with no new activity; lets
+    /// `MixBus::fill` skip 96k/s per-sample MPMC polling on idle categories.
+    silent: bool,
 }
 
 impl Gain {
-    fn new(inner: MixerSource, volumes: SoundVolumes, category: SoundCategory) -> Gain {
+    fn new(inner: MixerSource, volumes: SoundVolumes, category: SoundCategory, activity: Option<Arc<AtomicU64>>) -> Gain {
         let seen_gen = volumes.0.gen.load(Ordering::Acquire);
         let now = volumes.gain(category);
+        let seen_activity = activity.as_ref().map_or(0, |a| a.load(Ordering::Acquire));
         Gain {
             inner,
             volumes,
@@ -359,6 +366,9 @@ impl Gain {
             batch_frames: 0,
             heard_pending: 0,
             audible_pending: 0,
+            activity,
+            seen_activity,
+            silent: false,
         }
     }
 
@@ -374,6 +384,43 @@ impl Gain {
             self.audible_pending = 0;
         }
         self.batch_frames = 0;
+    }
+    #[inline]
+    fn refresh_target(&mut self) {
+        let g = self.volumes.0.gen.load(Ordering::Relaxed);
+        if g != self.seen_gen {
+            let g = self.volumes.0.gen.load(Ordering::Acquire);
+            self.seen_gen = g;
+            self.target = self.volumes.gain(self.category);
+        }
+    }
+
+    #[inline]
+    fn next_frame(&mut self) -> (f32, f32) {
+        let s0 = self.inner.next().unwrap_or(0.0);
+        let s1 = self.inner.next().unwrap_or(0.0);
+        let diff = self.target - self.now;
+        let (o0, o1) = if diff == 0.0 {
+            (s0 * self.now, s1 * self.now)
+        } else {
+            let step = ease_step();
+            self.now += diff.clamp(-step, step);
+            let o0 = s0 * self.now;
+            let diff2 = self.target - self.now;
+            if diff2 != 0.0 {
+                self.now += diff2.clamp(-step, step);
+            }
+            (o0, s1 * self.now)
+        };
+        let heard = s0.abs() > HEARD || s1.abs() > HEARD;
+        let audible = o0.abs() > HEARD || o1.abs() > HEARD;
+        self.heard_pending += u64::from(heard);
+        self.audible_pending += u64::from(audible);
+        self.batch_frames += 1;
+        if self.batch_frames >= GAIN_METER_BATCH {
+            self.flush_meters();
+        }
+        (o0, o1)
     }
 }
 
@@ -667,6 +714,10 @@ pub struct AudioOut {
     mixer: Mixer,
     /// Each category's mixer, in [`SoundCategory::ALL`]'s order, playing into `mixer`.
     categories: [Mixer; 5],
+    /// Activity counters bumped when a mixer handle is handed out so idle mixers skip
+    /// per-sample polling on the audio thread until new work arrives.
+    base_activity: Arc<AtomicU64>,
+    cat_activity: [Arc<AtomicU64>; 5],
     watcher: Sender<Command>,
     stats: Arc<Stats>,
     /// The mix bus the watcher's device (or drain) pulls.
@@ -678,11 +729,13 @@ pub struct AudioOut {
 impl AudioOut {
     /// The mixer sounds play into (it outlives any device).
     pub fn mixer(&self) -> &Mixer {
+        self.base_activity.fetch_add(1, Ordering::Release);
         &self.mixer
     }
 
     /// The mixer a category's sounds play into.
     pub fn category_mixer(&self, c: SoundCategory) -> &Mixer {
+        self.cat_activity[c.index()].fetch_add(1, Ordering::Release);
         &self.categories[c.index()]
     }
 
@@ -696,14 +749,20 @@ impl AudioOut {
     fn new(volumes: &SoundVolumes) -> (AudioOut, std::sync::mpsc::Receiver<Command>) {
         let new_mixer = || rodio::mixer::mixer(NonZero::new(CHANNELS).unwrap(), NonZero::new(RATE).unwrap());
         let (mixer, source) = new_mixer();
-        let categories = SoundCategory::ALL.map(|c| {
+        let base_activity = Arc::new(AtomicU64::new(0));
+        let cat_activity: [Arc<AtomicU64>; 5] = std::array::from_fn(|_| Arc::new(AtomicU64::new(0)));
+        let mut cat_mixers: Vec<Mixer> = Vec::with_capacity(5);
+        let mut cat_gains: Vec<Gain> = Vec::with_capacity(5);
+        for (i, c) in SoundCategory::ALL.into_iter().enumerate() {
             let (m, s) = new_mixer();
-            mixer.add(Gain::new(s, volumes.clone(), c));
-            m
-        });
+            cat_mixers.push(m);
+            cat_gains.push(Gain::new(s, volumes.clone(), c, Some(cat_activity[i].clone())));
+        }
+        let categories: [Mixer; 5] = cat_mixers.try_into().ok().unwrap();
+        let gains: [Gain; 5] = cat_gains.try_into().ok().unwrap();
         let (tx, rx) = channel();
-        let bus = Arc::new(Mutex::new(MixBus::new(source)));
-        (AudioOut { mixer, categories, watcher: tx, stats: Arc::new(Stats::default()), bus, muted: false }, rx)
+        let bus = Arc::new(Mutex::new(MixBus::with_categories(source, gains, Some(base_activity.clone()))));
+        (AudioOut { mixer, categories, base_activity, cat_activity, watcher: tx, stats: Arc::new(Stats::default()), bus, muted: false }, rx)
     }
 
     /// Takes `samples` (even) from the bus at once, as the drain does without a device:
@@ -863,6 +922,10 @@ fn measure(peak: &mut f32, over: &mut u64, s: f32) {
 /// its gain as they were.
 pub(crate) struct MixBus {
     source: MixerSource,
+    source_activity: Option<Arc<AtomicU64>>,
+    source_seen_activity: u64,
+    source_silent: bool,
+    gains: Option<[Gain; 5]>,
     limiter: Limiter,
     /// The right sample of a frame a pull of an odd number of samples stopped inside
     /// (the output pulls whole frames; kept so an odd pull loses nothing).
@@ -870,8 +933,14 @@ pub(crate) struct MixBus {
 }
 
 impl MixBus {
+    #[cfg(test)]
     fn new(source: MixerSource) -> MixBus {
-        MixBus { source, limiter: Limiter::new(), carry: None }
+        MixBus { source, source_activity: None, source_seen_activity: 0, source_silent: false, gains: None, limiter: Limiter::new(), carry: None }
+    }
+
+    fn with_categories(source: MixerSource, gains: [Gain; 5], source_activity: Option<Arc<AtomicU64>>) -> MixBus {
+        let source_seen_activity = source_activity.as_ref().map_or(0, |a| a.load(Ordering::Acquire));
+        MixBus { source, source_activity, source_seen_activity, source_silent: false, gains: Some(gains), limiter: Limiter::new(), carry: None }
     }
 
     /// `n` samples of the mix as the output gets them, each to `each`, measured into
@@ -885,9 +954,61 @@ impl MixBus {
                 left -= 1;
             }
         }
+        // Check once per block whether idle mixers received new activity; if silent and
+        // unchanged, probe a single frame at the start of the block instead of polling
+        // rodio's MPMC channel 96,000 times/sec.
+        let mut base_active = !self.source_silent;
+        if let Some(act) = &self.source_activity {
+            let cur = act.load(Ordering::Acquire);
+            if cur != self.source_seen_activity {
+                self.source_seen_activity = cur;
+                self.source_silent = false;
+                base_active = true;
+            }
+        }
+        let mut cat_active = [false; 5];
+        if let Some(gains) = self.gains.as_mut() {
+            for (i, g) in gains.iter_mut().enumerate() {
+                g.refresh_target();
+                if let Some(act) = &g.activity {
+                    let cur = act.load(Ordering::Acquire);
+                    if cur != g.seen_activity {
+                        g.seen_activity = cur;
+                        g.silent = false;
+                    }
+                }
+                cat_active[i] = !g.silent;
+            }
+        }
+        let mut base_any = false;
+        let mut cat_any = [false; 5];
+        let mut first_frame = true;
         while left > 0 {
-            let l = self.source.next().unwrap_or(0.0);
-            let r = self.source.next().unwrap_or(0.0);
+            let (mut l, mut r) = if base_active || first_frame {
+                let s0 = self.source.next().unwrap_or(0.0);
+                let s1 = self.source.next().unwrap_or(0.0);
+                if s0 != 0.0 || s1 != 0.0 {
+                    base_any = true;
+                    base_active = true;
+                }
+                (s0, s1)
+            } else {
+                (0.0, 0.0)
+            };
+            if let Some(gains) = self.gains.as_mut() {
+                for (i, g) in gains.iter_mut().enumerate() {
+                    if cat_active[i] || first_frame {
+                        let (gl, gr) = g.next_frame();
+                        if gl != 0.0 || gr != 0.0 {
+                            cat_any[i] = true;
+                            cat_active[i] = true;
+                        }
+                        l += gl;
+                        r += gr;
+                    }
+                }
+            }
+            first_frame = false;
             measure(&mut meter.pre_peak, &mut meter.pre_over, l);
             measure(&mut meter.pre_peak, &mut meter.pre_over, r);
             let (l, r, limited) = self.limiter.process(l, r);
@@ -901,6 +1022,14 @@ impl MixBus {
                 left -= 1;
             } else {
                 self.carry = Some(r);
+            }
+        }
+        if n >= 32 {
+            self.source_silent = !base_any;
+            if let Some(gains) = self.gains.as_mut() {
+                for (i, g) in gains.iter_mut().enumerate() {
+                    g.silent = !cat_any[i] && g.now == g.target;
+                }
             }
         }
     }

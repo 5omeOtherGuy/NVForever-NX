@@ -1058,6 +1058,10 @@ pub fn update_lod(
             despawn_all(&mut commands, old.entities);
         }
         let spawned = spawn_terrain(&mut commands, root, &mut lod, &mut models, chunk, key, &full);
+        if !generated {
+            let tp = lod.terrain_path(chunk);
+            models.evict_cpu_model(&tp);
+        }
         lod.terrain.insert(chunk, spawned);
         lod.terrain_rebuilds += 1;
         changed = true;
@@ -1109,6 +1113,7 @@ pub fn update_lod(
                 // for a row of squares coming into range (#1038), and one cold block
                 // could still overrun the budget below (#1048).
                 let bp = lod.block_path(sq.0, sq.1);
+                let need_cpu = key.present != 0 && !lod.pieces.contains_key(&sq);
                 // Over the budget: only ask for the model (taking a finished one in costs
                 // main-thread time too), and wait for a later frame. New squares used to
                 // skip the budget (#1038); waiting costs a little more pop-in at the
@@ -1116,7 +1121,7 @@ pub fn update_lod(
                 // block of the frame goes through whatever terrain spent above (#1058).
                 if blocks_this_frame > 0 && over_budget(rebuilt) {
                     if models.data.vfs.exists(&bp) {
-                        models.request_model_with_cpu(&bp);
+                        models.request_model_opt(&bp, need_cpu);
                     }
                     let run = lod.put_off_runs.entry(sq).or_default();
                     *run += 1;
@@ -1127,7 +1132,7 @@ pub fn update_lod(
                     waiting += 1;
                     continue;
                 }
-                let model = match models.data.vfs.exists(&bp).then(|| models.model_with_cpu_ready(&bp)) {
+                let model = match models.data.vfs.exists(&bp).then(|| models.model_ready_opt(&bp, need_cpu)) {
                     None => None,
                     Some(Some(m)) => m,
                     Some(None) => {
@@ -1150,6 +1155,9 @@ pub fn update_lod(
                     despawn_all(&mut commands, old.entities.into_iter().chain(old.pieces.into_iter().map(|(_, e)| e)));
                 }
                 let spawned = spawn_block(&mut commands, root, &mut lod, &mut models, model, sq, key, steps);
+                if need_cpu {
+                    models.evict_cpu_model(&bp);
+                }
                 lod.block_entities.insert(sq, spawned);
                 changed = true;
             }

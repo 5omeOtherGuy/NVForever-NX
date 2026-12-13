@@ -35,7 +35,7 @@
 use crate::decode::{decode_sub, DecodeCtx, SubStatus};
 use crate::encode::{encode_sub, encode_type_mapped};
 use crate::loadorder::LoadOrder;
-use crate::raw::{group_type, record_flags, visit_records, write_nodes, write_subrecords, Group, GroupHeader, Node, Record, RecordHeader, Subrecord};
+use crate::raw::{group_type, record_flags, visit_records, write_nodes, write_subrecords, Group, GroupHeader, Node, Record, RecordData, RecordHeader, Subrecord};
 use crate::schema::Schema;
 use bytes::Bytes;
 use std::cell::RefCell;
@@ -263,7 +263,7 @@ impl Writer<'_, '_> {
 fn record(mut header: RecordHeader, subs: &[Subrecord]) -> Record {
     let raw = write_subrecords(subs);
     header.data_size = raw.len() as u32;
-    Record { header, raw: Bytes::from(raw), offset: 0 }
+    Record { header, raw: RecordData::Bytes(Bytes::from(raw)), offset: 0 }
 }
 
 fn has_record(nodes: &[Node], form_id: u32) -> bool {

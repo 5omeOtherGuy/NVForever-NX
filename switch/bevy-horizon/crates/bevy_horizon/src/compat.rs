@@ -947,14 +947,19 @@ pub mod horizon_stubs {
     #[inline(never)]
     fn choose_placement(policy: super::ThreadCorePolicy) -> (Option<(i32, u64)>, u32) {
         use super::ThreadCorePolicy;
-        if policy == ThreadCorePolicy::Default {
-            return (None, 0);
-        }
         let mut process_mask = 0u64;
         let rc = unsafe { svcGetInfo(&mut process_mask, INFO_TYPE_CORE_MASK, CUR_PROCESS_HANDLE, 0) };
         let mask = process_mask & APPLICATION_CORES;
         if rc != 0 || mask == 0 {
             return (None, rc);
+        }
+        if policy == ThreadCorePolicy::Default {
+            // Keep worker threads on non-main application cores (1 and 2) so they never preempt
+            // the main simulation thread on core 0.
+            let worker_mask = mask & !0b0001u64;
+            let spread_mask = if worker_mask != 0 { worker_mask } else { mask };
+            let core = nth_core(spread_mask, NEXT_CORE.fetch_add(1, Ordering::Relaxed));
+            return (Some((core, spread_mask)), 0);
         }
         let placement = match policy {
             ThreadCorePolicy::AnyCore => (IDEAL_CORE_DONT_CARE, mask),

@@ -9,6 +9,9 @@
 # changes; patches/bevy-0.20/wgpu-hal is the reference for them.
 [patch.crates-io]
 bevy_asset = { path = "patches/bevy-0.20/bevy_asset" }
+bevy_camera = { path = "patches/bevy-0.20/bevy_camera" }
+bevy_ecs = { path = "patches/bevy-0.20/bevy_ecs" }
+bevy_ui = { path = "patches/bevy-0.20/bevy_ui" }
 # The derives' path resolution: reads `bevy` from target tables too (a console port declares it
 # with `#[cfg(target_os = "horizon")]`), otherwise every `#[derive(Component)]` panics.
 bevy_macro_utils = { path = "patches/bevy-0.20/bevy_macro_utils" }

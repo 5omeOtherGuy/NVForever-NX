@@ -33,6 +33,8 @@ mod ffi {
         pub fn envGetHeapOverrideAddr() -> *mut core::ffi::c_void;
         pub fn envGetHeapOverrideSize() -> u64;
         pub fn mallinfo() -> MallInfo;
+        pub fn __getreent() -> *mut core::ffi::c_void;
+        pub fn _sbrk_r(reent: *mut core::ffi::c_void, increment: isize) -> *mut core::ffi::c_void;
         /// The malloc heap's bounds, set by libnx's `__libnx_initheap`; `sbrk` hands out memory
         /// between them. NVK lowers `fake_heap_end` to take GPU memory from the top of the heap
         /// (see [`super::heap_end`]), so read it with [`super::heap_limit`].
@@ -52,12 +54,59 @@ mod ffi {
             gpu_fallbacks: *mut u64,
         );
     }
+
+    #[cfg(all(feature = "deko3d", not(feature = "vulkan")))]
+    unsafe extern "C" {
+        pub fn bh_region_stats_ext(
+            size: *mut u64,
+            used: *mut u64,
+            gpu_used: *mut u64,
+            peak: *mut u64,
+            largest_free: *mut u64,
+            gpu_fallbacks: *mut u64,
+            cpu_fallbacks: *mut u64,
+        );
+    }
 }
 
 /// `fake_heap_end` now: where `sbrk`, and with it malloc, has to stop. NVK lowers and raises it
 /// while the app runs, so it's read with a volatile load.
 pub(crate) fn heap_limit() -> usize {
     unsafe { core::ptr::read_volatile(&raw const ffi::fake_heap_end) as usize }
+}
+
+/// Captures before the output lock is taken. Native snapshots take their existing locks
+/// separately; counters and heap bounds can change between reads. All sizes are bytes.
+pub(crate) fn write_allocation_failure(out: &mut impl core::fmt::Write, size: usize, align: usize, op: &str) -> core::fmt::Result {
+    let (thread_pointer, tls_tp) = crate::compat::horizon_stubs::thread_pointers();
+    let info = unsafe { ffi::mallinfo() };
+    let brk = unsafe { ffi::_sbrk_r(ffi::__getreent(), 0) } as usize;
+    let limit = heap_limit();
+    #[cfg(any(feature = "vulkan", feature = "deko3d"))]
+    let (mut span, mut region) = (0u64, RegionBlocks::default());
+    #[cfg(feature = "vulkan")]
+    unsafe {
+        ffi::nouveau_horizon_region_stats(&mut span, &mut region.used, &mut region.peak, &mut region.gpu_fallbacks);
+    }
+    #[cfg(all(feature = "deko3d", not(feature = "vulkan")))]
+    unsafe {
+        ffi::bh_region_stats_ext(
+            &mut span, &mut region.used, &mut region.gpu_used, &mut region.peak,
+            &mut region.largest_free, &mut region.gpu_fallbacks, &mut region.cpu_fallbacks,
+        );
+    }
+    write!(out,
+        "[AllocationFailure] size={size} align={align} op={op} tpidr_el0={thread_pointer:#x} tls_tp={tls_tp:#x} snapshots=approx \
+         arena={} uordblks={} fordblks={} ordblks={} keepcost={} heap_end={limit:#x} brk={brk:#x} heap_left={}",
+        info.arena, info.uordblks, info.fordblks, info.ordblks, info.keepcost, limit.saturating_sub(brk),
+    )?;
+    #[cfg(any(feature = "vulkan", feature = "deko3d"))]
+    write!(out, " region_span={span} region_used={} region_peak={} gpu_fallbacks={}", region.used, region.peak, region.gpu_fallbacks)?;
+    #[cfg(all(feature = "deko3d", not(feature = "vulkan")))]
+    write!(out, " region_gpu={} region_max_free={} cpu_fallbacks={}", region.gpu_used, region.largest_free, region.cpu_fallbacks)?;
+    #[cfg(all(feature = "small_block_cache", not(feature = "top_down_alloc")))]
+    write!(out, " cache_approx={:?}", crate::cached_malloc::cache_stats())?;
+    Ok(())
 }
 
 /// libnx `svc.h`.
@@ -209,21 +258,53 @@ pub(crate) struct MallocFigures {
     holes: usize,
     /// The top-down region at the top of the heap, free runs in it included.
     region: u64,
-    #[cfg(feature = "vulkan")]
+    #[cfg(any(feature = "vulkan", feature = "deko3d"))]
     region_blocks: RegionBlocks,
     #[cfg(feature = "top_down_alloc")]
     rust: crate::allocator::Figures,
 }
 
-/// The region's blocks, from `nouveau_horizon_region_stats`.
-#[cfg(feature = "vulkan")]
+/// The region's blocks, from `nouveau_horizon_region_stats` or `bh_region_stats_ext`.
+#[cfg(any(feature = "vulkan", feature = "deko3d"))]
 #[derive(Default)]
 struct RegionBlocks {
     /// Bytes in blocks, GPU and Rust's, now and at the most.
     used: u64,
+    #[cfg(all(feature = "deko3d", not(feature = "vulkan")))]
+    gpu_used: u64,
     peak: u64,
+    #[cfg(all(feature = "deko3d", not(feature = "vulkan")))]
+    largest_free: u64,
     /// GPU blocks the region couldn't place, which came from malloc.
     gpu_fallbacks: u64,
+    #[cfg(all(feature = "deko3d", not(feature = "vulkan")))]
+    cpu_fallbacks: u64,
+}
+
+pub fn ram_mb() -> (u64, u64) {
+    // O(1) snapshot avoiding newlib's `mallinfo()`, which takes `__malloc_lock` and
+    // linearly walks all free chunks (5-20 ms stalls every 2 s once fragmented).
+    const MB: u64 = 1024 * 1024;
+    let total = heap_size();
+    let brk = unsafe { ffi::_sbrk_r(ffi::__getreent(), 0) } as usize;
+    let limit = heap_limit();
+    let free_at_top = limit.saturating_sub(brk) as u64;
+    #[cfg(all(feature = "deko3d", not(feature = "vulkan")))]
+    let region_free = {
+        let (mut span, mut used, mut gpu, mut peak, mut lf, mut gf, mut cf) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        unsafe { ffi::bh_region_stats_ext(&mut span, &mut used, &mut gpu, &mut peak, &mut lf, &mut gf, &mut cf) };
+        span.saturating_sub(used)
+    };
+    #[cfg(feature = "vulkan")]
+    let region_free = {
+        let (mut span, mut used, mut peak, mut gf) = (0u64, 0u64, 0u64, 0u64);
+        unsafe { ffi::nouveau_horizon_region_stats(&mut span, &mut used, &mut peak, &mut gf) };
+        span.saturating_sub(used)
+    };
+    #[cfg(not(any(feature = "vulkan", feature = "deko3d")))]
+    let region_free = 0u64;
+    let free = free_at_top.saturating_add(region_free).min(total);
+    (total / MB, free / MB)
 }
 
 impl MallocFigures {
@@ -244,6 +325,22 @@ impl MallocFigures {
             };
             blocks
         };
+        #[cfg(all(feature = "deko3d", not(feature = "vulkan")))]
+        let region_blocks = {
+            let (mut extent, mut blocks) = (0u64, RegionBlocks::default());
+            unsafe {
+                ffi::bh_region_stats_ext(
+                    &mut extent,
+                    &mut blocks.used,
+                    &mut blocks.gpu_used,
+                    &mut blocks.peak,
+                    &mut blocks.largest_free,
+                    &mut blocks.gpu_fallbacks,
+                    &mut blocks.cpu_fallbacks,
+                )
+            };
+            blocks
+        };
         Self {
             in_use: info.uordblks,
             taken: info.arena,
@@ -252,7 +349,7 @@ impl MallocFigures {
                 + info.keepcost as u64,
             holes: info.fordblks.saturating_sub(info.keepcost),
             region,
-            #[cfg(feature = "vulkan")]
+            #[cfg(any(feature = "vulkan", feature = "deko3d"))]
             region_blocks,
             #[cfg(feature = "top_down_alloc")]
             rust: crate::allocator::figures(),
@@ -288,8 +385,21 @@ impl core::fmt::Display for MallocFigures {
                 )?;
                 write!(f, ", {:.1} MiB at the most", mib(blocks.peak))?;
             }
+            #[cfg(all(feature = "deko3d", not(feature = "vulkan")))]
+            {
+                let blocks = &self.region_blocks;
+                write!(
+                    f,
+                    ", {:.1} MiB of it in blocks ({:.1} MiB GPU, {:.1} MiB Rust, max_free {:.1} MiB), {:.1} MiB at the most",
+                    mib(blocks.used),
+                    mib(blocks.gpu_used),
+                    mib(blocks.used.saturating_sub(blocks.gpu_used)),
+                    mib(blocks.largest_free),
+                    mib(blocks.peak),
+                )?;
+            }
         }
-        #[cfg(feature = "vulkan")]
+        #[cfg(any(feature = "vulkan", feature = "deko3d"))]
         if self.region_blocks.gpu_fallbacks != 0 {
             write!(
                 f,
@@ -358,6 +468,8 @@ impl core::fmt::Display for MallocFigures {
                 write!(f, "; the small-block cache is off (BH_ALLOC_CACHE=0)")?;
             }
         }
+        #[cfg(all(feature = "small_block_cache", not(feature = "top_down_alloc")))]
+        write!(f, "; cache_approx={:?}", crate::cached_malloc::cache_stats())?;
         Ok(())
     }
 }

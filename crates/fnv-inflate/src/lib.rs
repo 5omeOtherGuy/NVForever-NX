@@ -13,7 +13,58 @@
 //! original compressed bytes to stay byte-identical.
 
 use flate2::{Decompress, FlushDecompress, Status};
+use std::cell::RefCell;
 use std::io::{self, BufReader, Read};
+use std::ops::{Deref, DerefMut};
+
+thread_local! {
+    static RAW_DECOMPRESS: RefCell<Option<Decompress>> = const { RefCell::new(None) };
+}
+
+/// Thread-local reusable raw DEFLATE decoder. Each `Decompress::new(false)` allocates a ~47.5 KiB
+/// 64-byte-aligned zlib-rs state; reusing and resetting it per thread avoids repeated aligned
+/// allocations while keeping nested/reentrant callers independent.
+struct RawDecompress(Option<Decompress>);
+
+impl RawDecompress {
+    fn acquire() -> Self {
+        let cached = RAW_DECOMPRESS
+            .try_with(|slot| slot.try_borrow_mut().ok().and_then(|mut s| s.take()))
+            .ok()
+            .flatten();
+        let mut d = cached.unwrap_or_else(|| Decompress::new(false));
+        d.reset(false);
+        Self(Some(d))
+    }
+}
+
+impl Deref for RawDecompress {
+    type Target = Decompress;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("RawDecompress active until drop")
+    }
+}
+
+impl DerefMut for RawDecompress {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_mut().expect("RawDecompress active until drop")
+    }
+}
+
+impl Drop for RawDecompress {
+    fn drop(&mut self) {
+        if let Some(d) = self.0.take() {
+            let _ = RAW_DECOMPRESS.try_with(|slot| {
+                if let Ok(mut s) = slot.try_borrow_mut() {
+                    if s.is_none() {
+                        *s = Some(d);
+                    }
+                }
+            });
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InflateError {
@@ -60,7 +111,7 @@ pub fn inflate_raw(input: &[u8], size_hint: usize, limit: usize) -> Result<(Vec<
     // One byte of headroom past `limit` distinguishes "exactly limit" from "more".
     let hard = limit.saturating_add(1);
     let mut out: Vec<u8> = Vec::with_capacity(cap.min(hard));
-    let mut d = Decompress::new(false);
+    let mut d = RawDecompress::acquire();
     loop {
         if out.len() == out.capacity() {
             let grow = out.capacity().max(4096).min(hard - out.len());
@@ -68,7 +119,7 @@ pub fn inflate_raw(input: &[u8], size_hint: usize, limit: usize) -> Result<(Vec<
         }
         let (in_before, out_before) = (d.total_in(), d.total_out());
         let status = d
-            .decompress_vec(&input[d.total_in() as usize..], &mut out, FlushDecompress::None)
+            .decompress_vec(&input[in_before as usize..], &mut out, FlushDecompress::None)
             .map_err(corrupt)?;
         if out.len() > limit {
             return Err(InflateError::OutputLimit);
@@ -183,7 +234,7 @@ pub fn zlib_prefix(reader: &mut impl Read, out: &mut [u8]) -> Result<(), Inflate
     read(&mut header)?;
     check_zlib_header(header)?;
 
-    let mut decoder = Decompress::new(false);
+    let mut decoder = RawDecompress::acquire();
     let mut byte = [0];
     let mut pending = false;
     loop {
@@ -381,5 +432,94 @@ mod tests {
     fn detects_truncation() {
         let z = zlib_store(b"abcdef");
         assert!(zlib_decompress(&z[..z.len() - 6], None).is_err());
+    }
+
+    #[test]
+    fn reused_decoder_recovers_after_errors() {
+        let valid = zlib_store(b"recovery check payload");
+        assert!(zlib_decompress(&[0x78, 0x01, 0x03, 0x02, 0, 0], None).is_err());
+        assert_eq!(zlib_decompress(&valid, Some(22)).unwrap(), b"recovery check payload");
+
+        let trunc = zlib_store(b"abcdef");
+        assert!(zlib_decompress(&trunc[..trunc.len() - 6], None).is_err());
+        assert_eq!(zlib_decompress(&valid, Some(22)).unwrap(), b"recovery check payload");
+
+        assert!(inflate_raw(&valid[2..], 4, 4).is_err());
+        assert_eq!(zlib_decompress(&valid, Some(22)).unwrap(), b"recovery check payload");
+    }
+
+    #[test]
+    fn reentrant_prefix_while_decoder_active() {
+        // Large enough (> 4096 B BufReader buffer) that underlying `read()` is called again
+        // after the 2-byte header has been parsed and `RawDecompress::acquire()` is active.
+        let outer_data: Vec<u8> = (0u32..32 * 1024).map(|i| (i.wrapping_mul(31) % 251) as u8).collect();
+        let outer_stream = zlib_store(&outer_data);
+        let inner_data: Vec<u8> = (0u32..256).map(|i| ((i * 17 + 5) % 251) as u8).collect();
+        let inner_stream = zlib_store(&inner_data);
+
+        struct ReentrantReader<'a> {
+            outer: &'a [u8],
+            inner_stream: &'a [u8],
+            inner_len: usize,
+            reads: usize,
+            slot_empty_during_second_read: bool,
+            nested_full: Option<Vec<u8>>,
+            nested_prefix: Option<Vec<u8>>,
+        }
+
+        impl Read for ReentrantReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.reads += 1;
+                if self.reads == 2 {
+                    self.slot_empty_during_second_read =
+                        RAW_DECOMPRESS.with(|slot| slot.borrow().is_none());
+                    self.nested_full =
+                        Some(zlib_decompress(self.inner_stream, Some(self.inner_len)).unwrap());
+                    let mut nested_out = vec![0u8; 64];
+                    let mut nested_reader = self.inner_stream;
+                    zlib_prefix(&mut nested_reader, &mut nested_out).unwrap();
+                    self.nested_prefix = Some(nested_out);
+                }
+                self.outer.read(buf)
+            }
+        }
+
+        let mut reader = ReentrantReader {
+            outer: &outer_stream,
+            inner_stream: &inner_stream,
+            inner_len: inner_data.len(),
+            reads: 0,
+            slot_empty_during_second_read: false,
+            nested_full: None,
+            nested_prefix: None,
+        };
+        let mut outer_out = vec![0u8; 12 * 1024];
+        zlib_prefix(&mut reader, &mut outer_out).unwrap();
+
+        assert!(reader.reads >= 3, "expected multiple refills, got {}", reader.reads);
+        assert!(reader.slot_empty_during_second_read, "outer decoder must be checked out during refill");
+        assert_eq!(reader.nested_full.as_deref(), Some(inner_data.as_slice()));
+        assert_eq!(reader.nested_prefix.as_deref(), Some(&inner_data[..64]));
+        assert_eq!(outer_out, outer_data[..outer_out.len()]);
+        assert!(RAW_DECOMPRESS.with(|slot| slot.borrow().is_some()));
+    }
+
+    #[test]
+    fn concurrent_threads_inflate_independently() {
+        let handles: Vec<_> = (0..8u8)
+            .map(|t| {
+                std::thread::spawn(move || {
+                    let payload: Vec<u8> = (0..4096).map(|i| t.wrapping_add((i % 251) as u8)).collect();
+                    let stream = zlib_store(&payload);
+                    for _ in 0..32 {
+                        let out = zlib_decompress(&stream, Some(payload.len())).unwrap();
+                        assert_eq!(out, payload);
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
     }
 }

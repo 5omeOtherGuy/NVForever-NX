@@ -1231,7 +1231,7 @@ pub struct GameData {
     /// The radiation markers (placed references with XRAD) by the space they are in: a
     /// worldspace, or an interior cell (`crate::radiation`).
     pub radiation_markers: HashMap<FormId, Vec<crate::radiation::RadMarker>>,
-    pub(crate) placed_actors_by_cell: HashMap<FormId, Vec<FormId>>,
+    pub placed_actors_by_cell: HashMap<FormId, Vec<FormId>>,
     /// CLAS DATA "Buys/Sells and Services" flags by class (`crate::services`)
     /// [documented: xEdit wbDefinitionsFNV.pas CLAS DATA, after the four tag skills and
     /// the class flags].
@@ -1665,6 +1665,9 @@ const UNIT_SIGS: &[&[u8; 4]] = &[b"SCPT", b"QUST", b"INFO", b"PACK", b"TERM", b"
 
 /// Winning records read at a time while [`GameData::build`] takes them in [engineering
 /// choice: a few tens of MB of reads, enough work per slice for every core].
+#[cfg(target_os = "horizon")]
+const READ_SLICE: usize = 2_048;
+#[cfg(not(target_os = "horizon"))]
 const READ_SLICE: usize = 16_384;
 
 /// Whether [`read_one`] finds script units in the record: a [`UNIT_SIGS`] type, or a
@@ -1777,7 +1780,7 @@ pub type Fields = Vec<([u8; 4], Json)>;
 
 pub struct RecordFields {
     schema: Schema,
-    records: HashMap<FormId, (Record, OnceLock<Fields>)>,
+    records: HashMap<FormId, (Record, OnceLock<Box<Fields>>)>,
 }
 
 impl RecordFields {
@@ -1789,7 +1792,7 @@ impl RecordFields {
     /// winning record of a [`FIELD_SIGS`] type.
     pub fn get(&self, form: &FormId) -> Option<&Fields> {
         let (r, fields) = self.records.get(form)?;
-        Some(fields.get_or_init(|| numeric_fields(&self.schema, r)))
+        Some(fields.get_or_init(|| Box::new(numeric_fields(&self.schema, r))))
     }
 
     /// How many records there are (decoded or not).
@@ -2013,12 +2016,49 @@ impl GameData {
         // Each form is listed once, so any sort gives this one order.
         winners.par_sort_unstable_by_key(|w| w.0);
         clock.lap(&format!("{} winning records listed and sorted", winners.len()));
-        let mut unit_reads: Vec<(u32, Box<Read>)> = winners
-            .par_iter()
-            .filter(|w| if long_way { carries_units_copying(w.2) } else { carries_units(w.2) })
-            .map(|&(g, pi, r)| (g, Box::new(read_one(lo, schema, &param_types, g, pi, r))))
-            .collect();
-        clock.lap(&format!("{} records with script units read", unit_reads.len()));
+        // Stream unit-carrying records in bounded chunks, decoding and stripping unused
+        // source/bytecode immediately instead of holding ~40k Box<Read> structs (~200 MiB)
+        // across source_compile and world loading.
+        let mut unit_record_count = 0usize;
+        let mut unit_read_issues = fnv_script::unit::ReadIssues::default();
+        let mut compiled: Vec<Compiled> = Vec::new();
+        {
+            let unit_winners: Vec<(u32, usize, &Record)> = winners
+                .iter()
+                .copied()
+                .filter(|w| if long_way { carries_units_copying(w.2) } else { carries_units(w.2) })
+                .collect();
+            unit_record_count = unit_winners.len();
+            for chunk in unit_winners.chunks(READ_SLICE) {
+                let batch: Vec<(Vec<Compiled>, fnv_script::unit::ReadIssues)> = chunk
+                    .par_iter()
+                    .map(|&(_g, pi, r)| {
+                        let mut issues = fnv_script::unit::ReadIssues::default();
+                        let plugin = &lo.plugins[pi].name;
+                        let to_global = |l: u32| lo.to_global(pi, l);
+                        let raw_units = read_record(r, plugin, &to_global, schema, &mut issues);
+                        let mut out = Vec::with_capacity(raw_units.len());
+                        for unit in raw_units {
+                            let dec = decode(&unit.bytes, &table);
+                            let raw = dec.report.raw_total();
+                            let mut c = Compiled::new(unit, dec.program, raw);
+                            #[cfg(target_os = "horizon")]
+                            if !crate::source_compile::needs_compile(&c, &table) {
+                                c.unit.source = None;
+                                c.unit.bytes = Vec::new();
+                            }
+                            out.push(c);
+                        }
+                        (out, issues)
+                    })
+                    .collect();
+                for (mut cs, iss) in batch {
+                    unit_read_issues.merge(iss);
+                    compiled.append(&mut cs);
+                }
+            }
+        }
+        clock.lap(&format!("{unit_record_count} records with script units read and {} units decoded", compiled.len()));
         let item_order: HashMap<FormId, (u8, u32)> = lo
             .index
             .iter()
@@ -2181,21 +2221,7 @@ impl GameData {
             nif_block_scripts: OnceLock::new(),
             story_reads: OnceLock::new(),
         };
-        // Decode every unit once.
-        let mut all_units: Vec<ScriptUnit> = Vec::new();
-        for (_, r) in &mut unit_reads {
-            all_units.append(&mut r.units);
-        }
-        let unit_count = all_units.len();
-        let compiled: Vec<Compiled> = all_units
-            .into_par_iter()
-            .map(|unit| {
-                let dec = decode(&unit.bytes, &d.table);
-                let raw = dec.report.raw_total();
-                Compiled::new(unit, dec.program, raw)
-            })
-            .collect();
-        clock.lap(&format!("{unit_count} units decoded"));
+        d.read_issues.merge(unit_read_issues);
         // By owner, not by [`UnitOwner::label`]: two owners have one label only when they are
         // equal [design: the label prints every field], so a lookup finds the same unit
         // without writing out a label for every record.
@@ -2219,14 +2245,18 @@ impl GameData {
         // The units picked for it compile while the records are read: the loop below reads
         // of a unit only what `source_compile::apply` leaves alone.
         let table = std::mem::take(&mut d.table);
-        if long_way {
+        let run_sequential = long_way || cfg!(target_os = "horizon");
+        if run_sequential {
             let recompiled = crate::source_compile::compile_picked(lo, schema, &table, &units);
             d.source_units.extend(crate::source_compile::apply(&mut units, recompiled, &mut d.issues));
+            #[cfg(target_os = "horizon")]
+            for c in &mut units {
+                c.unit.source = None;
+                c.unit.bytes = Vec::new();
+            }
         }
         let recompiled = std::thread::scope(|scope| {
-            let compile = scope.spawn(|| if long_way { crate::source_compile::Recompiled::none() } else { crate::source_compile::compile_picked(lo, schema, &table, &units) });
-            // In form order, as one list read all at once was.
-            let mut unit_reads: HashMap<u32, Box<Read>> = unit_reads.into_iter().collect();
+            let compile = scope.spawn(|| if run_sequential { crate::source_compile::Recompiled::none() } else { crate::source_compile::compile_picked(lo, schema, &table, &units) });
             // The reads run a slice at a time inside the loop below: their time is summed here,
             // and the rest of the loop's is the taking in.
             let read_time = std::cell::Cell::new(std::time::Duration::ZERO);
@@ -2236,17 +2266,14 @@ impl GameData {
                 let read: Vec<Option<Box<Read>>> = slice
                     .par_iter()
                     .map(|&(g, pi, r)| {
-                        if unit_reads.contains_key(&g) {
-                            return None;
-                        }
-                        (long_way || !reads_nothing(r)).then(|| Box::new(read_one(lo, schema, &param_types, g, pi, r)))
+                        (long_way || !reads_nothing(r)).then(|| Box::new(read_one(lo, schema, &param_types, g, pi, r, false)))
                     })
                     .collect();
                 read_time.set(read_time.get() + read_start.elapsed());
                 let move_start = std::time::Instant::now();
                 // `None`: nothing read ([`reads_nothing`]).
                 let taken: Vec<(FormId, [u8; 4], Option<Box<Read>>)> =
-                    slice.iter().zip(read).map(|(&(g, _, r), read)| (FormId(g), r.header.sig, read.or_else(|| unit_reads.remove(&g)))).collect();
+                    slice.iter().zip(read).map(|(&(g, _, r), read)| (FormId(g), r.header.sig, read)).collect();
                 move_time.set(move_time.get() + move_start.elapsed());
                 taken
             });
@@ -2528,6 +2555,11 @@ impl GameData {
         });
         d.table = table;
         d.source_units.extend(crate::source_compile::apply(&mut units, recompiled, &mut d.issues));
+        #[cfg(target_os = "horizon")]
+        for c in &mut units {
+            c.unit.source = None;
+            c.unit.bytes = Vec::new();
+        }
         d.units = units;
         clock.lap("source compile results put in");
         for stages in d.need_stages.values_mut() {
@@ -3015,7 +3047,7 @@ fn topic_lines(lo: &LoadOrder) -> TopicLines {
     (lines, dial, first_plugin, cover_navms)
 }
 
-fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usize, r: &Record) -> Read {
+fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usize, r: &Record, read_units: bool) -> Read {
     let mut out = Read::default();
     let sig = r.header.sig;
     let subs = match r.subrecords() {
@@ -3221,7 +3253,7 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
         _ => {}
     }
     // A patrol point's result script (REFR with XPPA) is a unit too.
-    if UNIT_SIGS.contains(&&sig) || (&sig == b"REFR" && subs.iter().any(|s| &s.sig == b"XPPA")) {
+    if read_units && (UNIT_SIGS.contains(&&sig) || (&sig == b"REFR" && subs.iter().any(|s| &s.sig == b"XPPA"))) {
         let plugin = &lo.plugins[pi].name;
         let to_global = |l: u32| lo.to_global(pi, l);
         out.units = read_record(r, plugin, &to_global, schema, &mut out.read_issues);
@@ -4201,7 +4233,7 @@ mod reads_nothing_tests {
         let lo = LoadOrder::new(&plugins).unwrap();
         let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
         for r in &lo.records[0] {
-            let read = read_one(&lo, &schema, &ParamTypes::default(), r.header.form_id, 0, r);
+            let read = read_one(&lo, &schema, &ParamTypes::default(), r.header.form_id, 0, r, true);
             f(r, format!("{read:?}"));
         }
     }

@@ -3571,8 +3571,8 @@ impl Plugin for VatsModePlugin {
             .add_systems(Startup, spawn_marks)
             .add_systems(Update, read_keys.after(PlaySet::Input).after(crate::control::enforce_locks).after(crate::player::encumbered_walks).before(PlaySet::Physics))
             .add_systems(Update, update.in_set(PlaySet::Activation).in_set(VatsUpdate).before(crate::combat::fire))
-            .add_systems(Update, (draw_marks, draw_labels, draw_previews.after(crate::tiles::vats_menu::write_system)).after(PlaySet::Activation))
-            .add_systems(Last, report);
+            .add_systems(Update, (draw_marks, draw_labels, draw_previews.after(crate::tiles::vats_menu::write_system)).after(PlaySet::Activation).run_if(|v: Res<VatsMode>| v.phase != Phase::Off || v.is_changed()))
+            .add_systems(Last, report.run_if(|v: Res<VatsMode>| v.phase != Phase::Off || v.is_changed()));
     }
 }
 

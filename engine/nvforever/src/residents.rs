@@ -1734,6 +1734,8 @@ const STAGED_ARRIVAL_BUDGET: std::time::Duration = std::time::Duration::from_mil
 
 #[derive(Resource)]
 pub struct Residents {
+    /// The placed-reference table built once and shared with `SimState` in `--play`.
+    refs: &'static RefTable,
     /// The game state of the package choice without `--play`.
     own: Option<Box<Game<'static>>>,
     core: Core,
@@ -1753,6 +1755,11 @@ pub struct Residents {
 /// Standalone packages own their simulation; in play mode `SimState` owns it
 /// [design: `drive`]. Shared by drawing and prefetch so neither selects a stale world.
 impl Residents {
+    /// The shared `RefTable` built for residents (reused by `SimState` in `--play`).
+    pub fn refs(&self) -> &'static RefTable {
+        self.refs
+    }
+
     /// A game places actor `id` itself from now on, here: its AI does not walk it until
     /// [`Residents::release_pose`] (a darts opponent, `darts_world.rs`) [design].
     pub fn hold_pose(&mut self, id: u32, pose: RemotePose) {
@@ -2113,7 +2120,7 @@ impl Residents {
             startup.push((true, format!("test aid {START_PLACE_AID}=0: the start's residents are drawn after its loading screen, {SPAWNS_PER_FRAME} a frame")));
         }
         let start = StartPlacing { on: under_screen, game_frames: 0, placed: 0, told: false };
-        Ok(Residents { own, core, remote: None, all, started: false, warned: false, startup, start })
+        Ok(Residents { refs, own, core, remote: None, all, started: false, warned: false, startup, start })
     }
 
     /// The named references the cell streamer must leave to this module (with `all` it

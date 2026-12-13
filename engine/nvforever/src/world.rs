@@ -645,11 +645,17 @@ fn stream_cells(
     }
 
     // Read ahead the cells up to one step beyond the loaded ones (worker threads).
+    // On Horizon (4 GB RAM), restrict read-ahead to the loaded radius `r` so 24 unloaded
+    // outer-ring cells don't pin hundreds of MiB of TerrainPrep meshes and models in RAM.
     let now = time.elapsed_secs_f64();
     let tile = terrain.settings.tile;
     {
         let _span = info_span!("world::cell_read_ahead").entered();
-        read_ahead(world, streamer, centre, r + 1, tile, models);
+        #[cfg(target_os = "horizon")]
+        let ahead_ring = r;
+        #[cfg(not(target_os = "horizon"))]
+        let ahead_ring = r + 1;
+        read_ahead(world, streamer, centre, ahead_ring, tile, models);
     }
 
     // Cells under way first, nearest first.
@@ -1497,6 +1503,9 @@ pub fn read_ahead_under_hold(
     }
     let g = bevy_to_game(cam.translation());
     let centre = streamer.arrival.unwrap_or_else(|| cell_of(g.x, g.y));
+    #[cfg(target_os = "horizon")]
+    let ring = streamer.radius;
+    #[cfg(not(target_os = "horizon"))]
     let ring = streamer.radius + 1;
     read_ahead(&world, &mut streamer, centre, ring, terrain.tile, &mut models);
     let ahead = &mut streamer.ahead;

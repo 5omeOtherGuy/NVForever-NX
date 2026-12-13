@@ -168,6 +168,9 @@ pub struct GameConfig {
     /// interval is about 10 seconds [documented: GECK wiki, How Are Packages Evaluated].
     #[serde(default)]
     pub package_interval: Option<f64>,
+    /// Maximum number of delayed (>= 1s) quest scripts to run in a single frame.
+    #[serde(default)]
+    pub quest_scripts_per_frame: Option<usize>,
     /// A Goodbye line the player chooses closes the conversation at once and the actor
     /// finishes it in the world (`Game::say_farewell`, issue #1606). Off (the default):
     /// the line is said in the conversation and holds the player like the lines before
@@ -193,7 +196,7 @@ fn yes() -> bool {
 
 impl Default for GameConfig {
     fn default() -> Self {
-        GameConfig { frame_seconds: 1.0 / 60.0, strict: false, trace_locals: false, seed: 0, max_steps: 100_000, modal_message_boxes: true, package_interval: None, goodbye_at_once: false, answer_ok_boxes: false, resolve_scripted_dismemberment: false }
+        GameConfig { frame_seconds: 1.0 / 60.0, strict: false, trace_locals: false, seed: 0, max_steps: 100_000, modal_message_boxes: true, package_interval: None, quest_scripts_per_frame: None, goodbye_at_once: false, answer_ok_boxes: false, resolve_scripted_dismemberment: false }
     }
 }
 
@@ -1698,6 +1701,14 @@ impl ExtraIndex {
     }
 }
 
+#[derive(Default)]
+struct ActiveScriptCache {
+    cells: BTreeSet<FormId>,
+    placed_doors: Vec<FormId>,
+    placed_game_mode: Vec<(FormId, FormId)>,
+    placed_menu_mode: Vec<(FormId, FormId)>,
+}
+
 pub struct Game<'a> {
     pub data: &'a GameData,
     pub(crate) code_mod_events: Option<crate::code_mod::State>,
@@ -2368,6 +2379,7 @@ pub struct Game<'a> {
     pub form_lists: BTreeMap<FormId, Vec<FormId>>,
     pub loaded_cells: BTreeSet<FormId>,
     pub(crate) placed_effect_actors: Option<crate::abilities::PlacedEffectActors<'a>>,
+    active_script_cache: Option<ActiveScriptCache>,
     /// Scripted references a script moved (they may have left their authored cell).
     pub moved: BTreeSet<FormId>,
     /// References other than the player that a script put somewhere (MoveTo or a door) since the
@@ -3692,6 +3704,7 @@ impl<'a> Game<'a> {
             form_lists: BTreeMap::new(),
             loaded_cells: BTreeSet::new(),
             placed_effect_actors: None,
+            active_script_cache: None,
             moved: BTreeSet::new(),
             teleported: BTreeSet::new(),
             rotations: BTreeMap::new(),
@@ -6493,7 +6506,7 @@ impl<'a> Game<'a> {
         // A replication guest leaves the story's quests to the host (`Game::story_plugins`),
         // except those its own scripts started (`Game::guest_own_quests`).
         let story = if self.world_logic_off { self.story_plugins.clone() } else { Vec::new() };
-        let due: Vec<(FormId, FormId)> = self
+        let due = self
             .quests
             .iter_mut()
             .filter(|(_, s)| scripts && s.running)
@@ -6504,9 +6517,20 @@ impl<'a> Game<'a> {
                 let counter = if in_menu { &mut s.since_menu_run } else { &mut s.since_run };
                 *counter += dt;
                 let delay = crate::quest::effective_delay(s.delay, Some(def));
-                (*counter + 1e-9 >= delay).then_some((*q, script))
+                (*counter + 1e-9 >= delay).then_some((*q, script, delay, *counter - delay))
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let due: Vec<(FormId, FormId)> = match self.cfg.quest_scripts_per_frame {
+            Some(budget) => {
+                let (quick, mut slow): (Vec<_>, Vec<_>) = due.into_iter().partition(|d| d.2 < 1.0);
+                slow.sort_by(|a, b| b.3.total_cmp(&a.3).then(a.0.cmp(&b.0)));
+                slow.truncate(budget.max(1));
+                let mut all: Vec<_> = quick.into_iter().chain(slow).collect();
+                all.sort_by_key(|d| d.0);
+                all.into_iter().map(|d| (d.0, d.1)).collect()
+            }
+            None => due.into_iter().map(|d| (d.0, d.1)).collect(),
+        };
         // A menu opened during this frame's GameMode holds the rest of it.
         let held = |g: &Game| !in_menu && g.time_held();
         for (q, script) in due {
@@ -6526,34 +6550,149 @@ impl<'a> Game<'a> {
             }
             self.run_event(key, script, ev, subject, RunCtx { quest: Some(q), ..Default::default() });
         }
-        let mut active = if scripts && world_logic { self.active_refs() } else { Vec::new() };
-        // A guest's doctor runs here while it sees to the guest (`crate::coop_services`).
         let own = if scripts && guest_timers { self.guest_own_refs_due(dt) } else { Vec::new() };
-        for r in &own {
-            if !active.contains(r) {
-                active.push(*r);
-            }
-        }
-        // Doors opened or closed since the last frame, by anyone (OnOpen, OnClose).
-        self.watch_doors(&active);
-        for r in active {
-            if held(self) {
-                break;
-            }
-            // Not placed by the engine yet (`Game::scripts_held`).
-            if self.scripts_held.contains(&r) {
-                continue;
-            }
-            let Some(script) = self.ref_script(r) else { continue };
-            if self.data.script(script).is_some_and(|u| u.has_block(ev)) && !self.host_runs_script_of(r, ev) {
-                let key = InstKey::Ref { reference: r };
-                if !in_menu {
-                    self.mark_run(key, Some(script));
+        if scripts && world_logic && self.other.scripts.is_empty() {
+            let needs_rebuild = self
+                .active_script_cache
+                .as_ref()
+                .is_none_or(|c| c.cells != self.loaded_cells);
+            if needs_rebuild {
+                let mut placed_refs: Vec<FormId> = Vec::with_capacity(self.loaded_cells.len() * 8);
+                for c in &self.loaded_cells {
+                    if let Some(v) = self.data.scripted_by_cell.get(c) {
+                        placed_refs.extend_from_slice(v);
+                    }
                 }
-                let own_ref = own.contains(&r);
-                self.guest_service += u32::from(own_ref);
-                self.run_event(key, script, ev, subject, RunCtx { self_ref: Some(r), ..Default::default() });
-                self.guest_service -= u32::from(own_ref);
+                placed_refs.sort_unstable();
+                placed_refs.dedup();
+                let mut placed_doors = Vec::new();
+                let mut placed_game_mode = Vec::new();
+                let mut placed_menu_mode = Vec::new();
+                for r in placed_refs {
+                    let Some(script) = self.ref_script(r) else { continue };
+                    let Some(unit) = data.script(script) else { continue };
+                    if (unit.has_block(event::ON_OPEN) || unit.has_block(event::ON_CLOSE))
+                        && functions::base_of(self, r).and_then(|b| data.sig(b)).as_ref()
+                            == Some(b"DOOR")
+                    {
+                        placed_doors.push(r);
+                    }
+                    if unit.has_block(event::GAME_MODE) {
+                        placed_game_mode.push((r, script));
+                    }
+                    if unit.has_block(event::MENU_MODE) {
+                        placed_menu_mode.push((r, script));
+                    }
+                }
+                self.active_script_cache = Some(ActiveScriptCache {
+                    cells: self.loaded_cells.clone(),
+                    placed_doors,
+                    placed_game_mode,
+                    placed_menu_mode,
+                });
+            }
+
+            let mut door_candidates: Vec<FormId> = Vec::new();
+            let mut run_list: Vec<(FormId, FormId)> = Vec::new();
+            if let Some(cache) = self.active_script_cache.as_ref() {
+                for &r in &cache.placed_doors {
+                    if self.cell_of(r).is_some_and(|c| self.loaded_cells.contains(&c))
+                        && self.world.peek(r).is_none_or(|s| !s.deleted())
+                    {
+                        door_candidates.push(r);
+                    }
+                }
+                let src = if in_menu { &cache.placed_menu_mode } else { &cache.placed_game_mode };
+                for &(r, script) in src {
+                    if self.cell_of(r).is_some_and(|c| self.loaded_cells.contains(&c))
+                        && self.world.peek(r).is_none_or(|s| !s.deleted())
+                    {
+                        run_list.push((r, script));
+                    }
+                }
+            }
+            for &r in &self.moved {
+                if !self.cell_of(r).is_some_and(|c| self.loaded_cells.contains(&c))
+                    || self.world.peek(r).is_some_and(|s| s.deleted())
+                {
+                    continue;
+                }
+                let Some(script) = self.ref_script(r) else { continue };
+                let Some(unit) = data.script(script) else { continue };
+                if (unit.has_block(event::ON_OPEN) || unit.has_block(event::ON_CLOSE))
+                    && functions::base_of(self, r).and_then(|b| data.sig(b)).as_ref() == Some(b"DOOR")
+                {
+                    door_candidates.push(r);
+                }
+                if unit.has_block(ev) {
+                    run_list.push((r, script));
+                }
+            }
+            for &r in &own {
+                let Some(script) = self.ref_script(r) else { continue };
+                let Some(unit) = data.script(script) else { continue };
+                if (unit.has_block(event::ON_OPEN) || unit.has_block(event::ON_CLOSE))
+                    && functions::base_of(self, r).and_then(|b| data.sig(b)).as_ref()
+                        == Some(b"DOOR")
+                {
+                    door_candidates.push(r);
+                }
+                if unit.has_block(ev) {
+                    run_list.push((r, script));
+                }
+            }
+            door_candidates.sort_unstable();
+            door_candidates.dedup();
+            self.watch_doors(&door_candidates);
+            run_list.sort_unstable_by_key(|&(r, _)| r);
+            run_list.dedup_by_key(|(r, _)| *r);
+            for (r, script) in run_list {
+                if held(self) {
+                    break;
+                }
+                if self.scripts_held.contains(&r) {
+                    continue;
+                }
+                if !self.host_runs_script_of(r, ev) {
+                    let key = InstKey::Ref { reference: r };
+                    if !in_menu {
+                        self.mark_run(key, Some(script));
+                    }
+                    let own_ref = own.contains(&r);
+                    self.guest_service += u32::from(own_ref);
+                    self.run_event(key, script, ev, subject, RunCtx { self_ref: Some(r), ..Default::default() });
+                    self.guest_service -= u32::from(own_ref);
+                }
+            }
+        } else {
+            let mut active = if scripts && world_logic { self.active_refs() } else { Vec::new() };
+            // A guest's doctor runs here while it sees to the guest (`crate::coop_services`).
+            for r in &own {
+                if !active.contains(r) {
+                    active.push(*r);
+                }
+            }
+            // Doors opened or closed since the last frame, by anyone (OnOpen, OnClose).
+            self.watch_doors(&active);
+            for r in active {
+                if held(self) {
+                    break;
+                }
+                // Not placed by the engine yet (`Game::scripts_held`).
+                if self.scripts_held.contains(&r) {
+                    continue;
+                }
+                let Some(script) = self.ref_script(r) else { continue };
+                if self.data.script(script).is_some_and(|u| u.has_block(ev)) && !self.host_runs_script_of(r, ev) {
+                    let key = InstKey::Ref { reference: r };
+                    if !in_menu {
+                        self.mark_run(key, Some(script));
+                    }
+                    let own_ref = own.contains(&r);
+                    self.guest_service += u32::from(own_ref);
+                    self.run_event(key, script, ev, subject, RunCtx { self_ref: Some(r), ..Default::default() });
+                    self.guest_service -= u32::from(own_ref);
+                }
             }
         }
         let holder = FormId::PLAYER_REF;
@@ -8038,16 +8177,17 @@ impl<'a> Game<'a> {
     /// Scripted references now in `cells` and not deleted, disabled ones included, in
     /// FormID order: those placed there that stayed, and those moved or created there.
     fn scripted_refs_in(&self, cells: &BTreeSet<FormId>) -> Vec<FormId> {
-        let mut out: BTreeSet<FormId> = BTreeSet::new();
+        let mut out: Vec<FormId> = Vec::with_capacity(cells.len() * 8 + self.moved.len());
         for c in cells {
             if let Some(v) = self.data.scripted_by_cell.get(c) {
-                out.extend(v.iter().copied());
+                out.extend_from_slice(v);
             }
         }
         out.extend(self.moved.iter().copied());
-        out.into_iter()
-            .filter(|&r| self.cell_of(r).is_some_and(|c| cells.contains(&c)) && self.world.peek(r).is_none_or(|s| !s.deleted()))
-            .collect()
+        out.sort_unstable();
+        out.dedup();
+        out.retain(|&r| self.cell_of(r).is_some_and(|c| cells.contains(&c)) && self.world.peek(r).is_none_or(|s| !s.deleted()));
+        out
     }
 
     /// Actors placed in `cell` that are scripted only through their template

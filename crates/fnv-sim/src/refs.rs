@@ -144,27 +144,9 @@ pub struct Primitive {
 /// wiki GetFormFlag] (docs/spec-notes/cells-refs.md §2).
 pub const INACCESSIBLE: u32 = 0x100;
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct PlacedRef {
-    pub id: FormId,
-    #[serde(serialize_with = "ser_sig")]
-    pub sig: [u8; 4],
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct PlacedRefExtra {
     pub edid: Option<String>,
-    pub base: FormId,
-    /// The reference's parent cell: the cell whose group stores it, except that a
-    /// reference stored in a worldspace's persistent cell belongs to the exterior cell
-    /// containing its position (see `stored_in`).
-    pub cell: Option<FormId>,
-    /// The cell whose children group stores the winning definition.
-    pub stored_in: Option<FormId>,
-    /// Load-order index of the plugin whose definition won.
-    pub plugin: u8,
-    pub flags: u32,
-    /// Found in a cell's persistent-children group.
-    pub in_persistent_group: bool,
-    pub pos: [f32; 3],
-    pub rot: [f32; 3],
-    pub scale: Option<f32>,
     /// XCNT: stack size of an item reference.
     pub count: Option<i32>,
     /// XAMT Ammo Type and XAMC Ammo Count of a placed weapon [documented: xEdit REFR]:
@@ -177,7 +159,6 @@ pub struct PlacedRef {
     pub owner: Option<FormId>,
     pub lock: Option<Lock>,
     pub teleport: Option<Teleport>,
-    pub enable_parent: Option<EnableParent>,
     pub linked: Option<FormId>,
     /// XPRD: seconds an actor waits at this patrol point before going on to the next
     /// linked one [documented: xEdit patrol data; GECK wiki, Idle Markers "Idle Time"].
@@ -191,8 +172,6 @@ pub struct PlacedRef {
     /// wbDefinitionsFNV.pas REFR, "Map Marker Reputation"].
     #[serde(skip)]
     pub marker_reputation: Option<FormId>,
-    /// ONAM "Open by Default" (doors) [documented: xEdit wbDefinitionsFNV.pas REFR].
-    pub open_by_default: bool,
     /// XPRM, when it is a box or a sphere (not written to JSON: the tools' output
     /// stays as it was).
     #[serde(skip)]
@@ -200,11 +179,6 @@ pub struct PlacedRef {
     /// XAPR, one per parent (not written to JSON).
     #[serde(skip)]
     pub activate_parents: Vec<ActivateParent>,
-    /// XAPD "Parent Activate Only": only its activate parents set it off; the player
-    /// cannot activate it by hand [documented: xEdit; hypothesis: what the flag does,
-    /// traps.md §2] (not written to JSON).
-    #[serde(skip)]
-    pub parent_activate_only: bool,
     /// XATO Activation Prompt: the text under the crosshair in place of the action
     /// (docs/spec-notes/cells-refs.md §3) (not written to JSON).
     #[serde(skip)]
@@ -233,6 +207,96 @@ pub struct PlacedRef {
     /// XRDO: a radio station's broadcast. Not written to JSON.
     #[serde(skip)]
     pub radio: Option<RadioData>,
+}
+
+impl PlacedRefExtra {
+    pub fn is_empty(&self) -> bool {
+        self.edid.is_none()
+            && self.count.is_none()
+            && self.ammo.is_none()
+            && self.health.is_none()
+            && self.owner.is_none()
+            && self.lock.is_none()
+            && self.teleport.is_none()
+            && self.linked.is_none()
+            && self.patrol_idle.is_none()
+            && self.patrol_topic.is_none()
+            && self.merchant_container.is_none()
+            && self.marker_reputation.is_none()
+            && self.primitive.is_none()
+            && self.activate_parents.is_empty()
+            && self.prompt.is_none()
+            && self.radiation.is_none()
+            && self.radius.is_none()
+            && self.encounter_zone.is_none()
+            && self.level_modifier.is_none()
+            && self.map_marker.is_none()
+            && self.radio.is_none()
+    }
+}
+
+static EMPTY_EXTRA: PlacedRefExtra = PlacedRefExtra {
+    edid: None,
+    count: None,
+    ammo: None,
+    health: None,
+    owner: None,
+    lock: None,
+    teleport: None,
+    linked: None,
+    patrol_idle: None,
+    patrol_topic: None,
+    merchant_container: None,
+    marker_reputation: None,
+    primitive: None,
+    activate_parents: Vec::new(),
+    prompt: None,
+    radiation: None,
+    radius: None,
+    encounter_zone: None,
+    level_modifier: None,
+    map_marker: None,
+    radio: None,
+};
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PlacedRef {
+    pub id: FormId,
+    #[serde(serialize_with = "ser_sig")]
+    pub sig: [u8; 4],
+    pub base: FormId,
+    /// The reference's parent cell: the cell whose group stores it, except that a
+    /// reference stored in a worldspace's persistent cell belongs to the exterior cell
+    /// containing its position (see `stored_in`).
+    pub cell: Option<FormId>,
+    /// The cell whose children group stores the winning definition.
+    pub stored_in: Option<FormId>,
+    /// Load-order index of the plugin whose definition won.
+    pub plugin: u8,
+    pub flags: u32,
+    /// Found in a cell's persistent-children group.
+    pub in_persistent_group: bool,
+    /// ONAM "Open by Default" (doors) [documented: xEdit wbDefinitionsFNV.pas REFR].
+    pub open_by_default: bool,
+    /// XAPD "Parent Activate Only": only its activate parents set it off; the player
+    /// cannot activate it by hand [documented: xEdit; hypothesis: what the flag does,
+    /// traps.md §2] (not written to JSON).
+    #[serde(skip)]
+    pub parent_activate_only: bool,
+    pub pos: [f32; 3],
+    pub rot: [f32; 3],
+    pub scale: Option<f32>,
+    pub enable_parent: Option<EnableParent>,
+    #[serde(flatten)]
+    pub extra: Option<Box<PlacedRefExtra>>,
+}
+
+impl std::ops::Deref for PlacedRef {
+    type Target = PlacedRefExtra;
+    #[inline]
+    fn deref(&self) -> &PlacedRefExtra {
+        self.extra.as_deref().unwrap_or(&EMPTY_EXTRA)
+    }
 }
 
 impl PlacedRef {
@@ -352,35 +416,25 @@ impl RefTable {
                 format!("{} 0x{fid:08X}", lo.plugins[pi as usize].name)
             });
         }
-        let mut ids: Vec<(u32, &RefEntry)> = Vec::with_capacity(ix.refs.len());
+        let mut work: Vec<(usize, u64, u32, &RefEntry, &Record)> = Vec::with_capacity(ix.refs.len());
         for (&fid, e) in &ix.refs {
             if REF_SIGS.contains(&&e.sig) {
-                ids.push((fid, e));
+                if let Some(d) = lo.index.get(&fid).and_then(|v| v.last()) {
+                    let (pi, r) = (d.plugin as usize, lo.records[d.plugin as usize][d.ordinal as usize]);
+                    if r.header.flags & record_flags::DELETED != 0 {
+                        t.deleted += 1;
+                    } else {
+                        work.push((pi, r.offset, fid, e, r));
+                    }
+                }
             } else {
                 t.issues.note(&format!("{}: placed type not simulated", String::from_utf8_lossy(&e.sig)), || {
                     format!("0x{fid:08X}")
                 });
             }
         }
-        ids.sort_unstable_by_key(|x| x.0);
-        let loaded: Vec<(Option<PlacedRef>, bool, Issues)> = ids
-            .par_iter()
-            .map(|&(fid, e)| {
-                let mut issues = Issues::default();
-                let Some(d) = lo.index.get(&fid).and_then(|v| v.last()) else {
-                    return (None, false, issues);
-                };
-                let (pi, r) = (d.plugin as usize, lo.records[d.plugin as usize][d.ordinal as usize]);
-                if r.header.flags & record_flags::DELETED != 0 {
-                    return (None, true, issues);
-                }
-                let pr = load_ref(lo, schema, pi, FormId(fid), r, FormId(e.cell), e.persistent, &mut issues).map(|mut pr| {
-                    pr.base = FormId(ix.resolve_base(fid, pr.base.0));
-                    pr
-                });
-                (pr, false, issues)
-            })
-            .collect();
+        // Sequential plugin/offset order avoids page-cache thrashing during decoding.
+        work.sort_unstable_by_key(|x| (x.0, x.1));
         for c in ix.cells.values() {
             if let Some(e) = &c.edid {
                 t.cell_edids.insert(e.to_ascii_lowercase(), FormId(c.form_id));
@@ -406,36 +460,58 @@ impl RefTable {
                 t.world_persistent.insert(FormId(*w), FormId(c));
             }
         }
-        for (pr, deleted, issues) in loaded {
-            t.issues.merge(issues);
-            t.deleted += deleted as u64;
-            if let Some(mut pr) = pr {
-                // A reference stored in a worldspace's persistent cell belongs to the
-                // exterior cell that contains it. [observed in game: GetParentCell of the
-                // persistent door 0x00103E69, asked outdoors, is Goodsprings 0x000DAEBB
-                // (grid -18,0 containing its position), not the persistent cell]
-                if let Some(c) = pr.cell.filter(|c| persistent_cells.contains(c)) {
-                    match t.exterior_cell_at(c, pr.pos) {
-                        Some(grid) => pr.cell = Some(grid),
-                        None => t.issues.note("persistent exterior reference outside every grid cell", || {
-                            format!("{} at ({}, {})", pr.id, pr.pos[0], pr.pos[1])
-                        }),
+        const CHUNK: usize = 8192;
+        for chunk in work.chunks(CHUNK) {
+            let loaded: Vec<(Option<PlacedRef>, Issues)> = chunk
+                .par_iter()
+                .map(|&(pi, _off, fid, e, r)| {
+                    let mut issues = Issues::default();
+                    let pr = load_ref(lo, schema, pi, FormId(fid), r, FormId(e.cell), e.persistent, &mut issues).map(|mut pr| {
+                        pr.base = FormId(ix.resolve_base(fid, pr.base.0));
+                        pr
+                    });
+                    (pr, issues)
+                })
+                .collect();
+            for (pr, issues) in loaded {
+                t.issues.merge(issues);
+                if let Some(mut pr) = pr {
+                    // A reference stored in a worldspace's persistent cell belongs to the
+                    // exterior cell that contains it. [observed in game: GetParentCell of the
+                    // persistent door 0x00103E69, asked outdoors, is Goodsprings 0x000DAEBB
+                    // (grid -18,0 containing its position), not the persistent cell]
+                    if let Some(c) = pr.cell.filter(|c| persistent_cells.contains(c)) {
+                        match t.exterior_cell_at(c, pr.pos) {
+                            Some(grid) => pr.cell = Some(grid),
+                            None => t.issues.note("persistent exterior reference outside every grid cell", || {
+                                format!("{} at ({}, {})", pr.id, pr.pos[0], pr.pos[1])
+                            }),
+                        }
                     }
+                    if let Some(e) = &pr.edid {
+                        t.edids.insert(e.to_ascii_lowercase(), pr.id);
+                    }
+                    if let Some(c) = pr.cell {
+                        t.by_cell.entry(c).or_default().push(pr.id);
+                    }
+                    if let Some(m) = pr.merchant_container {
+                        t.merchant_containers.entry(m).or_default().push(pr.id);
+                    }
+                    for p in &pr.activate_parents {
+                        t.activate_children.entry(p.reference).or_default().push((pr.id, p.delay));
+                    }
+                    t.refs.insert(pr.id, pr);
                 }
-                if let Some(e) = &pr.edid {
-                    t.edids.insert(e.to_ascii_lowercase(), pr.id);
-                }
-                if let Some(c) = pr.cell {
-                    t.by_cell.entry(c).or_default().push(pr.id);
-                }
-                if let Some(m) = pr.merchant_container {
-                    t.merchant_containers.entry(m).or_default().push(pr.id);
-                }
-                for p in &pr.activate_parents {
-                    t.activate_children.entry(p.reference).or_default().push((pr.id, p.delay));
-                }
-                t.refs.insert(pr.id, pr);
             }
+        }
+        for v in t.by_cell.values_mut() {
+            v.sort_unstable();
+        }
+        for v in t.merchant_containers.values_mut() {
+            v.sort_unstable();
+        }
+        for v in t.activate_children.values_mut() {
+            v.sort_unstable_by_key(|x| x.0);
         }
         t
     }
@@ -641,33 +717,20 @@ fn load_ref(
             pop_in: v.get("flags").is_some_and(|f| has_flag(f, "Pop In")),
         })
     });
-    Some(PlacedRef {
-        id,
-        sig: r.header.sig,
+    let extra = PlacedRefExtra {
         edid: first(&d, b"EDID").and_then(text),
-        base,
-        cell: Some(cell),
-        stored_in: Some(cell),
-        plugin: pi as u8,
-        flags: r.header.flags,
-        in_persistent_group,
-        pos: pos.unwrap_or_default(),
-        rot: rot.unwrap_or_default(),
-        scale: first(&d, b"XSCL").and_then(serde_json::Value::as_f64).map(|s| s as f32),
         count: first(&d, b"XCNT").and_then(serde_json::Value::as_i64).map(|c| c as i32),
         ammo: fid(first(&d, b"XAMT"), "XAMT", issues).map(|a| (a, first(&d, b"XAMC").and_then(serde_json::Value::as_i64).unwrap_or(0) as i32)).filter(|a| a.1 > 0),
         health: first(&d, b"XHLP").and_then(serde_json::Value::as_f64).map(|h| h as f32),
         owner: fid(first(&d, b"XOWN"), "XOWN", issues),
         lock,
         teleport,
-        enable_parent,
         linked: fid(first(&d, b"XLKR"), "XLKR", issues),
         patrol_idle: first(&d, b"XPRD").and_then(|v| v.as_f64()).map(|x| x as f32),
         // The map marker's TNAM decodes as a struct, the patrol topic as a FormID.
         patrol_topic: if d.iter().any(|x| &x.sig == b"XPPA") { all(&d, b"TNAM").find(|v| v.is_string()).and_then(|v| fid(Some(v), "TNAM", issues)) } else { None },
         merchant_container: fid(first(&d, b"XMRC"), "XMRC", issues),
         marker_reputation: fid(first(&d, b"WMI1"), "WMI1", issues),
-        open_by_default: first(&d, b"ONAM").is_some(),
         primitive: first(&d, b"XPRM").and_then(|v| {
             let sphere = match v.get("type").and_then(|t| t.as_str()) {
                 Some("Box") => false,
@@ -679,7 +742,6 @@ fn load_ref(
         activate_parents: all(&d, b"XAPR")
             .filter_map(|v| Some(ActivateParent { reference: fid(v.get("reference"), "XAPR", issues)?, delay: num(v, "delay").unwrap_or(0.0) as f32 }))
             .collect(),
-        parent_activate_only: first(&d, b"XAPD").is_some_and(truthy),
         prompt: first(&d, b"XATO").and_then(text).filter(|t| !t.trim().is_empty()),
         radiation: first(&d, b"XRAD").and_then(serde_json::Value::as_f64).map(|x| x as f32),
         radius: first(&d, b"XRDS").and_then(serde_json::Value::as_f64).map(|x| x as f32),
@@ -695,6 +757,23 @@ fn load_ref(
             static_percent: num(v, "static_percentage").unwrap_or(0.0) as f32,
             position_ref: fid(v.get("position_reference"), "XRDO", issues),
         }),
+    };
+    Some(PlacedRef {
+        id,
+        sig: r.header.sig,
+        base,
+        cell: Some(cell),
+        stored_in: Some(cell),
+        plugin: pi as u8,
+        flags: r.header.flags,
+        in_persistent_group,
+        open_by_default: first(&d, b"ONAM").is_some(),
+        parent_activate_only: first(&d, b"XAPD").is_some_and(truthy),
+        pos: pos.unwrap_or_default(),
+        rot: rot.unwrap_or_default(),
+        scale: first(&d, b"XSCL").and_then(serde_json::Value::as_f64).map(|s| s as f32),
+        enable_parent,
+        extra: (!extra.is_empty()).then(|| Box::new(extra)),
     })
 }
 

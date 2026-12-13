@@ -14,6 +14,7 @@ pub mod edit;
 pub mod encode;
 pub mod inventory;
 pub mod loadorder;
+pub mod paged;
 pub mod plugin;
 pub mod raw;
 pub mod schema;

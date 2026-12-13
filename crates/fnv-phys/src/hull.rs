@@ -373,10 +373,7 @@ impl Shape for Hull {
     }
 
     fn as_polygonal_feature_map(&self) -> Option<(&dyn PolygonalFeatureMap, Real)> {
-        match &self.geometry {
-            HullGeometry::Tapered(shape) => shape.as_polygonal_feature_map(),
-            HullGeometry::Polyhedron { .. } => Some((self as &dyn PolygonalFeatureMap, 0.0)),
-        }
+        Some((self as &dyn PolygonalFeatureMap, 0.0))
     }
 
     fn feature_normal_at_point(&self, subshape: SubShapeId, feature: FeatureId, point: Vector) -> Option<Vector> {

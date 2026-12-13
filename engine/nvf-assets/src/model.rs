@@ -1511,8 +1511,13 @@ impl ModelCtx<'_> {
     /// for here the first time). For callers that can wait a few frames instead of
     /// reading and parsing a large file in one (`nvforever::lod` object blocks).
     pub fn model_with_cpu_ready(&mut self, path: &str) -> Option<Option<Arc<PreparedModel>>> {
+        self.model_ready_opt(path, true)
+    }
+
+    /// Like [`Self::model_with_cpu_ready`], choosing whether to keep CPU mesh copies.
+    pub fn model_ready_opt(&mut self, path: &str, keep_cpu: bool) -> Option<Option<Arc<PreparedModel>>> {
         let path = fnv_vfs::normalize(path);
-        let key = model_key(&path, true, false, &[]);
+        let key = model_key(&path, keep_cpu, false, &[]);
         if let Some(m) = self.cache.map.get(&key) {
             return Some(m.clone());
         }
@@ -1520,7 +1525,7 @@ impl ModelCtx<'_> {
             return Some(self.take_in(key, f));
         }
         if !self.cache.fetching.contains_key(&key) {
-            self.fetch(key, path, true, Vec::new(), &mut None);
+            self.fetch(key, path, keep_cpu, Vec::new(), &mut None);
         }
         None
     }
@@ -1528,12 +1533,26 @@ impl ModelCtx<'_> {
     /// Ask a worker thread for [`Self::model_with_cpu`]'s model unless it is prepared or
     /// under way; nothing is taken in here.
     pub fn request_model_with_cpu(&mut self, path: &str) {
+        self.request_model_opt(path, true);
+    }
+
+    /// Like [`Self::request_model_with_cpu`], choosing whether to keep CPU mesh copies.
+    pub fn request_model_opt(&mut self, path: &str, keep_cpu: bool) {
         let path = fnv_vfs::normalize(path);
-        let key = model_key(&path, true, false, &[]);
+        let key = model_key(&path, keep_cpu, false, &[]);
         let c = &self.cache;
         if !(c.map.contains_key(&key) || c.fetched.contains_key(&key) || c.fetching.contains_key(&key)) {
-            self.fetch(key, path, true, Vec::new(), &mut None);
+            self.fetch(key, path, keep_cpu, Vec::new(), &mut None);
         }
+    }
+
+    /// Drop a `keep_cpu = true` entry from [`ModelCache`] once its derived GPU meshes have
+    /// been created, freeing its CPU-side vertex/index copies immediately.
+    pub fn evict_cpu_model(&mut self, path: &str) {
+        let path = fnv_vfs::normalize(path);
+        let key = model_key(&path, true, false, &[]);
+        self.cache.map.remove(&key);
+        self.cache.fetched.remove(&key);
     }
 
     /// Like [`Self::model`], drawn with the first-person form of each texture that has

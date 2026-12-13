@@ -513,6 +513,12 @@ pub struct PhysWorld {
     /// Hit-volume colliders written since the last refresh or step: (collider, actor body,
     /// pose on the body), placed by `flush_hit_volumes` / `flush_hit_volumes_fast`.
     pub(crate) hitvol_pending: Vec<(ColliderHandle, RigidBodyHandle, Pose)>,
+    /// Keyframed bodies moved by `pose_ref_object` since the last refresh/step, eligible for
+    /// fast BVH leaf updates without a full zero-dt Rapier step.
+    pub(crate) transform_pending: Vec<RigidBodyHandle>,
+    /// Non-keyframed transform changes (e.g. collider enable/disable or teleports) that require
+    /// a full query refresh.
+    pub(crate) transform_needs_full: bool,
     /// [`Stats::solver_us`], milliseconds.
     pub(crate) solver_ms: [f64; 6],
     /// [`Stats::step_cores`].
@@ -585,6 +591,8 @@ impl PhysWorld {
             standalone_hit_volumes: true,
             hitvol_colliders_changed: false,
             hitvol_pending: Vec::new(),
+            transform_pending: Vec::new(),
+            transform_needs_full: false,
             solver_ms: [0.0; 6],
             step_cores: Default::default(),
             before: Default::default(),
@@ -848,6 +856,7 @@ impl PhysWorld {
         }
         body.set_position(p, true);
         self.before.forget(b);
+        self.transform_pending.push(b);
         self.mark_dirty(DirtyBy::Transform);
         true
     }
@@ -879,6 +888,7 @@ impl PhysWorld {
             }
         }
         if n > 0 {
+            self.transform_needs_full = true;
             self.mark_dirty(DirtyBy::Transform);
         }
         n
@@ -1096,6 +1106,7 @@ impl PhysWorld {
             }
         }
         self.before.forget(b);
+        self.transform_needs_full = true;
         self.mark_dirty(DirtyBy::Transform);
         true
     }
@@ -1169,6 +1180,7 @@ impl PhysWorld {
         self.struck.push(h);
         // Drawn where it was put, not on the way there (`crate::drawn`).
         self.before.forget(h);
+        self.transform_needs_full = true;
         self.mark_dirty(DirtyBy::Transform);
     }
 
@@ -1208,6 +1220,8 @@ impl PhysWorld {
         self.dirty_by = 0;
         self.dirty = false;
         self.hitvol_colliders_changed = false;
+        self.transform_pending.clear();
+        self.transform_needs_full = false;
         self.new_bodies.clear();
         self.struck.clear();
         // The positive step consumed the old changes. Keep any marks/new bodies
@@ -1262,8 +1276,51 @@ impl PhysWorld {
         self.refresh_queries(by, !matches!(by, QueryConsumer::Controller | QueryConsumer::Npc));
     }
 
+    fn flush_keyframed_transforms_fast(&mut self) -> bool {
+        if self.transform_needs_full
+            || self.transform_pending.is_empty()
+            || self.w.query_pipeline_with_filter(QueryFilter::default()).bvh.is_empty()
+        {
+            return false;
+        }
+        let mut pending = std::mem::take(&mut self.transform_pending);
+        let mut ok = true;
+        for &b in &pending {
+            let Some(body) = self.w.bodies.get(b) else { continue };
+            let bp = *body.position();
+            let cols: Vec<ColliderHandle> = body.colliders().to_vec();
+            for c in cols {
+                if let Some(co) = self.w.colliders.get_mut(c) {
+                    let pose = match co.position_wrt_parent().copied() {
+                        Some(rel) => bp * rel,
+                        None => bp,
+                    };
+                    co.set_position(pose);
+                    let aabb = co.compute_broad_phase_aabb(&self.w.integration_parameters, &self.w.bodies);
+                    if !(aabb.mins.is_finite() && aabb.maxs.is_finite()) {
+                        ok = false;
+                        break;
+                    }
+                    self.w.broad_phase.set_aabb(&self.w.integration_parameters, c, aabb);
+                }
+            }
+            if !ok {
+                break;
+            }
+        }
+        if ok {
+            pending.clear();
+            self.transform_pending = pending;
+            true
+        } else {
+            self.transform_pending = pending;
+            false
+        }
+    }
+
     fn refresh_queries(&mut self, by: QueryConsumer, include_hit_volumes: bool) {
         const HITVOL: u8 = 1 << DirtyBy::HitVolume as u8;
+        const TRANSFORM: u8 = 1 << DirtyBy::Transform as u8;
         if self.dirty {
             // Controller and NPC movement ignore actor hit volumes (`combat.md §5.2`).
             // Keep them dirty for the next cast or step that needs them.
@@ -1272,20 +1329,35 @@ impl PhysWorld {
             }
             // Only when there is work: this is called before every query.
             let _span = tracing::info_span!("phys::query_refresh").entered();
-            // Hit-volume-only dirty marks (`NO_CONTACTS` capsules, standalone or attached)
-            // can update their BVH leaves directly via `BroadPhaseBvh::set_aabb` without
-            // running a full zero-dt narrow-phase and island repair pass [design].
-            if self.dirty_by == HITVOL
+            // Hit-volume and keyframed-body transform dirty marks can update their BVH
+            // leaves directly via `BroadPhaseBvh::set_aabb` without running a full zero-dt
+            // narrow-phase and island repair pass [design].
+            if (self.dirty_by & !(HITVOL | TRANSFORM)) == 0
+                && !self.transform_needs_full
                 && self.new_bodies.is_empty()
                 && self.pending_sleep.is_empty()
                 && self.struck.is_empty()
-                && self.flush_hit_volumes_fast()
             {
-                self.count_refresh(by);
-                self.dirty = false;
-                self.dirty_by = 0;
-                return;
+                let need_tf = (self.dirty_by & TRANSFORM) != 0;
+                let need_hv = include_hit_volumes && (self.dirty_by & HITVOL) != 0;
+                let tf_ok = !need_tf || self.flush_keyframed_transforms_fast();
+                let hv_ok = !need_hv || self.flush_hit_volumes_fast();
+                if tf_ok && hv_ok {
+                    self.count_refresh(by);
+                    if need_tf {
+                        self.dirty_by &= !TRANSFORM;
+                    }
+                    if need_hv {
+                        self.dirty_by &= !HITVOL;
+                    }
+                    if self.dirty_by == 0 {
+                        self.dirty = false;
+                    }
+                    return;
+                }
             }
+            self.transform_pending.clear();
+            self.transform_needs_full = false;
             self.count_refresh(by);
             // Standalone hit volumes written since the last refresh (`crate::actors`).
             self.flush_hit_volumes();
@@ -1569,6 +1641,8 @@ impl PhysWorld {
             standalone_hit_volumes: self.standalone_hit_volumes,
             hitvol_colliders_changed: self.hitvol_colliders_changed,
             hitvol_pending: self.hitvol_pending.clone(),
+            transform_pending: self.transform_pending.clone(),
+            transform_needs_full: self.transform_needs_full,
             solver_ms: self.solver_ms,
             step_cores: self.step_cores,
             before: self.before.clone(),

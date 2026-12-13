@@ -104,6 +104,8 @@ mod cached_malloc;
 pub use cached_malloc::CachedMalloc;
 #[cfg(target_os = "horizon")]
 mod memory;
+#[cfg(target_os = "horizon")]
+pub use memory::ram_mb;
 #[cfg(all(target_os = "horizon", feature = "vulkan"))]
 pub mod nvk_tune;
 #[cfg(target_os = "horizon")]
@@ -198,7 +200,10 @@ impl Plugin for HorizonPlugin {
             #[cfg(feature = "top_down_alloc")]
             allocator::configure_from_env();
             #[cfg(all(feature = "small_block_cache", not(feature = "top_down_alloc")))]
-            cached_malloc::configure_from_env();
+            {
+                cached_malloc::configure_from_env();
+                cached_malloc::register_alloc_diag_hooks();
+            }
             // ZCULL for Bevy's reversed depth, unless BEVY_HORIZON_ZCULL_DIR=less (nvk_tune.rs).
             #[cfg(feature = "vulkan")]
             nvk_tune::configure_from_env();

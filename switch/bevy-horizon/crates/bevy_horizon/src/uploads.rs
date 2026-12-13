@@ -84,9 +84,9 @@ pub struct HorizonUploadSettings {
 impl Default for HorizonUploadSettings {
     fn default() -> Self {
         Self {
-            mesh_bytes_per_frame: Some(32 * MIB),
+            mesh_bytes_per_frame: Some(16 * MIB),
             reclaim_after_bytes: Some(8 * MIB),
-            default_asset_bytes_per_frame: Some(64 * MIB),
+            default_asset_bytes_per_frame: Some(24 * MIB),
         }
     }
 }

@@ -1034,6 +1034,15 @@ fn cancel_inspect(
     }
 }
 
+#[derive(Default)]
+pub struct IdlesDriveScratch {
+    standing: HashMap<u32, Option<FormId>>,
+    seated_idlers: HashSet<u32>,
+    busy: HashMap<u32, bool>,
+    away_off: HashSet<u32>,
+    stale_gestures: HashSet<u32>,
+}
+
 /// Take the idles asked for, run the collections, start and advance what plays.
 #[allow(clippy::too_many_arguments)]
 pub fn drive(
@@ -1051,11 +1060,17 @@ pub fn drive(
     mut actors: Query<Drawn>,
     held: Query<&HeldWeapon>,
     mut holds: ResMut<IdleHolds>,
+    mut scratch: Local<IdlesDriveScratch>,
 ) {
     let dt = time.delta_secs().min(0.1);
     let st = &mut *st;
     let pi = &mut *player_idles;
-    let standing: HashMap<u32, Option<FormId>> = residents.as_deref().map(|r| r.standing().map(|s| (s.actor, s.marker)).collect()).unwrap_or_default();
+    let scratch = &mut *scratch;
+    scratch.standing.clear();
+    if let Some(r) = residents.as_deref() {
+        scratch.standing.extend(r.standing().map(|s| (s.actor, s.marker)));
+    }
+    let standing = &scratch.standing;
     // The game state: the game being played, else the residents' own.
     let (game, played) = match script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
         Some(rt) => (Some(&mut rt.game), true),
@@ -1088,11 +1103,18 @@ pub fn drive(
     // clip as a seated speaker's gestures are. The G.O.A.T. students (CG03, TTW) write
     // their tests so (`LooseSitTakingTest*`); before, only standing actors played a
     // package's idles and they fidgeted in their chairs.
-    let seated_idlers: HashSet<u32> = actors
-        .iter()
-        .map(|(_, v, ..)| v.0)
-        .filter(|a| on_furniture(game, *a) && package_of(game, *a).and_then(|p| game.package_def(&p)).is_some_and(|d| matches!(d.ty, PackageType::Find | PackageType::UseItemAt)))
-        .collect();
+    scratch.seated_idlers.clear();
+    for (_, v, ..) in &actors {
+        let a = v.0;
+        if on_furniture(game, a)
+            && package_of(game, a)
+                .and_then(|p| game.package_def(&p))
+                .is_some_and(|d| matches!(d.ty, PackageType::Find | PackageType::UseItemAt))
+        {
+            scratch.seated_idlers.insert(a);
+        }
+    }
+    let seated_idlers = &scratch.seated_idlers;
 
     // Idles that belong to a package or a marker that is no longer the actor's.
     let owner_now = |game: &Game, actor: u32, source: IdleSource| match source {
@@ -1102,7 +1124,8 @@ pub fn drive(
     for slot in [&mut pi.first, &mut pi.third] {
         slot.check_owner(|s| owner_now(game, player_ref, s));
     }
-    let mut busy: HashMap<u32, bool> = HashMap::new();
+    scratch.busy.clear();
+    let busy = &mut scratch.busy;
     // The rules are told which NPCs hold their weapon in the hand (`IsWeaponOut`, as for
     // the player: once the weapon is on the hand [documented: catalogue notes]), and
     // which weapon that is (`GetWeaponAnimType` for NPCs with no weapon equipped in the
@@ -1127,28 +1150,24 @@ pub fn drive(
     let pov_stops = std::mem::take(&mut game.gaps.idle_stop_pov);
     // The actors whose fidgets with the weapon away end now (`away_fidget_ends`): the
     // one playing, and one still waiting for its clip.
-    let away_off: HashSet<u32> = actors
-        .iter()
-        .filter(|(_, v, _, _, lo, hold)| {
-            let moving = lo.is_some_and(|l| l.velocity != [0.0; 2]);
-            let talking = talk_parts.iter().any(|p| p.actor.0 == v.0);
-            holstered_off(game, v.0, moving, talking, standing.get(&v.0).copied().flatten(), *hold)
-        })
-        .map(|(_, v, ..)| v.0)
-        .collect();
-    drop_holstered_waits(&mut st.waiting, &away_off);
+    scratch.away_off.clear();
+    scratch.stale_gestures.clear();
+    for (_, v, _, _, lo, hold) in &actors {
+        let moving = lo.is_some_and(|l| l.velocity != [0.0; 2]);
+        let talking = talk_parts.iter().any(|p| p.actor.0 == v.0);
+        if holstered_off(game, v.0, moving, talking, standing.get(&v.0).copied().flatten(), hold) {
+            scratch.away_off.insert(v.0);
+        }
+        if moving || !talking || in_furniture_transition(game, v.0) {
+            scratch.stale_gestures.insert(v.0);
+        }
+    }
+    let away_off = &scratch.away_off;
+    drop_holstered_waits(&mut st.waiting, away_off);
     // Drop queued talking gestures whose actor started moving, left the conversation,
     // or entered a furniture transition while the clip was loading (#3407).
-    let stale_gestures: HashSet<u32> = actors
-        .iter()
-        .filter(|(_, v, _, _, lo, _)| {
-            let moving = lo.is_some_and(|l| l.velocity != [0.0; 2]);
-            let talking = talk_parts.iter().any(|p| p.actor.0 == v.0);
-            moving || !talking || in_furniture_transition(game, v.0)
-        })
-        .map(|(_, v, ..)| v.0)
-        .collect();
-    drop_stale_gesture_waits(&mut st.waiting, &stale_gestures);
+    let stale_gestures = &scratch.stale_gestures;
+    drop_stale_gesture_waits(&mut st.waiting, stale_gestures);
     for (_, v, _, idle, lo, _) in &mut actors {
         let Some(mut idle) = idle else { continue };
         idle.0.check_owner(|s| owner_now(game, v.0, s));

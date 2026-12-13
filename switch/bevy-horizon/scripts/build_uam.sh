@@ -43,7 +43,8 @@ UAM_TAG="v1.1.0"
 DEKO3D_SRC_DIR="$OUT_DIR/src/deko3d"
 DEKO3D_PATCHES=("$WORKSPACE_DIR/patches/deko3d/alpha-dst-blend-factor.patch"
                 "$WORKSPACE_DIR/patches/deko3d/release-reports.patch"
-                "$WORKSPACE_DIR/patches/deko3d/kickoff-in-parts.patch")
+                "$WORKSPACE_DIR/patches/deko3d/kickoff-in-parts.patch"
+                "$WORKSPACE_DIR/patches/deko3d/cmdbuf-clear-leak.patch")
 DEKO3D_TAG="v0.5.0"
 DEKOTOOLS_SRC_DIR="$OUT_DIR/src/dekotools"
 # dekotools has no tags; this is its master, whose only change since 2019 is an include newer

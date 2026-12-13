@@ -1,0 +1,29 @@
+diff --git a/source/dk_cmdbuf.cpp b/source/dk_cmdbuf.cpp
+index acceb93..1c80ded 100644
+--- a/source/dk_cmdbuf.cpp
++++ b/source/dk_cmdbuf.cpp
+@@ -67,7 +67,10 @@ void CmdBuf::clear()
+ 	// Transfer all used chunks into the free list
+ 	if (m_ctrlChunkCur)
+ 	{
+-		m_ctrlChunkCur->m_next = m_ctrlChunkFree;
++		CtrlMemChunk *tail = m_ctrlChunkCur;
++		while (tail->m_next)
++			tail = tail->m_next;
++		tail->m_next = m_ctrlChunkFree;
+ 		m_ctrlChunkFree = m_ctrlChunkCur;
+ 		m_ctrlChunkCur = nullptr;
+ 	}
+diff --git a/source/dk_cmdbuf.h b/source/dk_cmdbuf.h
+index 8ea5345..090345c 100644
+--- a/source/dk_cmdbuf.h
++++ b/source/dk_cmdbuf.h
+@@ -20,7 +20,7 @@ class CmdBuf : public ObjBase
+ 		size_t m_size;
+ 	};
+ 
+-	static constexpr size_t s_ctrlChunkSize = 1024 - sizeof(CtrlMemChunk);
++	static constexpr size_t s_ctrlChunkSize = 4096 - sizeof(CtrlMemChunk);
+ 	static constexpr auto s_reservedCtrlMem = sizeof(CtrlCmdJumpCall);
+ 
+ 	void* m_userData;

@@ -16,7 +16,7 @@ layout(std140, binding = 0) uniform FrameUbo {
     vec4  u_cam_up;
     vec4  u_sun_dir;
     vec4  u_sun_color;
-    vec4  u_ambient_color;
+    vec4  u_ambient_color; // rgb=ambient (display if w>0.5 else linear), w=display_lighting
     vec4  u_fog_color;
     vec4  u_fog_params;
     vec4  u_shadow_splits;
@@ -84,11 +84,12 @@ void main() {
             spec_mask *= ns.a;
         }
 
-        // Hemisphere-modulated ambient for richer shading on unlit backfaces.
-        float hemi = 0.85 + 0.15 * N.y;
+        // Subtle hemisphere modulation preserves form in ambient-only shadows.
+        float hemi = 0.90 + 0.10 * N.y;
         vec3 lit = u_ambient_color.rgb * hemi;
         vec3 spec_acc = vec3(0.0);
         float shininess = mix(64.0, 8.0, clamp(d.params0.x, 0.0, 1.0));
+        bool disp_lit = u_ambient_color.w > 0.5;
 
         // Directional sun / moon light + 2-cascade PCF shadow (inlined, no CAL/PRET).
         vec3 L = normalize(u_sun_dir.xyz);
@@ -131,34 +132,37 @@ void main() {
             if (spec_mask > 0.01) {
                 vec3 H = normalize(L + V);
                 float ndh = max(dot(N, H), 0.0);
-                spec_acc += sun_rad * (pow(ndh, shininess) * spec_mask * 0.35);
+                vec3 s_col = disp_lit ? pow(max(sun_rad, vec3(0.0)), vec3(2.2)) : sun_rad;
+                spec_acc += s_col * (pow(ndh, shininess) * spec_mask * 0.25);
             }
         }
 
-        // Active dynamic point & spot lights (FNV finite-radius attenuation).
+        // Active dynamic point & spot lights (exact FNV GAME_ATTENUATION: 1 - d^2 / r^2).
         uint nlights = min(u_counts.x, 64u);
         for (uint i = 0u; i < nlights; ++i) {
             LightGpu lg = lights[i];
             vec3 to_l = lg.pos_range.xyz - v_world_pos;
             float d2 = dot(to_l, to_l);
             float r = max(lg.pos_range.w, 1.0);
-            if (d2 >= r * r) continue;
-            float ld = sqrt(d2);
-            vec3 ldir = to_l / max(ld, 1e-4);
+            float r2 = r * r;
+            if (d2 >= r2) continue;
+            float inv_d = inversesqrt(max(d2, 1e-4));
+            vec3 ldir = to_l * inv_d;
             float ndl_p = max(dot(N, ldir), 0.0);
             if (ndl_p <= 0.0) continue;
-            float u = clamp(1.0 - ld / r, 0.0, 1.0);
-            float atten = u * u;
+            float atten = clamp(1.0 - d2 / r2, 0.0, 1.0);
             float inten = abs(lg.color_int.w);
             if (lg.color_int.w < 0.0) {
                 float cos_a = dot(-ldir, normalize(lg.dir_cone.xyz));
-                atten *= clamp((cos_a - lg.dir_cone.w) / max(1.0 - lg.dir_cone.w, 0.05), 0.0, 1.0);
+                float cone = clamp((cos_a - lg.dir_cone.w) / max(1.0 - lg.dir_cone.w, 0.05), 0.0, 1.0);
+                atten *= cone * cone;
             }
             vec3 rad = lg.color_int.rgb * (inten * atten);
             lit += rad * ndl_p;
             if (spec_mask > 0.01) {
                 vec3 H = normalize(ldir + V);
-                spec_acc += rad * (pow(max(dot(N, H), 0.0), shininess) * spec_mask * 0.25);
+                vec3 s_col = disp_lit ? pow(max(rad, vec3(0.0)), vec3(2.2)) : rad;
+                spec_acc += s_col * (pow(max(dot(N, H), 0.0), shininess) * spec_mask * 0.18);
             }
         }
 
@@ -166,7 +170,14 @@ void main() {
         if ((flags & 8u) != 0u) {
             emissive *= texture(u_emissive, v_uv).rgb;
         }
-        color = albedo.rgb * lit + spec_acc + emissive * u_shadow_splits.w;
+        if (disp_lit) {
+            // Exact NVForever display-value lighting sum: display(albedo) * sum_display -> linear.
+            vec3 alb_disp = pow(max(albedo.rgb, vec3(0.0)), vec3(1.0 / 2.2));
+            vec3 diff_disp = clamp(alb_disp * lit, vec3(0.0), vec3(1.0));
+            color = pow(diff_disp, vec3(2.2)) + spec_acc + emissive * u_shadow_splits.w;
+        } else {
+            color = albedo.rgb * lit + spec_acc + emissive * u_shadow_splits.w;
+        }
     }
 
     // Distance fog (single inline evaluation; skipped for Pip-Boy RTT & NO_FOG).
@@ -175,7 +186,7 @@ void main() {
         float far_d = u_fog_params.y;
         float power = max(u_fog_params.z, 0.01);
         float t = clamp((dist - near_d) / max(far_d - near_d, 1.0), 0.0, 1.0);
-        float f = pow(t, power) * u_fog_color.a;
+        float f = (t > 0.0 ? pow(t, power) : 0.0) * u_fog_color.a;
         if (u_fog_params.w > 0.5) {
             vec3 c_srgb = pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
             vec3 f_srgb = pow(max(u_fog_color.rgb, vec3(0.0)), vec3(1.0 / 2.2));

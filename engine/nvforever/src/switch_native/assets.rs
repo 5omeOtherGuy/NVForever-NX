@@ -56,8 +56,10 @@ pub struct GpuAssets {
     pub textures: HashMap<AssetId<Image>, GpuTexRecord>,
     pub rtt_images: HashMap<AssetId<Image>, u32>,
     free_mesh_ids: Vec<u32>,
+    delayed_free_mesh_ids: Vec<u32>,
     next_mesh_id: u32,
     free_tex_ids: Vec<u32>,
+    delayed_free_tex_ids: Vec<u32>,
     next_tex_id: u32,
     dirty_meshes: HashSet<AssetId<Mesh>>,
     dirty_textures: HashSet<AssetId<Image>>,
@@ -73,8 +75,10 @@ impl Default for GpuAssets {
             textures: HashMap::with_capacity(1024),
             rtt_images: HashMap::with_capacity(8),
             free_mesh_ids: Vec::new(),
+            delayed_free_mesh_ids: Vec::new(),
             next_mesh_id: 1,
             free_tex_ids: Vec::new(),
+            delayed_free_tex_ids: Vec::new(),
             next_tex_id: TEX_USER_BASE,
             dirty_meshes: HashSet::new(),
             dirty_textures: HashSet::new(),
@@ -108,10 +112,10 @@ impl GpuAssets {
         None
     }
 
-    pub fn release_mesh_id(&mut self, id: u32) {
+    pub fn release_mesh_id(&mut self, id: u32, pkt: &mut FramePacket) {
         if id > 0 && id < MAX_MESHES {
-            self.pending_mesh_frees.push(id);
-            self.free_mesh_ids.push(id);
+            pkt.free_meshes.push(id);
+            self.delayed_free_mesh_ids.push(id);
         }
     }
 
@@ -138,6 +142,10 @@ impl GpuAssets {
         image_events: &mut MessageReader<AssetEvent<Image>>,
         pkt: &mut FramePacket,
     ) {
+        // IDs freed on the previous frame have already been queued for GPU free; now safe to reuse.
+        self.free_mesh_ids.append(&mut self.delayed_free_mesh_ids);
+        self.free_tex_ids.append(&mut self.delayed_free_tex_ids);
+
         for ev in mesh_events.read() {
             match *ev {
                 AssetEvent::Modified { id } => {
@@ -154,7 +162,7 @@ impl GpuAssets {
                                 .saturating_sub(v.len() * 40 + idx.len() * 4);
                         }
                         self.pending_mesh_frees.push(rec.mesh_id);
-                        self.free_mesh_ids.push(rec.mesh_id);
+                        self.delayed_free_mesh_ids.push(rec.mesh_id);
                     }
                 }
                 _ => {}
@@ -172,7 +180,7 @@ impl GpuAssets {
                     self.dirty_textures.remove(&id);
                     if let Some(rec) = self.textures.remove(&id) {
                         self.pending_tex_frees.push(rec.tex_id);
-                        self.free_tex_ids.push(rec.tex_id);
+                        self.delayed_free_tex_ids.push(rec.tex_id);
                     }
                 }
                 _ => {}
@@ -406,10 +414,13 @@ impl GpuAssets {
             }
         };
 
-        let bytes = raw[..single_layer_bytes].to_vec();
-        if !img.asset_usage.contains(RenderAssetUsages::MAIN_WORLD) {
-            img.data = None;
-        }
+        let bytes = if !img.asset_usage.contains(RenderAssetUsages::MAIN_WORLD) {
+            let mut owned = img.data.take().unwrap_or_default();
+            owned.truncate(single_layer_bytes);
+            owned
+        } else {
+            raw[..single_layer_bytes].to_vec()
+        };
 
         pkt.tex_uploads.push(TexUploadOwned {
             tex_id,
@@ -453,14 +464,6 @@ impl GpuAssets {
             Some(h) => self.ensure_texture(h.id(), fallback, images, pkt, upload_budget),
             None => (fallback, SAMP_WORLD_REPEAT),
         }
-    }
-
-    pub fn default_normal_slot() -> u32 {
-        TEX_FLAT_NORMAL
-    }
-
-    pub fn default_white_slot() -> u32 {
-        TEX_WHITE
     }
 }
 

@@ -66,7 +66,7 @@ void main() {
     } else {
         vec3 N = normalize(v_world_nrm);
         if (!gl_FrontFacing) N = -N;
-        vec3 lit = u_ambient_color.rgb * (0.85 + 0.15 * N.y);
+        vec3 lit = u_ambient_color.rgb * (0.90 + 0.10 * N.y);
         vec3 L = normalize(u_sun_dir.xyz);
         lit += u_sun_color.rgb * (u_sun_dir.w * max(dot(N, L), 0.0));
 
@@ -76,20 +76,26 @@ void main() {
             vec3 to_l = lg.pos_range.xyz - v_world_pos;
             float d2 = dot(to_l, to_l);
             float r = max(lg.pos_range.w, 1.0);
-            if (d2 >= r * r) continue;
-            float ld = sqrt(d2);
-            float u = clamp(1.0 - ld / r, 0.0, 1.0);
-            lit += lg.color_int.rgb * (abs(lg.color_int.w) * u * u * max(dot(N, to_l / max(ld, 1e-4)), 0.0));
+            float r2 = r * r;
+            if (d2 >= r2) continue;
+            float atten = clamp(1.0 - d2 / r2, 0.0, 1.0);
+            float inv_d = inversesqrt(max(d2, 1e-4));
+            lit += lg.color_int.rgb * (abs(lg.color_int.w) * atten * max(dot(N, to_l * inv_d), 0.0));
         }
 
         vec3 emissive = d.emissive_color.rgb;
         if ((flags & 8u) != 0u) emissive *= texture(u_emissive, v_uv).rgb;
-        color = albedo.rgb * lit + emissive * u_shadow_splits.w;
+        if (u_ambient_color.w > 0.5) {
+            vec3 alb_disp = pow(max(albedo.rgb, vec3(0.0)), vec3(1.0 / 2.2));
+            color = pow(clamp(alb_disp * lit, vec3(0.0), vec3(1.0)), vec3(2.2)) + emissive * u_shadow_splits.w;
+        } else {
+            color = albedo.rgb * lit + emissive * u_shadow_splits.w;
+        }
     }
 
     if ((flags & 2048u) == 0u && (flags & 16u) == 0u && u_fog_color.a > 0.001) {
         float t = clamp((dist - u_fog_params.x) / max(u_fog_params.y - u_fog_params.x, 1.0), 0.0, 1.0);
-        float f = pow(t, max(u_fog_params.z, 0.01)) * u_fog_color.a;
+        float f = (t > 0.0 ? pow(t, max(u_fog_params.z, 0.01)) : 0.0) * u_fog_color.a;
         if (u_fog_params.w > 0.5) {
             vec3 c_srgb = pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
             vec3 f_srgb = pow(max(u_fog_color.rgb, vec3(0.0)), vec3(1.0 / 2.2));

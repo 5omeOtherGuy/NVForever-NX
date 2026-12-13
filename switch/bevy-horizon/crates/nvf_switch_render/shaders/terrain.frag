@@ -68,32 +68,6 @@ layout(binding = 15) uniform sampler2DShadow u_shadow1;
 
 layout(location = 0) out vec4 o_color;
 
-float sample_shadow(vec3 wp, vec3 nrm, float dist) {
-    if (u_sun_color.w < 0.5) return 1.0;
-    float bias = u_shadow_splits.z;
-    vec3 op = wp + nrm * (bias * (dist < u_shadow_splits.x ? 1.0 : 2.5));
-    if (dist < u_shadow_splits.x) {
-        vec4 sc = u_shadow_vp[0] * vec4(op, 1.0);
-        vec3 p = sc.xyz / sc.w;
-        vec2 uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-        if (uv.x <= 0.01 || uv.x >= 0.99 || uv.y <= 0.01 || uv.y >= 0.99 || p.z <= 0.0 || p.z >= 1.0) return 1.0;
-        float t = 1.0 / 1024.0;
-        return 0.25 * (
-            texture(u_shadow0, vec3(uv + vec2(-t, -t), p.z)) +
-            texture(u_shadow0, vec3(uv + vec2( t, -t), p.z)) +
-            texture(u_shadow0, vec3(uv + vec2(-t,  t), p.z)) +
-            texture(u_shadow0, vec3(uv + vec2( t,  t), p.z))
-        );
-    } else if (dist < u_shadow_splits.y) {
-        vec4 sc = u_shadow_vp[1] * vec4(op, 1.0);
-        vec3 p = sc.xyz / sc.w;
-        vec2 uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-        if (uv.x <= 0.01 || uv.x >= 0.99 || uv.y <= 0.01 || uv.y >= 0.99 || p.z <= 0.0 || p.z >= 1.0) return 1.0;
-        return texture(u_shadow1, vec3(uv, p.z));
-    }
-    return 1.0;
-}
-
 void main() {
     DrawGpu d = draws[v_draw_idx];
     uint count = d.params1.z;
@@ -138,17 +112,44 @@ void main() {
     vec3 to_cam = u_cam_pos.xyz - v_world_pos;
     float dist = length(to_cam);
     vec3 V = to_cam / max(dist, 1e-4);
+    bool disp_lit = u_ambient_color.w > 0.5;
 
-    vec3 lit = u_ambient_color.rgb * (0.85 + 0.15 * N.y);
+    vec3 lit = u_ambient_color.rgb * (0.90 + 0.10 * N.y);
     vec3 L = normalize(u_sun_dir.xyz);
     float ndl = max(dot(N, L), 0.0);
     vec3 spec_acc = vec3(0.0);
     if (ndl > 0.0 && u_sun_dir.w > 0.0) {
-        float sh = sample_shadow(v_world_pos, N, dist);
+        float sh = 1.0;
+        if (u_sun_color.w >= 0.5) {
+            float bias = u_shadow_splits.z;
+            vec3 op = v_world_pos + N * (bias * (dist < u_shadow_splits.x ? 1.0 : 2.5));
+            if (dist < u_shadow_splits.x) {
+                vec4 sc = u_shadow_vp[0] * vec4(op, 1.0);
+                vec3 p = sc.xyz / sc.w;
+                vec2 uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+                if (uv.x > 0.01 && uv.x < 0.99 && uv.y > 0.01 && uv.y < 0.99 && p.z > 0.0 && p.z < 1.0) {
+                    float t = 1.0 / 1024.0;
+                    sh = 0.25 * (
+                        texture(u_shadow0, vec3(uv + vec2(-t, -t), p.z)) +
+                        texture(u_shadow0, vec3(uv + vec2( t, -t), p.z)) +
+                        texture(u_shadow0, vec3(uv + vec2(-t,  t), p.z)) +
+                        texture(u_shadow0, vec3(uv + vec2( t,  t), p.z))
+                    );
+                }
+            } else if (dist < u_shadow_splits.y) {
+                vec4 sc = u_shadow_vp[1] * vec4(op, 1.0);
+                vec3 p = sc.xyz / sc.w;
+                vec2 uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+                if (uv.x > 0.01 && uv.x < 0.99 && uv.y > 0.01 && uv.y < 0.99 && p.z > 0.0 && p.z < 1.0) {
+                    sh = texture(u_shadow1, vec3(uv, p.z));
+                }
+            }
+        }
         vec3 srad = u_sun_color.rgb * (u_sun_dir.w * sh);
         lit += srad * ndl;
         vec3 H = normalize(L + V);
-        spec_acc += srad * (pow(max(dot(N, H), 0.0), 16.0) * nrm_s.a * 0.25);
+        vec3 s_col = disp_lit ? pow(max(srad, vec3(0.0)), vec3(2.2)) : srad;
+        spec_acc += s_col * (pow(max(dot(N, H), 0.0), 16.0) * nrm_s.a * 0.18);
     }
 
     uint nlights = min(u_counts.x, 64u);
@@ -157,31 +158,40 @@ void main() {
         vec3 to_l = lg.pos_range.xyz - v_world_pos;
         float d2 = dot(to_l, to_l);
         float r = max(lg.pos_range.w, 1.0);
-        if (d2 >= r * r) continue;
-        float ld = sqrt(d2);
-        vec3 ldir = to_l / max(ld, 1e-4);
+        float r2 = r * r;
+        if (d2 >= r2) continue;
+        float inv_d = inversesqrt(max(d2, 1e-4));
+        vec3 ldir = to_l * inv_d;
         float ndl_p = max(dot(N, ldir), 0.0);
         if (ndl_p <= 0.0) continue;
-        float u = clamp(1.0 - ld / r, 0.0, 1.0);
-        float atten = u * u;
+        float atten = clamp(1.0 - d2 / r2, 0.0, 1.0);
         if (lg.color_int.w < 0.0) {
             float cos_a = dot(-ldir, normalize(lg.dir_cone.xyz));
-            atten *= clamp((cos_a - lg.dir_cone.w) / max(1.0 - lg.dir_cone.w, 0.05), 0.0, 1.0);
+            float cone = clamp((cos_a - lg.dir_cone.w) / max(1.0 - lg.dir_cone.w, 0.05), 0.0, 1.0);
+            atten *= cone * cone;
         }
         lit += lg.color_int.rgb * (abs(lg.color_int.w) * atten * ndl_p);
     }
 
-    vec3 color = alb * lit + spec_acc;
+    vec3 color;
+    if (disp_lit) {
+        vec3 alb_disp = pow(max(alb, vec3(0.0)), vec3(1.0 / 2.2));
+        color = pow(clamp(alb_disp * lit, vec3(0.0), vec3(1.0)), vec3(2.2)) + spec_acc;
+    } else {
+        color = alb * lit + spec_acc;
+    }
+
     if (u_fog_color.a > 0.001) {
         float t = clamp((dist - u_fog_params.x) / max(u_fog_params.y - u_fog_params.x, 1.0), 0.0, 1.0);
-        float f = pow(t, max(u_fog_params.z, 0.01)) * u_fog_color.a;
+        float f = (t > 0.0 ? pow(t, max(u_fog_params.z, 0.01)) : 0.0) * u_fog_color.a;
         if (u_fog_params.w > 0.5) {
-            vec3 cs = pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
-            vec3 fs = pow(max(u_fog_color.rgb, vec3(0.0)), vec3(1.0 / 2.2));
-            color = pow(max(mix(cs, fs, f), vec3(0.0)), vec3(2.2));
+            vec3 c_srgb = pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
+            vec3 f_srgb = pow(max(u_fog_color.rgb, vec3(0.0)), vec3(1.0 / 2.2));
+            color = pow(max(mix(c_srgb, f_srgb, f), vec3(0.0)), vec3(2.2));
         } else {
             color = mix(color, u_fog_color.rgb, f);
         }
     }
+
     o_color = vec4(color, 1.0);
 }

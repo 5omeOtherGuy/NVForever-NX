@@ -22,6 +22,7 @@ use bevy::ui::{
     BackgroundColor, BorderColor, CalculatedClip, ComputedNode, ComputedUiTargetCamera,
     UiGlobalTransform, UiStack,
 };
+use bevy::window::{PrimaryWindow, Window, WindowResolution};
 
 use nvf_assets::nif_material::NifMaterial;
 use nvf_switch_render::{FramePacket, NativeRenderer};
@@ -37,11 +38,51 @@ use crate::water::WaterMaterial;
 use assets::GpuAssets;
 use scene::StaticBatchCache;
 
+#[derive(Resource)]
+struct SchedClock {
+    t_first: Instant,
+    t_pre: Instant,
+    t_upd: Instant,
+    t_post: Instant,
+    pre_ms: f64,
+    upd_ms: f64,
+    post_ms: f64,
+    other_ms: f64,
+    samples: u64,
+}
+
+impl Default for SchedClock {
+    fn default() -> Self {
+        let now = Instant::now();
+        Self {
+            t_first: now,
+            t_pre: now,
+            t_upd: now,
+            t_post: now,
+            pre_ms: 0.0,
+            upd_ms: 0.0,
+            post_ms: 0.0,
+            other_ms: 0.0,
+            samples: 0,
+        }
+    }
+}
+
+fn mark_first(mut c: ResMut<SchedClock>) { c.t_first = Instant::now(); }
+fn mark_pre(mut c: ResMut<SchedClock>) { c.t_pre = Instant::now(); }
+fn mark_upd(mut c: ResMut<SchedClock>) { c.t_upd = Instant::now(); }
+fn mark_post(mut c: ResMut<SchedClock>) { c.t_post = Instant::now(); }
+
 pub struct SwitchNativePlugin;
 
 impl Plugin for SwitchNativePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Last, render_frame);
+        app.init_resource::<SchedClock>()
+            .add_systems(First, mark_first)
+            .add_systems(PreUpdate, mark_pre)
+            .add_systems(Update, mark_upd)
+            .add_systems(PostUpdate, mark_post)
+            .add_systems(Last, render_frame);
     }
 }
 
@@ -276,6 +317,8 @@ struct UiParams<'w, 's> {
 #[allow(clippy::too_many_arguments)]
 fn render_frame(
     mut state: Local<NativeState>,
+    mut sched: ResMut<SchedClock>,
+    mut primary_win: Query<&mut Window, With<PrimaryWindow>>,
     mut mesh_events: MessageReader<AssetEvent<Mesh>>,
     mut image_events: MessageReader<AssetEvent<Image>>,
     cam_lights: SceneCamLights,
@@ -304,6 +347,11 @@ fn render_frame(
                 );
                 bevy::log::info!("{line}");
                 crate::salida_switch(&line);
+                if let Ok(mut win) = primary_win.single_mut() {
+                    if win.resolution.physical_width() != r.width || win.resolution.physical_height() != r.height {
+                        win.resolution = WindowResolution::new(r.width, r.height).with_scale_factor_override(1.0);
+                    }
+                }
                 state.renderer = Some(r);
             }
             Err(e) => {
@@ -317,10 +365,26 @@ fn render_frame(
     }
 
     let t0 = Instant::now();
+    // Accumulate rough per-schedule elapsed wall times since First -> PreUpdate -> Update -> PostUpdate -> Last.
+    let d_pre = sched.t_upd.saturating_duration_since(sched.t_pre).as_secs_f64() * 1e3;
+    let d_upd = sched.t_post.saturating_duration_since(sched.t_upd).as_secs_f64() * 1e3;
+    let d_post = t0.saturating_duration_since(sched.t_post).as_secs_f64() * 1e3;
+    let d_first = sched.t_pre.saturating_duration_since(sched.t_first).as_secs_f64() * 1e3;
+    sched.pre_ms += d_pre;
+    sched.upd_ms += d_upd;
+    sched.post_ms += d_post;
+    sched.other_ms += d_first;
+    sched.samples += 1;
+
     let (swap_w, swap_h) = {
         let r = state.renderer.as_ref().unwrap();
         (r.width, r.height)
     };
+    if let Ok(mut win) = primary_win.single_mut() {
+        if win.resolution.physical_width() != swap_w || win.resolution.physical_height() != swap_h {
+            win.resolution = WindowResolution::new(swap_w, swap_h).with_scale_factor_override(1.0);
+        }
+    }
     let elapsed_sec = state.start.elapsed().as_secs_f32();
     let mut pkt = FramePacket::default();
 
@@ -409,12 +473,17 @@ fn render_frame(
     if state.last_log.elapsed() >= Duration::from_secs(5) {
         let rep = state.renderer.as_ref().map(|r| r.report()).unwrap_or_default();
         let avg_ext = state.extract_ms_sum / state.extract_ms_count.max(1) as f64;
+        let sc_n = sched.samples.max(1) as f64;
         let g = rep.gpu;
         bevy::log::info!(
-            "[NativePerf] frame={} extract_ms={:.2} record_ms={:.2} gpu_ms={:.2} (up={:.2} sh={:.2} opq={:.2} ter={:.2} act={:.2} skyw={:.2} bld={:.2} post={:.2} ui={:.2}) draws={} batches={} batch_ents={} ui_batches={} lights={} bones={} meshes={} tex={} buf_mb={:.1}/{:.1} img_mb={:.1}/{:.1}",
+            "[NativePerf] frame={} extract_ms={:.2} record_ms={:.2} sched_ms=(f={:.1} pre={:.1} upd={:.1} post={:.1}) gpu_ms={:.2} (up={:.2} sh={:.2} opq={:.2} ter={:.2} act={:.2} skyw={:.2} bld={:.2} post={:.2} ui={:.2}) draws={} batches={} batch_ents={} ui_batches={} lights={} bones={} meshes={} tex={} buf_mb={:.1}/{:.1} img_mb={:.1}/{:.1}",
             state.frames,
             avg_ext,
             rep.record_ms,
+            sched.other_ms / sc_n,
+            sched.pre_ms / sc_n,
+            sched.upd_ms / sc_n,
+            sched.post_ms / sc_n,
             g.gpu_total_ms,
             g.gpu_upload_ms,
             g.gpu_shadow_ms,
@@ -441,5 +510,10 @@ fn render_frame(
         state.last_log = Instant::now();
         state.extract_ms_sum = 0.0;
         state.extract_ms_count = 0;
+        sched.pre_ms = 0.0;
+        sched.upd_ms = 0.0;
+        sched.post_ms = 0.0;
+        sched.other_ms = 0.0;
+        sched.samples = 0;
     }
 }

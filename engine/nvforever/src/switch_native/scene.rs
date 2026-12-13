@@ -40,8 +40,9 @@ use crate::water::WaterMaterial;
 use super::assets::GpuAssets;
 
 const MAX_ACTIVE_LIGHTS: usize = 64;
-const MAX_STATIC_BATCH_BUCKETS: usize = 192;
-const STATIC_MIN_MERGE: usize = 3;
+const MAX_STATIC_BATCH_BUCKETS: usize = 384;
+const STATIC_MIN_MERGE: usize = 2;
+const MAX_BATCH_UPLOAD_BYTES_PER_FRAME: usize = 12 * 1024 * 1024;
 
 pub struct MergedBatchGpu {
     pub mesh_id: u32,
@@ -60,12 +61,13 @@ pub struct StaticBatchCache {
     pub batched_entities: HashSet<Entity>,
     pub signature: u64,
     pub frames_since_rebuild: u32,
+    pub last_nif_count: usize,
 }
 
 impl StaticBatchCache {
-    pub fn clear(&mut self, gpu: &mut GpuAssets) {
+    pub fn clear(&mut self, gpu: &mut GpuAssets, pkt: &mut FramePacket) {
         for b in self.batches.drain(..) {
-            gpu.release_mesh_id(b.mesh_id);
+            gpu.release_mesh_id(b.mesh_id, pkt);
         }
         self.batched_entities.clear();
         self.signature = 0;
@@ -87,14 +89,6 @@ fn cull_from_option(c: Option<Face>) -> u32 {
 fn linear_rgb(c: Color) -> [f32; 4] {
     let l = c.to_linear();
     [l.red, l.green, l.blue, l.alpha]
-}
-
-fn srgb_to_linear_rgb(c: [f32; 3]) -> [f32; 3] {
-    [
-        c[0].max(0.0).powf(2.2),
-        c[1].max(0.0).powf(2.2),
-        c[2].max(0.0).powf(2.2),
-    ]
 }
 
 fn transform_sphere(gt: &GlobalTransform, center: [f32; 3], radius: f32) -> ([f32; 3], f32) {
@@ -246,19 +240,15 @@ pub fn extract_scene_3d(
         .map(|c| linear_rgb(c.0))
         .unwrap_or([0.62, 0.72, 0.85, 1.0]);
 
-    // 2. Lighting (honoring NVForever's display-space lighting contract: light_unit = ~998.6,
-    // GlobalAmbientLight.color.alpha == -1.0 marks display-space lighting).
+    // 2. Lighting (exact NVForever display-space lighting contract: light_unit = ~998.6,
+    // GlobalAmbientLight.color.alpha < 0 marks display-space lighting where ambient, sun,
+    // and point/spot colors are already display-space sRGB values and summed in display space).
     let light_unit = 1.0 / bevy::camera::Exposure::default().exposure();
     let (amb_col, display_lighting) = if let Some(amb) = ambient {
         let l = amb.color.to_linear();
         let is_disp = l.alpha < 0.0;
         let b = (amb.brightness / light_unit).clamp(0.0, 4.0);
-        let rgb = if is_disp {
-            srgb_to_linear_rgb([l.red * b, l.green * b, l.blue * b])
-        } else {
-            [l.red * b, l.green * b, l.blue * b]
-        };
-        ([rgb[0], rgb[1], rgb[2], if is_disp { 1.0 } else { 0.0 }], is_disp)
+        ([l.red * b, l.green * b, l.blue * b, if is_disp { 1.0 } else { 0.0 }], is_disp)
     } else {
         ([0.22, 0.24, 0.28, 1.0], true)
     };
@@ -270,14 +260,9 @@ pub fn extract_scene_3d(
         let dir_to_sun = (-dgt.forward().as_vec3()).normalize_or_zero();
         let l = dl.color.to_linear();
         let inten = (dl.illuminance / (core::f32::consts::PI * light_unit)).clamp(0.0, 8.0);
-        let rgb = if display_lighting {
-            srgb_to_linear_rgb([l.red, l.green, l.blue])
-        } else {
-            [l.red, l.green, l.blue]
-        };
         sun_dir = [dir_to_sun.x, dir_to_sun.y, dir_to_sun.z, inten];
         cast_sun_shadows = dl.shadow_maps_enabled && inten > 0.02 && dir_to_sun.y > 0.05;
-        sun_col = [rgb[0], rgb[1], rgb[2], if cast_sun_shadows { 1.0 } else { 0.0 }];
+        sun_col = [l.red, l.green, l.blue, if cast_sun_shadows { 1.0 } else { 0.0 }];
     }
 
     // 2-cascade texel-snapped sun shadows (cascade 0: 1600u radius, cascade 1: 6400u radius).
@@ -321,6 +306,8 @@ pub fn extract_scene_3d(
     }
 
     // 4. Collect up to 64 nearest visible PointLights & SpotLights.
+    // Exact inverse of NVForever's lights::lumens(brightness, unit) = 4 * PI^2 * brightness * unit.
+    let lumen_div = 4.0 * core::f32::consts::PI * core::f32::consts::PI * light_unit;
     let mut cand_lights: Vec<(f32, LightGpu)> = Vec::with_capacity(64);
     for (pl, lgt, vis) in point_lights.iter() {
         if !vis.get() || pl.intensity <= 0.0 || pl.range <= 1.0 {
@@ -332,17 +319,12 @@ pub fn extract_scene_3d(
             continue;
         }
         let l = pl.color.to_linear();
-        let inten = (pl.intensity / (4.0 * core::f32::consts::PI * light_unit * 400.0)).clamp(0.0, 6.0);
-        let rgb = if display_lighting {
-            srgb_to_linear_rgb([l.red, l.green, l.blue])
-        } else {
-            [l.red, l.green, l.blue]
-        };
+        let inten = (pl.intensity / lumen_div).clamp(0.0, 8.0);
         cand_lights.push((
             dist,
             LightGpu {
                 pos_range: [lp.x, lp.y, lp.z, pl.range],
-                color_int: [rgb[0], rgb[1], rgb[2], inten],
+                color_int: [l.red, l.green, l.blue, inten],
                 dir_cone: [0.0, -1.0, 0.0, 0.0],
             },
         ));
@@ -357,18 +339,13 @@ pub fn extract_scene_3d(
             continue;
         }
         let l = sl.color.to_linear();
-        let inten = (sl.intensity / (4.0 * core::f32::consts::PI * light_unit * 400.0)).clamp(0.0, 6.0);
-        let rgb = if display_lighting {
-            srgb_to_linear_rgb([l.red, l.green, l.blue])
-        } else {
-            [l.red, l.green, l.blue]
-        };
+        let inten = (sl.intensity / lumen_div).clamp(0.0, 8.0);
         let dir = lgt.forward().as_vec3().normalize_or_zero();
         cand_lights.push((
             dist,
             LightGpu {
                 pos_range: [lp.x, lp.y, lp.z, sl.range],
-                color_int: [rgb[0], rgb[1], rgb[2], -inten],
+                color_int: [l.red, l.green, l.blue, -inten],
                 dir_cone: [dir.x, dir.y, dir.z, sl.outer_angle.cos()],
             },
         ));
@@ -415,18 +392,35 @@ pub fn extract_scene_3d(
         ];
         grade.tint = ig.tint.to_array();
         grade.fade = ig.fade.to_array();
-        grade.blur = [ig.blur, ig.radial2.w, ig.radial.x, 0.0];
+        grade.blur = [
+            ig.blur,
+            ig.radial2.w,
+            ig.radial.x,
+            if ig.contrast_avg_lum > 0.001 { ig.contrast_avg_lum } else { 0.5 },
+        ];
     }
     pkt.post_grade = grade;
 
     // 6. Gather NifMaterial entities & maintain Spatial Per-Cell Static Batches.
-    // Rebuild static batches periodically (every 90 frames or when entity set hash changes).
+    // Fast steady-state path: when batches exist and entity count hasn't changed, skip already-batched
+    // entities immediately without hashing/looking up materials or textures, re-checking every 30 frames.
+    batch_cache.frames_since_rebuild = batch_cache.frames_since_rebuild.saturating_add(1);
+    let total_nif_entities = nif_q.iter().len();
+    let check_static_rebuild = batch_cache.batches.is_empty()
+        || total_nif_entities != batch_cache.last_nif_count
+        || batch_cache.frames_since_rebuild >= 30;
+    batch_cache.last_nif_count = total_nif_entities;
+
     let mut sig: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut static_candidates: Vec<(Entity, BatchKey, AssetId<Mesh>, [f32; 16], [f32; 4], [f32; 4], [f32; 4])> = Vec::new();
+    let mut static_candidates: Vec<(Entity, BatchKey, AssetId<Mesh>, [f32; 16], [f32; 4], [f32; 4], [f32; 4])> =
+        if check_static_rebuild { Vec::with_capacity(1024) } else { Vec::new() };
     let mut dynamic_draws: Vec<(f32, DrawCmd, DrawGpu)> = Vec::with_capacity(512);
 
     for (ent, mesh3d, mat_h, gt, vis, layers, skinned) in nif_q.iter() {
         if !vis.get() {
+            continue;
+        }
+        if !check_static_rebuild && batch_cache.batched_entities.contains(&ent) {
             continue;
         }
         let ent_layers = layers.cloned().unwrap_or_default();
@@ -512,7 +506,8 @@ pub fn extract_scene_3d(
         let cull = cull_from_option(base.cull_mode);
 
         // Eligible static opaque/cutout NIFs with CPU vertices cached enter spatial cell batching!
-        if is_static_eligible
+        if check_static_rebuild
+            && is_static_eligible
             && gpu_assets.meshes.get(&mesh3d.0.id()).is_some_and(|r| r.cpu_world.is_some())
         {
             let pos = gt.translation();
@@ -600,11 +595,11 @@ pub fn extract_scene_3d(
     }
 
     // Rebuild spatial static batches when the static entity set changes (debounced while streaming).
-    batch_cache.frames_since_rebuild = batch_cache.frames_since_rebuild.saturating_add(1);
-    let need_rebuild = (sig != batch_cache.signature && batch_cache.frames_since_rebuild >= 15)
-        || (batch_cache.batches.is_empty() && !static_candidates.is_empty());
+    let need_rebuild = check_static_rebuild
+        && ((sig != batch_cache.signature && batch_cache.frames_since_rebuild >= 15)
+            || (batch_cache.batches.is_empty() && !static_candidates.is_empty()));
     if need_rebuild && !static_candidates.is_empty() {
-        batch_cache.clear(gpu_assets);
+        batch_cache.clear(gpu_assets, pkt);
         batch_cache.signature = sig;
         batch_cache.frames_since_rebuild = 0;
 
@@ -614,6 +609,7 @@ pub fn extract_scene_3d(
         }
 
         let mut bucket_count = 0usize;
+        let mut batch_upload_bytes = 0usize;
         for (key, idxs) in grouped {
             if idxs.len() < STATIC_MIN_MERGE || bucket_count >= MAX_STATIC_BATCH_BUCKETS {
                 continue;
@@ -633,12 +629,20 @@ pub fn extract_scene_3d(
                 }
             }
             let built = build_static_batches(key, &inputs);
+            let mut total_b_bytes = 0usize;
+            for b in &built {
+                total_b_bytes += b.vertices.len() * 40 + b.indices.len() * 4;
+            }
+            if total_b_bytes == 0 || batch_upload_bytes + total_b_bytes > MAX_BATCH_UPLOAD_BYTES_PER_FRAME {
+                continue;
+            }
             let mut uploaded_any = false;
             for b in built {
                 let Some(mid) = gpu_assets.alloc_mesh_id() else { break };
                 let ic = b.indices.len() as u32;
                 let vbytes = as_bytes(&b.vertices).to_vec();
                 let ibytes = as_bytes(&b.indices).to_vec();
+                batch_upload_bytes += vbytes.len() + ibytes.len();
                 pkt.mesh_uploads.push(MeshUploadOwned {
                     mesh_id: mid,
                     vertex_kind: VertexKind::World,
@@ -667,6 +671,10 @@ pub fn extract_scene_3d(
                 }
             }
         }
+    } else if check_static_rebuild && static_candidates.is_empty() && !batch_cache.batches.is_empty() {
+        // Cell unloaded / switched to empty scene: release stale static batches immediately.
+        batch_cache.clear(gpu_assets, pkt);
+        batch_cache.frames_since_rebuild = 0;
     }
 
     // Emit merged static batches (frustum-culled per batch!).

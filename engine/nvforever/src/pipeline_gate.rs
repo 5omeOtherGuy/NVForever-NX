@@ -115,6 +115,15 @@ impl PipelineGate {
     pub fn list_busy(&self) {
         self.0.list_next.store(true, Relaxed);
     }
+
+    /// Advances the render frame counter when no Bevy `RenderApp` exists (native deko3d or
+    /// headless Switch mode), clearing any pipeline-busy wait so loading screens drop cleanly.
+    pub fn mark_native_frame(&self) {
+        self.0.asked.store(1, Relaxed);
+        self.0.busy.store(0, Relaxed);
+        self.0.screen_busy.store(0, Relaxed);
+        self.0.frames.fetch_add(1, Release);
+    }
 }
 
 pub struct PipelineGatePlugin;
@@ -135,6 +144,8 @@ impl Plugin for PipelineGatePlugin {
                 info!("test aid NVF_PLAY_TEST_PIPELINE_LOG: each pipeline logged");
                 render.add_systems(Render, log_each.in_set(RenderSystems::Cleanup));
             }
+        } else {
+            app.add_systems(Last, |gate: Res<PipelineGate>| gate.mark_native_frame());
         }
     }
 }

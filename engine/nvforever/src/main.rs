@@ -1419,23 +1419,73 @@ fn report_mo2_folders(args: &Args) -> Vec<(std::path::PathBuf, &'static str)> {
     reports::mo2_folders(&instance, layout.as_ref())
 }
 
-/// Bevy's renderer plugin for this target: on the Switch, the device bevy-horizon makes over
-/// deko3d; elsewhere the desktop one (dlss/ "Adapter pin").
+/// Switch renderer backend selection (`NVF_SWITCH_RENDERER=native|wgpu|headless`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SwitchRendererMode {
+    Native,
+    Wgpu,
+    Headless,
+}
+
+#[cfg(target_os = "horizon")]
+pub(crate) fn switch_renderer_mode() -> SwitchRendererMode {
+    if let Ok(v) = std::env::var("NVF_SWITCH_RENDERER") {
+        let s = v.trim();
+        if s.eq_ignore_ascii_case("wgpu") || s.eq_ignore_ascii_case("bevy") {
+            return SwitchRendererMode::Wgpu;
+        }
+        if s.eq_ignore_ascii_case("headless") || s.eq_ignore_ascii_case("none") {
+            return SwitchRendererMode::Headless;
+        }
+        if s.eq_ignore_ascii_case("native") || s.eq_ignore_ascii_case("deko3d") {
+            return SwitchRendererMode::Native;
+        }
+    }
+    if std::env::var("NVF_SWITCH_HEADLESS").as_deref() == Ok("0") {
+        return SwitchRendererMode::Wgpu;
+    }
+    if std::env::var("NVF_SWITCH_PRESENT").as_deref() == Ok("0") {
+        return SwitchRendererMode::Headless;
+    }
+    SwitchRendererMode::Native
+}
+
+#[cfg(not(target_os = "horizon"))]
+pub(crate) fn switch_renderer_mode() -> SwitchRendererMode {
+    SwitchRendererMode::Wgpu
+}
+
+pub(crate) fn switch_native_renderer() -> bool {
+    switch_renderer_mode() == SwitchRendererMode::Native
+}
+
+/// Bevy's renderer plugin for this target: on the Switch, native deko3d bypasses Bevy's
+/// wgpu render world (`backends: None`), while `NVF_SWITCH_RENDERER=wgpu` preserves the
+/// existing `bevy_render + wgpu_deko3d` renderer as a comparison and fallback.
 fn target_render_plugin(benchmarking: bool) -> bevy::render::RenderPlugin {
     #[cfg(target_os = "horizon")]
     {
         let _ = benchmarking;
-        // nvforever switch, block 1: `NVF_SWITCH_HEADLESS=1` (entorno.txt) starts Bevy's renderer
-        // without a backend, so no render world, no GPU and no shaders: the game's simulation alone,
-        // to measure what a frame costs without drawing (the floor any renderer of ours starts on).
-        if std::env::var("NVF_SWITCH_HEADLESS").as_deref() == Ok("1") {
-            bevy::log::info!("nvforever switch: NVF_SWITCH_HEADLESS=1, the renderer starts without a backend (nothing is drawn)");
-            return bevy::render::RenderPlugin {
-                render_creation: bevy::render::settings::WgpuSettings { backends: None, ..default() }.into(),
-                ..default()
-            };
+        match switch_renderer_mode() {
+            SwitchRendererMode::Native => {
+                bevy::log::info!("nvforever switch: renderer=native (direct deko3d, no bevy_render/wgpu)");
+                bevy::render::RenderPlugin {
+                    render_creation: bevy::render::settings::WgpuSettings { backends: None, ..default() }.into(),
+                    ..default()
+                }
+            }
+            SwitchRendererMode::Headless => {
+                bevy::log::info!("nvforever switch: renderer=headless (simulation only, nothing drawn)");
+                bevy::render::RenderPlugin {
+                    render_creation: bevy::render::settings::WgpuSettings { backends: None, ..default() }.into(),
+                    ..default()
+                }
+            }
+            SwitchRendererMode::Wgpu => {
+                bevy::log::info!("nvforever switch: renderer=wgpu (bevy_render + wgpu_deko3d fallback)");
+                bevy::render::RenderPlugin { render_creation: bevy_horizon::deko3d::render_creation(), ..default() }
+            }
         }
-        bevy::render::RenderPlugin { render_creation: bevy_horizon::deko3d::render_creation(), ..default() }
     }
     #[cfg(not(target_os = "horizon"))]
     dlss::render_plugin(benchmarking)
@@ -1529,6 +1579,40 @@ fn switch_present(mut state: Local<SwitchPresent>) {
         salida_switch(&line);
         state.spent = std::time::Duration::ZERO;
         state.worst = std::time::Duration::ZERO;
+    }
+}
+
+/// Headless mode has no renderer to upload and drain `RENDER_WORLD`-only assets; release their
+/// CPU buffers after creation so headless memory measurements reflect steady-state simulation RAM.
+#[cfg(target_os = "horizon")]
+fn drain_headless_render_assets(
+    mut mesh_events: MessageReader<AssetEvent<Mesh>>,
+    mut image_events: MessageReader<AssetEvent<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    use bevy::asset::RenderAssetUsages;
+    for ev in mesh_events.read() {
+        let id = match ev {
+            AssetEvent::Added { id } | AssetEvent::Modified { id } => *id,
+            _ => continue,
+        };
+        if let Some(mesh) = meshes.get_mut_untracked(id) {
+            if !mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD) {
+                let _ = mesh.take_gpu_data();
+            }
+        }
+    }
+    for ev in image_events.read() {
+        let id = match ev {
+            AssetEvent::Added { id } | AssetEvent::Modified { id } => *id,
+            _ => continue,
+        };
+        if let Some(img) = images.get_mut_untracked(id) {
+            if !img.asset_usage.contains(RenderAssetUsages::MAIN_WORLD) && img.data.is_some() {
+                img.data = None;
+            }
+        }
     }
 }
 
@@ -2407,11 +2491,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // nvforever switch, headless: systems that need the render world's resources (with no
     // backend there is none) are logged once each to salida.txt and skipped, not fatal.
     // Bevy takes one handler per App, so it is this one or stray_commands'.
-    #[cfg(target_os = "horizon")]
-    let headless = std::env::var("NVF_SWITCH_HEADLESS").as_deref() == Ok("1");
-    #[cfg(not(target_os = "horizon"))]
-    let headless = false;
-    if headless {
+    let no_render_world = switch_renderer_mode() != SwitchRendererMode::Wgpu;
+    if no_render_world {
         #[cfg(target_os = "horizon")]
         app.set_error_handler(headless_error_handler);
     } else {
@@ -2631,11 +2712,19 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             salida_switch(&line);
         }
     });
-    // nvforever switch, block 2: with no render backend, our own deko3d renderer opens on the
-    // first frame and clears and presents once a frame (NVF_SWITCH_PRESENT=0 turns it off).
+    // Direct deko3d / headless mode: advertise native BC1-BC7 support so textures stay compressed.
     #[cfg(target_os = "horizon")]
-    if std::env::var("NVF_SWITCH_HEADLESS").as_deref() == Ok("1") && std::env::var("NVF_SWITCH_PRESENT").as_deref() != Ok("0") {
+    if switch_renderer_mode() != SwitchRendererMode::Wgpu {
+        app.insert_resource(bevy::image::CompressedImageFormatSupport(bevy::image::CompressedImageFormats::BC));
+    }
+    #[cfg(target_os = "horizon")]
+    if switch_renderer_mode() == SwitchRendererMode::Native {
         app.add_systems(Last, switch_present);
+    }
+    // In headless mode (no renderer), drain RENDER_WORLD-only mesh/image bytes so CPU RAM stays bounded.
+    #[cfg(target_os = "horizon")]
+    if switch_renderer_mode() == SwitchRendererMode::Headless {
+        app.add_systems(Last, drain_headless_render_assets);
     }
     // nvforever switch: a heartbeat in salida.txt (frames 0..10, then every 60), and a mark
     // after Startup, to see how far the headless run gets before the process ends.

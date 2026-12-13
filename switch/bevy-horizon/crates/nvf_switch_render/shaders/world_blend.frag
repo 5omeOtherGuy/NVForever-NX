@@ -52,18 +52,6 @@ layout(binding = 2) uniform sampler2D u_emissive;
 
 layout(location = 0) out vec4 o_color;
 
-vec3 apply_fog(vec3 color, float dist, uint flags) {
-    if ((flags & 2048u) != 0u || (flags & 16u) != 0u || u_fog_color.a <= 0.001) return color;
-    float t = clamp((dist - u_fog_params.x) / max(u_fog_params.y - u_fog_params.x, 1.0), 0.0, 1.0);
-    float f = pow(t, max(u_fog_params.z, 0.01)) * u_fog_color.a;
-    if (u_fog_params.w > 0.5) {
-        vec3 c_srgb = pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
-        vec3 f_srgb = pow(max(u_fog_color.rgb, vec3(0.0)), vec3(1.0 / 2.2));
-        return pow(max(mix(c_srgb, f_srgb, f), vec3(0.0)), vec3(2.2));
-    }
-    return mix(color, u_fog_color.rgb, f);
-}
-
 void main() {
     DrawGpu d = draws[v_draw_idx];
     uint flags = d.params1.x;
@@ -72,32 +60,44 @@ void main() {
     if (albedo.a <= 0.002) discard;
 
     float dist = distance(u_cam_pos.xyz, v_world_pos);
+    vec3 color;
     if ((flags & 1u) != 0u || (flags & 16u) != 0u) {
-        vec3 c = apply_fog(albedo.rgb + d.emissive_color.rgb * u_shadow_splits.w, dist, flags);
-        o_color = vec4(c, albedo.a);
-        return;
+        color = albedo.rgb + d.emissive_color.rgb * u_shadow_splits.w;
+    } else {
+        vec3 N = normalize(v_world_nrm);
+        if (!gl_FrontFacing) N = -N;
+        vec3 lit = u_ambient_color.rgb * (0.85 + 0.15 * N.y);
+        vec3 L = normalize(u_sun_dir.xyz);
+        lit += u_sun_color.rgb * (u_sun_dir.w * max(dot(N, L), 0.0));
+
+        uint nlights = min(u_counts.x, 32u);
+        for (uint i = 0u; i < nlights; ++i) {
+            LightGpu lg = lights[i];
+            vec3 to_l = lg.pos_range.xyz - v_world_pos;
+            float d2 = dot(to_l, to_l);
+            float r = max(lg.pos_range.w, 1.0);
+            if (d2 >= r * r) continue;
+            float ld = sqrt(d2);
+            float u = clamp(1.0 - ld / r, 0.0, 1.0);
+            lit += lg.color_int.rgb * (abs(lg.color_int.w) * u * u * max(dot(N, to_l / max(ld, 1e-4)), 0.0));
+        }
+
+        vec3 emissive = d.emissive_color.rgb;
+        if ((flags & 8u) != 0u) emissive *= texture(u_emissive, v_uv).rgb;
+        color = albedo.rgb * lit + emissive * u_shadow_splits.w;
     }
 
-    vec3 N = normalize(v_world_nrm);
-    if (!gl_FrontFacing) N = -N;
-    vec3 lit = u_ambient_color.rgb * (0.85 + 0.15 * N.y);
-    vec3 L = normalize(u_sun_dir.xyz);
-    lit += u_sun_color.rgb * (u_sun_dir.w * max(dot(N, L), 0.0));
-
-    uint nlights = min(u_counts.x, 32u);
-    for (uint i = 0u; i < nlights; ++i) {
-        LightGpu lg = lights[i];
-        vec3 to_l = lg.pos_range.xyz - v_world_pos;
-        float d2 = dot(to_l, to_l);
-        float r = max(lg.pos_range.w, 1.0);
-        if (d2 >= r * r) continue;
-        float ld = sqrt(d2);
-        float u = clamp(1.0 - ld / r, 0.0, 1.0);
-        lit += lg.color_int.rgb * (abs(lg.color_int.w) * u * u * max(dot(N, to_l / max(ld, 1e-4)), 0.0));
+    if ((flags & 2048u) == 0u && (flags & 16u) == 0u && u_fog_color.a > 0.001) {
+        float t = clamp((dist - u_fog_params.x) / max(u_fog_params.y - u_fog_params.x, 1.0), 0.0, 1.0);
+        float f = pow(t, max(u_fog_params.z, 0.01)) * u_fog_color.a;
+        if (u_fog_params.w > 0.5) {
+            vec3 c_srgb = pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
+            vec3 f_srgb = pow(max(u_fog_color.rgb, vec3(0.0)), vec3(1.0 / 2.2));
+            color = pow(max(mix(c_srgb, f_srgb, f), vec3(0.0)), vec3(2.2));
+        } else {
+            color = mix(color, u_fog_color.rgb, f);
+        }
     }
 
-    vec3 emissive = d.emissive_color.rgb;
-    if ((flags & 8u) != 0u) emissive *= texture(u_emissive, v_uv).rgb;
-    vec3 color = apply_fog(albedo.rgb * lit + emissive * u_shadow_splits.w, dist, flags);
     o_color = vec4(color, albedo.a);
 }

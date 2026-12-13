@@ -51,6 +51,25 @@ fn main() {
             .status()
             .unwrap_or_else(|e| panic!("failed to run uam ({uam}) for {src_path}: {e}"));
         assert!(status.success(), "uam failed compiling {src_path}");
+        // Verify no Maxwell PRET opcode (0xe270...) was emitted (early returns or non-inlined
+        // helper functions generate PRET+RET, which is slower on GM20B and unsupported in Eden).
+        let bytes = std::fs::read(&dksh_path).expect("read compiled dksh");
+        let code_start = if bytes.len() >= 12 {
+            u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize
+        } else {
+            0x100
+        };
+        let mut off = code_start;
+        while off + 8 <= bytes.len() {
+            if (off - code_start) % 32 != 0 {
+                let q = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
+                assert!(
+                    (q >> 48) != 0xe270,
+                    "shader {src_path} emitted Maxwell PRET opcode ({q:#x}) at {off:#x}; inline helpers and avoid early return in main()"
+                );
+            }
+            off += 8;
+        }
     }
 
     let mut objs = Vec::with_capacity(C_SOURCES.len());

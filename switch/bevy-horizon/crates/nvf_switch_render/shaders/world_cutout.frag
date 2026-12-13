@@ -54,38 +54,6 @@ layout(binding = 4) uniform sampler2DShadow u_shadow1;
 
 layout(location = 0) out vec4 o_color;
 
-float sample_shadow(vec3 wp, vec3 nrm, float dist) {
-    if (u_sun_color.w < 0.5) return 1.0;
-    float bias = u_shadow_splits.z;
-    vec3 offset_pos = wp + nrm * (bias * (dist < u_shadow_splits.x ? 1.0 : 2.5));
-    if (dist < u_shadow_splits.x) {
-        vec4 sc = u_shadow_vp[0] * vec4(offset_pos, 1.0);
-        vec3 p = sc.xyz / sc.w;
-        vec2 uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-        if (uv.x <= 0.01 || uv.x >= 0.99 || uv.y <= 0.01 || uv.y >= 0.99 || p.z <= 0.0 || p.z >= 1.0) return 1.0;
-        return texture(u_shadow0, vec3(uv, p.z));
-    } else if (dist < u_shadow_splits.y) {
-        vec4 sc = u_shadow_vp[1] * vec4(offset_pos, 1.0);
-        vec3 p = sc.xyz / sc.w;
-        vec2 uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-        if (uv.x <= 0.01 || uv.x >= 0.99 || uv.y <= 0.01 || uv.y >= 0.99 || p.z <= 0.0 || p.z >= 1.0) return 1.0;
-        return texture(u_shadow1, vec3(uv, p.z));
-    }
-    return 1.0;
-}
-
-vec3 apply_fog(vec3 color, float dist, uint flags) {
-    if ((flags & 2048u) != 0u || u_fog_color.a <= 0.001) return color;
-    float t = clamp((dist - u_fog_params.x) / max(u_fog_params.y - u_fog_params.x, 1.0), 0.0, 1.0);
-    float f = pow(t, max(u_fog_params.z, 0.01)) * u_fog_color.a;
-    if (u_fog_params.w > 0.5) {
-        vec3 c_srgb = pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
-        vec3 f_srgb = pow(max(u_fog_color.rgb, vec3(0.0)), vec3(1.0 / 2.2));
-        return pow(max(mix(c_srgb, f_srgb, f), vec3(0.0)), vec3(2.2));
-    }
-    return mix(color, u_fog_color.rgb, f);
-}
-
 void main() {
     DrawGpu d = draws[v_draw_idx];
     uint flags = d.params1.x;
@@ -96,55 +64,86 @@ void main() {
 
     vec3 to_cam = u_cam_pos.xyz - v_world_pos;
     float dist = length(to_cam);
-    vec3 V = to_cam / max(dist, 1e-4);
 
+    vec3 color;
     if ((flags & 1u) != 0u) {
-        o_color = vec4(apply_fog(albedo.rgb + d.emissive_color.rgb * u_shadow_splits.w, dist, flags), 1.0);
-        return;
-    }
-
-    vec3 N = normalize(v_world_nrm);
-    if (!gl_FrontFacing) N = -N;
-    if ((flags & 4u) != 0u) {
-        vec4 ns = texture(u_normal, v_uv);
-        vec3 tn = vec3(ns.xy * 2.0 - 1.0, 0.0);
-        tn.z = sqrt(max(1.0 - dot(tn.xy, tn.xy), 0.0));
-        vec3 T = normalize(v_world_tan.xyz - N * dot(N, v_world_tan.xyz));
-        vec3 B = cross(N, T) * v_world_tan.w;
-        N = normalize(T * tn.x + B * tn.y + N * tn.z);
-    }
-
-    vec3 lit = u_ambient_color.rgb * (0.85 + 0.15 * N.y);
-    vec3 L = normalize(u_sun_dir.xyz);
-    // Foliage/grass uses half-Lambert wrap so backlit leaves stay natural.
-    float ndl = ((flags & (64u | 128u | 256u)) != 0u) ? (0.35 + 0.65 * max(dot(N, L), 0.0)) : max(dot(N, L), 0.0);
-    if (ndl > 0.0 && u_sun_dir.w > 0.0) {
-        float sh = sample_shadow(v_world_pos, N, dist);
-        lit += u_sun_color.rgb * (u_sun_dir.w * sh * ndl);
-    }
-
-    uint nlights = min(u_counts.x, 64u);
-    for (uint i = 0u; i < nlights; ++i) {
-        LightGpu lg = lights[i];
-        vec3 to_l = lg.pos_range.xyz - v_world_pos;
-        float d2 = dot(to_l, to_l);
-        float r = max(lg.pos_range.w, 1.0);
-        if (d2 >= r * r) continue;
-        float ld = sqrt(d2);
-        vec3 ldir = to_l / max(ld, 1e-4);
-        float ndl_p = max(dot(N, ldir), 0.0);
-        if (ndl_p <= 0.0) continue;
-        float u = clamp(1.0 - ld / r, 0.0, 1.0);
-        float atten = u * u;
-        if (lg.color_int.w < 0.0) {
-            float cos_a = dot(-ldir, normalize(lg.dir_cone.xyz));
-            atten *= clamp((cos_a - lg.dir_cone.w) / max(1.0 - lg.dir_cone.w, 0.05), 0.0, 1.0);
+        color = albedo.rgb + d.emissive_color.rgb * u_shadow_splits.w;
+    } else {
+        vec3 N = normalize(v_world_nrm);
+        if (!gl_FrontFacing) N = -N;
+        if ((flags & 4u) != 0u) {
+            vec4 ns = texture(u_normal, v_uv);
+            vec3 tn = vec3(ns.xy * 2.0 - 1.0, 0.0);
+            tn.z = sqrt(max(1.0 - dot(tn.xy, tn.xy), 0.0));
+            vec3 T = normalize(v_world_tan.xyz - N * dot(N, v_world_tan.xyz));
+            vec3 B = cross(N, T) * v_world_tan.w;
+            N = normalize(T * tn.x + B * tn.y + N * tn.z);
         }
-        lit += lg.color_int.rgb * (abs(lg.color_int.w) * atten * ndl_p);
+
+        vec3 lit = u_ambient_color.rgb * (0.85 + 0.15 * N.y);
+        vec3 L = normalize(u_sun_dir.xyz);
+        // Foliage/grass uses half-Lambert wrap so backlit leaves stay natural.
+        float ndl = ((flags & (64u | 128u | 256u)) != 0u) ? (0.35 + 0.65 * max(dot(N, L), 0.0)) : max(dot(N, L), 0.0);
+        if (ndl > 0.0 && u_sun_dir.w > 0.0) {
+            float sh = 1.0;
+            if (u_sun_color.w >= 0.5) {
+                float bias = u_shadow_splits.z;
+                vec3 offset_pos = v_world_pos + N * (bias * (dist < u_shadow_splits.x ? 1.0 : 2.5));
+                if (dist < u_shadow_splits.x) {
+                    vec4 sc = u_shadow_vp[0] * vec4(offset_pos, 1.0);
+                    vec3 p = sc.xyz / sc.w;
+                    vec2 uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+                    if (uv.x > 0.01 && uv.x < 0.99 && uv.y > 0.01 && uv.y < 0.99 && p.z > 0.0 && p.z < 1.0) {
+                        sh = texture(u_shadow0, vec3(uv, p.z));
+                    }
+                } else if (dist < u_shadow_splits.y) {
+                    vec4 sc = u_shadow_vp[1] * vec4(offset_pos, 1.0);
+                    vec3 p = sc.xyz / sc.w;
+                    vec2 uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+                    if (uv.x > 0.01 && uv.x < 0.99 && uv.y > 0.01 && uv.y < 0.99 && p.z > 0.0 && p.z < 1.0) {
+                        sh = texture(u_shadow1, vec3(uv, p.z));
+                    }
+                }
+            }
+            lit += u_sun_color.rgb * (u_sun_dir.w * sh * ndl);
+        }
+
+        uint nlights = min(u_counts.x, 64u);
+        for (uint i = 0u; i < nlights; ++i) {
+            LightGpu lg = lights[i];
+            vec3 to_l = lg.pos_range.xyz - v_world_pos;
+            float d2 = dot(to_l, to_l);
+            float r = max(lg.pos_range.w, 1.0);
+            if (d2 >= r * r) continue;
+            float ld = sqrt(d2);
+            vec3 ldir = to_l / max(ld, 1e-4);
+            float ndl_p = max(dot(N, ldir), 0.0);
+            if (ndl_p <= 0.0) continue;
+            float u = clamp(1.0 - ld / r, 0.0, 1.0);
+            float atten = u * u;
+            if (lg.color_int.w < 0.0) {
+                float cos_a = dot(-ldir, normalize(lg.dir_cone.xyz));
+                atten *= clamp((cos_a - lg.dir_cone.w) / max(1.0 - lg.dir_cone.w, 0.05), 0.0, 1.0);
+            }
+            lit += lg.color_int.rgb * (abs(lg.color_int.w) * atten * ndl_p);
+        }
+
+        vec3 emissive = d.emissive_color.rgb;
+        if ((flags & 8u) != 0u) emissive *= texture(u_emissive, v_uv).rgb;
+        color = albedo.rgb * lit + emissive * u_shadow_splits.w;
     }
 
-    vec3 emissive = d.emissive_color.rgb;
-    if ((flags & 8u) != 0u) emissive *= texture(u_emissive, v_uv).rgb;
-    vec3 color = apply_fog(albedo.rgb * lit + emissive * u_shadow_splits.w, dist, flags);
+    if ((flags & 2048u) == 0u && u_fog_color.a > 0.001) {
+        float t = clamp((dist - u_fog_params.x) / max(u_fog_params.y - u_fog_params.x, 1.0), 0.0, 1.0);
+        float f = pow(t, max(u_fog_params.z, 0.01)) * u_fog_color.a;
+        if (u_fog_params.w > 0.5) {
+            vec3 c_srgb = pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
+            vec3 f_srgb = pow(max(u_fog_color.rgb, vec3(0.0)), vec3(1.0 / 2.2));
+            color = pow(max(mix(c_srgb, f_srgb, f), vec3(0.0)), vec3(2.2));
+        } else {
+            color = mix(color, u_fog_color.rgb, f);
+        }
+    }
+
     o_color = vec4(color, 1.0);
 }

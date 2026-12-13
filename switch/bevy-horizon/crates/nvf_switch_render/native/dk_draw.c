@@ -725,6 +725,8 @@ int nvs_renderer_submit(void *ptr, const NvsFrameDesc *desc, NvsGpuStats *stats_
             memcpy(pcpu, &desc->post_grade, sizeof(NvsPostGrade));
             const DkShader *sh[2] = { &r->shaders[NVS_SH_POST_VERT], &r->shaders[NVS_SH_POST_FRAG] };
             dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, sh, 2);
+            dkCmdBufBindVtxAttribState(cmd, NULL, 0);
+            dkCmdBufBindVtxBufferState(cmd, NULL, 0);
 
             DkRasterizerState rast; dkRasterizerStateDefaults(&rast); rast.cullMode = DkFace_None;
             dkCmdBufBindRasterizerState(cmd, &rast);

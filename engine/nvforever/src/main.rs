@@ -56,6 +56,8 @@ mod extra_camera;
 #[cfg(test)]
 #[path = "../../../crates/fnv-game/tests/common/mod.rs"]
 mod authored_test_records;
+#[cfg(target_os = "horizon")]
+mod switch_native;
 mod anim_paths;
 mod actor_feet;
 mod tumble;
@@ -1513,72 +1515,11 @@ fn switch_dir() -> String {
 
 /// nvforever switch: appends one line to `<SWITCH_DIR>/salida.txt` (the folder already exists on the SD).
 #[cfg(target_os = "horizon")]
-fn salida_switch(line: &str) {
+pub(crate) fn salida_switch(line: &str) {
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(format!("{}/salida.txt", switch_dir())) {
         let _ = writeln!(f, "{line}");
         let _ = f.sync_all();
-    }
-}
-
-/// nvforever switch, block 2: what the presenting system keeps between frames.
-#[cfg(target_os = "horizon")]
-#[derive(Default)]
-struct SwitchPresent {
-    presenter: Option<nvf_switch_render::Presenter>,
-    failed: bool,
-    frames: u64,
-    spent: std::time::Duration,
-    worst: std::time::Duration,
-}
-
-/// nvforever switch, block 2: opens deko3d on the first frame, then clears to a color that goes
-/// round once every 10 s and presents. Every 600 frames, the mean and worst time of a present to
-/// salida.txt and the log.
-#[cfg(target_os = "horizon")]
-fn switch_present(mut state: Local<SwitchPresent>) {
-    if state.failed {
-        return;
-    }
-    if state.presenter.is_none() {
-        match nvf_switch_render::Presenter::open() {
-            Ok(p) => {
-                let line = format!("nvforever switch: deko3d abierto, swapchain de {}x{}, 2 imágenes", p.width, p.height);
-                bevy::log::info!("{line}");
-                salida_switch(&line);
-                state.presenter = Some(p);
-            }
-            Err(e) => {
-                let line = format!("nvforever switch: no se pudo abrir deko3d: {e}");
-                bevy::log::error!("{line}");
-                salida_switch(&line);
-                state.failed = true;
-                return;
-            }
-        }
-    }
-    let t = (state.frames % 600) as f32 / 600.0 * std::f32::consts::TAU;
-    let (r, g, b) = (0.5 + 0.4 * t.cos(), 0.5 + 0.4 * (t + 2.1).cos(), 0.5 + 0.4 * (t + 4.2).cos());
-    let start = std::time::Instant::now();
-    let slot = state.presenter.as_mut().and_then(|p| p.frame(r, g, b));
-    let took = start.elapsed();
-    if slot.is_none() && state.frames == 0 {
-        salida_switch("nvforever switch: el primer present falló (sin imagen de la swapchain)");
-    }
-    state.frames += 1;
-    state.spent += took;
-    state.worst = state.worst.max(took);
-    if state.frames % 600 == 0 {
-        let line = format!(
-            "nvforever switch: present: {} frames, {:.2} ms de media y {:.2} ms el peor en los últimos 600",
-            state.frames,
-            state.spent.as_secs_f64() * 1e3 / 600.0,
-            state.worst.as_secs_f64() * 1e3
-        );
-        bevy::log::info!("{line}");
-        salida_switch(&line);
-        state.spent = std::time::Duration::ZERO;
-        state.worst = std::time::Duration::ZERO;
     }
 }
 
@@ -2719,7 +2660,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     }
     #[cfg(target_os = "horizon")]
     if switch_renderer_mode() == SwitchRendererMode::Native {
-        app.add_systems(Last, switch_present);
+        app.add_plugins(switch_native::SwitchNativePlugin);
     }
     // In headless mode (no renderer), drain RENDER_WORLD-only mesh/image bytes so CPU RAM stays bounded.
     #[cfg(target_os = "horizon")]

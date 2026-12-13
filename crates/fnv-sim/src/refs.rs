@@ -299,6 +299,13 @@ impl std::ops::Deref for PlacedRef {
     }
 }
 
+impl std::ops::DerefMut for PlacedRef {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut PlacedRefExtra {
+        self.extra.get_or_insert_with(Default::default)
+    }
+}
+
 impl PlacedRef {
     pub fn initially_disabled(&self) -> bool {
         self.flags & FLAG_INITIALLY_DISABLED != 0
@@ -801,13 +808,13 @@ mod tests {
 
     fn door(id: u32, cell: u32, to: Option<u32>) -> PlacedRef {
         PlacedRef {
-            id: FormId(id), sig: *b"REFR", edid: None, base: FormId(0x100), cell: Some(FormId(cell)), stored_in: Some(FormId(cell)),
-            plugin: 0, flags: 0, in_persistent_group: false, pos: [10.0, 10.0, 0.0], rot: [0.0; 3], scale: None, count: None, ammo: None,
-            health: None, owner: None, lock: None,
-            teleport: to.map(|d| Teleport { door: FormId(d), pos: [10.0, 10.0, 0.0], rot: [0.0; 3], no_alarm: false }),
-            enable_parent: None, linked: None, patrol_idle: None, patrol_topic: None, merchant_container: None, marker_reputation: None,
-            open_by_default: false, primitive: None, activate_parents: Vec::new(), parent_activate_only: false, prompt: None, radiation: None,
-            radius: None, encounter_zone: None, level_modifier: None, map_marker: None, radio: None,
+            id: FormId(id), sig: *b"REFR", base: FormId(0x100), cell: Some(FormId(cell)), stored_in: Some(FormId(cell)),
+            plugin: 0, flags: 0, in_persistent_group: false, pos: [10.0, 10.0, 0.0], rot: [0.0; 3], scale: None,
+            enable_parent: None, open_by_default: false, parent_activate_only: false,
+            extra: to.map(|d| Box::new(PlacedRefExtra {
+                teleport: Some(Teleport { door: FormId(d), pos: [10.0, 10.0, 0.0], rot: [0.0; 3], no_alarm: false }),
+                ..PlacedRefExtra::default()
+            })),
         }
     }
 

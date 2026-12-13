@@ -656,10 +656,13 @@ fn objective_links_are_nested_paths_while_alt_is_a_flat_marker_list() {
     for (id, cell, destination) in [(0x900, INSIDE, 0x902), (0x902, 0xFFFF, 0x900), (0x901, 0xFFFF, 0x903), (0x903, OUTSIDE, 0x901)] {
         let mut door = template.clone();
         door.id = FormId(id);
-        door.edid = None;
+        {
+            let ex = door.extra.get_or_insert_with(Default::default);
+            ex.edid = None;
+            ex.teleport = Some(Teleport { door: FormId(destination), pos: [0.0; 3], rot: [0.0; 3], no_alarm: false });
+        }
         door.cell = Some(FormId(cell));
         door.stored_in = Some(FormId(cell));
-        door.teleport = Some(Teleport { door: FormId(destination), pos: [0.0; 3], rot: [0.0; 3], no_alarm: false });
         f.refs.refs.insert(door.id, door);
         f.refs.by_cell.entry(FormId(cell)).or_default().push(FormId(id));
     }

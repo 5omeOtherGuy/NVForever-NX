@@ -2762,7 +2762,7 @@ fn ref_state_json_contract() {
 fn load_door_lock_reads_refuses_unlocks_and_restores_one_source() {
     let mut f = fixture();
     let (a, b, p) = (id(DOOR_A), id(DOOR_B), FormId::PLAYER_REF);
-    f.refs.refs.get_mut(&b).unwrap().lock = Some(fnv_sim::refs::Lock { level: 255, key: None, leveled: false });
+    f.refs.refs.get_mut(&b).unwrap().extra.get_or_insert_with(Default::default).lock = Some(fnv_sim::refs::Lock { level: 255, key: None, leveled: false });
     let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
     assert_eq!(w.lock_source(a), b);
     assert_eq!(w.lock_of(a), w.lock_of(b));
@@ -2806,7 +2806,7 @@ fn load_door_lock_key_empty_pairs_and_non_doors() {
     assert_eq!(w.lock_of(a), None);
     assert_eq!(w.lock_source(a), a);
     drop(w);
-    f.refs.refs.get_mut(&b).unwrap().lock = Some(fnv_sim::refs::Lock { level: 50, key: Some(id(KEY)), leveled: false });
+    f.refs.refs.get_mut(&b).unwrap().extra.get_or_insert_with(Default::default).lock = Some(fnv_sim::refs::Lock { level: 50, key: Some(id(KEY)), leveled: false });
     let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
     assert_eq!(w.lock_of(a).unwrap().key, Some(id(KEY)));
     assert!(w.locked_against(p, a), "locked, the key not carried");

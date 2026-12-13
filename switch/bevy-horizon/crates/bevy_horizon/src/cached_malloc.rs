@@ -182,27 +182,21 @@ pub(crate) fn release_cache() -> bool {
 }
 
 // Retry diagnostic: hands wgpu_deko3d's allocation callback (native/bridge.c, alloc-diag) the cache's
-// byte count and release, so after a failed GPU allocation it can give malloc the cache's blocks
-// once and retry. Neither allocates; the count is relaxed, so approximate.
+// Cache inspection and drain hooks callable from C allocators (e.g. native deko3d) on OOM retry.
 #[cfg(feature = "deko3d")]
-unsafe extern "C" {
-    fn dkp_alloc_diag_cache_hooks(bytes: extern "C" fn() -> usize, release: extern "C" fn() -> bool);
-}
-
-#[cfg(feature = "deko3d")]
-extern "C" fn alloc_diag_cache_bytes() -> usize {
+#[unsafe(no_mangle)]
+pub extern "C" fn bh_small_cache_bytes() -> usize {
     CACHE.stats().cached
 }
 
 #[cfg(feature = "deko3d")]
-extern "C" fn alloc_diag_cache_release() -> bool {
+#[unsafe(no_mangle)]
+pub extern "C" fn bh_small_cache_release() -> bool {
     release_cache()
 }
 
 #[cfg(feature = "deko3d")]
-pub(crate) fn register_alloc_diag_hooks() {
-    unsafe { dkp_alloc_diag_cache_hooks(alloc_diag_cache_bytes, alloc_diag_cache_release) }
-}
+pub(crate) fn register_alloc_diag_hooks() {}
 
 /// The top-down region's part (allocator.rs's, on region.c instead of NVK). With `vulkan`, NVK owns
 /// the region on `fake_heap_end`, so this one stays off and everything goes to malloc.

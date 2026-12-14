@@ -46,11 +46,35 @@ pub struct Plugin {
 }
 
 impl Plugin {
-    /// Memory-map the file; records reference the mapping without copying.
+    /// Memory-map the file (or open via the paged cache on Horizon); records reference
+    /// the backing store without copying.
     pub fn open(path: impl AsRef<Path>) -> Result<Plugin, EsmError> {
         let p = path.as_ref();
         let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        Plugin::parse_bytes(map_file(p)?, name)
+        #[cfg(target_os = "horizon")]
+        {
+            let file = crate::paged::PagedFile::open(p)?;
+            return Plugin::parse_paged(file, name);
+        }
+        #[cfg(not(target_os = "horizon"))]
+        {
+            Plugin::parse_bytes(map_file(p)?, name)
+        }
+    }
+
+    /// Parse a plugin from a paged file without loading it all into memory.
+    pub fn parse_paged(file: std::sync::Arc<crate::paged::PagedFile>, name: String) -> Result<Plugin, EsmError> {
+        let len = file.len();
+        let nodes = raw::parse_nodes_paged(&file, 0, len, 0)?;
+        let first = match nodes.first() {
+            Some(Node::Record(r)) if &r.header.sig == b"TES4" => r,
+            _ => {
+                return Err(EsmError::Structure { offset: 0, msg: "file does not start with a TES4 record".into() })
+            }
+        };
+        let header = parse_header(first)?;
+        tracing::debug!(plugin = %name, masters = header.masters.len(), bytes = len, "parsed paged plugin");
+        Ok(Plugin { name, nodes, header, file_size: len })
     }
 
     /// Parse a copy of `data`.

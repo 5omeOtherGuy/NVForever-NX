@@ -7,6 +7,10 @@ use fnv_esm::{LoadOrder, Schema};
 use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
 use fnv_world::WorldIndex;
 
+/// Pre-built `RefTable` shared with `Residents` so play mode does not build a second copy.
+#[derive(Resource, Clone, Copy)]
+pub struct SharedRefs(pub &'static RefTable);
+
 #[derive(Resource)]
 pub struct SimState {
     pub forms: &'static FormStore,
@@ -17,6 +21,12 @@ pub struct SimState {
 impl SimState {
     /// Build the simulation's tables from the plugins (they live for the whole run).
     pub fn new(lo: &LoadOrder, schema: &Schema, index: &WorldIndex) -> SimState {
+        let refs: &'static RefTable = Box::leak(Box::new(RefTable::from_index(lo, schema, index)));
+        SimState::new_with_refs(lo, schema, refs)
+    }
+
+    /// Build the simulation's tables reusing an already-built `RefTable`.
+    pub fn new_with_refs(lo: &LoadOrder, schema: &Schema, refs: &'static RefTable) -> SimState {
         let mut forms = FormStore::build(lo, schema);
         let (files, applied) = fnv_game::stewie_inis::apply_modular_game_settings_to_forms(&mut forms);
         if files > 0 {
@@ -24,7 +34,6 @@ impl SimState {
         }
         let forms: &'static FormStore = Box::leak(Box::new(forms));
         crate::pipboy::labels::set(&forms.settings);
-        let refs: &'static RefTable = Box::leak(Box::new(RefTable::from_index(lo, schema, index)));
         SimState { forms, refs, world: World::new(forms, refs, SimConfig::default()) }
     }
 

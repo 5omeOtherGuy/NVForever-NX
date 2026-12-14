@@ -343,15 +343,54 @@ pub fn nvf_small_caster_texels() -> f32 {
     *TEXELS.get_or_init(|| std::env::var("NVF_SMALL_CASTER_TEXELS").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0f32).max(0.0))
 }
 
+/// Bitmask of directional light cascades whose shadow maps are held this frame
+/// (bit `i` = cascade `i`). Held cascades are skipped by
+/// [`check_dir_light_mesh_visibility`], keeping their previous visible list intact.
+#[derive(Resource, Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct HeldDirectionalCascades(pub u32);
+
+#[derive(Clone, PartialEq)]
+struct CachedCascadeKey {
+    planes: [[f32; 4]; 6],
+    min_radius_sq_bits: u32,
+    view_mask: RenderLayers,
+}
+
+#[derive(Clone)]
+struct CachedCascadeEntry {
+    key: CachedCascadeKey,
+    entities: alloc::vec::Vec<Entity>,
+}
+
+#[derive(Default)]
+struct DirLightCascadeCache {
+    entries: bevy_platform::collections::HashMap<(Entity, Entity), alloc::vec::Vec<Option<CachedCascadeEntry>>>,
+}
+
+#[inline]
+fn cascade_key(frustum: &Frustum, min_radius_sq: f32, view_mask: &RenderLayers) -> CachedCascadeKey {
+    let mut planes = [[0.0f32; 4]; 6];
+    for (dst, hs) in planes.iter_mut().zip(frustum.half_spaces.iter()) {
+        *dst = hs.normal_d().to_array();
+    }
+    CachedCascadeKey {
+        planes,
+        min_radius_sq_bits: min_radius_sq.to_bits(),
+        view_mask: view_mask.clone(),
+    }
+}
+
 /// Updates the visibility for [`DirectionalLight`]s so that shadow map
 /// rendering can work.
 ///
 /// This only processes entities without [`NoCpuCulling`]. Entities with
 /// [`NoCpuCulling`] receive no view-specific processing in the main world.
+#[allow(clippy::too_many_arguments)]
 pub fn check_dir_light_mesh_visibility(
     mut commands: Commands,
     mut directional_lights: Query<
         (
+            Entity,
             &DirectionalLight,
             &CascadesFrusta,
             &mut CascadesVisibleEntities,
@@ -371,6 +410,7 @@ pub fn check_dir_light_mesh_visibility(
             Option<&GlobalTransform>,
             Has<VisibilityRange>,
             Has<NoFrustumCulling>,
+            &ViewVisibility,
         ),
         (
             Without<NotShadowCaster>,
@@ -379,15 +419,68 @@ pub fn check_dir_light_mesh_visibility(
             With<Mesh3d>,
         ),
     >,
+    changed_entity_query: Query<
+        (
+            Entity,
+            &InheritedVisibility,
+            Option<&RenderLayers>,
+            Option<&Aabb>,
+            Option<&GlobalTransform>,
+            Has<VisibilityRange>,
+            Has<NoFrustumCulling>,
+            &ViewVisibility,
+        ),
+        (
+            Without<NotShadowCaster>,
+            Without<DirectionalLight>,
+            Without<NoCpuCulling>,
+            With<Mesh3d>,
+            Or<(
+                Changed<GlobalTransform>,
+                Changed<Aabb>,
+                Changed<InheritedVisibility>,
+                Changed<RenderLayers>,
+                Changed<VisibilityRange>,
+                Changed<NoFrustumCulling>,
+                Added<Mesh3d>,
+            )>,
+        ),
+    >,
+    (mut removed_meshes, mut removed_not_caster, added_not_caster): (
+        RemovedComponents<Mesh3d>,
+        RemovedComponents<NotShadowCaster>,
+        Query<Entity, Added<NotShadowCaster>>,
+    ),
     visible_entity_ranges: Option<Res<VisibleEntityRanges>>,
+    held_cascades: Option<Res<HeldDirectionalCascades>>,
     mut defer_visible_entities_queue: Local<Parallel<Vec<Entity>>>,
     mut view_visible_entities_queue: Local<Parallel<Vec<Vec<Entity>>>>,
+    mut cascade_cache: Local<DirLightCascadeCache>,
 ) {
+    let ranges_changed = visible_entity_ranges.as_ref().is_some_and(|r| r.is_changed());
     let visible_entity_ranges = visible_entity_ranges.as_deref();
+    let held_mask = held_cascades.map_or(0, |h| h.0);
+
+    let mut dropped_casters: SmallVec<[Entity; 16]> = SmallVec::new();
+    dropped_casters.extend(removed_meshes.read());
+    dropped_casters.extend(added_not_caster.iter());
+    let mut restored_casters: SmallVec<[Entity; 8]> = SmallVec::new();
+    restored_casters.extend(removed_not_caster.read());
+
+    if ranges_changed {
+        cascade_cache.entries.clear();
+    }
 
     let small_texels = nvf_small_caster_texels();
-    for (directional_light, frusta, mut visible_entities, maybe_view_mask, light_view_visibility, cascades) in
-        &mut directional_lights
+    for (
+        light_entity,
+        directional_light,
+        frusta,
+        mut visible_entities,
+        maybe_view_mask,
+        light_view_visibility,
+        cascades,
+    ) in &mut directional_lights
     {
         let mut views_to_remove = Vec::new();
         for (view, cascade_view_entities) in &mut visible_entities.entities {
@@ -407,25 +500,30 @@ pub fn check_dir_light_mesh_visibility(
 
         for v in views_to_remove {
             visible_entities.entities.remove(&v);
+            cascade_cache.entries.remove(&(light_entity, v));
         }
 
         // NOTE: If shadow mapping is disabled for the light then it must have no visible entities
         if !directional_light.shadow_maps_enabled || !light_view_visibility.get() {
             visible_entities.entities.clear();
+            cascade_cache.entries.retain(|&(l, _), _| l != light_entity);
             continue;
         }
 
         let view_mask = maybe_view_mask.unwrap_or_default();
 
         for (view, view_frusta) in &frusta.frusta {
+            if !view_frusta.is_empty()
+                && (0..view_frusta.len().min(32)).all(|i| (held_mask & (1 << i)) != 0)
+            {
+                continue;
+            }
             // NVForever small casters: per cascade, squared bounding radius below which a
             // caster is left out of its map (0: none), avoiding 4 sqrts per mesh [design].
             let mut min_radius_sq = [0.0f32; 8];
             // NVForever fast ortho X/Y pre-reject: light-space orthographic rows 0 and 1
-            // from `Cascade::clip_from_world` so far meshes reject in 4 SIMD dots before
-            // full 6-plane OBB frustum intersection [design].
-            let mut ortho_xy: [Option<(Vec3A, f32, Vec3A, f32)>; 8] =
-                [None; 8];
+            // plus their squared row norms for 1-dot bounding-sphere rejection.
+            let mut ortho_xy: [Option<(Vec3A, f32, f32, Vec3A, f32, f32)>; 8] = [None; 8];
             if let Some(cs) = cascades.and_then(|c| c.cascades.get(view)) {
                 for (idx, c) in cs.iter().enumerate().take(8) {
                     let r = small_texels * c.texel_size;
@@ -437,12 +535,173 @@ pub fn check_dir_light_mesh_visibility(
                         let r1 = m.row(1);
                         let r0_xyz = Vec3A::new(r0.x, r0.y, r0.z);
                         let r1_xyz = Vec3A::new(r1.x, r1.y, r1.z);
-                        if r0_xyz.length_squared() > 0.0 && r1_xyz.length_squared() > 0.0 {
-                            ortho_xy[idx] = Some((r0_xyz, r0.w, r1_xyz, r1.w));
+                        let r0_len_sq = r0_xyz.length_squared();
+                        let r1_len_sq = r1_xyz.length_squared();
+                        if r0_len_sq > 0.0 && r1_len_sq > 0.0 {
+                            ortho_xy[idx] = Some((r0_xyz, r0.w, r0_len_sq, r1_xyz, r1.w, r1_len_sq));
                         }
                     }
                 }
             }
+
+            // Determine which non-held cascades have changed since last frame.
+            let cache_vec = cascade_cache
+                .entries
+                .entry((light_entity, *view))
+                .or_default();
+            if cache_vec.len() != view_frusta.len() {
+                cache_vec.resize(view_frusta.len(), None);
+            }
+            let mut dirty_mask: u32 = 0;
+            let mut cached_mask: u32 = 0;
+            let mut min_dirty_radius_sq = f32::INFINITY;
+            for (c, frustum) in view_frusta.iter().enumerate() {
+                if c < 32 && (held_mask & (1 << c)) != 0 {
+                    continue;
+                }
+                let key = cascade_key(
+                    frustum,
+                    min_radius_sq.get(c).copied().unwrap_or(0.0),
+                    view_mask,
+                );
+                if c < 32 && cache_vec[c].as_ref().is_some_and(|e| e.key == key) {
+                    cached_mask |= 1 << c;
+                } else {
+                    if c < 32 {
+                        dirty_mask |= 1 << c;
+                    }
+                    cache_vec[c] = Some(CachedCascadeEntry {
+                        key,
+                        entities: alloc::vec::Vec::new(),
+                    });
+                    let mrs = min_radius_sq.get(c).copied().unwrap_or(0.0);
+                    if mrs < min_dirty_radius_sq {
+                        min_dirty_radius_sq = mrs;
+                    }
+                }
+            }
+
+            // Update any non-held cached cascades incrementally in the unpruned cache,
+            // copy into `visible_entities` (immune to downstream slice pruning), and
+            // re-mark ViewVisibility on their visible casters.
+            if cached_mask != 0 {
+                if !dropped_casters.is_empty() {
+                    for (cascade, entry_opt) in cache_vec.iter_mut().enumerate() {
+                        if cascade >= 32 || (cached_mask & (1 << cascade)) == 0 {
+                            continue;
+                        }
+                        if let Some(entry) = entry_opt.as_mut() {
+                            for &entity in &dropped_casters {
+                                if let Ok(pos) = entry.entities.binary_search(&entity) {
+                                    entry.entities.remove(pos);
+                                }
+                            }
+                        }
+                    }
+                }
+                let update_one = |cache_vec: &mut [Option<CachedCascadeEntry>],
+                                  (
+                                      entity,
+                                      inherited_visibility,
+                                      maybe_entity_mask,
+                                      maybe_aabb,
+                                      maybe_transform,
+                                      has_visibility_range,
+                                      has_no_frustum_culling,
+                                      _view_visibility,
+                                  ): (
+                                      Entity,
+                                      &InheritedVisibility,
+                                      Option<&RenderLayers>,
+                                      Option<&Aabb>,
+                                      Option<&GlobalTransform>,
+                                      bool,
+                                      bool,
+                                      &ViewVisibility,
+                                  )| {
+                    let base_ok = inherited_visibility.get()
+                        && view_mask.intersects(maybe_entity_mask.unwrap_or_default())
+                        && !(has_visibility_range
+                            && visible_entity_ranges.is_some_and(|r| {
+                                !r.entity_is_in_range_of_view(entity, *view)
+                            }));
+
+                    for (cascade, frustum) in view_frusta.iter().enumerate() {
+                        if cascade >= 32 || (cached_mask & (1 << cascade)) == 0 {
+                            continue;
+                        }
+                        let Some(entry) = cache_vec[cascade].as_mut() else {
+                            continue;
+                        };
+                        let in_cascade = if !base_ok {
+                            false
+                        } else if let (Some(aabb), Some(transform)) = (maybe_aabb, maybe_transform) {
+                            let affine = transform.affine();
+                            let ax = affine.matrix3.x_axis;
+                            let ay = affine.matrix3.y_axis;
+                            let az = affine.matrix3.z_axis;
+                            let scale_sq = ax
+                                .length_squared()
+                                .max(ay.length_squared())
+                                .max(az.length_squared());
+                            let radius_sq = aabb.half_extents.length_squared() * scale_sq;
+                            if !has_no_frustum_culling
+                                && radius_sq < min_radius_sq.get(cascade).copied().unwrap_or(0.0)
+                            {
+                                false
+                            } else {
+                                has_no_frustum_culling
+                                    || frustum.intersects_obb(aabb, &affine, false, true)
+                            }
+                        } else {
+                            true
+                        };
+                        let list = &mut entry.entities;
+                        match list.binary_search(&entity) {
+                            Ok(pos) if !in_cascade => {
+                                list.remove(pos);
+                            }
+                            Err(pos) if in_cascade => {
+                                list.insert(pos, entity);
+                            }
+                            _ => {}
+                        }
+                    }
+                };
+                for item in &changed_entity_query {
+                    update_one(cache_vec, item);
+                }
+                for &entity in &restored_casters {
+                    if let Ok(item) = visible_entity_query.get(entity) {
+                        update_one(cache_vec, item);
+                    }
+                }
+
+                let dest_cascades = visible_entities.entities.get_mut(view).unwrap();
+                let mut defer_local = defer_visible_entities_queue.borrow_local_mut();
+                for (cascade, view_dest) in dest_cascades.iter_mut().enumerate() {
+                    if cascade >= 32 || (cached_mask & (1 << cascade)) == 0 {
+                        continue;
+                    }
+                    if let Some(entry) = cache_vec[cascade].as_ref() {
+                        view_dest.entities.clear();
+                        view_dest.entities.extend_from_slice(&entry.entities);
+                        for &entity in &entry.entities {
+                            if let Ok((_, _, _, _, _, _, _, view_visibility)) =
+                                visible_entity_query.get(entity)
+                                && !view_visibility.get()
+                            {
+                                defer_local.push(entity);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if dirty_mask == 0 && view_frusta.len() <= 32 {
+                continue;
+            }
+
             // Resize any per-thread buffer left at a stale state from a prior frame.
             // Threads receiving no work this frame won't run the `init` closure from `par_iter`, and without this
             // their buffer might be indexed out-of-bounds during collection if the number of cascades has increased.
@@ -465,6 +724,7 @@ pub fn check_dir_light_mesh_visibility(
                     maybe_transform,
                     has_visibility_range,
                     has_no_frustum_culling,
+                    view_visibility,
                 )| {
                     if !inherited_visibility.get() {
                         return;
@@ -496,6 +756,9 @@ pub fn check_dir_light_mesh_visibility(
                             .max(ay.length_squared())
                             .max(az.length_squared());
                         let radius_sq = aabb.half_extents.length_squared() * scale_sq;
+                        if !has_no_frustum_culling && radius_sq < min_dirty_radius_sq {
+                            return;
+                        }
                         let world_c = affine.transform_point3a(aabb.center);
                         let h = aabb.half_extents;
                         for (cascade, (frustum, frustum_visible_entities)) in view_frusta
@@ -503,6 +766,9 @@ pub fn check_dir_light_mesh_visibility(
                             .zip(view_visible_entities_local_queue.iter_mut())
                             .enumerate()
                         {
+                            if cascade < 32 && (dirty_mask & (1 << cascade)) == 0 {
+                                continue;
+                            }
                             // NVForever small casters: under about a texel of this cascade's
                             // map, a caster's shadow is filtered away; it is left out.
                             if !has_no_frustum_culling
@@ -510,24 +776,42 @@ pub fn check_dir_light_mesh_visibility(
                             {
                                 continue;
                             }
-                            // NVForever fast ortho X/Y pre-reject before 6-plane OBB test [design].
+                            // NVForever fast ortho X/Y sphere then OBB pre-reject before 6-plane OBB test.
                             if !has_no_frustum_culling
-                                && let Some(Some((r0_xyz, r0_w, r1_xyz, r1_w))) =
-                                    ortho_xy.get(cascade)
+                                && let Some(Some((
+                                    r0_xyz,
+                                    r0_w,
+                                    r0_len_sq,
+                                    r1_xyz,
+                                    r1_w,
+                                    r1_len_sq,
+                                ))) = ortho_xy.get(cascade)
                             {
-                                let cx = r0_xyz.dot(world_c) + *r0_w;
-                                let rx = r0_xyz.dot(ax).abs() * h.x
-                                    + r0_xyz.dot(ay).abs() * h.y
-                                    + r0_xyz.dot(az).abs() * h.z;
-                                if cx.abs() > 1.0001 + rx {
+                                let cx_abs = (r0_xyz.dot(world_c) + *r0_w).abs();
+                                let ex = cx_abs - 1.0001;
+                                if ex > 0.0 && ex * ex > radius_sq * *r0_len_sq {
                                     continue;
                                 }
-                                let cy = r1_xyz.dot(world_c) + *r1_w;
-                                let ry = r1_xyz.dot(ax).abs() * h.x
-                                    + r1_xyz.dot(ay).abs() * h.y
-                                    + r1_xyz.dot(az).abs() * h.z;
-                                if cy.abs() > 1.0001 + ry {
+                                let cy_abs = (r1_xyz.dot(world_c) + *r1_w).abs();
+                                let ey = cy_abs - 1.0001;
+                                if ey > 0.0 && ey * ey > radius_sq * *r1_len_sq {
                                     continue;
+                                }
+                                if ex > 0.0 {
+                                    let rx = r0_xyz.dot(ax).abs() * h.x
+                                        + r0_xyz.dot(ay).abs() * h.y
+                                        + r0_xyz.dot(az).abs() * h.z;
+                                    if cx_abs > 1.0001 + rx {
+                                        continue;
+                                    }
+                                }
+                                if ey > 0.0 {
+                                    let ry = r1_xyz.dot(ax).abs() * h.x
+                                        + r1_xyz.dot(ay).abs() * h.y
+                                        + r1_xyz.dot(az).abs() * h.z;
+                                    if cy_abs > 1.0001 + ry {
+                                        continue;
+                                    }
                                 }
                             }
                             // Disable near-plane culling, as a shadow caster could lie before the near plane.
@@ -540,13 +824,19 @@ pub fn check_dir_light_mesh_visibility(
 
                             frustum_visible_entities.push(entity);
                         }
-                        if visible {
+                        if visible && !view_visibility.get() {
                             defer_visible_entities_local_queue.push(entity);
                         }
                     } else {
-                        defer_visible_entities_local_queue.push(entity);
-                        for frustum_visible_entities in view_visible_entities_local_queue.iter_mut()
+                        if !view_visibility.get() {
+                            defer_visible_entities_local_queue.push(entity);
+                        }
+                        for (cascade, frustum_visible_entities) in
+                            view_visible_entities_local_queue.iter_mut().enumerate()
                         {
+                            if cascade < 32 && (dirty_mask & (1 << cascade)) == 0 {
+                                continue;
+                            }
                             frustum_visible_entities.push(entity);
                         }
                     }
@@ -560,6 +850,9 @@ pub fn check_dir_light_mesh_visibility(
                 .iter_mut()
                 .enumerate()
             {
+                if view_dest_index < 32 && (dirty_mask & (1 << view_dest_index)) == 0 {
+                    continue;
+                }
                 view_dest.entities.clear();
                 for thread_entity_queue in view_visible_entities_queue.iter_mut() {
                     view_dest
@@ -568,6 +861,10 @@ pub fn check_dir_light_mesh_visibility(
                 }
                 view_dest.shrink();
                 view_dest.entities.sort_unstable();
+                if let Some(Some(entry)) = cache_vec.get_mut(view_dest_index) {
+                    entry.entities.clear();
+                    entry.entities.extend_from_slice(&view_dest.entities);
+                }
             }
         }
     }
@@ -575,15 +872,17 @@ pub fn check_dir_light_mesh_visibility(
     // Defer marking view visibility so this system can run in parallel with check_point_light_mesh_visibility
     // TODO: use resource to avoid unnecessary memory alloc
     let mut defer_queue = mem::take(defer_visible_entities_queue.deref_mut());
-    commands.queue(move |world: &mut World| {
-        let mut query = world.query::<&mut ViewVisibility>();
-        for entities in defer_queue.iter_mut() {
-            let mut iter = query.iter_many_mut(world, entities.iter()).matched();
-            while let Some(mut view_visibility) = iter.fetch_next() {
-                view_visibility.set_visible();
+    if defer_queue.iter_mut().any(|v| !v.is_empty()) {
+        commands.queue(move |world: &mut World| {
+            for entities in defer_queue.iter_mut() {
+                for &entity in entities.iter() {
+                    if let Some(mut view_visibility) = world.get_mut::<ViewVisibility>(entity) {
+                        view_visibility.set_visible();
+                    }
+                }
             }
-        }
-    });
+        });
+    }
 }
 
 /// Updates the visibility for [`PointLight`]s and [`SpotLight`]s so that shadow

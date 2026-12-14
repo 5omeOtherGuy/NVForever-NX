@@ -644,7 +644,7 @@ fn prepare(
             params: Vec4::new(radius, strength, near, SSGI_FADE_END),
             proj: Vec4::new(proj_x, proj_y, SSGI_MAX_SCREEN_RADIUS, SSGI_FADE_START),
             render_scale,
-            flags: Vec4::new(phys_flag, 0.0, 0.0, 0.0),
+            flags: Vec4::new(phys_flag, msaa.samples() as f32, 0.0, 0.0),
         };
         let entry = uniform_buffers.0.entry(entity).or_insert_with(|| {
             let mut buf = UniformBuffer::from(uniform_val);

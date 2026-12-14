@@ -16,7 +16,8 @@ struct Ssgi {
     proj: vec4<f32>,
     // x, y: depth render size, z, w: picture size (all 1 when native).
     render_scale: vec4<f32>,
-    // x: 1.0 under Physical lighting (contact-shadow preservation), 0.0 in display-value mode.
+    // x: 1.0 under Physical lighting (contact-shadow preservation), 0.0 in display-value mode;
+    // y: the depth prepass's sample count.
     flags: vec4<f32>,
 }
 
@@ -53,7 +54,7 @@ const SOFT_PULL: f32 = 0.65;
 // that reach (each stage's widest depth tolerance is under half the pixel's distance).
 const BEYOND_FADE: f32 = 1.5;
 
-@if(MULTISAMPLED) fn depth_samples() -> i32 { return i32(textureNumSamples(depth)); }
+@if(MULTISAMPLED) fn depth_samples() -> i32 { return i32(gi.flags.y); }
 @if(!MULTISAMPLED) fn depth_samples() -> i32 { return 1; }
 
 fn dims() -> vec2<i32> {

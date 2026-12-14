@@ -1051,15 +1051,21 @@ fn early_sweep_material_instances<M>(
 ) where
     M: Material,
 {
-    let last_change_tick = material_instances.current_change_tick;
+    let mut removed_any = false;
+    let mi = material_instances.bypass_change_detection();
+    let last_change_tick = mi.current_change_tick;
 
     for entity in removed_materials_query.read() {
-        if let Entry::Occupied(occupied_entry) = material_instances.instances.entry(entity.into()) {
+        if let Entry::Occupied(occupied_entry) = mi.instances.entry(entity.into()) {
             // Only sweep the entry if it wasn't updated this frame.
             if occupied_entry.get().last_change_tick != last_change_tick {
                 occupied_entry.remove();
+                removed_any = true;
             }
         }
+    }
+    if removed_any {
+        material_instances.set_changed();
     }
 }
 
@@ -1073,22 +1079,26 @@ pub fn late_sweep_material_instances(
     mut material_instances: ResMut<RenderMaterialInstances>,
     mut removed_meshes_query: Extract<RemovedComponents<Mesh3d>>,
 ) {
-    let last_change_tick = material_instances.current_change_tick;
+    let mut removed_any = false;
+    let mi = material_instances.bypass_change_detection();
+    let last_change_tick = mi.current_change_tick;
 
     for entity in removed_meshes_query.read() {
-        if let Entry::Occupied(occupied_entry) = material_instances.instances.entry(entity.into()) {
+        if let Entry::Occupied(occupied_entry) = mi.instances.entry(entity.into()) {
             // Only sweep the entry if it wasn't updated this frame. It's
             // possible that a `ViewVisibility` component was removed and
             // re-added in the same frame.
             if occupied_entry.get().last_change_tick != last_change_tick {
                 occupied_entry.remove();
+                removed_any = true;
             }
         }
     }
 
-    material_instances
-        .current_change_tick
-        .set(last_change_tick.get() + 1);
+    mi.current_change_tick.set(last_change_tick.get() + 1);
+    if removed_any {
+        material_instances.set_changed();
+    }
 }
 
 pub fn extract_entities_needs_specialization<M>(

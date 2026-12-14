@@ -296,12 +296,40 @@ impl InPlace<'_> {
 type TargetLogged = (u32, Action, bool, bool, Option<u32>);
 
 #[allow(clippy::too_many_arguments)]
+type FindTargetVisuals<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static RefVisual, &'static bevy::camera::primitives::Aabb, &'static GlobalTransform, &'static InheritedVisibility),
+    Without<crate::DrawOnly>,
+>;
+
+type ChangedTargetVisuals<'w, 's> = Query<
+    'w,
+    's,
+    Entity,
+    (
+        With<RefVisual>,
+        With<bevy::camera::primitives::Aabb>,
+        Without<crate::DrawOnly>,
+        Or<(Changed<GlobalTransform>, Changed<InheritedVisibility>, Changed<bevy::camera::primitives::Aabb>)>,
+    ),
+>;
+
+#[derive(Default)]
+pub(crate) struct NearVisualsCache {
+    eye: Option<bevy::math::Vec3A>,
+    here: Option<crate::Location>,
+    total_visuals: usize,
+    near: Vec<Entity>,
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn find_target(
     player: Option<Res<Player>>,
     mut phys: Option<ResMut<PhysState>>,
     mut sim: ResMut<SimState>,
     play: Res<PlayWorld>,
-    visuals: crate::PickVisuals,
+    (visuals, changed_visuals, mut near_cache): (FindTargetVisuals, ChangedTargetVisuals, Local<NearVisualsCache>),
     mut target: ResMut<Target>,
     mut script: Option<ResMut<crate::script::ScriptState>>,
     control: Option<Res<crate::control::PlayerControl>>,
@@ -316,8 +344,50 @@ pub(crate) fn find_target(
     let Some(player) = player else { return };
     let crosshair = control.as_deref().and_then(|c| c.crosshair);
     let (eye, dir) = crate::control::Crosshair::ray(crosshair.as_ref(), player.eye(), player.look_dir());
+    let here = place.here();
+    let eye_bevy = bevy::math::Vec3A::from(space::to_bevy(eye));
+    let total_visuals = visuals.iter().len();
+    const NEAR_PAD: f32 = 256.0;
+    const NEAR_MOVE_SQ: f32 = (NEAR_PAD * 0.5) * (NEAR_PAD * 0.5);
+    let need_rebuild = near_cache.eye.is_none_or(|prev| prev.distance_squared(eye_bevy) > NEAR_MOVE_SQ)
+        || near_cache.here != here
+        || near_cache.total_visuals != total_visuals;
+    let pad_reach_sq = (REACH + NEAR_PAD) * (REACH + NEAR_PAD);
+    if need_rebuild {
+        near_cache.near.clear();
+        for (entity, _, aabb, gt, _) in visuals.iter() {
+            let t = gt.affine();
+            let sc_a = t.transform_point3a(aabb.center);
+            let dist_sq = (sc_a - eye_bevy).length_squared();
+            let ax = t.matrix3.x_axis.length_squared();
+            let ay = t.matrix3.y_axis.length_squared();
+            let az = t.matrix3.z_axis.length_squared();
+            let sr_sq = aabb.half_extents.length_squared() * ax.max(ay).max(az);
+            if dist_sq <= 2.0 * (pad_reach_sq + sr_sq) {
+                near_cache.near.push(entity);
+            }
+        }
+        near_cache.eye = Some(eye_bevy);
+        near_cache.here = here;
+        near_cache.total_visuals = total_visuals;
+    } else {
+        for entity in changed_visuals.iter() {
+            if let Ok((_, _, aabb, gt, _)) = visuals.get(entity) {
+                let t = gt.affine();
+                let sc_a = t.transform_point3a(aabb.center);
+                let dist_sq = (sc_a - eye_bevy).length_squared();
+                let ax = t.matrix3.x_axis.length_squared();
+                let ay = t.matrix3.y_axis.length_squared();
+                let az = t.matrix3.z_axis.length_squared();
+                let sr_sq = aabb.half_extents.length_squared() * ax.max(ay).max(az);
+                if dist_sq <= 2.0 * (pad_reach_sq + sr_sq) && !near_cache.near.contains(&entity) {
+                    near_cache.near.push(entity);
+                }
+            }
+        }
+    }
     let mut picker=TargetPicker {phys:phys.as_deref_mut(),sim:&mut sim,play:&play,
-        visuals:&visuals,script:script.as_deref_mut(),talkers:&mut talkers,parts:parts.as_deref(),combat:combat.as_deref(),talk:talk.as_deref(),here:place.here()};
+        visuals:&visuals,near_entities:&near_cache.near,script:script.as_deref_mut(),talkers:&mut talkers,parts:parts.as_deref(),combat:combat.as_deref(),talk:talk.as_deref(),here};
     let (new, note)=picker.at(eye,dir,true);
     if let Some(touch)=touch.as_deref_mut() {
         if let Some(point)=touch.point() {
@@ -369,7 +439,7 @@ pub(crate) fn find_target(
 
 struct TargetPicker<'a,'w,'s>{
     phys:Option<&'a mut PhysState>,sim:&'a mut SimState,play:&'a PlayWorld,
-    visuals:&'a crate::PickVisuals<'w,'s>,script:Option<&'a mut crate::script::ScriptState>,
+    visuals:&'a FindTargetVisuals<'w,'s>,near_entities:&'a [Entity],script:Option<&'a mut crate::script::ScriptState>,
     talkers:&'a mut HashMap<u32,(bool,f64)>,parts:Option<&'a crate::hitvol::ActorParts>,
     combat:Option<&'a crate::combat::Combat>,
     talk:Option<&'a crate::coop_talk::TalkGuard>,
@@ -447,8 +517,23 @@ impl TargetPicker<'_,'_,'_>{
     // [design, #5771] While a seamless door holds a second place live only the current
     // place's boxes count ([`PickPlace`]); the collision rays above meet only its world.
     let place = here.map(|here| InPlace { here, sim: &*sim });
-    let bounds = visuals.iter().filter(|(r, _, _, v)| v.get() && place.is_none_or(|p| p.holds(r.0))).filter_map(|(r, aabb, gt, _)| {
+    let o_a = bevy::math::Vec3A::from(o);
+    let reach_sq = REACH * REACH;
+    let bounds = self.near_entities.iter().filter_map(|&e| visuals.get(e).ok()).filter(|(_, _, _, _, v)| v.get()).filter_map(|(_, r, aabb, gt, _)| {
         let t = gt.affine();
+        // Fast squared-distance sphere reject before HashMap `place.holds` lookup and sqrt.
+        let sc_a = t.transform_point3a(aabb.center);
+        let dist_sq = (sc_a - o_a).length_squared();
+        let ax = t.matrix3.x_axis.length_squared();
+        let ay = t.matrix3.y_axis.length_squared();
+        let az = t.matrix3.z_axis.length_squared();
+        let sr_sq = aabb.half_extents.length_squared() * ax.max(ay).max(az);
+        if dist_sq > 2.0 * (reach_sq + sr_sq) {
+            return None;
+        }
+        if !place.is_none_or(|p| p.holds(r.0)) {
+            return None;
+        }
         let (c, h) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));
         let (sc, sr) = pick::bounding_sphere(&t, c, h);
         if sc.distance(o) - sr > REACH {
@@ -610,8 +695,8 @@ impl TargetPicker<'_,'_,'_>{
         }
         visuals
             .iter()
-            .filter(|(r, _, _, v)| r.0 == actor && v.get())
-            .filter_map(|(_, aabb, gt, _)| pick::box_distance(o, &gt.affine(), Vec3::from(aabb.center), Vec3::from(aabb.half_extents)))
+            .filter(|(_, r, _, _, v)| r.0 == actor && v.get())
+            .filter_map(|(_, _, aabb, gt, _)| pick::box_distance(o, &gt.affine(), Vec3::from(aabb.center), Vec3::from(aabb.half_extents)))
             .reduce(f32::min)
     };
     let picked = pick::to_occupant(picked, |id| sleepers.get(&id).and_then(|&a| Some((a, body_distance(a)?))), REACH, |id| describe_once(id).is_some());

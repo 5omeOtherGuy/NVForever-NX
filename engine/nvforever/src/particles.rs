@@ -351,6 +351,12 @@ struct Live {
     /// the point its blended draw is sorted by ([`sort_bounds`]). `None` for shared
     /// systems, sorted by their particles' box.
     sort_at: Option<Vec3>,
+    /// Elapsed time when this system's mesh was last rebuilt (`< 0.0` = never drawn).
+    drawn_at: f32,
+    /// Whether this system was visible on its last `draw()` evaluation.
+    was_seen: bool,
+    /// Accumulated dt for rate-limited ambient world particle simulation on Horizon.
+    sim_accum: f32,
 }
 
 /// The bounds a system's mesh gives the renderer's sort. Bevy orders blended meshes by the
@@ -658,6 +664,9 @@ pub(crate) fn seed_test_system(
             owed: 0.0,
             camera_local: false,
             sort_at: None,
+            drawn_at: -1.0,
+            was_seen: false,
+            sim_accum: 0.0,
         }]),
     );
 }
@@ -888,7 +897,7 @@ fn systems_of<'a>(
                     if let Some(idle) = idle {
                         def.bind_idle(&idle.clip);
                     }
-                    Live { def, particles: Vec::new(), geometry: ParticleGeometry::default(), mesh, entity, served: 0, owed: 0.0, camera_local, sort_at: None }
+                    Live { def, particles: Vec::new(), geometry: ParticleGeometry::default(), mesh, entity, served: 0, owed: 0.0, camera_local, sort_at: None, drawn_at: -1.0, was_seen: false, sim_accum: 0.0 }
                 })
                 .collect()
         });
@@ -1230,50 +1239,77 @@ fn emit(
 
 /// Ageing and movement of every live particle.
 fn simulate(time: Res<Time>, mut p: ResMut<Particles>) {
-    let dt = time.delta_secs();
+    let frame_dt = time.delta_secs();
     let mut alive = 0;
     for live in p.systems.values_mut().flatten().flatten() {
+        if live.particles.is_empty() {
+            live.sim_accum = 0.0;
+            continue;
+        }
+        #[cfg(target_os = "horizon")]
+        let dt = if !live.camera_local && live.sort_at.is_some() {
+            live.sim_accum += frame_dt;
+            let step_min = if live.was_seen { 0.048 } else { 0.12 };
+            if live.sim_accum < step_min {
+                alive += live.particles.len();
+                continue;
+            }
+            let d = live.sim_accum;
+            live.sim_accum = 0.0;
+            d
+        } else {
+            frame_dt
+        };
+        #[cfg(not(target_os = "horizon"))]
+        let dt = frame_dt;
         let d = &live.def;
+        let has_forces = !d.gravity.is_empty() || !d.bombs.is_empty() || !d.drag.is_empty();
+        let has_colliders = !d.colliders.is_empty();
         for q in &mut live.particles {
             q.age += dt;
-            let at = q.born_at + q.age;
-            // Born under a drawn model's sequence: that sequence's keys and length.
-            let (seq, period, loops) = match q.sequence.and_then(|i| d.sequences.iter().find(|s| s.index == i)) {
-                Some(s) => (Some(s.index), s.period, s.loops),
-                None => (None, d.period, d.loops),
-            };
-            for g in d.gravity.iter().filter(|g| g.active.on_in(seq, at, period, loops)) {
-                let centre = q.frame.transform_point3(g.origin);
-                let pull = if g.spherical { (centre - q.pos).normalize_or_zero() } else { g.direction };
-                // Weaker away from its object, by the distance in the system's own units
-                // (those of its speeds and radii: `scale`).
-                let fall = g.falloff(q.pos.distance(centre) / q.scale);
-                q.vel += pull * g.strength_at(at) * fall * q.scale * dt;
-            }
-            for b in d.bombs.iter().filter(|b| b.active.on_in(seq, at, period, loops)) {
-                q.vel += b.push(&q.frame, q.pos) * dt;
-            }
-            for drag in d.drag.iter().filter(|g| g.active.on_in(seq, at, period, loops)) {
-                // The share of the speed along the axis kept after `dt`.
-                // Only near its object, when the file gives it a range.
-                // Its range is in the model's units, about its object's place in the file
-                // (particles.md §7.7: fitted to the owner's video of the fountain).
-                let reach = drag.reach(q.pos.distance(q.frame.transform_point3(drag.origin)) / frame_scale(&q.frame));
-                if reach <= 0.0 {
-                    continue;
+            if has_forces {
+                let at = q.born_at + q.age;
+                // Born under a drawn model's sequence: that sequence's keys and length.
+                let (seq, period, loops) = match q.sequence.and_then(|i| d.sequences.iter().find(|s| s.index == i)) {
+                    Some(s) => (Some(s.index), s.period, s.loops),
+                    None => (None, d.period, d.loops),
+                };
+                for g in d.gravity.iter().filter(|g| g.active.on_in(seq, at, period, loops)) {
+                    let centre = q.frame.transform_point3(g.origin);
+                    let pull = if g.spherical { (centre - q.pos).normalize_or_zero() } else { g.direction };
+                    // Weaker away from its object, by the distance in the system's own units
+                    // (those of its speeds and radii: `scale`).
+                    let fall = g.falloff(q.pos.distance(centre) / q.scale);
+                    q.vel += pull * g.strength_at(at) * fall * q.scale * dt;
                 }
-                let keep = (1.0 - drag.percentage.clamp(0.0, 1.0) * reach).powf(dt * DRAG_STEPS_PER_SECOND);
-                let along = q.vel.dot(drag.axis);
-                q.vel -= drag.axis * along * (1.0 - keep);
+                for b in d.bombs.iter().filter(|b| b.active.on_in(seq, at, period, loops)) {
+                    q.vel += b.push(&q.frame, q.pos) * dt;
+                }
+                if !d.drag.is_empty() {
+                    let fscale = frame_scale(&q.frame);
+                    for drag in d.drag.iter().filter(|g| g.active.on_in(seq, at, period, loops)) {
+                        let reach = drag.reach(q.pos.distance(q.frame.transform_point3(drag.origin)) / fscale);
+                        if reach <= 0.0 {
+                            continue;
+                        }
+                        let keep = (1.0 - drag.percentage.clamp(0.0, 1.0) * reach).powf(dt * DRAG_STEPS_PER_SECOND);
+                        let along = q.vel.dot(drag.axis);
+                        q.vel -= drag.axis * along * (1.0 - keep);
+                    }
+                }
             }
             let to = q.pos + q.vel * dt;
-            match d.colliders.iter().find_map(|c| c.hit(&q.frame, q.pos, to, q.vel)) {
-                None => q.pos = to,
-                Some(None) => q.life = q.age,
-                Some(Some((at, vel))) => {
-                    q.pos = at;
-                    q.vel = vel;
+            if has_colliders {
+                match d.colliders.iter().find_map(|c| c.hit(&q.frame, q.pos, to, q.vel)) {
+                    None => q.pos = to,
+                    Some(None) => q.life = q.age,
+                    Some(Some((at, vel))) => {
+                        q.pos = at;
+                        q.vel = vel;
+                    }
                 }
+            } else {
+                q.pos = to;
             }
             q.angle += q.spin * dt;
             if let Some(st) = d.strip {
@@ -1329,12 +1365,14 @@ fn take_basis(
 /// system some camera may see this frame (module notes, "Built only where a camera may
 /// see it"); the others' render entities are hidden.
 fn draw(
+    time: Res<Time>,
     mut p: ResMut<Particles>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut visibility: Query<&mut Visibility>,
     views: ParticleViews,
     mut counts: Option<ResMut<crate::profile::ParticleCull>>,
 ) {
+    let now = time.elapsed_secs();
     // Taken: a frame whose `take_basis` did not run draws no world systems, as before;
     // camera-local overlay systems use the camera's local game-space basis directly.
     let world_basis = p.basis.take();
@@ -1342,7 +1380,18 @@ fn draw(
     for live in p.systems.values_mut().flatten().flatten() {
         let Some([right, up, back]) = (if live.camera_local { Some([Vec3::X, Vec3::Z, -Vec3::Y]) } else { world_basis }) else { continue };
         let alive = !live.particles.is_empty();
+        #[cfg(target_os = "horizon")]
+        if alive && !live.camera_local && live.was_seen && live.drawn_at >= 0.0 {
+            let min_dt = if live.sort_at.is_some() { 0.05 } else { 0.032 };
+            if now - live.drawn_at < min_dt {
+                if let Some(c) = counts.as_deref_mut() {
+                    c.count(crate::profile::ParticleKind::Regular, true);
+                }
+                continue;
+            }
+        }
         let seen = alive && frame.may_see(particle_bounds(&live.def, &live.particles), live.entity, &views);
+        live.was_seen = seen;
         if let Ok(mut v) = visibility.get_mut(live.entity) {
             let want = if seen { Visibility::Inherited } else { Visibility::Hidden };
             if *v != want {
@@ -1351,6 +1400,8 @@ fn draw(
         }
         if !alive {
             // An emptied system keeps only the mesh's set (its last geometry, hidden).
+            live.drawn_at = -1.0;
+            live.was_seen = false;
             if live.geometry.positions.capacity() > 0 {
                 live.geometry = ParticleGeometry::default();
             }
@@ -1367,6 +1418,7 @@ fn draw(
         live.geometry.rebuild(&live.def, &live.particles, right, up, back);
         let matched = live.geometry.swap_into_mesh(&mut mesh);
         mesh.final_aabb = sort_bounds(live.sort_at);
+        live.drawn_at = now;
         debug_assert!(matched, "particles: {}: mesh layout differs from particle_mesh's; geometry inserted", live.def.name);
     }
 }
@@ -1488,9 +1540,32 @@ fn keyed_alpha(d: &ParticleSystemDef, q: &Particle) -> f32 {
 /// placed smoke, nif.md §6 "Vertex colours"]: multiplied in as linear values, the impact
 /// dust's 0.27–0.43 greys drew as 0.57–0.69, a pale cloud on every wall hit (owner,
 /// playtest list 5 item 48; particles.md §2 "Simple colour").
+#[inline]
+fn srgb_to_linear_fast(v: f32) -> f32 {
+    if v <= 0.0 {
+        return 0.0;
+    }
+    if v >= 1.0 {
+        return 1.0;
+    }
+    if v <= 0.04045 {
+        return v / 12.92;
+    }
+    static LUT: std::sync::OnceLock<[f32; 257]> = std::sync::OnceLock::new();
+    let lut = LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let x = i as f32 / 256.0;
+            Color::srgb(x, 0.0, 0.0).to_linear().red
+        })
+    });
+    let scaled = v * 256.0;
+    let idx = (scaled as usize).min(255);
+    let frac = scaled - idx as f32;
+    lut[idx] + (lut[idx + 1] - lut[idx]) * frac
+}
+
 fn display_colour(c: [f32; 4]) -> [f32; 4] {
-    let l = |v: f32| Color::srgb(v.max(0.0), 0.0, 0.0).to_linear().red;
-    [l(c[0]), l(c[1]), l(c[2]), c[3]]
+    [srgb_to_linear_fast(c[0]), srgb_to_linear_fast(c[1]), srgb_to_linear_fast(c[2]), c[3]]
 }
 
 fn report(mut exit: MessageReader<AppExit>, p: Res<Particles>) {
@@ -2038,7 +2113,7 @@ mod tests {
             let mesh = world.resource_mut::<Assets<Mesh>>().add(particle_mesh());
             let system = world.spawn((Visibility::Hidden, Transform::IDENTITY, GlobalTransform::from(root_t))).id();
             let mut p = Particles::default();
-            let live = Live { def: test_def(strip), particles, geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false, sort_at: None };
+            let live = Live { def: test_def(strip), particles, geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false, sort_at: None, drawn_at: -1.0, was_seen: false, sim_accum: 0.0 };
             p.systems.insert(Key { source: Source::Model("test.nif".into()), instance: None }, Some(vec![live]));
             world.insert_resource(p);
             Scene { world, system, mesh, main, emits: false }
@@ -2390,7 +2465,7 @@ mod tests {
             let mesh = world.resource_mut::<Assets<Mesh>>().add(particle_mesh());
             let system = world.spawn((Mesh3d(mesh.clone()), Transform::IDENTITY, Visibility::Hidden, NotShadowCaster, NoFrustumCulling, ChildOf(root))).id();
             let mut p = Particles::default();
-            let live = Live { def: test_def(None), particles: moving_particles(), geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false, sort_at: None };
+            let live = Live { def: test_def(None), particles: moving_particles(), geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false, sort_at: None, drawn_at: -1.0, was_seen: false, sim_accum: 0.0 };
             p.systems.insert(Key { source: Source::Model("test.nif".into()), instance: None }, Some(vec![live]));
             world.insert_resource(p);
             let mut s = Sched { app, system, mesh, main, reflection };

@@ -42,14 +42,14 @@ fn search_for_blockers_in_shadow_map_hardware(
     @if(NO_ARRAY_TEXTURES_SUPPORT)
     let sampled_depth = textureSampleLevel(
         view_bindings::directional_shadow_textures,
-        view_bindings::directional_shadow_textures_linear_sampler,
+        view_bindings::shadow_textures_linear_sampler,
         light_local,
         0u,
     );
     @else   // NO_ARRAY_TEXTURES_SUPPORT
     let sampled_depth = textureSampleLevel(
         view_bindings::directional_shadow_textures,
-        view_bindings::directional_shadow_textures_linear_sampler,
+        view_bindings::shadow_textures_linear_sampler,
         light_local,
         array_index,
         0u,
@@ -469,7 +469,7 @@ fn nvf_point_depth(dir: vec3<f32>, far: bool, cube: i32) -> f32 {
     if far {
         return textureSampleLevel(
             view_bindings::nvf_point_shadow_far_textures,
-            view_bindings::point_shadow_textures_linear_sampler,
+            view_bindings::shadow_textures_linear_sampler,
             dir,
             cube,
             0u,
@@ -477,7 +477,7 @@ fn nvf_point_depth(dir: vec3<f32>, far: bool, cube: i32) -> f32 {
     }
     return textureSampleLevel(
         view_bindings::point_shadow_textures,
-        view_bindings::point_shadow_textures_linear_sampler,
+        view_bindings::shadow_textures_linear_sampler,
         dir,
         cube,
         0u,
@@ -537,13 +537,13 @@ fn search_for_blockers_in_shadow_cubemap_hardware(
     @if(NO_CUBE_ARRAY_TEXTURES_SUPPORT)
     let sampled_depth = textureSample(
         view_bindings::point_shadow_textures,
-        view_bindings::point_shadow_textures_linear_sampler,
+        view_bindings::shadow_textures_linear_sampler,
         light_local,
     );
     @else
     let sampled_depth = textureSample(
         view_bindings::point_shadow_textures,
-        view_bindings::point_shadow_textures_linear_sampler,
+        view_bindings::shadow_textures_linear_sampler,
         light_local,
         nvf_point_shadow_cube(light_id),
     );

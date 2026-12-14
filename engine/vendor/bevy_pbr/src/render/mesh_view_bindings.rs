@@ -478,7 +478,7 @@ fn layout_entries(
             ),
             // Point Shadow Texture Array Comparison Sampler
             (3, sampler(SamplerBindingType::Comparison)),
-            // Point Shadow Texture Array Linear Sampler
+            // Shared point and directional shadow linear sampler (identical filtering).
             #[cfg(feature = "experimental_pbr_pcss")]
             (4, sampler(SamplerBindingType::Filtering)),
             // NVForever ALCS far maps: the far point shadow texture array (light.rs
@@ -506,9 +506,6 @@ fn layout_entries(
             ),
             // Directional Shadow Texture Array Comparison Sampler
             (6, sampler(SamplerBindingType::Comparison)),
-            // Directional Shadow Texture Array Linear Sampler
-            #[cfg(feature = "experimental_pbr_pcss")]
-            (7, sampler(SamplerBindingType::Filtering)),
             // PointLights
             (
                 8,
@@ -874,6 +871,44 @@ impl MeshPipelineViewLayouts {
     }
 }
 
+#[cfg(all(test, feature = "experimental_pbr_pcss", feature = "pbr_specular_textures"))]
+mod sampler_budget_tests {
+    use super::*;
+
+    #[test]
+    fn switch_physical_view_leaves_room_for_standard_material_samplers() {
+        let params = MeshPipelineViewLayoutParams {
+            clustered_forward_buffer_binding_type: BufferBindingType::Storage { read_only: true },
+            visibility_ranges_buffer_binding_type: BufferBindingType::Storage { read_only: true },
+            environment_map_entries: [
+                texture_cube(TextureSampleType::Float { filterable: true }),
+                texture_cube(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
+            ],
+            irradiance_volume_entries: [
+                texture_3d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
+            ],
+            clustered_decal_entries: None,
+            is_oit_supported: false,
+        };
+        let key = MeshPipelineViewLayoutKey::MULTISAMPLED
+            | MeshPipelineViewLayoutKey::ENVIRONMENT_MAP
+            | MeshPipelineViewLayoutKey::NVF_SUN_VISIBILITY
+            | MeshPipelineViewLayoutKey::NVF_RTGI_VOLUME
+            | MeshPipelineViewLayoutKey::NVF_AERIAL_LUT;
+        // StandardMaterial binds six texture samplers, plus two with specular textures.
+        let material_samplers = 8;
+        for tonemap in [MeshPipelineViewLayoutKey::empty(), MeshPipelineViewLayoutKey::TONEMAP_IN_SHADER] {
+            let view_samplers = layout_entries(key | tonemap, &params).iter().flatten()
+                .filter(|entry| matches!(entry.ty, BindingType::Sampler(_)))
+                .count();
+            assert!(view_samplers + material_samplers <= 16,
+                "{tonemap:?}: {view_samplers} view + {material_samplers} material samplers exceed the Switch limit");
+        }
+    }
+}
+
 #[derive(Component)]
 pub struct MeshViewBindGroup {
     pub main: BindGroup,
@@ -1046,7 +1081,7 @@ pub fn prepare_mesh_view_bind_groups(
                 (2, &shadow_bindings.point_light_depth_texture_view),
                 (3, &shadow_samplers.point_light_comparison_sampler),
                 #[cfg(feature = "experimental_pbr_pcss")]
-                (4, &shadow_samplers.point_light_linear_sampler),
+                (4, &shadow_samplers.shadow_linear_sampler),
                 // NVForever ALCS far maps.
                 #[cfg(all(
                     not(target_abi = "sim"),
@@ -1059,8 +1094,6 @@ pub fn prepare_mesh_view_bind_groups(
                 (50, &shadow_bindings.nvf_point_light_far_depth_texture_view),
                 (5, &shadow_bindings.directional_light_depth_texture_view),
                 (6, &shadow_samplers.directional_light_comparison_sampler),
-                #[cfg(feature = "experimental_pbr_pcss")]
-                (7, &shadow_samplers.directional_light_linear_sampler),
                 (8, clusterable_objects_binding.clone()),
                 (
                     9,

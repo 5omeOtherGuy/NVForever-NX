@@ -181,6 +181,32 @@ impl Plugin for PipelinedRenderingPlugin {
         std::thread::Builder::new()
             .name("Render thread".into())
             .spawn(move || {
+                #[cfg(target_os = "horizon")]
+                {
+                    unsafe extern "C" {
+                        fn svcGetInfo(out: *mut u64, id0: u32, handle: u32, id1: u64) -> u32;
+                        fn svcSetThreadCoreMask(handle: u32, core_id: i32, affinity_mask: u64) -> u32;
+                    }
+                    const CUR_PROCESS: u32 = 0xFFFF_8001;
+                    const CUR_THREAD: u32 = 0xFFFF_8000;
+                    let mut proc_mask = 0u64;
+                    let rc = unsafe { svcGetInfo(&mut proc_mask, 0, CUR_PROCESS, 0) };
+                    if rc == 0 {
+                        // Prefer core 3 when permitted (Eden allows 0b1111), else core 2 on stock Switch.
+                        let target_core = if (proc_mask & 0b1000) != 0 {
+                            3i32
+                        } else if (proc_mask & 0b0100) != 0 {
+                            2i32
+                        } else {
+                            -1i32
+                        };
+                        if target_core >= 0 {
+                            let _ = unsafe {
+                                svcSetThreadCoreMask(CUR_THREAD, target_core, 1u64 << target_core)
+                            };
+                        }
+                    }
+                }
                 #[cfg(feature = "trace")]
                 let _span = bevy_log::info_span!("render thread").entered();
 

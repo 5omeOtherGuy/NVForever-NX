@@ -642,9 +642,25 @@ impl TriggerShape {
 
     /// Whether an actor's capsule overlaps the volume (touching counts).
     pub fn touches(&self, c: &Capsule) -> bool {
+        // Fast bounding-sphere reject in world space before transforming to local space
+        // or running the 40-iteration golden-section search on TriggerKind::Box.
+        let s = self.scale_or_one();
+        let shape_r = match self.kind {
+            TriggerKind::Sphere { radius } => radius * s,
+            TriggerKind::Box { half_extents: h } => (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt() * s,
+        };
+        let cap_mid = [c.feet[0], c.feet[1], c.feet[2] + c.height * 0.5];
+        let cap_r = c.height * 0.5 + c.radius.max(0.0);
+        let reach_w = shape_r + cap_r + 1.0;
+        let dx = cap_mid[0] - self.pos[0];
+        let dy = cap_mid[1] - self.pos[1];
+        let dz = cap_mid[2] - self.pos[2];
+        if dx * dx + dy * dy + dz * dz > reach_w * reach_w {
+            return false;
+        }
         let (a, b) = c.axis();
         let (a, b) = (self.local(a), self.local(b));
-        let r = c.radius.max(0.0) / self.scale_or_one();
+        let r = c.radius.max(0.0) / s;
         let at = |t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
         match self.kind {
             TriggerKind::Sphere { radius } => {

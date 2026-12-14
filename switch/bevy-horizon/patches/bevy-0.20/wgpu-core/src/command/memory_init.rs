@@ -57,6 +57,14 @@ impl CommandBufferTextureMemoryActions {
         action: &TextureInitTrackerAction,
     ) -> SurfacesInDiscardState {
         let mut immediately_necessary_clears = SurfacesInDiscardState::new();
+        if self.discards.is_empty()
+            && action
+                .texture
+                .fully_initialized
+                .load(core::sync::atomic::Ordering::Acquire)
+        {
+            return immediately_necessary_clears;
+        }
 
         // Note that within a command buffer we may stack arbitrary memory init
         // actions on the same texture Since we react to them in sequence, they
@@ -294,6 +302,12 @@ impl BakedCommands {
                     }
                 }
             }
+            if initialization_status.is_fully_initialized() {
+                texture_use
+                    .texture
+                    .fully_initialized
+                    .store(true, core::sync::atomic::Ordering::Release);
+            }
 
             // TODO: Could we attempt some range collapsing here?
             for range in ranges.drain(..) {
@@ -326,6 +340,10 @@ impl BakedCommands {
         // cmdbuf start, we discard init states for textures it left discarded
         // after its execution.
         for surface_discard in self.texture_memory_actions.discards.iter() {
+            surface_discard
+                .texture
+                .fully_initialized
+                .store(false, core::sync::atomic::Ordering::Release);
             surface_discard
                 .texture
                 .initialization_status

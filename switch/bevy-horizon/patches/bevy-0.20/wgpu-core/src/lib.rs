@@ -176,18 +176,26 @@ const DOWNLEVEL_ERROR_MESSAGE: &str = concat!(
 macro_rules! api_log {
     ($($arg:tt)+) => (log::info!($($arg)+))
 }
-#[cfg(not(feature = "api_log_info"))]
+#[cfg(all(not(feature = "api_log_info"), debug_assertions))]
 macro_rules! api_log {
     ($($arg:tt)+) => (log::trace!($($arg)+))
+}
+#[cfg(all(not(feature = "api_log_info"), not(debug_assertions)))]
+macro_rules! api_log {
+    ($($arg:tt)+) => (())
 }
 
 #[cfg(feature = "api_log_info")]
 macro_rules! api_log_debug {
     ($($arg:tt)+) => (log::info!($($arg)+))
 }
-#[cfg(not(feature = "api_log_info"))]
+#[cfg(all(not(feature = "api_log_info"), debug_assertions))]
 macro_rules! api_log_debug {
     ($($arg:tt)+) => (log::debug!($($arg)+))
+}
+#[cfg(all(not(feature = "api_log_info"), not(debug_assertions)))]
+macro_rules! api_log_debug {
+    ($($arg:tt)+) => (())
 }
 
 pub(crate) use api_log;
@@ -197,9 +205,13 @@ pub(crate) use api_log_debug;
 macro_rules! resource_log {
     ($($arg:tt)+) => (log::info!($($arg)+))
 }
-#[cfg(not(feature = "resource_log_info"))]
+#[cfg(all(not(feature = "resource_log_info"), debug_assertions))]
 macro_rules! resource_log {
     ($($arg:tt)+) => (log::trace!($($arg)+))
+}
+#[cfg(all(not(feature = "resource_log_info"), not(debug_assertions)))]
+macro_rules! resource_log {
+    ($($arg:tt)+) => (())
 }
 pub(crate) use resource_log;
 

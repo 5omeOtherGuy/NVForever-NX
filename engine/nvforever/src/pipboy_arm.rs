@@ -125,17 +125,18 @@ fn install_screen_and_pointer(app: &mut App) {
 
 impl Plugin for PipBoyArmPlugin {
     fn build(&self, app: &mut App) {
+        let pip_active = |pip: Res<PipBoy>| pip.phase != nvf_play::pipboy::Phase::Down || pip.warming.is_some() || pip.is_changed();
         crate::pipboy_ready::setup(app);
         install_screen_and_pointer(app);
         app.init_resource::<crate::pipboy_controls::ControlAngles>()
             .init_resource::<MenusWorn>()
             // The look after the frame's page change and its transition are decided, so the
             // new page never shows a frame under the last look (`upload_look`).
-            .add_systems(Update, upload_look.after(nvf_play::pipboy::transition::run).after(show_screen))
-            .add_systems(Update, (show_screen, crate::pipboy_controls::turn_controls.run_if(|pip: Res<PipBoy>| pip.warming.is_none())).chain()
+            .add_systems(Update, upload_look.after(nvf_play::pipboy::transition::run).after(show_screen).run_if(pip_active))
+            .add_systems(Update, (show_screen, crate::pipboy_controls::turn_controls.run_if(|pip: Res<PipBoy>| pip.warming.is_none() && (pip.phase != nvf_play::pipboy::Phase::Down || pip.is_changed()))).chain()
                 .after(follow_pointer).after(nvf_play::PlaySet::Scripts).before(nvf_play::PlaySet::Ui))
             .add_systems(Update, measure_raise.in_set(nvf_play::pipboy::WarmSet))
-            .add_systems(Update, requeue_raise.after(show_screen).before(nvf_play::PlaySet::Ui));
+            .add_systems(Update, requeue_raise.after(show_screen).before(nvf_play::PlaySet::Ui).run_if(pip_active));
         if std::env::var_os("NVF_PLAY_TEST_NO_PIPBOY_WARM").is_none() {
             app.add_systems(Update, warm_up.in_set(nvf_play::pipboy::WarmSet).before(measure_raise));
         } else {

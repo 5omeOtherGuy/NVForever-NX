@@ -1152,7 +1152,7 @@ fn fragment() -> @location(0) vec4<f32> { return batch_b[0]; }
         let composed = cache.get(0, root_id, &bright).unwrap();
         assert_eq!(first.misses.load(Relaxed), 1);
 
-        let second = Arc::new(ComposedStore::from_bytes(&first.to_bytes()));
+        let second = Arc::new(ComposedStore::from_bytes(&first.to_bytes().unwrap()));
         let mut cache = test_cache();
         cache.set_composed_store(Some(second.clone()));
         let (_, lighting_id, root_id) = set_test_shaders(&mut cache);

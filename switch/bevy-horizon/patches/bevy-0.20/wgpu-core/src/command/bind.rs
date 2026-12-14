@@ -389,7 +389,10 @@ impl Binder {
         offsets: &[wgt::DynamicOffset],
     ) {
         let payload = &mut self.payloads[index];
-        payload.group = Some(bind_group.clone());
+        let same_group = payload.group.as_ref().is_some_and(|g| Arc::ptr_eq(g, bind_group));
+        if !same_group {
+            payload.group = Some(bind_group.clone());
+        }
         payload.dynamic_offsets.clear();
         payload.dynamic_offsets.extend_from_slice(offsets);
 

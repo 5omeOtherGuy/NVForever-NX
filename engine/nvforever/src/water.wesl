@@ -13,6 +13,7 @@ import bevy_pbr::{
 };
 @if(DEPTH_PREPASS) import bevy_pbr::prepass::utils as prepass_utils;
 @if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
+@if(DEPTH_PREPASS && MULTISAMPLED) import constants::NVF_DEPTH_SAMPLES;
 // The sun visibility (nvforever sun_visibility.rs): clouds (and later terrain) on the
 // sun's highlight, only while the view has the plumbing.
 @if(NVF_SUN_VISIBILITY) import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT;
@@ -93,7 +94,7 @@ struct WaterVisibility {
 // larger. False without a prepass.
 fn hidden_by_scene(fc: vec4<f32>) -> bool {
     @if(DEPTH_PREPASS && MULTISAMPLED) if true {
-        let n = textureNumSamples(depth_prepass_texture);
+        let n = u32(NVF_DEPTH_SAMPLES);
         for (var i = 0u; i < n; i += 1u) {
             if textureLoad(depth_prepass_texture, vec2<i32>(fc.xy), i32(i)) <= fc.z {
                 return false;

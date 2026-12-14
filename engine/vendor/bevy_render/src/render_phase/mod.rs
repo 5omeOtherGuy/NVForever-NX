@@ -167,6 +167,10 @@ where
     /// The gpu preprocessing mode configured for the view this phase is associated
     /// with.
     gpu_preprocessing_mode: GpuPreprocessingMode,
+
+    /// Set when this phase's view is held/skipped for the current frame so batching
+    /// and instance-buffer preparation can skip it.
+    pub skipped: bool,
 }
 
 /// All entities that share a mesh and a material and can be batched as part of
@@ -1582,6 +1586,7 @@ where
             },
             cached_entity_bin_keys: MainEntityHashMap::default(),
             gpu_preprocessing_mode: gpu_preprocessing,
+            skipped: false,
         }
     }
 }

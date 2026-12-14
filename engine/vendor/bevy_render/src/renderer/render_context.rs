@@ -105,6 +105,11 @@ mod early {
                 done: Condvar::new(),
             });
             let task_slot = slot.clone();
+            #[cfg(target_os = "horizon")]
+            bevy_tasks::AsyncComputeTaskPool::get()
+                .spawn(async move { task_slot.run() })
+                .detach();
+            #[cfg(not(target_os = "horizon"))]
             ComputeTaskPool::get()
                 .spawn(async move { task_slot.run() })
                 .detach();
@@ -264,34 +269,57 @@ fn finish_parallel(
     commands: impl Iterator<Item = PendingCommandBuffer>,
 ) -> impl Iterator<Item = CommandBuffer> {
     let mut command_buffers = Vec::with_capacity(commands.size_hint().0);
-    let mut finished_encoders = ComputeTaskPool::get().scope(|scope| {
-        for (index, command) in commands.into_iter().enumerate() {
-            match command {
-                PendingCommandBuffer::Buffer(command_buffer) => {
-                    command_buffers.push((index, command_buffer));
-                }
-                // NVForever early finish (#1427): most are done by now.
-                PendingCommandBuffer::Early(slot) => match slot.try_take() {
-                    Some(command_buffer) => command_buffers.push((index, command_buffer)),
-                    None => scope.spawn(async move { (index, slot.wait()) }),
-                },
-                PendingCommandBuffer::Encoder {
-                    encoder,
-                    #[cfg(feature = "trace")]
-                    name,
-                } => {
-                    scope.spawn(async move {
-                        #[cfg(feature = "trace")]
-                        let _span =
-                            info_span!("finish_command_buffer", system = name.as_ref()).entered();
-                        (index, encoder.finish())
-                    });
-                }
+    let mut pending = Vec::new();
+    for (index, command) in commands.into_iter().enumerate() {
+        match command {
+            PendingCommandBuffer::Buffer(command_buffer) => {
+                command_buffers.push((index, command_buffer));
+            }
+            // NVForever early finish (#1427): most are done by now.
+            PendingCommandBuffer::Early(slot) => match slot.try_take() {
+                Some(command_buffer) => command_buffers.push((index, command_buffer)),
+                None => pending.push((index, PendingCommandBuffer::Early(slot))),
+            },
+            enc @ PendingCommandBuffer::Encoder { .. } => {
+                pending.push((index, enc));
             }
         }
-    });
+    }
 
-    command_buffers.append(&mut finished_encoders);
+    if !pending.is_empty() {
+        #[cfg(target_os = "horizon")]
+        let pool = bevy_tasks::AsyncComputeTaskPool::get();
+        #[cfg(not(target_os = "horizon"))]
+        let pool = ComputeTaskPool::get();
+
+        let mut finished_encoders = pool.scope(|scope| {
+            for (index, command) in pending {
+                match command {
+                    PendingCommandBuffer::Early(slot) => {
+                        scope.spawn(async move { (index, slot.wait()) });
+                    }
+                    PendingCommandBuffer::Encoder {
+                        encoder,
+                        #[cfg(feature = "trace")]
+                        name,
+                    } => {
+                        scope.spawn(async move {
+                            #[cfg(feature = "trace")]
+                            let _span = info_span!(
+                                "finish_command_buffer",
+                                system = name.as_ref()
+                            )
+                            .entered();
+                            (index, encoder.finish())
+                        });
+                    }
+                    PendingCommandBuffer::Buffer(_) => unreachable!(),
+                }
+            }
+        });
+        command_buffers.append(&mut finished_encoders);
+    }
+
     command_buffers.sort_unstable_by_key(|(index, _)| *index);
     command_buffers
         .into_iter()

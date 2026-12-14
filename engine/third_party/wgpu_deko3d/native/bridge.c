@@ -1,14 +1,21 @@
 // Native side of the deko3d wgpu-hal backend: thin wrappers over deko3d taking plain structs.
 // wgpu-core validates the API usage; these functions keep only cheap structural checks.
 #include <deko3d.h>
+#include <errno.h>
+#include <malloc.h>
 #include <math.h>
+#include <reent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <switch.h>
 
 enum {
-    command_chunk_size = 16 * DK_MEMBLOCK_ALIGNMENT,
+    command_chunk_size = 32 * DK_MEMBLOCK_ALIGNMENT,
+    command_headroom_words = 64,
+    // libnx puts the entry's word count in bits 10..30 of its high word. Round down
+    // to a memory-block boundary so even a full chunk fits one entry.
+    command_chunk_max_size = (((1u << 21) - 1) * sizeof(uint32_t)) & ~(DK_MEMBLOCK_ALIGNMENT - 1u),
     zero_block_size = 16 * DK_MEMBLOCK_ALIGNMENT,
     // A single dkCmdBufCopyBuffer command fits one copy-engine launch at this size.
     copy_chunk_size = 0x3ffffc,
@@ -31,9 +38,15 @@ enum {
     kick_slots = 16,
 };
 
+// 1: dkp_submit starts a batch once the estimated entries fit the ring budget; 0 (default): once
+// the ring is empty.
+#ifndef DKP_GPFIFO_BUDGET
+#define DKP_GPFIFO_BUDGET 1
+#endif
+
 // Retired command-memory chunks kept for reuse. 0 restores per-encoder create/destroy.
 #ifndef DKP_CHUNK_POOL
-#define DKP_CHUNK_POOL 64
+#define DKP_CHUNK_POOL 128
 #endif
 static const uint32_t chunk_pool_limit = DKP_CHUNK_POOL;
 
@@ -73,26 +86,38 @@ typedef struct PendingFence {
 typedef struct CommandChunk {
     struct CommandChunk *previous;
     DkMemBlock memory;
+    uint32_t mem_bytes;
 } CommandChunk;
 
 // Buffers up to 1 MiB are slots in shared, size-classed blocks: wgpu-core makes a staging
 // buffer per queue.write_buffer, and a memory block per buffer costs ~0.3 ms to map and unmap.
 enum { slot_min_shift = 8, slot_max_shift = 20, slot_classes = slot_max_shift - slot_min_shift + 1,
        slab_size = 0x10000,
-       arena_class = 16 - slot_min_shift }; // 64 KiB upload arenas from the mappable pool
+       arena_class = 16 - slot_min_shift, // 64 KiB upload arenas from the mappable pool
+       large_slab_class = 18 - slot_min_shift }; // >= 256 KiB slabs reclaim immediately when empty
+
+typedef struct Slab Slab;
 
 typedef struct Slot {
     struct Slot *next;
+    struct Slot *prev;
+    Slab *slab;
     DkMemBlock memory;
     uint32_t offset;
 } Slot;
 
-// A backing block and its slots; kept mapped until the context closes.
-typedef struct Slab {
+// A backing block and its slots; empty slabs beyond a small warm cache are reclaimed.
+struct Slab {
     struct Slab *next;
+    struct Slab *prev;
     DkMemBlock memory;
     Slot *slots;
-} Slab;
+    uint32_t mem_bytes;
+    uint32_t slot_count;
+    uint32_t in_use;
+    uint8_t pool;
+    uint8_t size_class;
+};
 
 typedef struct {
     DkDevice device;
@@ -111,6 +136,7 @@ typedef struct {
     uint32_t free_images[image_descriptor_count], image_top;
     uint32_t free_samplers[sampler_descriptor_count], sampler_top;
     Slot *free_slots[2][slot_classes]; // [mappable][size class]
+    uint32_t empty_slabs[2][slot_classes];
     Slab *slabs;
     // Kickoffs whose gpfifo entries may still be on the GPU's ring, oldest first (queue_lock).
     struct {
@@ -131,6 +157,7 @@ typedef struct {
     DkMemBlock memory;
     uint32_t offset;
     uint64_t size;
+    uint32_t mem_bytes; // non-zero when the buffer owns `memory`
     Slot *slot;   // NULL: the buffer owns `memory`
     int pool, size_class;
 } Buffer;
@@ -142,6 +169,7 @@ typedef struct {
 typedef struct {
     Context *ctx;
     DkMemBlock memory;
+    uint32_t mem_bytes;
     DkImage image;
 } Texture;
 
@@ -196,6 +224,7 @@ typedef struct {
 typedef struct {
     Context *ctx;
     DkMemBlock code;
+    uint32_t mem_bytes;
     DkShader shaders[2];
     DkPrimitive primitive;
     bool restart_enable;
@@ -264,6 +293,7 @@ typedef struct {
 typedef struct {
     Context *ctx;
     DkMemBlock code;
+    uint32_t mem_bytes;
     DkShader shader;
 } ComputePipeline;
 
@@ -287,6 +317,227 @@ static void debug_message(void *user, const char *context, DkResult result, cons
 void dkBhReport(DkResult result, const char *message) {
     debug_message(NULL, "deko3d", result, message);
 }
+
+// BEGIN alloc-diag
+// Diagnostic build: deko3d's allocation callback is its defaultAllocFunc (dk_device.cpp: round the
+// size up to the alignment, aligned_alloc), except that a failed allocation writes what was asked,
+// errno and newlib's heap to sdmc:/switch/deko3d-alloc.log and svcOutputDebugString. Successful
+// allocations write nothing. The log is opened with a static buffer before the device exists, and
+// a report formats into static memory, so reporting a failure allocates nothing on the heap.
+// Retry build: after the first failure of a call, and only then, it gives the small-block cache's
+// blocks back to malloc once (alloc_retry) and asks aligned_alloc once more for the same size.
+extern char *fake_heap_start, *fake_heap_end;
+void bh_region_stats_ext(uint64_t *size_B, uint64_t *used_B, uint64_t *gpu_used_B, uint64_t *peak_B,
+                         uint64_t *largest_free_B, uint64_t *gpu_fallbacks, uint64_t *cpu_fallbacks);
+
+enum { mem_texture, mem_buffer, mem_slab, mem_shader, mem_chunk, mem_kinds };
+static uint64_t dk_live_bytes[mem_kinds];
+
+static uint32_t rounded_block_size(uint64_t size) {
+    const uint64_t mask = DK_MEMBLOCK_ALIGNMENT - 1;
+    if (!size || size > UINT32_MAX - mask)
+        return 0;
+    return (uint32_t)((size + mask) & ~mask);
+}
+
+static void dk_mem_add(int kind, uint32_t bytes) {
+    if (bytes)
+        __atomic_fetch_add(&dk_live_bytes[kind], (uint64_t)bytes, __ATOMIC_RELAXED);
+}
+
+static void dk_mem_sub(int kind, uint32_t bytes) {
+    if (bytes)
+        __atomic_fetch_sub(&dk_live_bytes[kind], (uint64_t)bytes, __ATOMIC_RELAXED);
+}
+
+void dkp_memory_stats(uint64_t *textures_B, uint64_t *buffers_B, uint64_t *slabs_B,
+                      uint64_t *shaders_B, uint64_t *chunks_B) {
+    if (textures_B)
+        *textures_B = __atomic_load_n(&dk_live_bytes[mem_texture], __ATOMIC_RELAXED);
+    if (buffers_B)
+        *buffers_B = __atomic_load_n(&dk_live_bytes[mem_buffer], __ATOMIC_RELAXED);
+    if (slabs_B)
+        *slabs_B = __atomic_load_n(&dk_live_bytes[mem_slab], __ATOMIC_RELAXED);
+    if (shaders_B)
+        *shaders_B = __atomic_load_n(&dk_live_bytes[mem_shader], __ATOMIC_RELAXED);
+    if (chunks_B)
+        *chunks_B = __atomic_load_n(&dk_live_bytes[mem_chunk], __ATOMIC_RELAXED);
+}
+
+static FILE *alloc_log;
+static char alloc_log_buffer[1024];
+static char alloc_line[768];
+static Mutex alloc_line_lock;
+
+static size_t alloc_put(size_t at, const char *name, uint64_t value) {
+    char digits[16];
+    int count = 0;
+    do {
+        digits[count++] = "0123456789abcdef"[value & 15];
+        value >>= 4;
+    } while (value);
+    while (*name && at < sizeof(alloc_line) - 2)
+        alloc_line[at++] = *name++;
+    while (count && at < sizeof(alloc_line) - 2)
+        alloc_line[at++] = digits[--count];
+    return at;
+}
+
+// heap and brk are read before alloc_line_lock is taken: mallinfo takes malloc's lock.
+static size_t alloc_put_heap(size_t at, const struct mallinfo *heap, const char *brk) {
+    at = alloc_put(at, " heap_start=", (uintptr_t)fake_heap_start);
+    at = alloc_put(at, " heap_end=", (uintptr_t)fake_heap_end);
+    at = alloc_put(at, " brk=", (uintptr_t)brk);
+    at = alloc_put(at, " heap_left=", (uintptr_t)fake_heap_end - (uintptr_t)brk);
+    at = alloc_put(at, " arena=", heap->arena);
+    at = alloc_put(at, " ordblks=", heap->ordblks);
+    at = alloc_put(at, " uordblks=", heap->uordblks);
+    at = alloc_put(at, " fordblks=", heap->fordblks);
+    return alloc_put(at, " keepcost=", heap->keepcost);
+}
+
+// Ends the line in alloc_line and writes it; alloc_line_lock is held, and released here.
+static void alloc_emit(size_t at) {
+    alloc_line[at++] = '\n';
+    alloc_line[at] = 0;
+    svcOutputDebugString(alloc_line, at);
+    if (alloc_log) {
+        fwrite(alloc_line, 1, at, alloc_log);
+        fflush(alloc_log);
+    }
+    mutexUnlock(&alloc_line_lock);
+}
+
+// Values are hex; errno 0xc is ENOMEM. heap_left is what sbrk can still give newlib's malloc.
+static void alloc_report(const char *what, size_t size, size_t rounded, size_t alignment, int errno_before, int errno_alloc) {
+    const struct mallinfo heap = mallinfo();
+    const char *brk = _sbrk_r(_REENT, 0);
+    uint64_t reg_span = 0, reg_used = 0, reg_gpu = 0, reg_maxfree = 0;
+    bh_region_stats_ext(&reg_span, &reg_used, &reg_gpu, NULL, &reg_maxfree, NULL, NULL);
+    const uint64_t dk_tex = __atomic_load_n(&dk_live_bytes[mem_texture], __ATOMIC_RELAXED);
+    const uint64_t dk_buf = __atomic_load_n(&dk_live_bytes[mem_buffer], __ATOMIC_RELAXED);
+    const uint64_t dk_slab = __atomic_load_n(&dk_live_bytes[mem_slab], __ATOMIC_RELAXED);
+    const uint64_t dk_shd = __atomic_load_n(&dk_live_bytes[mem_shader], __ATOMIC_RELAXED);
+    const uint64_t tick = armGetSystemTick();
+    mutexLock(&alloc_line_lock);
+    size_t at = alloc_put(0, what, tick);
+    at = alloc_put(at, " size=", size);
+    at = alloc_put(at, " rounded=", rounded);
+    at = alloc_put(at, " align=", alignment);
+    at = alloc_put(at, " errno_before=", (uint32_t)errno_before);
+    at = alloc_put(at, " errno_alloc=", (uint32_t)errno_alloc);
+    at = alloc_put_heap(at, &heap, brk);
+    at = alloc_put(at, " reg_span=", reg_span);
+    at = alloc_put(at, " reg_used=", reg_used);
+    at = alloc_put(at, " reg_gpu=", reg_gpu);
+    at = alloc_put(at, " reg_maxfree=", reg_maxfree);
+    at = alloc_put(at, " dk_tex=", dk_tex);
+    at = alloc_put(at, " dk_buf=", dk_buf);
+    at = alloc_put(at, " dk_slab=", dk_slab);
+    at = alloc_put(at, " dk_shd=", dk_shd);
+    alloc_emit(at);
+}
+
+// bevy_horizon's CachedMalloc registers these when it is the game's allocator (cached_malloc.rs).
+// cache_bytes reads relaxed counters without waiting, so it is approximate while other threads
+// allocate. cache_release is release_cached_memory(): bounded (it waits up to about 10 ms for each
+// shard or depot slot another thread holds) and it frees through malloc, so no lock of this file
+// is held across it.
+typedef size_t (*AllocCacheBytes)(void);
+typedef bool (*AllocCacheRelease)(void);
+static AllocCacheBytes alloc_cache_bytes;
+static AllocCacheRelease alloc_cache_release;
+
+void dkp_alloc_diag_cache_hooks(AllocCacheBytes bytes, AllocCacheRelease release) {
+    __atomic_store_n(&alloc_cache_bytes, bytes, __ATOMIC_RELEASE);
+    __atomic_store_n(&alloc_cache_release, release, __ATOMIC_RELEASE);
+}
+
+// After a call's first aligned_alloc failed: gives the cache's blocks back once and retries the same
+// allocation once. Without the hooks it neither releases nor retries. Returns the retry's errno
+// (0 if it left errno alone), or errno_alloc when there was no retry.
+static int alloc_retry(size_t alignment, size_t size, size_t rounded, AllocCacheBytes bytes, AllocCacheRelease release,
+                       size_t cached_at_fail, int errno_alloc, void **out) {
+    if (!bytes || !release) {
+        const uint64_t tick = armGetSystemTick();
+        mutexLock(&alloc_line_lock);
+        size_t at = alloc_put(0, "deko3d alloc cache-release: tick=", tick);
+        alloc_emit(alloc_put(at, " hooks=0 released=0 retry=0 size=", size));
+        return errno_alloc;
+    }
+    const bool released = release();
+    const size_t cached_after = bytes();
+    const struct mallinfo heap = mallinfo();
+    const char *brk = _sbrk_r(_REENT, 0);
+    uint64_t tick = armGetSystemTick();
+    mutexLock(&alloc_line_lock);
+    size_t at = alloc_put(0, "deko3d alloc cache-release: tick=", tick);
+    at = alloc_put(at, " hooks=1 cache_at_fail_approx=", cached_at_fail);
+    at = alloc_put(at, " released=", released);
+    at = alloc_put(at, " cache_after_approx=", cached_after);
+    alloc_emit(alloc_put_heap(at, &heap, brk));
+
+    errno = 0;
+    *out = aligned_alloc(alignment, rounded);
+    const int errno_retry = errno;
+    tick = armGetSystemTick();
+    mutexLock(&alloc_line_lock);
+    at = alloc_put(0, "deko3d alloc retry: tick=", tick);
+    at = alloc_put(at, " size=", size);
+    at = alloc_put(at, " rounded=", rounded);
+    at = alloc_put(at, " align=", alignment);
+    at = alloc_put(at, " retry_ok=", *out != NULL);
+    alloc_emit(alloc_put(at, " errno_retry=", (uint32_t)errno_retry));
+    return errno_retry;
+}
+
+// region.c: memory blocks of 64 KiB and up come from the top-down region when it's on, so they don't
+// sit between malloc's small blocks; the rest, and blocks the region can't place, from malloc.
+void *bh_region_alloc(size_t align, size_t size, bool gpu);
+bool bh_region_free_unsized(void *ptr);
+
+static DkResult alloc_diag(void *user, size_t alignment, size_t size, void **out) {
+    (void)user;
+    const size_t rounded = (size + alignment - 1) & ~(alignment - 1);
+    if (alignment == DK_MEMBLOCK_ALIGNMENT && rounded >= 0x10000) {
+        *out = bh_region_alloc(alignment, rounded, true);
+        if (*out)
+            return DkResult_Success;
+    }
+    const int errno_before = errno;
+    errno = 0;
+    *out = aligned_alloc(alignment, rounded);
+    int errno_alloc = errno;
+    if (!*out) {
+        const AllocCacheBytes bytes = __atomic_load_n(&alloc_cache_bytes, __ATOMIC_ACQUIRE);
+        const AllocCacheRelease release = __atomic_load_n(&alloc_cache_release, __ATOMIC_ACQUIRE);
+        const size_t cached_at_fail = bytes && release ? bytes() : 0;
+        alloc_report("deko3d alloc failed: tick=", size, rounded, alignment, errno_before, errno_alloc);
+        errno_alloc = alloc_retry(alignment, size, rounded, bytes, release, cached_at_fail, errno_alloc, out);
+    }
+    // What defaultAllocFunc leaves: the last aligned_alloc's errno if it set one, otherwise the caller's.
+    errno = errno_alloc ? errno_alloc : errno_before;
+    return *out ? DkResult_Success : DkResult_OutOfMemory;
+}
+
+// deko3d frees without a size: a region block by its lowest granule's mark, anything else is malloc's.
+static void alloc_free(void *user, void *mem) {
+    (void)user;
+    if (!bh_region_free_unsized(mem))
+        free(mem);
+}
+
+static void alloc_log_open(void) {
+    if (alloc_log)
+        return;
+    const int saved = errno;
+    alloc_log = fopen("sdmc:/switch/deko3d-alloc.log", "a");
+    if (alloc_log)
+        setvbuf(alloc_log, alloc_log_buffer, _IOFBF, sizeof(alloc_log_buffer));
+    alloc_report("deko3d alloc-diag open: tick=", 0, 0, 0, saved, 0);
+    errno = saved;
+}
+// END alloc-diag
 
 static DkMemBlock make_memory(DkDevice device, uint64_t size, uint32_t flags) {
     const uint64_t mask = DK_MEMBLOCK_ALIGNMENT - 1;
@@ -339,6 +590,9 @@ void *dkp_open(void) {
     dkDeviceMakerDefaults(&device_maker);
     device_maker.flags = DkDeviceFlags_DepthZeroToOne | DkDeviceFlags_OriginUpperLeft;
     device_maker.cbDebug = debug_message;
+    alloc_log_open();
+    device_maker.cbAlloc = alloc_diag;
+    device_maker.cbFree = alloc_free;
     ctx->device = dkDeviceCreate(&device_maker);
     if (!ctx->device) {
         free(ctx);
@@ -399,12 +653,14 @@ void dkp_close(void *ptr) {
     while (ctx->free_chunks) {
         CommandChunk *chunk = ctx->free_chunks;
         ctx->free_chunks = chunk->previous;
+        dk_mem_sub(mem_chunk, chunk->mem_bytes);
         destroy_memory(chunk->memory);
         free(chunk);
     }
     while (ctx->slabs) {
         Slab *slab = ctx->slabs;
         ctx->slabs = slab->next;
+        dk_mem_sub(mem_slab, slab->mem_bytes);
         destroy_memory(slab->memory);
         free(slab->slots);
         free(slab);
@@ -426,11 +682,43 @@ static int size_class(uint64_t size) {
     return class;
 }
 
+static void free_list_push(Slot **head, Slot *slot) {
+    Slot *first = *head;
+    slot->prev = NULL;
+    slot->next = first;
+    if (first)
+        first->prev = slot;
+    *head = slot;
+}
+
+static void free_list_remove(Slot **head, Slot *slot) {
+    if (slot->prev)
+        slot->prev->next = slot->next;
+    else
+        *head = slot->next;
+    if (slot->next)
+        slot->next->prev = slot->prev;
+    slot->prev = NULL;
+    slot->next = NULL;
+}
+
+static uint32_t warm_empty_slabs(int pool, int class) {
+    if (pool == 1 && class == arena_class)
+        return 4; // keep up to 4 x 64 KiB mappable upload arenas warm for active command buffers
+    if (pool == 1)
+        return class < large_slab_class ? 2 : 1; // keep 1 warm staging slab up to 1 MiB to avoid per-frame nvMapCreate
+    return class < large_slab_class ? 1 : 0;
+}
+
 static Slot *take_slot(Context *ctx, int pool, int class) {
     mutexLock(&ctx->alloc_lock);
     Slot *slot = ctx->free_slots[pool][class];
-    if (slot)
-        ctx->free_slots[pool][class] = slot->next;
+    if (slot) {
+        free_list_remove(&ctx->free_slots[pool][class], slot);
+        if (slot->slab->in_use == 0)
+            --ctx->empty_slabs[pool][class];
+        ++slot->slab->in_use;
+    }
     mutexUnlock(&ctx->alloc_lock);
     if (slot)
         return slot;
@@ -447,18 +735,61 @@ static Slot *take_slot(Context *ctx, int pool, int class) {
     }
     slab->memory = memory;
     slab->slots = slots;
+    slab->mem_bytes = rounded_block_size(block);
+    slab->slot_count = count;
+    slab->in_use = 1;
+    slab->pool = (uint8_t)pool;
+    slab->size_class = (uint8_t)class;
+    slab->next = NULL;
+    slab->prev = NULL;
+    dk_mem_add(mem_slab, slab->mem_bytes);
     for (uint32_t i = 0; i < count; ++i) {
+        slots[i].slab = slab;
         slots[i].memory = memory;
         slots[i].offset = i * slot_size;
-        slots[i].next = i + 1 < count ? &slots[i + 1] : NULL;
     }
     mutexLock(&ctx->alloc_lock);
     slab->next = ctx->slabs;
+    if (ctx->slabs)
+        ctx->slabs->prev = slab;
     ctx->slabs = slab;
-    slots[count - 1].next = ctx->free_slots[pool][class];
-    ctx->free_slots[pool][class] = count > 1 ? &slots[1] : slots[count - 1].next;
+    for (uint32_t i = count; i > 1; --i)
+        free_list_push(&ctx->free_slots[pool][class], &slots[i - 1]);
     mutexUnlock(&ctx->alloc_lock);
     return &slots[0];
+}
+
+static void return_slot(Context *ctx, Slot *slot) {
+    Slab *reclaim = NULL;
+    mutexLock(&ctx->alloc_lock);
+    Slab *slab = slot->slab;
+    const int pool = slab->pool;
+    const int class = slab->size_class;
+    free_list_push(&ctx->free_slots[pool][class], slot);
+    if (--slab->in_use == 0) {
+        if (ctx->empty_slabs[pool][class] >= warm_empty_slabs(pool, class)) {
+            for (uint32_t i = 0; i < slab->slot_count; ++i)
+                free_list_remove(&ctx->free_slots[pool][class], &slab->slots[i]);
+            if (slab->prev)
+                slab->prev->next = slab->next;
+            else
+                ctx->slabs = slab->next;
+            if (slab->next)
+                slab->next->prev = slab->prev;
+            slab->prev = NULL;
+            slab->next = NULL;
+            reclaim = slab;
+        } else {
+            ++ctx->empty_slabs[pool][class];
+        }
+    }
+    mutexUnlock(&ctx->alloc_lock);
+    if (reclaim) {
+        dk_mem_sub(mem_slab, reclaim->mem_bytes);
+        destroy_memory(reclaim->memory);
+        free(reclaim->slots);
+        free(reclaim);
+    }
 }
 
 void *dkp_buffer(void *ptr, uint64_t size, bool mappable) {
@@ -480,6 +811,10 @@ void *dkp_buffer(void *ptr, uint64_t size, bool mappable) {
         }
     } else {
         buffer->memory = make_memory(ctx->device, size, mappable ? mappable_flags : gpu_flags);
+        if (buffer->memory) {
+            buffer->mem_bytes = rounded_block_size(size);
+            dk_mem_add(mem_buffer, buffer->mem_bytes);
+        }
     }
     if (!buffer->memory) {
         free(buffer);
@@ -494,12 +829,9 @@ void dkp_buffer_free(void *ptr) {
     if (!buffer)
         return;
     if (buffer->slot) {
-        Context *ctx = buffer->ctx;
-        mutexLock(&ctx->alloc_lock);
-        buffer->slot->next = ctx->free_slots[buffer->pool][buffer->size_class];
-        ctx->free_slots[buffer->pool][buffer->size_class] = buffer->slot;
-        mutexUnlock(&ctx->alloc_lock);
+        return_slot(buffer->ctx, buffer->slot);
     } else {
+        dk_mem_sub(mem_buffer, buffer->mem_bytes);
         destroy_memory(buffer->memory);
     }
     free(buffer);
@@ -537,11 +869,14 @@ void *dkp_texture(void *ptr, const DkpTextureDesc *desc) {
     maker.dimensions[2] = desc->depth;
     maker.mipLevels = desc->mips;
     dkImageLayoutInitialize(&layout, &maker);
-    texture->memory = make_memory(ctx->device, dkImageLayoutGetSize(&layout), DkMemBlockFlags_Image | gpu_flags);
+    const uint64_t layout_size = dkImageLayoutGetSize(&layout);
+    texture->memory = make_memory(ctx->device, layout_size, DkMemBlockFlags_Image | gpu_flags);
     if (!texture->memory) {
         free(texture);
         return NULL;
     }
+    texture->mem_bytes = rounded_block_size(layout_size);
+    dk_mem_add(mem_texture, texture->mem_bytes);
     texture->ctx = ctx;
     dkImageInitialize(&texture->image, &layout, texture->memory, 0);
     return texture;
@@ -551,6 +886,7 @@ void dkp_texture_free(void *ptr) {
     Texture *texture = ptr;
     if (!texture)
         return;
+    dk_mem_sub(mem_texture, texture->mem_bytes);
     destroy_memory(texture->memory);
     free(texture);
 }
@@ -680,12 +1016,14 @@ void *dkp_pipeline(void *ptr, const DkpPipelineDesc *desc) {
         return NULL;
     p->ctx = ctx;
     // DKSH sizes are multiples of DK_SHADER_CODE_ALIGNMENT, so the fragment program stays aligned.
-    p->code = make_memory(ctx->device, (uint64_t)desc->vert_size + desc->frag_size + DK_SHADER_CODE_UNUSABLE_SIZE,
-                          gpu_flags | DkMemBlockFlags_Code);
+    const uint64_t code_size = (uint64_t)desc->vert_size + desc->frag_size + DK_SHADER_CODE_UNUSABLE_SIZE;
+    p->code = make_memory(ctx->device, code_size, gpu_flags | DkMemBlockFlags_Code);
     if (!p->code) {
         free(p);
         return NULL;
     }
+    p->mem_bytes = rounded_block_size(code_size);
+    dk_mem_add(mem_shader, p->mem_bytes);
     uint8_t *code = dkMemBlockGetCpuAddr(p->code);
     memcpy(code, desc->vert, desc->vert_size);
     memcpy(code + desc->vert_size, desc->frag, desc->frag_size);
@@ -696,6 +1034,7 @@ void *dkp_pipeline(void *ptr, const DkpPipelineDesc *desc) {
     dkShaderInitialize(&p->shaders[1], &maker);
     if (!dkShaderIsValid(&p->shaders[0]) || dkShaderGetStage(&p->shaders[0]) != DkStage_Vertex ||
         !dkShaderIsValid(&p->shaders[1]) || dkShaderGetStage(&p->shaders[1]) != DkStage_Fragment) {
+        dk_mem_sub(mem_shader, p->mem_bytes);
         destroy_memory(p->code);
         free(p);
         return NULL;
@@ -785,6 +1124,7 @@ void dkp_pipeline_free(void *ptr) {
     Pipeline *pipeline = ptr;
     if (!pipeline)
         return;
+    dk_mem_sub(mem_shader, pipeline->mem_bytes);
     destroy_memory(pipeline->code);
     free(pipeline);
 }
@@ -798,16 +1138,20 @@ void *dkp_compute_pipeline(void *ptr, const uint8_t *dksh, size_t size) {
     if (!p)
         return NULL;
     p->ctx = ctx;
-    p->code = make_memory(ctx->device, (uint64_t)size + DK_SHADER_CODE_UNUSABLE_SIZE, gpu_flags | DkMemBlockFlags_Code);
+    const uint64_t code_size = (uint64_t)size + DK_SHADER_CODE_UNUSABLE_SIZE;
+    p->code = make_memory(ctx->device, code_size, gpu_flags | DkMemBlockFlags_Code);
     if (!p->code) {
         free(p);
         return NULL;
     }
+    p->mem_bytes = rounded_block_size(code_size);
+    dk_mem_add(mem_shader, p->mem_bytes);
     memcpy(dkMemBlockGetCpuAddr(p->code), dksh, size);
     DkShaderMaker maker;
     dkShaderMakerDefaults(&maker, p->code, 0);
     dkShaderInitialize(&p->shader, &maker);
     if (!dkShaderIsValid(&p->shader) || dkShaderGetStage(&p->shader) != DkStage_Compute) {
+        dk_mem_sub(mem_shader, p->mem_bytes);
         destroy_memory(p->code);
         free(p);
         return NULL;
@@ -819,6 +1163,7 @@ void dkp_compute_pipeline_free(void *ptr) {
     ComputePipeline *p = ptr;
     if (!p)
         return;
+    dk_mem_sub(mem_shader, p->mem_bytes);
     destroy_memory(p->code);
     free(p);
 }
@@ -833,42 +1178,53 @@ static bool require(Command *cmd, bool ok) {
     return ok;
 }
 
-// Pops a retired chunk, or makes one. Callers' fences guarantee the GPU is done with pooled chunks.
-static CommandChunk *take_chunk(Context *ctx) {
-    mutexLock(&ctx->alloc_lock);
-    CommandChunk *chunk = ctx->free_chunks;
-    if (chunk) {
-        ctx->free_chunks = chunk->previous;
-        --ctx->free_count;
+// Callers' fences guarantee the GPU is done with pooled chunks. Only standard chunks are pooled.
+static CommandChunk *take_chunk(Context *ctx, uint32_t size) {
+    if (size == command_chunk_size) {
+        mutexLock(&ctx->alloc_lock);
+        CommandChunk *chunk = ctx->free_chunks;
+        if (chunk) {
+            ctx->free_chunks = chunk->previous;
+            --ctx->free_count;
+        }
+        mutexUnlock(&ctx->alloc_lock);
+        if (chunk)
+            return chunk;
     }
-    mutexUnlock(&ctx->alloc_lock);
-    if (chunk)
-        return chunk;
-    chunk = malloc(sizeof(*chunk));
+    CommandChunk *chunk = malloc(sizeof(*chunk));
     if (!chunk)
         return NULL;
-    chunk->memory = make_memory(ctx->device, command_chunk_size, gpu_flags);
+    chunk->memory = make_memory(ctx->device, size, gpu_flags);
     if (!chunk->memory) {
         free(chunk);
         return NULL;
     }
+    chunk->mem_bytes = rounded_block_size(size);
+    dk_mem_add(mem_chunk, chunk->mem_bytes);
     return chunk;
 }
 
-// Reserve conservative upper bounds for these fixed-size deko3d commands. Grow before
+// Reserve conservative upper bounds for deko3d commands. Grow before
 // recording, since deko3d treats failure inside its add-memory callback as fatal.
-static bool reserve(Command *cmd, uint32_t words) {
+static bool reserve(Command *cmd, uint64_t words) {
     if (words > cmd->remaining_words) {
-        CommandChunk *chunk = take_chunk(cmd->ctx);
+        if (words > command_chunk_max_size / sizeof(uint32_t) - command_headroom_words)
+            return require(cmd, false);
+        uint32_t size = (uint32_t)((words + command_headroom_words) * sizeof(uint32_t));
+        if (size <= command_chunk_size)
+            size = command_chunk_size;
+        else
+            size = (size + DK_MEMBLOCK_ALIGNMENT - 1u) & ~(DK_MEMBLOCK_ALIGNMENT - 1u);
+        CommandChunk *chunk = take_chunk(cmd->ctx, size);
         if (!chunk)
             return require(cmd, false);
         chunk->previous = cmd->chunk;
         cmd->chunk = chunk;
-        dkCmdBufAddMemory(cmd->buffer, chunk->memory, 0, command_chunk_size);
-        cmd->remaining_words = command_chunk_size / sizeof(uint32_t) - 64;
+        dkCmdBufAddMemory(cmd->buffer, chunk->memory, 0, size);
+        cmd->remaining_words = size / sizeof(uint32_t) - command_headroom_words;
         cmd->entries += 1; // ends the entry the last chunk was filling
     }
-    cmd->remaining_words -= words;
+    cmd->remaining_words -= (uint32_t)words;
     return true;
 }
 
@@ -899,7 +1255,7 @@ static bool end_segment(Command *cmd) {
 // heaps and invalidates the descriptor cache: descriptors may have been rewritten since the
 // last list ran (only for slots no submitted work still uses). The GPU runs a recording's
 // segments back to back, so its state carries across them.
-static bool begin(Command *cmd, uint32_t words) {
+static bool begin(Command *cmd, uint64_t words) {
     if (!require(cmd, true))
         return false;
     if (cmd->entries >= segment_entries && !end_segment(cmd))
@@ -955,27 +1311,25 @@ void dkp_cmd_free(void *ptr) {
     uint64_t started = armGetSystemTick();
     Context *ctx = cmd->ctx;
     dkCmdBufDestroy(cmd->buffer);
-    for (uint32_t i = 0; i < cmd->arena_count; ++i) {
-        mutexLock(&ctx->alloc_lock);
-        cmd->arena[i]->next = ctx->free_slots[1][arena_class];
-        ctx->free_slots[1][arena_class] = cmd->arena[i];
-        mutexUnlock(&ctx->alloc_lock);
-    }
+    for (uint32_t i = 0; i < cmd->arena_count; ++i)
+        return_slot(ctx, cmd->arena[i]);
     while (cmd->chunk) {
         CommandChunk *chunk = cmd->chunk;
         cmd->chunk = chunk->previous;
-        mutexLock(&ctx->alloc_lock);
-        bool pooled = ctx->free_count < chunk_pool_limit;
-        if (pooled) {
-            chunk->previous = ctx->free_chunks;
-            ctx->free_chunks = chunk;
-            ++ctx->free_count;
+        if (dkMemBlockGetSize(chunk->memory) == command_chunk_size) {
+            mutexLock(&ctx->alloc_lock);
+            if (ctx->free_count < chunk_pool_limit) {
+                chunk->previous = ctx->free_chunks;
+                ctx->free_chunks = chunk;
+                ++ctx->free_count;
+                mutexUnlock(&ctx->alloc_lock);
+                continue;
+            }
+            mutexUnlock(&ctx->alloc_lock);
         }
-        mutexUnlock(&ctx->alloc_lock);
-        if (!pooled) {
-            destroy_memory(chunk->memory);
-            free(chunk);
-        }
+        dk_mem_sub(mem_chunk, chunk->mem_bytes);
+        destroy_memory(chunk->memory);
+        free(chunk);
     }
     free(cmd->lists);
     free(cmd->list_entries);
@@ -1196,6 +1550,11 @@ bool dkp_submit(void *ptr, const void *const *commands, size_t count, void *fenc
         return false;
 
     uint64_t started = armGetSystemTick();
+#if DKP_GPFIFO_BUDGET
+    const uint32_t room_for_batch = gpfifo_batch_entries;
+#else
+    const uint32_t room_for_batch = ring_budget; // waits until no kickoff is outstanding
+#endif
     mutexLock(&ctx->queue_lock);
     bool ok = false;
     PendingFence *pending = NULL;
@@ -1215,8 +1574,11 @@ bool dkp_submit(void *ptr, const void *const *commands, size_t count, void *fenc
     pending->next = NULL;
     pending->value = value;
     // Segments go to the queue in batches of at most gpfifo_batch_entries gpfifo entries, each
-    // started once the ring has room for a whole batch.
-    if (!make_room_locked(ctx, gpfifo_batch_entries))
+    // started once the ring is empty. The estimates can miss: NVForever's world load (9/12) had
+    // one kickoff of 1633 entries, which failed (nvGpuChannelKickoff 0xd5c, LIBNX ABORT
+    // 2359-0001) with earlier kickoffs still on the ring. An empty ring (GPFIFO_QUEUE_SIZE 0x800)
+    // takes any kickoff deko3d makes. DKP_GPFIFO_BUDGET=1 goes back to budgeting by estimate.
+    if (!make_room_locked(ctx, room_for_batch))
         goto done;
     uint32_t batched = 0;
     for (size_t i = 0; i < count; ++i) {
@@ -1225,7 +1587,7 @@ bool dkp_submit(void *ptr, const void *const *commands, size_t count, void *fenc
             // The queue adds an entry or two of its own per list.
             const uint32_t entries = cmd->list_entries[j] + 2;
             if (batched && batched + entries > gpfifo_batch_entries) {
-                if (!kick_locked(ctx, batched) || !make_room_locked(ctx, gpfifo_batch_entries))
+                if (!kick_locked(ctx, batched) || !make_room_locked(ctx, room_for_batch))
                     goto done;
                 batched = 0;
             }
@@ -1575,13 +1937,17 @@ static void region_view(DkImageView *view, const Texture *texture, const DkpRegi
     *rect = (DkImageRect){region->x, region->y, region->z, region->width, region->height, region->depth};
 }
 
+// With flags 0, all three v0.5.0 image copy paths call BlitCopyEngine once per slice.
+// Its writer reserves 2*7 + 4 + 10 words (maxwell/gpu_transfer.cpp), even for linear buffers.
+enum { image_copy_words_per_slice = 2 * 7 + 4 + 10 };
+
 // row_bytes and layer_bytes describe the buffer side; 0 means tightly packed.
 void dkp_copy_buffer_image(void *command, bool to_image, uint64_t address, uint32_t row_bytes, uint32_t layer_bytes,
                            void *texture_ptr, const DkpRegion *region) {
     Command *cmd = command;
     Texture *texture = texture_ptr;
     if (!require(cmd, !cmd->in_pass && texture && region && region->width && region->height && region->depth) ||
-        !begin(cmd, 96))
+        !begin(cmd, (uint64_t)region->depth * image_copy_words_per_slice))
         return;
     DkImageView view;
     DkImageRect rect;
@@ -1598,7 +1964,8 @@ void dkp_copy_image(void *command, void *src_ptr, const DkpRegion *src_region, v
     Command *cmd = command;
     Texture *src = src_ptr;
     Texture *dst = dst_ptr;
-    if (!require(cmd, !cmd->in_pass && src && dst && src_region && dst_region) || !begin(cmd, 128))
+    if (!require(cmd, !cmd->in_pass && src && dst && src_region && dst_region) ||
+        !begin(cmd, (uint64_t)dst_region->depth * image_copy_words_per_slice))
         return;
     DkImageView src_view, dst_view;
     DkImageRect src_rect, dst_rect;

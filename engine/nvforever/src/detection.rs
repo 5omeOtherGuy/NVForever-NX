@@ -253,6 +253,8 @@ pub struct DetectionState {
     /// The Pip-Boy light's radius and strength, read from its LIGH once (`None` inside:
     /// not in the load order).
     pip_light: Option<Option<(f32, f32)>>,
+    /// Cached sunlight occlusion per actor: `(chest, sun_dir, timestamp, sunlit)`.
+    sunlit_cache: HashMap<u32, ([f32; 3], [f32; 3], f32, bool)>,
     stats: Stats,
 }
 
@@ -533,12 +535,18 @@ fn sight_check() -> bool {
 
 /// Sight rays at or above this many are cast on the compute pool, in chunks of
 /// [`RAY_CHUNK`] [engineering choice: fewer are cheaper on this thread].
+#[cfg(target_os = "horizon")]
+const PARALLEL_RAYS: usize = 128;
+#[cfg(not(target_os = "horizon"))]
 const PARALLEL_RAYS: usize = 32;
 const RAY_CHUNK: usize = 16;
 /// Pairs whose hostility is worked out on the compute pool before a measurement's pairs
 /// (`Game::round_hostility`): from this many, in chunks of [`HOSTILITY_CHUNK`]
 /// [engineering choice: the first hostility check of ~11,000 pairs was 10-14 ms of a
 /// 50-a-side battle's measurement on one thread, #1799].
+#[cfg(target_os = "horizon")]
+const PARALLEL_HOSTILITY: usize = 1024;
+#[cfg(not(target_os = "horizon"))]
 const PARALLEL_HOSTILITY: usize = 256;
 const HOSTILITY_CHUNK: usize = 256;
 
@@ -1022,17 +1030,34 @@ fn measure(
     let mut sunlit = vec![true; people.len()];
     if let Some(d) = sun {
         // Who stands in the loaded collision is lit when nothing is between it and the
-        // sun; the rest count as lit.
-        let loaded: Vec<usize> = (0..people.len()).filter(|&i| phys.as_deref().is_some_and(|ph| ph.ready_at(people[i].feet))).collect();
-        let rays: Vec<_> = loaded.iter().map(|&i| {
+        // sun; the rest count as lit. Reuse recent answers for stationary actors when
+        // the sun direction has barely moved.
+        let mut to_cast_idx = Vec::new();
+        let mut rays = Vec::new();
+        for i in 0..people.len() {
+            if !phys.as_deref().is_some_and(|ph| ph.ready_at(people[i].feet)) {
+                continue;
+            }
             let chest = people[i].chest();
-            (chest, std::array::from_fn(|k| chest[k] + d[k] * SUN_REACH))
-        }).collect();
-        if let Some(ph) = phys.as_deref_mut() {
-            for (&i, lit) in loaded.iter().zip(clear_sights(ph, &rays, &mut state.stats.sight)) {
-                sunlit[i] = lit;
+            if let Some(&(prev_chest, prev_d, at, lit)) = state.sunlit_cache.get(&people[i].id) {
+                let dot = prev_d[0] * d[0] + prev_d[1] * d[1] + prev_d[2] * d[2];
+                if now - at < 2.0 && dot > 0.9999 && distance(prev_chest, chest) < 16.0 {
+                    sunlit[i] = lit;
+                    continue;
+                }
+            }
+            to_cast_idx.push((i, chest));
+            rays.push((chest, std::array::from_fn(|k| chest[k] + d[k] * SUN_REACH)));
+        }
+        if !rays.is_empty() {
+            if let Some(ph) = phys.as_deref_mut() {
+                for (&(i, chest), lit) in to_cast_idx.iter().zip(clear_sights(ph, &rays, &mut state.stats.sight)) {
+                    sunlit[i] = lit;
+                    state.sunlit_cache.insert(people[i].id, (chest, d, now, lit));
+                }
             }
         }
+        state.sunlit_cache.retain(|_, &mut (_, _, at, _)| now - at < 5.0);
         state.stats.sun_measured += people.len();
         state.stats.shaded += sunlit.iter().filter(|lit| !**lit).count();
     }

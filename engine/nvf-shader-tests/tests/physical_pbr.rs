@@ -16,6 +16,38 @@ fn binds(compiled: &Compiled, binding: u32) -> bool {
         .any(|(_, g)| g.binding.as_ref().is_some_and(|b| b.group == 0 && b.binding == binding))
 }
 
+#[test]
+fn switch_pbr_shadow_samplers_fit_fragment_budget() {
+    let mut compiler = Compiler::with_physical_pbr();
+    for alpha in [false, true] {
+        let mut defs = vec![
+            "NVF_PHYSICAL_PBR",
+            "PCSS_SAMPLERS_AVAILABLE",
+            "SHADOW_FILTER_METHOD_TEMPORAL",
+            "PBR_SPECULAR_TEXTURES_SUPPORTED",
+            "ENVIRONMENT_MAP",
+            "TONEMAP_IN_SHADER",
+            "TONEMAP_METHOD_NONE",
+            "NVF_SUN_VISIBILITY",
+            "NVF_RTGI_VOLUME",
+            "NVF_AERIAL_LUT",
+        ];
+        if alpha {
+            defs.push("BLEND_ALPHA");
+        }
+        let compiled = compiler.compile("bevy_pbr/render/pbr.wesl", &defs);
+        let samplers = compiled.module.global_variables.iter().filter(|(_, variable)| {
+            matches!(compiled.module.types[variable.ty].inner, naga::TypeInner::Sampler { .. })
+        }).count();
+        assert!(samplers <= 16, "alpha={alpha}: {samplers} fragment samplers exceed the Switch limit");
+        let shadow_samplers = compiled.module.global_variables.iter().filter(|(_, variable)| {
+            variable.binding.as_ref().is_some_and(|b| b.group == 0 && [3, 4, 6, 7].contains(&b.binding))
+                && matches!(compiled.module.types[variable.ty].inner, naga::TypeInner::Sampler { .. })
+        }).count();
+        assert_eq!(shadow_samplers, 3, "point and directional PCSS must share a linear sampler to leave room for material samplers");
+    }
+}
+
 fn has_fn(compiled: &Compiled, needle: &str) -> bool {
     compiled
         .module

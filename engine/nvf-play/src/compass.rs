@@ -406,7 +406,9 @@ pub(crate) fn discover(state: Option<ResMut<DataState>>, mut script: Option<ResM
 pub(crate) fn actors_near(g: &fnv_game::Game, bodies: &std::collections::HashMap<u32, [f32; 3]>) -> Vec<(FormId, [f32; 3])> {
     let placed = g.world.placed;
     let is_actor = |r: &FormId| placed.get(*r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
-    let listed = g.loaded_cells.iter().filter_map(|c| placed.by_cell.get(c)).flatten().copied().chain(g.moved.iter().copied()).filter(is_actor);
+    let cell_actors = g.loaded_cells.iter().filter_map(|c| g.data.placed_actors_by_cell.get(c)).flatten().copied();
+    let moved_actors = g.moved.iter().copied().filter(is_actor);
+    let listed = cell_actors.chain(moved_actors);
     let walking = bodies.keys().map(|&id| FormId(id));
     chosen(listed, walking, |r| g.cell_of(r).is_some_and(|c| g.loaded_cells.contains(&c)))
         .into_iter()
@@ -943,13 +945,19 @@ fn draw(
     let fade_left = tweaks.as_ref().is_some_and(|t| t.compass_fade_left);
     if !fade_left && !alpha_changed && !fresh && spawned.0.len() == view.0.len() && spawned.0.iter().zip(&view.0).all(|(a, b)| a.0 == b.0) {
         for (&(mark, entity, bar), &(_, x)) in spawned.0.iter().zip(&view.0) {
-            let left = mark_left(mark, x, image_of(mark).is_some());
+            let left = (mark_left(mark, x, image_of(mark).is_some()) * 2.0).round() * 0.5;
             if let Ok(mut node) = nodes.get_mut(entity) {
-                node.left = u(left);
+                let want = u(left);
+                if node.left != want {
+                    node.left = want;
+                }
             }
             if let Some((r, bar)) = bar {
                 if let Ok(mut node) = nodes.get_mut(bar) {
-                    node.left = u(rise_bar_at(left, r).0);
+                    let want = u((rise_bar_at(left, r).0 * 2.0).round() * 0.5);
+                    if node.left != want {
+                        node.left = want;
+                    }
                 }
             }
         }

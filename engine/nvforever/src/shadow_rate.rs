@@ -314,6 +314,7 @@ pub(crate) fn hold_cascades(
     on: Res<PerformanceShadows>,
     map: Option<Res<DirectionalLightShadowMap>>,
     mut hold: ResMut<HoldDirectionalShadowMaps>,
+    mut held_cull: ResMut<bevy::light::HeldDirectionalCascades>,
     mut share: Option<ResMut<MirrorShadowShare>>,
     mut all_lights: Query<(Entity, &DirectionalLight, &mut Cascades, Option<&CascadeShadowConfig>, Option<&RenderLayers>)>,
     views: Query<(Entity, &Camera, Option<&RenderLayers>, Has<FlyCam>, Has<crate::reflection::ReflectionCamera>), With<Camera3d>>,
@@ -364,6 +365,7 @@ pub(crate) fn hold_cascades(
         // fresh maps first, even if its layout still matches the old cache.
         kept.clear();
         if hold.0 != 0 { hold.0 = 0; }
+        if held_cull.0 != 0 { held_cull.0 = 0; }
         return;
     }
     let lights: Vec<Lit> = all_lights.iter().filter(|(_, l, _, _, _)| l.shadow_maps_enabled).map(|(e, _, c, config, _)| (e, c, config)).collect();
@@ -431,6 +433,9 @@ pub(crate) fn hold_cascades(
     if hold.0 != mask {
         hold.0 = mask;
     }
+    if held_cull.0 != mask {
+        held_cull.0 = mask;
+    }
 }
 
 /// `performance`: start in Performance mode (`--sun-shadows=performance`; the program sets
@@ -444,6 +449,7 @@ impl Plugin for ShadowRatePlugin {
         app.insert_resource(PerformanceShadows(self.performance))
             .insert_resource(CascadesBeforePerformance(self.performance.then_some(CascadeLayout::Quality)))
             .init_resource::<HoldDirectionalShadowMaps>()
+            .init_resource::<bevy::light::HeldDirectionalCascades>()
             .init_resource::<MirrorShadowShare>()
             .add_plugins(ExtractResourcePlugin::<HoldDirectionalShadowMaps>::default())
             // `hold_cascades` runs with the other edits of the cascades, in their order

@@ -14,8 +14,47 @@ fn main() {
         println!("cargo:rustc-link-lib=gcc");
         if std::env::var_os("CARGO_FEATURE_VULKAN").is_some() {
             link_nvk();
+        } else if std::env::var_os("CARGO_FEATURE_DEKO3D").is_some() {
+            compile_region();
         }
     }
+}
+
+fn compile_region() {
+    use std::process::Command;
+    println!("cargo:rerun-if-changed=native/region.c");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let obj = out.join("region.o");
+    let status = Command::new("aarch64-none-elf-gcc")
+        .args([
+            "-march=armv8-a+crc+crypto",
+            "-mtune=cortex-a57",
+            "-mtp=soft",
+            "-fPIE",
+            "-D__SWITCH__",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-I/opt/devkitpro/libnx/include",
+            "-c",
+            "native/region.c",
+            "-o",
+        ])
+        .arg(&obj)
+        .status()
+        .expect("run aarch64-none-elf-gcc for native/region.c");
+    assert!(status.success(), "compiling native/region.c failed");
+    let archive = out.join("libbh_region.a");
+    let _ = std::fs::remove_file(&archive);
+    let status = Command::new("aarch64-none-elf-ar")
+        .arg("crs")
+        .arg(&archive)
+        .arg(&obj)
+        .status()
+        .expect("run aarch64-none-elf-ar for libbh_region.a");
+    assert!(status.success(), "archiving libbh_region.a failed");
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=bh_region");
 }
 
 /// Links NVK as scripts/localize_nvk.sh leaves it: one object whose only global definitions are

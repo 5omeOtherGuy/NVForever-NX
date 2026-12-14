@@ -707,6 +707,19 @@ pub(crate) fn write_log_line(args: core::fmt::Arguments) {
     write_log(line.as_bytes());
 }
 
+/// Failure-only diagnostic for a global allocator after its backing call returned null.
+/// Uses a stack buffer and the open log, even when the game's run-log lock is busy.
+/// Capture releases the native allocator locks before taking the log's existing lock.
+#[cfg(target_os = "horizon")]
+pub fn report_allocation_failure(size: usize, align: usize, op: &str) {
+    let mut line = FixedBuf::<2048>::new();
+    let _ = crate::memory::write_allocation_failure(&mut line, size, align, op);
+    line.end_line();
+    unsafe { ffi::svcOutputDebugString(line.as_bytes().as_ptr().cast(), line.as_bytes().len()) };
+    write_log(line.as_bytes());
+    sync_log();
+}
+
 /// Writes out what the log writer has queued, then syncs log.txt, on this thread.
 #[cfg(target_os = "horizon")]
 pub(crate) fn sync_log() {

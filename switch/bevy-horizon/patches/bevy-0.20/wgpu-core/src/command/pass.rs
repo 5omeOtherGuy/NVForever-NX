@@ -57,6 +57,12 @@ pub(crate) struct PassState<'scope, 'snatch_guard, 'cmd_enc> {
     pub(crate) dynamic_offset_count: usize,
 
     pub(crate) string_offset: usize,
+
+    /// Bind groups already registered & merged into `scope` during this pass.
+    pub(crate) seen_bind_groups: crate::FastHashSet<usize>,
+
+    /// Bind groups whose init actions & resource liveness (`try_raw`) were already checked in this pass.
+    pub(crate) flushed_bind_groups: crate::FastHashSet<usize>,
 }
 
 pub(crate) fn set_bind_group<E>(
@@ -98,30 +104,38 @@ where
     state.dynamic_offset_count += num_dynamic_offsets;
 
     if let Some(bind_group) = bind_group {
-        // Add the bind group to the tracker. This is done for both compute and
-        // render passes, and is used to fail submission of the command buffer if
-        // any resource in any of the bind groups has been destroyed, whether or
-        // not the bind group is actually used by the pipeline.
-        let bind_group = state.base.tracker.bind_groups.insert_single(bind_group);
+        let bg_ptr = Arc::as_ptr(&bind_group) as usize;
+        if state.seen_bind_groups.insert(bg_ptr) {
+            // Add the bind group to the tracker. This is done for both compute and
+            // render passes, and is used to fail submission of the command buffer if
+            // any resource in any of the bind groups has been destroyed, whether or
+            // not the bind group is actually used by the pipeline.
+            let bind_group = state.base.tracker.bind_groups.insert_single(bind_group);
 
-        bind_group.same_device(device)?;
+            bind_group.same_device(device)?;
 
-        bind_group.validate_dynamic_bindings(index, &state.temp_offsets)?;
+            bind_group.validate_dynamic_bindings(index, &state.temp_offsets)?;
 
-        if merge_bind_groups {
-            // Merge the bind group's resources into the tracker. We only do this
-            // for render passes. For compute passes it is done per dispatch in
-            // [`flush_bindings`].
-            unsafe {
-                state.scope.merge_bind_group(&bind_group.used)?;
+            if merge_bind_groups {
+                // Merge the bind group's resources into the tracker. We only do this
+                // for render passes. For compute passes it is done per dispatch in
+                // [`flush_bindings`].
+                unsafe {
+                    state.scope.merge_bind_group(&bind_group.used)?;
+                }
             }
-        }
-        //Note: stateless trackers are not merged: the lifetime reference
-        // is held to the bind group itself.
+            //Note: stateless trackers are not merged: the lifetime reference
+            // is held to the bind group itself.
 
-        state
-            .binder
-            .assign_group(index as usize, bind_group, &state.temp_offsets);
+            state
+                .binder
+                .assign_group(index as usize, bind_group, &state.temp_offsets);
+        } else {
+            bind_group.validate_dynamic_bindings(index, &state.temp_offsets)?;
+            state
+                .binder
+                .assign_group(index as usize, &bind_group, &state.temp_offsets);
+        }
     } else {
         if !state.temp_offsets.is_empty() {
             return Err(BindError::DynamicOffsetCountNotZero {
@@ -147,33 +161,42 @@ pub(super) fn flush_bindings_helper(state: &mut PassState) -> Result<(), Destroy
     let pipeline_layout = state.binder.pipeline_layout.as_ref().unwrap();
 
     for (i, bind_group, dynamic_offsets) in entries {
-        state.base.buffer_memory_init_actions.extend(
-            bind_group.buffer_init_actions.iter().filter_map(|action| {
-                action
-                    .buffer
-                    .initialization_status
-                    .read()
-                    .check_action(action)
-            }),
-        );
-        for action in bind_group.texture_init_actions.iter() {
-            state.pending_discard_init_fixups.extend(
-                state
-                    .base
-                    .texture_memory_actions
-                    .register_init_action(action),
+        let bg_ptr = Arc::as_ptr(bind_group) as usize;
+        let raw_bg = if state.flushed_bind_groups.insert(bg_ptr) {
+            state.base.buffer_memory_init_actions.extend(
+                bind_group.buffer_init_actions.iter().filter_map(|action| {
+                    action
+                        .buffer
+                        .initialization_status
+                        .read()
+                        .check_action(action)
+                }),
             );
-        }
+            for action in bind_group.texture_init_actions.iter() {
+                state.pending_discard_init_fixups.extend(
+                    state
+                        .base
+                        .texture_memory_actions
+                        .register_init_action(action),
+                );
+            }
 
-        let used_resource = bind_group
-            .used
-            .acceleration_structures
-            .into_iter()
-            .map(|tlas| crate::ray_tracing::AsAction::UseTlas(tlas.clone()));
+            let used_resource = bind_group
+                .used
+                .acceleration_structures
+                .into_iter()
+                .map(|tlas| crate::ray_tracing::AsAction::UseTlas(tlas.clone()));
 
-        state.base.as_actions.extend(used_resource);
+            state.base.as_actions.extend(used_resource);
 
-        let raw_bg = bind_group.try_raw(state.base.snatch_guard)?;
+            bind_group.try_raw(state.base.snatch_guard)?
+        } else {
+            bind_group
+                .raw
+                .get(state.base.snatch_guard)
+                .map(|raw| raw.as_ref())
+                .ok_or_else(|| DestroyedResourceError(bind_group.error_ident()))?
+        };
         unsafe {
             state.base.raw_encoder.set_bind_group(
                 pipeline_layout

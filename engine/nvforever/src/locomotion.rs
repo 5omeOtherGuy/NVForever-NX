@@ -527,6 +527,8 @@ pub struct Locomotion {
     /// as on main). A person waits for that fade's end: setting off would drop the old
     /// set's pose still showing (half crouched, say) in one frame [design, #3670].
     pub set_off_across_sets: bool,
+    /// Whether this actor's skeleton has been sampled at least once.
+    pose_sampled: bool,
 }
 
 /// [design, #2352] The creature set's pose-only idle below movement, stance, aim,
@@ -588,7 +590,7 @@ impl Locomotion {
     pub fn new(set: Arc<ClipSet>, phase: f32) -> Locomotion {
         let mut blend = Blend::new(Move::Idle, phase);
         blend.set_off_at_once = true;
-        Locomotion { stand: set.clone(), set, blend, prev_set: None, velocity: [0.0; 2], turn: 0.0, hold: false, sneak: None, hurt: None, hurt_alert: None, sneaking: false, limping: false, swim: None, swimming: false, alert: None, alerted: false, pace: 1.0, gait_speed: 0.0, in_air: false, jump: Default::default(), armed: None, armed_on: false, armed_logged: Vec::new(), idle_under: false, under: Under::default(), clipless_logged: 0, baseless_logged: false, bed_fade: false, set_off_across_sets: false }
+        Locomotion { stand: set.clone(), set, blend, prev_set: None, velocity: [0.0; 2], turn: 0.0, hold: false, sneak: None, hurt: None, hurt_alert: None, sneaking: false, limping: false, swim: None, swimming: false, alert: None, alerted: false, pace: 1.0, gait_speed: 0.0, in_air: false, jump: Default::default(), armed: None, armed_on: false, armed_logged: Vec::new(), idle_under: false, under: Under::default(), clipless_logged: 0, baseless_logged: false, bed_fade: false, set_off_across_sets: false, pose_sampled: false }
     }
 
     /// The standing set now (kNVSE's SetActorAnimationPath swaps it, anim_paths.rs).
@@ -1047,6 +1049,7 @@ pub struct ActorAnimCost {
 
 /// What [`drive`] reads and writes of an actor.
 type ActorAnimParts = (
+    Entity,
     &'static mut Locomotion,
     &'static mut BlendPlayer,
     Option<&'static mut crate::weapons::WeaponHold>,
@@ -1058,9 +1061,13 @@ type ActorAnimParts = (
     Option<&'static mut crate::creature_stance::CreatureStance>,
     Option<&'static Name>,
     Option<&'static crate::talk_clips::TalkClip>,
+    Option<&'static GlobalTransform>,
 );
 
 /// Actors posed in one task of [`drive`] on the compute pool.
+#[cfg(target_os = "horizon")]
+const DRIVE_CHUNK: usize = 32;
+#[cfg(not(target_os = "horizon"))]
 const DRIVE_CHUNK: usize = 8;
 
 /// Choose, blend and pose every actor with a [`Locomotion`], with its weapon clips
@@ -1074,20 +1081,25 @@ pub fn drive(
     time: Res<Time>,
     mut actors: Query<ActorAnimParts>,
     mut transforms: Query<&mut Transform>,
+    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     mut cost: ResMut<ActorAnimCost>,
+    mut frame: Local<u32>,
 ) {
     let t0 = std::time::Instant::now();
+    *frame = frame.wrapping_add(1);
+    let frame_idx = *frame;
+    let cam_pos = camera.single().ok().map(|c| c.translation());
     let (dt, now) = (time.delta_secs(), time.elapsed_secs());
     let mut items: Vec<_> = actors.iter_mut().collect();
     // A dead actor's pose stands only while nothing else wrote its bones
     // (`BlendPlayer::pose_held`): asked here, before anything is written.
-    let written: Vec<bool> = items.iter().map(|it| it.3.is_some() && it.1.written_since(&mut transforms)).collect();
+    let written: Vec<bool> = items.iter().map(|it| it.4.is_some() && it.2.written_since(&mut transforms)).collect();
     let mut jobs: Vec<(_, bool)> = items.iter_mut().zip(written).collect();
     let one_chunk = |chunk: &mut [(&mut ActorAnimItem, bool)]| {
         let mut c = ActorAnimCost::default();
         let (mut scratch, mut out) = (Vec::new(), Vec::new());
         for (item, written) in chunk.iter_mut() {
-            drive_one(item, *written, dt, now, &mut scratch, &mut out, &mut c);
+            drive_one(item, *written, dt, now, cam_pos, frame_idx, &mut scratch, &mut out, &mut c);
         }
         (c, out)
     };
@@ -1110,12 +1122,64 @@ pub fn drive(
 /// One item of [`drive`]'s query.
 type ActorAnimItem<'w, 's> = bevy::ecs::query::QueryItem<'w, 's, ActorAnimParts>;
 
+#[cfg(target_os = "horizon")]
+#[inline]
+fn should_sample_pose(
+    entity: Entity,
+    pose_sampled: bool,
+    flinch: bool,
+    in_combat: bool,
+    actor_gt: Option<&GlobalTransform>,
+    cam_pos: Option<Vec3>,
+    frame: u32,
+) -> bool {
+    if !pose_sampled || flinch || in_combat {
+        return true;
+    }
+    let (Some(gt), Some(cam)) = (actor_gt, cam_pos) else {
+        return true;
+    };
+    let dist_sq = gt.translation().distance_squared(cam);
+    if dist_sq < 1400.0 * 1400.0 {
+        true
+    } else if dist_sq < 2800.0 * 2800.0 {
+        (entity.index_u32().wrapping_add(frame)) & 1 == 0
+    } else {
+        (entity.index_u32().wrapping_add(frame)) & 3 == 0
+    }
+}
+
+#[cfg(not(target_os = "horizon"))]
+#[inline]
+fn should_sample_pose(
+    _entity: Entity,
+    _pose_sampled: bool,
+    _flinch: bool,
+    _in_combat: bool,
+    _actor_gt: Option<&GlobalTransform>,
+    _cam_pos: Option<Vec3>,
+    _frame: u32,
+) -> bool {
+    true
+}
+
 /// One actor of [`drive`]: its clips chosen and blended and its bones sampled into
 /// `out` (written by the caller); `written` is [`BlendPlayer::written_since`] for a dead
 /// one. Only the actor's own components are touched.
-fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32, scratch: &mut Vec<(usize, Transform)>, out: &mut Vec<(Entity, Transform)>, cost: &mut ActorAnimCost) {
-    let (lo, player, weapon, dying, flinch, seated, idle, pose, creature, name, talk) = item;
-    let (flinch, seated, idle, name, talk) = (*flinch, *seated, *idle, *name, *talk);
+#[allow(clippy::too_many_arguments)]
+fn drive_one(
+    item: &mut ActorAnimItem<'_, '_>,
+    written: bool,
+    dt: f32,
+    now: f32,
+    cam_pos: Option<Vec3>,
+    frame: u32,
+    scratch: &mut Vec<(usize, Transform)>,
+    out: &mut Vec<(Entity, Transform)>,
+    cost: &mut ActorAnimCost,
+) {
+    let (entity, lo, player, weapon, dying, flinch, seated, idle, pose, creature, name, talk, actor_gt) = item;
+    let (entity, flinch, seated, idle, name, talk, actor_gt) = (*entity, *flinch, *seated, *idle, *name, *talk, *actor_gt);
     // Set below for a standing actor's idle only.
     player.over_movement = 0;
     player.pose_only = None;
@@ -1173,7 +1237,10 @@ fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32,
         if let Some(i) = idle {
             i.layers(player);
         }
-        cost.tracks += player.sample_into(scratch, out) as u64;
+        if should_sample_pose(entity, lo.pose_sampled, false, false, actor_gt, cam_pos, frame) {
+            lo.pose_sampled = true;
+            cost.tracks += player.sample_into(scratch, out) as u64;
+        }
         cost.actor_frames += 1;
         return;
     }
@@ -1269,7 +1336,11 @@ fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32,
     let layers = player.layers.iter().flatten().count() as u64 + u64::from(under);
     cost.layer_frames += layers;
     cost.blend_frames += u64::from(layers > 1);
-    cost.tracks += player.sample_into(scratch, out) as u64;
+    let in_combat = pose.as_ref().is_some_and(|p| p.attack.is_some() || p.sights);
+    if should_sample_pose(entity, lo.pose_sampled, flinch.is_some(), in_combat, actor_gt, cam_pos, frame) {
+        lo.pose_sampled = true;
+        cost.tracks += player.sample_into(scratch, out) as u64;
+    }
     cost.actor_frames += 1;
 }
 

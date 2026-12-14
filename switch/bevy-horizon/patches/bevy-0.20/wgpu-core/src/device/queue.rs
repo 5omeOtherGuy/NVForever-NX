@@ -165,7 +165,13 @@ impl Queue {
                 ClearError::Device(e) => e,
                 _ => DeviceError::Lost,
             })?;
-            texture.initialization_status.write().mips[0].drain(0..1);
+            let mut init_status = texture.initialization_status.write();
+            init_status.mips[0].drain(0..1);
+            if init_status.is_fully_initialized() {
+                texture
+                    .fully_initialized
+                    .store(true, core::sync::atomic::Ordering::Release);
+            }
         }
 
         // Transition the texture to PRESENT in the device tracker.
@@ -965,6 +971,10 @@ impl Queue {
                 dst_initialization_status.mips[destination.mip_level as usize]
                     .drain(init_layer_range);
             }
+            if dst_initialization_status.is_fully_initialized() {
+                dst.fully_initialized
+                    .store(true, core::sync::atomic::Ordering::Release);
+            }
         }
 
         let (block_width, block_height) = dst.desc.format.block_dimensions();
@@ -1226,6 +1236,10 @@ impl Queue {
             } else {
                 dst_initialization_status.mips[destination.mip_level as usize]
                     .drain(init_layer_range);
+            }
+            if dst_initialization_status.is_fully_initialized() {
+                dst.fully_initialized
+                    .store(true, core::sync::atomic::Ordering::Release);
             }
         }
 

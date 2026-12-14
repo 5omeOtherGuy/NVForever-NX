@@ -542,9 +542,14 @@ impl Plugin for PlayPlugin {
         }
         // Whose record names a file that is not there (game_files.rs, #2757).
         game_files::note_load_order(d.lo);
+        let sim = if let Some(shared) = app.world().get_resource::<sim::SharedRefs>() {
+            sim::SimState::new_with_refs(d.lo, d.schema, shared.0)
+        } else {
+            sim::SimState::new(d.lo, d.schema, d.index)
+        };
         app.insert_resource(PlayWorld(d))
             .insert_resource(Location { world: d.world, interior: d.interior })
-            .insert_resource(sim::SimState::new(d.lo, d.schema, d.index))
+            .insert_resource(sim)
             .init_state::<PlayState>()
             .add_message::<Travel>()
             .add_message::<OpenContainer>()

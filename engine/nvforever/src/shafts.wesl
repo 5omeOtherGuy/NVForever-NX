@@ -6,6 +6,7 @@
 // original game's.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+@if(SOURCE && MULTISAMPLED) import constants::NVF_DEPTH_SAMPLES;
 
 struct Shafts {
     // x, y: the sun on the screen (uv), z: strength, w: width / height.
@@ -35,7 +36,7 @@ fn luminance(c: vec3<f32>) -> f32 {
 // silhouettes (such as the gun edge against the sun) does not leak into the shaft source.
 @if(SOURCE && MULTISAMPLED)
 fn sky_depth_at(q: vec2<i32>) -> f32 {
-    let n = i32(textureNumSamples(depth));
+    let n = i32(NVF_DEPTH_SAMPLES);
     var d = 0.0;
     for (var s = 0; s < n; s++) {
         d = max(d, textureLoad(depth, q, s));

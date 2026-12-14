@@ -257,7 +257,7 @@ impl Shape for TaperedCylinder {
     fn as_polygonal_feature_map(
         &self,
     ) -> Option<(&dyn rapier3d::parry::shape::PolygonalFeatureMap, Real)> {
-        self.poly.as_polygonal_feature_map()
+        Some((self, 0.0))
     }
 
     fn feature_normal_at_point(
@@ -267,6 +267,29 @@ impl Shape for TaperedCylinder {
         point: Vector,
     ) -> Option<Vector> {
         self.poly.feature_normal_at_point(subshape, feature, point)
+    }
+}
+
+impl rapier3d::parry::shape::PolygonalFeatureMap for TaperedCylinder {
+    fn local_support_feature(
+        &self,
+        dir: Vector,
+        out_feature: &mut rapier3d::parry::shape::PolygonalFeature,
+    ) {
+        self.poly.local_support_feature(dir, out_feature);
+    }
+
+    fn local_support_feature_toward(
+        &self,
+        dir: Vector,
+        hint: Vector,
+        out_feature: &mut rapier3d::parry::shape::PolygonalFeature,
+    ) {
+        self.poly.local_support_feature_toward(dir, hint, out_feature);
+    }
+
+    fn is_convex_polyhedron(&self) -> bool {
+        true
     }
 }
 

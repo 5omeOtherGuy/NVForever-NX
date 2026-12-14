@@ -1772,6 +1772,7 @@ impl FromWorld for GpuPreprocessingSupport {
         let max_supported_mode = if device.limits().max_compute_workgroup_size_x == 0
             || is_non_supported_android_device(&adapter_info)
             || adapter_info.backend == wgpu::Backend::Gl
+            || horizon_without_gpu_preprocessing()
         {
             info_once!(
                 "GPU preprocessing is not supported on this device. \
@@ -1791,6 +1792,13 @@ impl FromWorld for GpuPreprocessingSupport {
 
         GpuPreprocessingSupport { max_supported_mode }
     }
+}
+
+/// NVForever on Horizon: disable GPU preprocessing by default because the
+/// `mesh_preprocess` compute shader uses UAM patterns unsupported by Eden's
+/// shader recompiler (`PRET`). `NVF_GPU_PREPROCESSING=1` opts back in.
+fn horizon_without_gpu_preprocessing() -> bool {
+    cfg!(target_os = "horizon") && std::env::var("NVF_GPU_PREPROCESSING").as_deref() != Ok("1")
 }
 
 /// NVForever on the Switch (deko3d): GPU culling off, CPU culling and GPU preprocessing kept.

@@ -2376,17 +2376,47 @@ pub fn reach_toward_sun(mut suns: Query<&mut bevy::light::Cascades, With<Sun>>) 
 /// around that slice's outline (`bevy_light` `calculate_cascade`), so the square's corners
 /// hold casters for nothing. Kept: whatever comes within [`SLICE_MARGIN_TEXELS`] of the
 /// outline, for the shadow filter's reach.
+#[derive(Default)]
+pub struct SliceCasterCache {
+    entries: std::collections::HashMap<(Entity, usize), SliceCasterEntry>,
+}
+
+struct SliceCasterEntry {
+    view_affine: [f32; 12],
+    light_rot: [f32; 4],
+    texel_size_bits: u32,
+    input_hash: u64,
+    input_len: usize,
+    kept: Vec<Entity>,
+}
+
+#[inline]
+fn hash_entities(list: &[Entity]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64 ^ (list.len() as u64);
+    for &e in list {
+        h ^= e.to_bits();
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
 #[allow(clippy::type_complexity)]
 pub fn sun_casters_over_slice(
     mut suns: Query<(&mut bevy::camera::visibility::CascadesVisibleEntities, &bevy::light::Cascades, &CascadeShadowConfig, &GlobalTransform), With<Sun>>,
     views: Query<(&GlobalTransform, &Projection)>,
     casters: Query<(&bevy::camera::primitives::Aabb, &GlobalTransform, Has<crate::grass::GrassChunk>)>,
+    changed_casters: Query<Entity, (With<bevy::camera::primitives::Aabb>, Or<(Changed<GlobalTransform>, Changed<bevy::camera::primitives::Aabb>)>)>,
     share: Option<Res<crate::shadow_rate::MirrorShadowShare>>,
     hold: Option<Res<bevy::pbr::HoldDirectionalShadowMaps>>,
+    mut cache: Local<SliceCasterCache>,
+    mut moved_scratch: Local<Vec<Entity>>,
 ) {
     let shared_mirror = share.as_ref().and_then(|s| s.0).map(|(_, mirror)| mirror);
     let held_mask = hold.as_ref().map_or(0, |h| h.0);
+    moved_scratch.clear();
+    moved_scratch.extend(changed_casters.iter());
     for (mut visible, cascades, config, light) in &mut suns {
+        let light_rot = light.rotation().to_array();
         let light_from_world = Mat3::from_quat(light.rotation()).transpose();
         let lx = light_from_world.row(0);
         let ly = light_from_world.row(1);
@@ -2400,9 +2430,73 @@ pub fn sun_casters_over_slice(
             }
             let (Ok((at, projection)), Some(cs)) = (views.get(*view), cascades.cascades.get(view)) else { continue };
             let world_from_view = at.affine();
+            let va = world_from_view.to_cols_array();
             for (cascade_idx, ((list, c), (near, far))) in lists.iter_mut().zip(cs).zip(&bounds).enumerate() {
                 // Held cascades are not redrawn this frame (`HoldDirectionalShadowMaps`) [design].
                 if cascade_idx < 32 && (held_mask & (1u32 << cascade_idx)) != 0 {
+                    continue;
+                }
+                let in_len = list.entities.len();
+                let in_hash = hash_entities(&list.entities);
+                let texel_bits = c.texel_size.to_bits();
+                let cache_hit = cache.entries.get(&(*view, cascade_idx)).is_some_and(|entry| {
+                    entry.view_affine == va
+                        && entry.light_rot == light_rot
+                        && entry.texel_size_bits == texel_bits
+                        && entry.input_len == in_len
+                        && entry.input_hash == in_hash
+                });
+                if cache_hit {
+                    let entry = cache.entries.get_mut(&(*view, cascade_idx)).unwrap();
+                    let any_moved_in_list = moved_scratch.iter().any(|e| list.entities.binary_search(e).is_ok());
+                    if !any_moved_in_list {
+                        list.entities.clear();
+                        list.entities.extend_from_slice(&entry.kept);
+                        continue;
+                    }
+                    let outline = hull(projection.get_frustum_corners(-near, -far).map(|p| {
+                        let wp = Vec3::from(world_from_view.transform_point3a(p));
+                        Vec2::new(lx.dot(wp), ly.dot(wp))
+                    }));
+                    let edges = outline_edges(&outline);
+                    let margin = SLICE_MARGIN_TEXELS * c.texel_size;
+                    for &e in moved_scratch.iter() {
+                        if list.entities.binary_search(&e).is_err() {
+                            continue;
+                        }
+                        let keep = match casters.get(e) {
+                            Err(_) => true,
+                            Ok((aabb, at, is_grass)) => {
+                                if is_grass && cascade_idx > 0 {
+                                    false
+                                } else {
+                                    let place = at.affine();
+                                    let world_c = Vec3::from(place.transform_point3a(aabb.center));
+                                    let centre = Vec2::new(lx.dot(world_c), ly.dot(world_c));
+                                    let c0 = Vec3::from(place.matrix3.x_axis);
+                                    let c1 = Vec3::from(place.matrix3.y_axis);
+                                    let c2 = Vec3::from(place.matrix3.z_axis);
+                                    let half = Vec3::from(aabb.half_extents);
+                                    let reach = Vec2::new(
+                                        Vec3::new(lx.dot(c0), lx.dot(c1), lx.dot(c2)).abs().dot(half) + margin,
+                                        Vec3::new(ly.dot(c0), ly.dot(c1), ly.dot(c2)).abs().dot(half) + margin,
+                                    );
+                                    overlaps_edges(&edges, centre, reach)
+                                }
+                            }
+                        };
+                        match entry.kept.binary_search(&e) {
+                            Ok(pos) if !keep => {
+                                entry.kept.remove(pos);
+                            }
+                            Err(pos) if keep => {
+                                entry.kept.insert(pos, e);
+                            }
+                            _ => {}
+                        }
+                    }
+                    list.entities.clear();
+                    list.entities.extend_from_slice(&entry.kept);
                     continue;
                 }
                 let outline = hull(projection.get_frustum_corners(-near, -far).map(|p| {
@@ -2431,6 +2525,17 @@ pub fn sun_casters_over_slice(
                     );
                     overlaps_edges(&edges, centre, reach)
                 });
+                cache.entries.insert(
+                    (*view, cascade_idx),
+                    SliceCasterEntry {
+                        view_affine: va,
+                        light_rot,
+                        texel_size_bits: texel_bits,
+                        input_hash: in_hash,
+                        input_len: in_len,
+                        kept: list.entities.clone(),
+                    },
+                );
             }
         }
     }

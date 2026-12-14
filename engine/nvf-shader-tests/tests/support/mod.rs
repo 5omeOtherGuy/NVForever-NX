@@ -115,6 +115,7 @@ impl Compiler {
         };
         let engine = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let mut packages = vec![
+            ("bevy_core_pipeline", "vendor/bevy_core_pipeline/src"),
             ("bevy_pbr", "vendor/bevy_pbr/src"),
             ("bevy_render", "vendor/bevy_render/src"),
             ("nvforever", "nvforever/src"),
@@ -218,6 +219,10 @@ impl Compiler {
     }
 
     pub fn compile(&mut self, name: &str, extra: &[&'static str]) -> Arc<Compiled> {
+        self.compile_with_defs(name, extra, &[])
+    }
+
+    pub fn compile_with_defs(&mut self, name: &str, extra: &[&'static str], constants: &[ShaderDefVal]) -> Arc<Compiled> {
         // Representative storage-buffer mesh view; constants are the renderer's
         // specialization inputs, not substitute shader declarations.
         let prepass =
@@ -267,9 +272,9 @@ impl Compiler {
             ShaderDefVal::UInt("MAX_DIRECTIONAL_LIGHTS".into(), 10),
             ShaderDefVal::UInt("MAX_RECT_LIGHTS".into(), 1),
         ]);
+        definitions.extend_from_slice(constants);
         self.cache
             .get(0, *self.shaders.get(name).unwrap_or_else(|| panic!("{name}: no such shader registered")), &definitions)
             .unwrap_or_else(|error| panic!("{name}, {extra:?}: {error}"))
     }
 }
-

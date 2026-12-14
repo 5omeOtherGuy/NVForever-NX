@@ -23,6 +23,11 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/nvforever.ico");
     // Official release builds may send player reports to the project's server (reports/mod.rs).
     println!("cargo:rerun-if-env-changed=NVF_OFFICIAL_BUILD");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("horizon") {
+        // Wrap newlib's `_memalign_r` alongside the target JSON's `--wrap=_malloc_r`/`_free_r`
+        // without editing `aarch64-nintendo-horizon.json` (which rebuilds all crates + build-std).
+        println!("cargo:rustc-link-arg=--wrap=_memalign_r");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/nvforever.ico");

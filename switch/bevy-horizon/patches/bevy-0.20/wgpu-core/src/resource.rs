@@ -1421,6 +1421,7 @@ pub struct Texture {
     pub(crate) _hal_usage: wgt::TextureUses,
     pub(crate) format_features: wgt::TextureFormatFeatures,
     pub(crate) initialization_status: RwLock<TextureInitTracker>,
+    pub(crate) fully_initialized: core::sync::atomic::AtomicBool,
     pub(crate) full_range: TextureSelector,
     pub(crate) tracking_data: TrackingData,
     pub(crate) clear_mode: RwLock<TextureClearMode>,
@@ -1453,6 +1454,7 @@ impl Texture {
                     TextureInitTracker::new(desc.mip_level_count, 0)
                 },
             ),
+            fully_initialized: core::sync::atomic::AtomicBool::new(!init),
             full_range: TextureSelector {
                 mips: 0..desc.mip_level_count,
                 layers: 0..desc.array_layer_count(),
@@ -1478,6 +1480,7 @@ impl Texture {
                 rank::TEXTURE_INITIALIZATION_STATUS,
                 TextureInitTracker::new(0, 0),
             ),
+            fully_initialized: core::sync::atomic::AtomicBool::new(true),
             full_range: TextureSelector {
                 mips: 0..desc.mip_level_count,
                 layers: 0..desc.array_layer_count(),

@@ -62,6 +62,8 @@ struct State {
     /// Bound groups' resources by group index. Textures resolve at draw or dispatch time,
     /// when the pipeline says which sampler each one is combined with.
     groups: [Option<Arc<[(u32, Resource)]>>; MAX_GROUPS],
+    /// `(slots.as_ptr(), slots.len())` last bound for each group in the current pass.
+    group_slots: [(usize, usize); MAX_GROUPS],
     /// Combined textures of the bound graphics and compute pipelines.
     textures: [Option<StageTextures>; 2],
     textures_dirty: [bool; 2],
@@ -90,8 +92,15 @@ impl Encoder {
         self.recording.as_ref().expect("deko3d encoder is not recording").ptr()
     }
 
-    fn resource(&self, binding: naga::ResourceBinding) -> Option<Resource> {
-        let group = self.state.groups.get(binding.group as usize)?.as_ref()?;
+    #[inline]
+    fn resource_from(groups: &[Option<Arc<[(u32, Resource)]>>; MAX_GROUPS], binding: naga::ResourceBinding) -> Option<Resource> {
+        let group = groups.get(binding.group as usize)?.as_ref()?;
+        let idx = binding.binding as usize;
+        if let Some(&(b, r)) = group.get(idx) {
+            if b == binding.binding {
+                return Some(r);
+            }
+        }
         group.binary_search_by_key(&binding.binding, |(b, _)| *b).ok().map(|i| group[i].1)
     }
 
@@ -101,9 +110,26 @@ impl Encoder {
         let stages = if kind == GRAPHICS { 0..2 } else { COMPUTE..COMPUTE + 1 };
         if self.state.textures_dirty[kind] {
             self.state.textures_dirty[kind] = false;
-            if let Some(textures) = self.state.textures[kind].clone() {
+            if let Some(ref textures) = self.state.textures[kind] {
+                let ptr = self.recording.as_ref().expect("deko3d encoder is not recording").ptr();
+                let groups = &self.state.groups;
                 for stage in stages.clone() {
-                    self.bind_textures(stage, &textures[stage]);
+                    let mut handles = [0u32; 32];
+                    let mut count = 0;
+                    for combined in &textures[stage] {
+                        let Some(Resource::Texture(image)) = Self::resource_from(groups, combined.texture) else { continue };
+                        let sampler = match combined.sampler.and_then(|b| Self::resource_from(groups, b)) {
+                            Some(Resource::Sampler(slot)) => slot,
+                            _ => 0, // texelFetch-only textures take the default sampler
+                        };
+                        let slot = combined.slot as usize;
+                        handles[slot] = (image as u32 & 0xfffff) | ((sampler as u32) << 20);
+                        count = count.max(slot + 1);
+                    }
+                    if count != 0 && (count, &handles[..count]) != (self.state.bound[stage].1, &self.state.bound[stage].0[..count]) {
+                        unsafe { ffi::dkp_textures(ptr, STAGE_FLAGS[stage], 0, handles.as_ptr(), count as u32) };
+                        self.state.bound[stage] = (handles, count);
+                    }
                 }
             }
         }
@@ -116,25 +142,6 @@ impl Encoder {
                     unsafe { ffi::dkp_uniform_buffer(self.ptr(), STAGE_FLAGS[stage], u32::from(slot), address, size.next_multiple_of(16)) };
                 }
             }
-        }
-    }
-
-    fn bind_textures(&mut self, stage: usize, textures: &[super::shader::CombinedTexture]) {
-        let mut handles = [0u32; 32];
-        let mut count = 0;
-        for combined in textures {
-            let Some(Resource::Texture(image)) = self.resource(combined.texture) else { continue };
-            let sampler = match combined.sampler.and_then(|b| self.resource(b)) {
-                Some(Resource::Sampler(slot)) => slot,
-                _ => 0, // texelFetch-only textures take the default sampler
-            };
-            let slot = combined.slot as usize;
-            handles[slot] = (image as u32 & 0xfffff) | ((sampler as u32) << 20);
-            count = count.max(slot + 1);
-        }
-        if count != 0 && (count, &handles[..count]) != (self.state.bound[stage].1, &self.state.bound[stage].0[..count]) {
-            unsafe { ffi::dkp_textures(self.ptr(), STAGE_FLAGS[stage], 0, handles.as_ptr(), count as u32) };
-            self.state.bound[stage] = (handles, count);
         }
     }
 
@@ -306,7 +313,39 @@ impl hal::CommandEncoder for Encoder {
     }
 
     unsafe fn set_bind_group(&mut self, layout: &PipelineLayout, index: u32, group: &BindGroup, dynamic_offsets: &[wgt::DynamicOffset]) {
-        let slots: &[EntrySlots] = &layout.groups[index as usize];
+        let idx = index as usize;
+        let slots: &[EntrySlots] = &layout.groups[idx];
+        let slots_key = (slots.as_ptr() as usize, slots.len());
+        let same_group = self.state.groups[idx].as_ref().is_some_and(|prev| Arc::ptr_eq(prev, &group.0));
+        let same_slots = self.state.group_slots[idx] == slots_key;
+        if same_group && same_slots {
+            if dynamic_offsets.is_empty() {
+                return;
+            }
+            let ptr = self.ptr();
+            let mut offsets = dynamic_offsets.iter();
+            for (&(binding, resource), entry) in group.0.iter().zip(slots) {
+                debug_assert_eq!(binding, entry.binding);
+                if let Resource::Buffer { address, size, dynamic: true } = resource {
+                    let address = address + u64::from(*offsets.next().expect("dynamic offset"));
+                    let bind = if entry.kind == Kind::Uniform { ffi::dkp_uniform_buffer } else { ffi::dkp_storage_buffer };
+                    match entry.slots {
+                        [Some(v), Some(f), None] if v == f => unsafe {
+                            bind(ptr, STAGE_FLAGS[0] | STAGE_FLAGS[1], u32::from(v), address, size)
+                        },
+                        slots => {
+                            for (stage, slot) in slots.iter().enumerate() {
+                                if let Some(slot) = slot {
+                                    unsafe { bind(ptr, STAGE_FLAGS[stage], u32::from(*slot), address, size) };
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        let ptr = self.ptr();
         let mut offsets = dynamic_offsets.iter();
         // Both are sorted by binding; dynamic offsets come in binding order too.
         for (&(binding, resource), entry) in group.0.iter().zip(slots) {
@@ -317,12 +356,12 @@ impl hal::CommandEncoder for Encoder {
                     let bind = if entry.kind == Kind::Uniform { ffi::dkp_uniform_buffer } else { ffi::dkp_storage_buffer };
                     match entry.slots {
                         [Some(v), Some(f), None] if v == f => unsafe {
-                            bind(self.ptr(), STAGE_FLAGS[0] | STAGE_FLAGS[1], u32::from(v), address, size)
+                            bind(ptr, STAGE_FLAGS[0] | STAGE_FLAGS[1], u32::from(v), address, size)
                         },
                         slots => {
                             for (stage, slot) in slots.iter().enumerate() {
                                 if let Some(slot) = slot {
-                                    unsafe { bind(self.ptr(), STAGE_FLAGS[stage], u32::from(*slot), address, size) };
+                                    unsafe { bind(ptr, STAGE_FLAGS[stage], u32::from(*slot), address, size) };
                                 }
                             }
                         }
@@ -332,14 +371,21 @@ impl hal::CommandEncoder for Encoder {
                     let handle = image as u32 & 0xfffff;
                     for (stage, slot) in entry.slots.iter().enumerate() {
                         if let Some(slot) = slot {
-                            unsafe { ffi::dkp_images(self.ptr(), STAGE_FLAGS[stage], u32::from(*slot), &handle, 1) };
+                            unsafe { ffi::dkp_images(ptr, STAGE_FLAGS[stage], u32::from(*slot), &handle, 1) };
                         }
                     }
                 }
-                Resource::Texture(_) | Resource::Sampler(_) => self.state.textures_dirty = [true; 2],
+                Resource::Texture(_) | Resource::Sampler(_) => {
+                    if !same_group {
+                        self.state.textures_dirty = [true; 2];
+                    }
+                }
             }
         }
-        self.state.groups[index as usize] = Some(group.0.clone());
+        if !same_group {
+            self.state.groups[idx] = Some(group.0.clone());
+        }
+        self.state.group_slots[idx] = slots_key;
     }
 
     unsafe fn set_immediates(&mut self, layout: &PipelineLayout, offset_bytes: u32, data: &[u32]) {
@@ -388,6 +434,7 @@ impl hal::CommandEncoder for Encoder {
     }
 
     unsafe fn begin_render_pass(&mut self, desc: &hal::RenderPassDescriptor<QuerySet, TextureView>) -> Result<(), hal::DeviceError> {
+        self.state.group_slots = [(0, 0); MAX_GROUPS];
         if desc.extent.depth_or_array_layers != 1 || desc.multiview_mask.is_some() || desc.color_attachments.len() > 8 {
             return Err(super::unsupported("render pass with multiview or layered targets"));
         }
@@ -497,6 +544,7 @@ impl hal::CommandEncoder for Encoder {
     }
 
     unsafe fn begin_compute_pass(&mut self, desc: &hal::ComputePassDescriptor<QuerySet>) {
+        self.state.group_slots = [(0, 0); MAX_GROUPS];
         self.begin_pass_timestamps(desc.timestamp_writes.as_ref());
     }
 

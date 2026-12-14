@@ -395,6 +395,9 @@ struct SourceIndex {
     live_key: Option<(u64, usize)>,
     /// The number of sound forms the reaches were read from.
     sounds: usize,
+    /// Cached padded grid query around `cached_grid_eye` (exact up to `GRID_CACHE_PAD` movement).
+    cached_grid_eye: Option<[f32; 3]>,
+    cached_grid_near: Vec<u32>,
 }
 
 /// The squared distance between two places, as the reach test measures it.
@@ -433,7 +436,7 @@ impl SourceIndex {
         let grid = crate::sound_grid::FixedGrid::build(list.iter().zip(&reach).enumerate().filter_map(|(i, (e, r))| Some((i as u32, place(e)?, r.as_ref()?.abs()))));
         let mut movable: Vec<(u32, u32)> = list.iter().zip(&reach).enumerate().filter(|(_, (e, r))| e.3.is_none() && r.is_some()).map(|(i, (e, _))| (e.0, i as u32)).collect();
         movable.sort_unstable();
-        SourceIndex { reach, grid, movable, live: Vec::new(), is_live: vec![false; list.len()], live_key: None, sounds }
+        SourceIndex { reach, grid, movable, live: Vec::new(), is_live: vec![false; list.len()], live_key: None, sounds, cached_grid_eye: None, cached_grid_near: Vec::new() }
     }
 
     /// The entries of `list` (the one the index was made over) heard at `eye`, and where
@@ -456,7 +459,17 @@ impl SourceIndex {
             self.live.sort_unstable();
             self.live_key = key;
         }
-        self.grid.near(eye, |c, r| dist2(c, eye) > r * r, near);
+        const GRID_CACHE_PAD: f32 = 32.0;
+        let cache_valid = self.cached_grid_eye.is_some_and(|prev| dist2(prev, eye) < GRID_CACHE_PAD * GRID_CACHE_PAD);
+        if !cache_valid {
+            self.grid.near(eye, |c, r| {
+                let pr = r + GRID_CACHE_PAD;
+                dist2(c, eye) > pr * pr
+            }, &mut self.cached_grid_near);
+            self.cached_grid_eye = Some(eye);
+        }
+        near.clear();
+        near.extend_from_slice(&self.cached_grid_near);
         near.retain(|&i| !self.is_live[i as usize]);
         near.extend_from_slice(&self.live);
         near.sort_unstable();

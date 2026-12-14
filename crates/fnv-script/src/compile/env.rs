@@ -9,21 +9,23 @@ use fnv_esm::LoadOrder;
 use rayon::prelude::*;
 use std::collections::HashMap;
 
-/// One definition of a form.
-#[derive(Debug, Clone)]
+/// One definition of a form (stored flat in [`LoadOrderIndex::defs`] with EDIDs
+/// packed into [`LoadOrderIndex::edid_arena`] to avoid ~1M tiny heap allocations).
+#[derive(Debug, Clone, Copy)]
 struct Def {
-    plugin: usize,
+    plugin: u16,
     sig: [u8; 4],
-    edid: Option<String>,
+    edid_start: u32,
+    edid_len: u16,
+    /// `ACBS` `template_flags` bit 9 (`Use Script`) on `NPC_`/`CREA` [documented:
+    /// `schemas/fnv/gameplay.json`, xEdit `wbTemplateFlags`; GECK wiki Template Data].
+    template_script: bool,
     /// `SCRI` (global).
     script: Option<u32>,
     /// `NAME` of a placed reference (global).
     base: Option<u32>,
     /// `TPLT` of an actor base (`NPC_`/`CREA`, global).
     template: Option<u32>,
-    /// `ACBS` `template_flags` bit 9 (`Use Script`) on `NPC_`/`CREA` [documented:
-    /// `schemas/fnv/gameplay.json`, xEdit `wbTemplateFlags`; GECK wiki Template Data].
-    template_script: bool,
 }
 
 /// Template chain limit, matching `fnv_game::templates::MAX_DEPTH`.
@@ -43,11 +45,24 @@ const ENGINE_FORM_LIMIT: u32 = 0x0000_0800;
 pub struct LoadOrderIndex<'a> {
     lo: &'a LoadOrder<'a>,
     visible: Vec<Vec<bool>>,
-    defs: HashMap<u32, Vec<Def>>,
-    /// Lower-case Editor ID → FormIDs that carry it, in load order.
-    edids: HashMap<String, Vec<u32>>,
+    /// All definitions sorted stably by `(form, plugin)`.
+    defs: Vec<(u32, Def)>,
+    /// Contiguous UTF-8 arena holding every record's EDID string.
+    edid_arena: String,
+    /// `(edid_start, edid_len, form)` sorted case-insensitively by EDID slice.
+    edid_index: Vec<(u32, u16, u32)>,
     /// Script FormID → (plugin, variables), in load order.
     scripts: HashMap<u32, Vec<(usize, Vec<VarDecl>)>>,
+}
+
+fn cmp_ascii_ci(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let c = x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase());
+        if c != std::cmp::Ordering::Equal {
+            return c;
+        }
+    }
+    a.len().cmp(&b.len())
 }
 
 fn formid(data: &[u8]) -> Option<u32> {
@@ -73,17 +88,31 @@ impl<'a> LoadOrderIndex<'a> {
                 v
             })
             .collect();
-        let read: Vec<(u32, Def)> = (0..n)
-            .into_par_iter()
-            .flat_map_iter(|pi| {
-                lo.records[pi]
+        let total_records: usize = lo.records.iter().map(Vec::len).sum();
+        let mut defs: Vec<(u32, Def)> = Vec::with_capacity(total_records);
+        let mut edid_arena = String::with_capacity(4 * 1024 * 1024);
+        let mut edid_index: Vec<(u32, u16, u32)> = Vec::with_capacity(total_records / 4);
+        const CHUNK: usize = 8192;
+        for pi in 0..n {
+            for chunk in lo.records[pi].chunks(CHUNK) {
+                let batch: Vec<(u32, Def, Option<String>)> = chunk
                     .par_iter()
                     .filter_map(|r| {
                         let form = lo.to_global(pi, r.header.form_id)?;
                         let actor = matches!(&r.header.sig, b"NPC_" | b"CREA");
-                        let mut d = Def { plugin: pi, sig: r.header.sig, edid: None, script: None, base: None, template: None, template_script: false };
+                        let mut edid: Option<String> = None;
+                        let mut d = Def {
+                            plugin: pi as u16,
+                            sig: r.header.sig,
+                            edid_start: 0,
+                            edid_len: 0,
+                            template_script: false,
+                            script: None,
+                            base: None,
+                            template: None,
+                        };
                         r.visit_subrecords(|sig, data| match sig {
-                            b"EDID" if d.edid.is_none() => d.edid = Some(fnv_util::text::decode_z(data)),
+                            b"EDID" if edid.is_none() => edid = Some(fnv_util::text::decode_z(data)),
                             b"SCRI" if d.script.is_none() => d.script = formid(data).and_then(|l| lo.to_global(pi, l)),
                             b"NAME" if d.base.is_none() && matches!(&r.header.sig, b"REFR" | b"ACHR" | b"ACRE") => {
                                 d.base = formid(data).and_then(|l| lo.to_global(pi, l))
@@ -93,32 +122,57 @@ impl<'a> LoadOrderIndex<'a> {
                             _ => {}
                         })
                         .ok()?;
-                        Some((form, d))
+                        Some((form, d, edid))
                     })
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        let mut defs: HashMap<u32, Vec<Def>> = HashMap::new();
-        let mut edids: HashMap<String, Vec<u32>> = HashMap::new();
-        for (form, d) in read {
-            if let Some(e) = &d.edid {
-                let v = edids.entry(e.to_ascii_lowercase()).or_default();
-                if !v.contains(&form) {
-                    v.push(form);
+                    .collect();
+                for (form, mut d, edid) in batch {
+                    if let Some(e) = edid {
+                        if !e.is_empty() && e.len() <= u16::MAX as usize {
+                            let start = edid_arena.len() as u32;
+                            let len = e.len() as u16;
+                            edid_arena.push_str(&e);
+                            d.edid_start = start;
+                            d.edid_len = len;
+                            edid_index.push((start, len, form));
+                        }
+                    }
+                    defs.push((form, d));
                 }
             }
-            defs.entry(form).or_default().push(d);
         }
-        for v in defs.values_mut() {
-            v.sort_by_key(|d| d.plugin);
-        }
+        // Stable sort preserves within-plugin record order while grouping by (form, plugin).
+        defs.sort_by_key(|&(form, d)| (form, d.plugin));
+        let arena_bytes = edid_arena.as_bytes();
+        edid_index.sort_unstable_by(|&(s1, l1, f1), &(s2, l2, f2)| {
+            cmp_ascii_ci(&arena_bytes[s1 as usize..s1 as usize + l1 as usize], &arena_bytes[s2 as usize..s2 as usize + l2 as usize])
+                .then_with(|| f1.cmp(&f2))
+        });
+        edid_index.dedup_by(|a, b| {
+            a.2 == b.2
+                && cmp_ascii_ci(
+                    &arena_bytes[a.0 as usize..a.0 as usize + a.1 as usize],
+                    &arena_bytes[b.0 as usize..b.0 as usize + b.1 as usize],
+                ) == std::cmp::Ordering::Equal
+        });
         let mut scripts: HashMap<u32, Vec<(usize, Vec<VarDecl>)>> = HashMap::new();
         for u in units {
             if let (UnitOwner::Script { form }, Some(pi)) = (&u.owner, lo.plugins.iter().position(|p| p.name == u.plugin)) {
                 scripts.entry(*form).or_default().push((pi, u.variables.clone()));
             }
         }
-        LoadOrderIndex { lo, visible, defs, edids, scripts }
+        LoadOrderIndex { lo, visible, defs, edid_arena, edid_index, scripts }
+    }
+
+    #[inline]
+    fn edid_of(&self, d: &Def) -> Option<&str> {
+        (d.edid_len != 0).then(|| &self.edid_arena[d.edid_start as usize..d.edid_start as usize + d.edid_len as usize])
+    }
+
+    #[inline]
+    fn defs_slice(&self, form: u32) -> &[(u32, Def)] {
+        let lo = self.defs.partition_point(|&(f, _)| f < form);
+        let hi = lo + self.defs[lo..].partition_point(|&(f, _)| f == form);
+        &self.defs[lo..hi]
     }
 
     /// The names as plugin `plugin` (an index into the load order) sees them.
@@ -131,7 +185,11 @@ impl<'a> LoadOrderIndex<'a> {
     }
 
     fn def(&self, form: u32, viewer: usize) -> Option<&Def> {
-        self.defs.get(&form)?.iter().rev().find(|d| self.visible[viewer][d.plugin] || (form < ENGINE_FORM_LIMIT && d.plugin == 0))
+        self.defs_slice(form)
+            .iter()
+            .rev()
+            .map(|(_, d)| d)
+            .find(|d| self.visible[viewer][d.plugin as usize] || (form < ENGINE_FORM_LIMIT && d.plugin == 0))
     }
 
     /// Every record the winning plugin holds under `form`, last first. A plugin can hold
@@ -142,7 +200,7 @@ impl<'a> LoadOrderIndex<'a> {
     /// name and the script through the record that carries them, not only the last.
     fn defs_here(&self, form: u32, viewer: usize) -> impl Iterator<Item = &Def> {
         let last = self.def(form, viewer).map(|d| d.plugin);
-        self.defs.get(&form).into_iter().flat_map(|v| v.iter().rev()).filter(move |d| Some(d.plugin) == last)
+        self.defs_slice(form).iter().rev().map(|(_, d)| d).filter(move |d| Some(d.plugin) == last)
     }
 
     /// The script an actor base (`NPC_`/`CREA`) runs as `viewer` sees it: follow `TPLT`
@@ -208,13 +266,17 @@ pub struct PluginEnv<'a> {
 
 impl Env for PluginEnv<'_> {
     fn form(&self, editor_id: &str) -> Option<FormInfo> {
-        let Some(cands) = self.ix.edids.get(&editor_id.to_ascii_lowercase()) else {
-            return built_in(editor_id);
-        };
-        // The last visible definition whose Editor ID (as the viewer sees the form) matches.
-        let mut best: Option<(usize, FormInfo)> = None;
-        for &f in cands {
-            if let Some(d) = self.ix.defs_here(f, self.plugin).find(|d| d.edid.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(editor_id))) {
+        let arena = self.ix.edid_arena.as_bytes();
+        let needle = editor_id.as_bytes();
+        let start = self.ix.edid_index.partition_point(|&(s, l, _)| {
+            cmp_ascii_ci(&arena[s as usize..s as usize + l as usize], needle) == std::cmp::Ordering::Less
+        });
+        let mut best: Option<(u16, FormInfo)> = None;
+        for &(s, l, f) in &self.ix.edid_index[start..] {
+            if cmp_ascii_ci(&arena[s as usize..s as usize + l as usize], needle) != std::cmp::Ordering::Equal {
+                break;
+            }
+            if let Some(d) = self.ix.defs_here(f, self.plugin).find(|d| self.ix.edid_of(d).is_some_and(|e| e.eq_ignore_ascii_case(editor_id))) {
                 if best.as_ref().is_none_or(|b| d.plugin >= b.0) {
                     best = Some((d.plugin, FormInfo { form: f, sig: d.sig }));
                 }
@@ -229,7 +291,7 @@ impl Env for PluginEnv<'_> {
 
     fn editor_id(&self, form: u32) -> Option<String> {
         match self.ix.def(form, self.plugin) {
-            Some(d) => d.edid.clone(),
+            Some(d) => self.ix.edid_of(d).map(str::to_string),
             None => BUILT_IN.iter().find(|b| b.1 == form).map(|b| b.0.to_string()),
         }
     }

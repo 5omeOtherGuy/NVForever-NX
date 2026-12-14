@@ -259,10 +259,8 @@ pub const MAX_RECT_LIGHTS: usize = 8;
 pub struct ShadowSamplers {
     pub point_light_comparison_sampler: Sampler,
     #[cfg(feature = "experimental_pbr_pcss")]
-    pub point_light_linear_sampler: Sampler,
+    pub shadow_linear_sampler: Sampler,
     pub directional_light_comparison_sampler: Sampler,
-    #[cfg(feature = "experimental_pbr_pcss")]
-    pub directional_light_linear_sampler: Sampler,
 }
 
 pub fn init_shadow_samplers(mut commands: Commands, render_device: Res<RenderDevice>) {
@@ -282,13 +280,11 @@ pub fn init_shadow_samplers(mut commands: Commands, render_device: Res<RenderDev
             ..base_sampler_descriptor
         }),
         #[cfg(feature = "experimental_pbr_pcss")]
-        point_light_linear_sampler: render_device.create_sampler(&base_sampler_descriptor),
+        shadow_linear_sampler: render_device.create_sampler(&base_sampler_descriptor),
         directional_light_comparison_sampler: render_device.create_sampler(&SamplerDescriptor {
             compare: Some(CompareFunction::GreaterEqual),
             ..base_sampler_descriptor
         }),
-        #[cfg(feature = "experimental_pbr_pcss")]
-        directional_light_linear_sampler: render_device.create_sampler(&base_sampler_descriptor),
     });
 }
 
@@ -3557,8 +3553,15 @@ pub fn queue_shadows(
     mut nvf_items: Local<Vec<(Entity, MainEntity)>>,
     // NVForever ALCS unready casters: whether pipelines are still being built.
     nvf_pipeline_cache: Res<PipelineCache>,
+    // NVForever held directional cascades: skip queuing and batching held cascades,
+    // resyncing them when they un-hold.
+    (hold_directional, mut held_skipped): (
+        Option<Res<HoldDirectionalShadowMaps>>,
+        Local<HashSet<RetainedViewEntity>>,
+    ),
 ) {
     let (mut nvf_resynced, mut nvf_rebinned, mut nvf_stale) = (0u64, 0u64, 0u64);
+    let hold_directional = hold_directional.map_or(HoldDirectionalShadowMaps(0), |h| *h);
     // NVForever ALCS unready casters: a pipeline still being built anywhere may be one a
     // caster already binned waits for (it is skipped when drawn, and nothing tells).
     let nvf_building = nvf_pipeline_cache.waiting_pipelines().next().is_some();
@@ -3571,6 +3574,13 @@ pub fn queue_shadows(
         else {
             continue;
         };
+        if matches!(light_entity, LightEntity::Directional { cascade_index, .. } if hold_directional.holds(*cascade_index)) {
+            shadow_phase.skipped = true;
+            held_skipped.insert(extracted_view_light.retained_view_entity);
+            continue;
+        }
+        shadow_phase.skipped = false;
+        let was_held = held_skipped.remove(&extracted_view_light.retained_view_entity);
         // NVForever ALCS unready casters: casters of this view that cannot be drawn yet.
         let mut nvf_unready = 0u32;
 
@@ -3608,9 +3618,10 @@ pub fn queue_shadows(
         // changing, or was made anew, every visible entity "added"), so it is resynced with the
         // whole list: entities no longer visible leave, visible ones not binned are queued.
         nvf_items.clear();
-        if nvf_parked
-            .as_deref()
-            .is_some_and(|parked| parked.resumed.contains(&extracted_view_light.retained_view_entity))
+        if was_held
+            || nvf_parked
+                .as_deref()
+                .is_some_and(|parked| parked.resumed.contains(&extracted_view_light.retained_view_entity))
         {
             nvf_resynced += 1;
             let (_, stale) = nvf_resync_kept_phase(

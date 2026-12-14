@@ -206,6 +206,9 @@ impl Material for WaterMaterial {
     ) -> Result<(), SpecializedMeshPipelineError> {
         // Visible from below as well.
         descriptor.primitive.cull_mode = None;
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader_defs.push(bevy::shader::ShaderDefVal::UInt("NVF_DEPTH_SAMPLES".into(), descriptor.multisample.count));
+        }
         // Not in the depth prepass: the ambient occlusion's texels under the water are the
         // bed's (and within the lighting's distance tolerance of shallow water), so it does
         // not read them (ssao_lighting.rs).

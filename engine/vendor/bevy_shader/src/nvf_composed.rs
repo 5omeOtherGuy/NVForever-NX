@@ -114,14 +114,15 @@ impl ComposedStore {
 
     /// The store as a file, without the entries unused for [`UNUSED_RUNS`] runs and within
     /// [`MAX_BYTES`] of WGSL. Clears [`ComposedStore::changed`] and
-    /// [`ComposedStore::pending_new`].
+    /// [`ComposedStore::pending_new`] on success. A buffer reservation failure leaves the
+    /// store eligible for another save.
     ///
     /// Snapshots cheap `Arc` handles under the mutex and releases the lock before sorting
     /// and serializing up to ~96 MiB of WGSL so shader-compile threads never block on disk
     /// serialization [design].
-    pub fn to_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes(&self) -> Result<Vec<u8>, alloc::collections::TryReserveError> {
         self.changed.store(false, Relaxed);
-        self.pending_new.store(0, Relaxed);
+        let pending_new = self.pending_new.swap(0, Relaxed);
         let mut kept: Vec<(String, Arc<str>, u64, Arc<[(String, Option<u64>)]>)> = {
             let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
             entries
@@ -137,7 +138,17 @@ impl ComposedStore {
             total += wgsl.len();
             total <= MAX_BYTES
         });
-        let mut out = Vec::with_capacity(total + 1024);
+        let encoded_len = MAGIC.len() + 4 + PRODUCER.len() + 8 + 4
+            + kept.iter().map(|(key, wgsl, _, deps)| {
+                4 + key.len() + 4 + wgsl.len() + 8 + 4
+                    + deps.iter().map(|(path, hash)| 4 + path.len() + 1 + if hash.is_some() { 8 } else { 0 }).sum::<usize>()
+            }).sum::<usize>();
+        let mut out = Vec::new();
+        if let Err(error) = out.try_reserve_exact(encoded_len) {
+            self.changed.store(true, Relaxed);
+            self.pending_new.fetch_add(pending_new, Relaxed);
+            return Err(error);
+        }
         out.extend_from_slice(MAGIC);
         put_str(&mut out, PRODUCER);
         out.extend_from_slice(&self.run.to_le_bytes());
@@ -158,7 +169,7 @@ impl ComposedStore {
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     /// Whether anything was added or used since the last [`ComposedStore::to_bytes`].
@@ -328,7 +339,7 @@ mod tests {
         let store = ComposedStore::from_bytes(&[]);
         store.put("k".into(), "before".into(), deps(1));
         store.put("k".into(), "after".into(), deps(2));
-        let next = ComposedStore::from_bytes(&store.to_bytes());
+        let next = ComposedStore::from_bytes(&store.to_bytes().unwrap());
         let with = |h: u64| move |p: &str| (p == "bevy_pbr::main").then_some(h);
         assert_eq!(next.get("k", with(1)).map(|(w, _)| w).as_deref(), Some("before"));
         assert_eq!(next.get("k", with(2)).map(|(w, _)| w).as_deref(), Some("after"));
@@ -344,7 +355,7 @@ mod tests {
     fn the_file_round_trips_and_moves_the_run_on() {
         let store = ComposedStore::from_bytes(&[]);
         store.put("k".into(), "wgsl".into(), deps(1));
-        let bytes = store.to_bytes();
+        let bytes = store.to_bytes().unwrap();
         assert!(!store.changed());
         let next = ComposedStore::from_bytes(&bytes);
         assert_eq!(next.run, store.run + 1);
@@ -360,7 +371,7 @@ mod tests {
     fn a_damaged_or_foreign_file_gives_an_empty_store() {
         let store = ComposedStore::from_bytes(&[]);
         store.put("k".into(), "wgsl".into(), deps(1));
-        let bytes = store.to_bytes();
+        let bytes = store.to_bytes().unwrap();
         assert!(
             ComposedStore::from_bytes(&bytes[..bytes.len() - 1]).is_empty(),
             "cut short"
@@ -383,7 +394,7 @@ mod tests {
                 store.put("old".into(), "a".into(), Vec::new());
             }
             store.put("new".into(), "b".into(), Vec::new());
-            bytes = store.to_bytes();
+            bytes = store.to_bytes().unwrap();
         }
         let store = ComposedStore::from_bytes(&bytes);
         assert!(store.get("new", |_| None).is_some());

@@ -1865,107 +1865,159 @@ impl RenderGpuCulledEntities {
     }
 }
 
+type CpuMeshExtractionQuery = (
+    Entity,
+    Read<ViewVisibility>,
+    Read<GlobalTransform>,
+    Option<Read<PreviousGlobalTransform>>,
+    Read<Mesh3d>,
+    Option<Read<MeshTag>>,
+    Has<NoFrustumCulling>,
+    Has<NotShadowReceiver>,
+    Has<TransmittedShadowReceiver>,
+    Has<NotShadowCaster>,
+    Has<NoAutomaticBatching>,
+    Option<Read<VisibilityRange>>,
+    Option<Read<RenderLayers>>,
+);
+
+#[inline]
+fn build_cpu_mesh_instance(
+    (
+        entity,
+        _view_visibility,
+        transform,
+        previous_transform,
+        mesh,
+        tag,
+        no_frustum_culling,
+        not_shadow_receiver,
+        transmitted_receiver,
+        not_shadow_caster,
+        no_automatic_batching,
+        visibility_range,
+        render_layers,
+    ): ROQueryItem<'_, '_, CpuMeshExtractionQuery>,
+    mesh_material_ids: &RenderMaterialInstances,
+    render_material_bindings: &RenderMaterialBindings,
+    render_visibility_ranges: &RenderVisibilityRanges,
+) -> RenderMeshInstanceCpu {
+    let mut lod_index = None;
+    if visibility_range.is_some() {
+        lod_index = render_visibility_ranges.lod_index_for_entity(entity.into());
+    }
+
+    let mesh_flags = MeshFlags::from_components(
+        transform,
+        lod_index,
+        visibility_range,
+        no_frustum_culling,
+        not_shadow_receiver,
+        transmitted_receiver,
+    );
+
+    let mesh_material = mesh_material_ids.mesh_material(MainEntity::from(entity));
+
+    let material_bindings_index = mesh_material
+        .and_then(|mesh_material| render_material_bindings.get(&mesh_material).copied())
+        .unwrap_or_default();
+
+    let shared = RenderMeshInstanceSharedFlat::for_cpu_building(
+        previous_transform,
+        mesh,
+        tag,
+        material_bindings_index,
+        not_shadow_caster,
+        no_automatic_batching,
+    );
+
+    let world_from_local = transform.affine();
+    let previous_world_from_local = previous_transform
+        .map(|previous_transform| previous_transform.0)
+        .unwrap_or(world_from_local);
+
+    RenderMeshInstanceCpu {
+        transforms: MeshTransforms {
+            world_from_local: world_from_local.into(),
+            previous_world_from_local: previous_world_from_local.into(),
+            flags: mesh_flags.bits(),
+        },
+        shared: (&shared).into(),
+        render_layers: render_layers.cloned(),
+    }
+}
+
 /// Extracts meshes from the main world into the render world, populating the
 /// [`RenderMeshInstances`].
 ///
 /// This is the variant of the system that runs when we're *not* using GPU
 /// [`MeshUniform`] building.
+#[allow(clippy::too_many_arguments)]
 pub fn extract_meshes_for_cpu_building(
     mut render_mesh_instances: ResMut<RenderMeshInstances>,
     mesh_material_ids: Res<RenderMaterialInstances>,
     render_material_bindings: Res<RenderMaterialBindings>,
     render_visibility_ranges: Res<RenderVisibilityRanges>,
     mut render_mesh_instance_queues: Local<Parallel<Vec<(Entity, RenderMeshInstanceCpu)>>>,
-    meshes_query: Extract<
-        Query<(
-            Entity,
-            &ViewVisibility,
-            &GlobalTransform,
-            Option<&PreviousGlobalTransform>,
-            &Mesh3d,
-            Option<&MeshTag>,
-            Has<NoFrustumCulling>,
-            Has<NotShadowReceiver>,
-            Has<TransmittedShadowReceiver>,
-            Has<NotShadowCaster>,
-            Has<NoAutomaticBatching>,
-            Option<&VisibilityRange>,
-            Option<&RenderLayers>,
-        )>,
+    meshes_query: Extract<Query<CpuMeshExtractionQuery>>,
+    changed_meshes_query: Extract<
+        Query<
+            CpuMeshExtractionQuery,
+            Or<(
+                Changed<ViewVisibility>,
+                Changed<GlobalTransform>,
+                Changed<Mesh3d>,
+            )>,
+        >,
     >,
+    (
+        changed_prev_tf,
+        changed_tag,
+        changed_no_cull,
+        changed_no_recv,
+        changed_transmitted,
+        changed_no_cast,
+        changed_no_batch,
+        changed_vis_range,
+        changed_layers,
+    ): (
+        Extract<Query<Entity, (With<Mesh3d>, Changed<PreviousGlobalTransform>)>>,
+        Extract<Query<Entity, (With<Mesh3d>, Changed<MeshTag>)>>,
+        Extract<Query<Entity, (With<Mesh3d>, Changed<NoFrustumCulling>)>>,
+        Extract<Query<Entity, (With<Mesh3d>, Changed<NotShadowReceiver>)>>,
+        Extract<Query<Entity, (With<Mesh3d>, Changed<TransmittedShadowReceiver>)>>,
+        Extract<Query<Entity, (With<Mesh3d>, Changed<NotShadowCaster>)>>,
+        Extract<Query<Entity, (With<Mesh3d>, Changed<NoAutomaticBatching>)>>,
+        Extract<Query<Entity, (With<Mesh3d>, Changed<VisibilityRange>)>>,
+        Extract<Query<Entity, (With<Mesh3d>, Changed<RenderLayers>)>>,
+    ),
+    (mut removed_meshes, mut removed_view_vis): (
+        Extract<RemovedComponents<Mesh3d>>,
+        Extract<RemovedComponents<ViewVisibility>>,
+    ),
+    (
+        mut removed_prev_tf,
+        mut removed_tag,
+        mut removed_no_cull,
+        mut removed_no_recv,
+        mut removed_transmitted,
+        mut removed_no_cast,
+        mut removed_no_batch,
+        mut removed_vis_range,
+        mut removed_layers,
+    ): (
+        Extract<RemovedComponents<PreviousGlobalTransform>>,
+        Extract<RemovedComponents<MeshTag>>,
+        Extract<RemovedComponents<NoFrustumCulling>>,
+        Extract<RemovedComponents<NotShadowReceiver>>,
+        Extract<RemovedComponents<TransmittedShadowReceiver>>,
+        Extract<RemovedComponents<NotShadowCaster>>,
+        Extract<RemovedComponents<NoAutomaticBatching>>,
+        Extract<RemovedComponents<VisibilityRange>>,
+        Extract<RemovedComponents<RenderLayers>>,
+    ),
+    mut initialized: Local<bool>,
 ) {
-    meshes_query.par_iter().for_each_init(
-        || render_mesh_instance_queues.borrow_local_mut(),
-        |queue,
-         (
-            entity,
-            view_visibility,
-            transform,
-            previous_transform,
-            mesh,
-            tag,
-            no_frustum_culling,
-            not_shadow_receiver,
-            transmitted_receiver,
-            not_shadow_caster,
-            no_automatic_batching,
-            visibility_range,
-            render_layers,
-        )| {
-            if !view_visibility.get() {
-                return;
-            }
-
-            let mut lod_index = None;
-            if visibility_range.is_some() {
-                lod_index = render_visibility_ranges.lod_index_for_entity(entity.into());
-            }
-
-            let mesh_flags = MeshFlags::from_components(
-                transform,
-                lod_index,
-                visibility_range,
-                no_frustum_culling,
-                not_shadow_receiver,
-                transmitted_receiver,
-            );
-
-            let mesh_material = mesh_material_ids.mesh_material(MainEntity::from(entity));
-
-            let material_bindings_index = mesh_material
-                .and_then(|mesh_material| render_material_bindings.get(&mesh_material).copied())
-                .unwrap_or_default();
-
-            let shared = RenderMeshInstanceSharedFlat::for_cpu_building(
-                previous_transform,
-                mesh,
-                tag,
-                material_bindings_index,
-                not_shadow_caster,
-                no_automatic_batching,
-            );
-
-            let world_from_local = transform.affine();
-            let previous_world_from_local = previous_transform
-                .map(|previous_transform| previous_transform.0)
-                .unwrap_or(world_from_local);
-
-            queue.push((
-                entity,
-                RenderMeshInstanceCpu {
-                    transforms: MeshTransforms {
-                        world_from_local: world_from_local.into(),
-                        previous_world_from_local: previous_world_from_local.into(),
-                        flags: mesh_flags.bits(),
-                    },
-                    shared: (&shared).into(),
-                    render_layers: render_layers.cloned(),
-                },
-            ));
-        },
-    );
-
-    // Collect the render mesh instances.
     let RenderMeshInstances::CpuBuilding(ref mut render_mesh_instances) = *render_mesh_instances
     else {
         panic!(
@@ -1974,10 +2026,128 @@ pub fn extract_meshes_for_cpu_building(
         );
     };
 
-    render_mesh_instances.clear();
-    for queue in render_mesh_instance_queues.iter_mut() {
-        for (entity, render_mesh_instance) in queue.drain(..) {
-            render_mesh_instances.insert(entity.into(), render_mesh_instance);
+    if !*initialized {
+        // Drain removal readers on first run.
+        removed_meshes.clear();
+        removed_view_vis.clear();
+        removed_prev_tf.clear();
+        removed_tag.clear();
+        removed_no_cull.clear();
+        removed_no_recv.clear();
+        removed_transmitted.clear();
+        removed_no_cast.clear();
+        removed_no_batch.clear();
+        removed_vis_range.clear();
+        removed_layers.clear();
+
+        meshes_query.par_iter().for_each_init(
+            || render_mesh_instance_queues.borrow_local_mut(),
+            |queue, item| {
+                if !item.1.get() {
+                    return;
+                }
+                let entity = item.0;
+                queue.push((
+                    entity,
+                    build_cpu_mesh_instance(
+                        item,
+                        &mesh_material_ids,
+                        &render_material_bindings,
+                        &render_visibility_ranges,
+                    ),
+                ));
+            },
+        );
+
+        render_mesh_instances.clear();
+        for queue in render_mesh_instance_queues.iter_mut() {
+            for (entity, render_mesh_instance) in queue.drain(..) {
+                render_mesh_instances.insert(entity.into(), render_mesh_instance);
+            }
+        }
+        *initialized = true;
+        return;
+    }
+
+    // Remove meshes whose Mesh3d or ViewVisibility was removed (or entity despawned).
+    for entity in removed_meshes.read().chain(removed_view_vis.read()) {
+        if meshes_query.get(entity).ok().is_none_or(|item| !item.1.get()) {
+            render_mesh_instances.remove(&MainEntity::from(entity));
+        }
+    }
+
+    // Update meshes whose components changed.
+    for item in changed_meshes_query.iter() {
+        let entity = item.0;
+        if !item.1.get() {
+            render_mesh_instances.remove(&MainEntity::from(entity));
+        } else {
+            let inst = build_cpu_mesh_instance(
+                item,
+                &mesh_material_ids,
+                &render_material_bindings,
+                &render_visibility_ranges,
+            );
+            render_mesh_instances.insert(entity.into(), inst);
+        }
+    }
+
+    // Re-extract meshes that had optional components changed or removed.
+    for entity in changed_prev_tf
+        .iter()
+        .chain(changed_tag.iter())
+        .chain(changed_no_cull.iter())
+        .chain(changed_no_recv.iter())
+        .chain(changed_transmitted.iter())
+        .chain(changed_no_cast.iter())
+        .chain(changed_no_batch.iter())
+        .chain(changed_vis_range.iter())
+        .chain(changed_layers.iter())
+        .chain(removed_prev_tf.read())
+        .chain(removed_tag.read())
+        .chain(removed_no_cull.read())
+        .chain(removed_no_recv.read())
+        .chain(removed_transmitted.read())
+        .chain(removed_no_cast.read())
+        .chain(removed_no_batch.read())
+        .chain(removed_vis_range.read())
+        .chain(removed_layers.read())
+    {
+        if let Ok(item) = meshes_query.get(entity) {
+            if item.1.get() {
+                let inst = build_cpu_mesh_instance(
+                    item,
+                    &mesh_material_ids,
+                    &render_material_bindings,
+                    &render_visibility_ranges,
+                );
+                render_mesh_instances.insert(entity.into(), inst);
+            } else {
+                render_mesh_instances.remove(&MainEntity::from(entity));
+            }
+        }
+    }
+
+    // Refresh material bindings or LOD index in-place for visible instances if those resources changed.
+    let mats_changed = mesh_material_ids.is_changed() || render_material_bindings.is_changed();
+    let ranges_changed = render_visibility_ranges.is_changed();
+    if mats_changed || ranges_changed {
+        let lod_mask = !(0xFFFFu32 << MeshFlags::LOD_INDEX_SHIFT);
+        for (&main_entity, instance) in render_mesh_instances.iter_mut() {
+            if mats_changed {
+                let material_bindings_index = mesh_material_ids
+                    .mesh_material(main_entity)
+                    .and_then(|mesh_material| render_material_bindings.get(&mesh_material).copied())
+                    .unwrap_or_default();
+                instance.shared.set_material_bindings_index(material_bindings_index);
+            }
+            if ranges_changed {
+                let lod_bits = render_visibility_ranges
+                    .lod_index_for_entity(main_entity)
+                    .map_or(u16::MAX, u16::from) as u32;
+                instance.transforms.flags = (instance.transforms.flags & lod_mask)
+                    | (lod_bits << MeshFlags::LOD_INDEX_SHIFT);
+            }
         }
     }
 }

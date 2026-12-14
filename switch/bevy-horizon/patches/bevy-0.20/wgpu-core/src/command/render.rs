@@ -2384,6 +2384,8 @@ pub(super) fn encode_render_pass(
                 dynamic_offset_count: 0,
 
                 string_offset: 0,
+                seen_bind_groups: crate::FastHashSet::default(),
+                flushed_bind_groups: crate::FastHashSet::default(),
             },
 
             immediate_slots_set: Default::default(),

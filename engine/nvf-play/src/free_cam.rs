@@ -126,9 +126,9 @@ impl Plugin for FreeCamPlugin {
             .init_resource::<FirstPersonFov>()
             .init_resource::<MenusHidden>()
             .add_systems(Update, take_requests.after(PlaySet::Scripts).before(PlaySet::Ui))
-            .add_systems(Update, fly.in_set(PlaySet::Physics).after(crate::control::place_camera))
-            .add_systems(Update, hold_world.in_set(PlaySet::Sync))
-            .add_systems(PostUpdate, hide_menus.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate));
+            .add_systems(Update, fly.in_set(PlaySet::Physics).after(crate::control::place_camera).run_if(|f: Res<FreeCam>| f.on || f.is_changed()))
+            .add_systems(Update, hold_world.in_set(PlaySet::Sync).run_if(|f: Res<FreeCam>| f.on || f.is_changed()))
+            .add_systems(PostUpdate, hide_menus.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate).run_if(|h: Res<MenusHidden>| h.0 || h.is_changed()));
     }
 }
 

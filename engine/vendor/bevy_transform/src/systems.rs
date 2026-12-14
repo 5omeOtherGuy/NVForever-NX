@@ -133,21 +133,25 @@ pub fn mark_dirty_trees(
     }
 
     // Simple serial implementation that iterates changed entities and traverses the tree.
-    #[cfg(not(feature = "multi_threaded"))]
-    for entity in changed.iter().chain(orphaned.read()) {
-        let mut next = entity;
-        while let Ok(mut tree) = transforms.get_mut(next) {
-            if tree.is_changed() && !tree.is_added() {
-                // If the component was changed, this part of the tree has already been processed.
-                // Ignore this if the change was caused by the component being added.
-                break;
+    #[cfg(any(not(feature = "multi_threaded"), target_os = "horizon"))]
+    {
+        #[cfg(feature = "multi_threaded")]
+        let _ = (&mut shared_bitset, &mut local_bitset, &mut consumer_channels, &mut traversal_channels);
+        for entity in changed.iter().chain(orphaned.read()) {
+            let mut next = entity;
+            while let Ok(mut tree) = transforms.get_mut(next) {
+                if tree.is_changed() && !tree.is_added() {
+                    // If the component was changed, this part of the tree has already been processed.
+                    // Ignore this if the change was caused by the component being added.
+                    break;
+                }
+                tree.set_changed();
+                if let Ok(parent) = parents.get(next).map(ChildOf::parent) {
+                    next = parent;
+                } else {
+                    break;
+                };
             }
-            tree.set_changed();
-            if let Ok(parent) = parents.get(next).map(ChildOf::parent) {
-                next = parent;
-            } else {
-                break;
-            };
         }
     }
 
@@ -162,7 +166,7 @@ pub fn mark_dirty_trees(
     // of the scope and asynchronously await incoming batches of work. This allows the entire
     // pipeline to start working as soon as there is available work to process, instead of running
     // each stage serially with inner parallelism.
-    #[cfg(feature = "multi_threaded")]
+    #[cfg(all(feature = "multi_threaded", not(target_os = "horizon")))]
     {
         use bevy_tasks::ComputeTaskPool;
         use core::sync::atomic::Ordering;
@@ -517,7 +521,7 @@ mod parallel {
         nodes: NodeQuery,
         static_optimizations: Res<StaticTransformOptimizations>,
     ) {
-        // Process roots in parallel, seeding the work queue
+        // Process roots in parallel.
         roots.par_iter_mut().for_each_init(
             || queue.local_queue.borrow_local_mut(),
             |outbox, (parent, transform, mut parent_transform, children, transform_tree)| {
@@ -526,7 +530,7 @@ mod parallel {
                     return;
                 }
 
-                *parent_transform = GlobalTransform::from(*transform);
+                parent_transform.set_if_neq(GlobalTransform::from(*transform));
 
                 // SAFETY: the parent entities passed into this function are taken from iterating
                 // over the root entity query. Queries iterate over disjoint entities, preventing
@@ -559,7 +563,7 @@ mod parallel {
             return; // No work, don't bother spawning any tasks
         }
 
-        // NVForever (#4790) [design]: single batch runs inline without waking ComputeTaskPool workers.
+        // NVForever (#4790) [design]: single-batch propagation runs inline without waking ComputeTaskPool workers.
         if sent == 1 {
             propagation_worker(&queue, &nodes, &static_optimizations);
             return;
@@ -724,6 +728,13 @@ mod parallel {
                     // Transform prop is expensive - this helps avoid updating entire subtrees if
                     // the GlobalTransform is unchanged, at the cost of an added equality check.
                     global_transform.set_if_neq(p_global_transform.mul_transform(*transform));
+
+                    if static_optimizations.is_enabled()
+                        && !tree.is_changed()
+                        && !global_transform.is_changed()
+                    {
+                        return None;
+                    }
 
                     children.map(|children| {
                         // Only continue propagation if the entity has children.

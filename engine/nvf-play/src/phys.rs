@@ -2185,6 +2185,7 @@ impl PhysState {
             None => {
                 let mut ch = self.world.add_character(0, CharacterParams::default(), at);
                 ch.hold_when_stuck_same_input = true;
+                ch.hold_when_idle_static = true;
                 self.player = Some(ch);
             }
         }
@@ -2221,6 +2222,7 @@ impl PhysState {
             None => {
                 let mut ch = self.world.add_character(0, params, a.feet);
                 ch.hold_when_stuck_same_input = true;
+                ch.hold_when_idle_static = true;
                 self.player = Some(ch);
             }
         }

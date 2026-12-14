@@ -124,7 +124,7 @@ use bevy::shader::ShaderCacheError;
 pub(crate) struct ComposePipelines {
     layouts: Option<[BindGroupLayoutDescriptor; 2]>,
     local_layout: Option<BindGroupLayoutDescriptor>,
-    pipelines: HashMap<(TextureFormat, bool, bool), CachedRenderPipelineId>,
+    pipelines: HashMap<(TextureFormat, u32, bool), CachedRenderPipelineId>,
     sampler: Option<Sampler>,
 }
 
@@ -149,14 +149,16 @@ fn compose_layout(multisampled: bool) -> BindGroupLayoutDescriptor {
 
 impl ComposePipelines {
     /// The pipeline for a target format, depth sample type, and lighting mode, asked for on first use.
-    pub(crate) fn pipeline(&mut self, cache: &PipelineCache, assets: &AssetServer, fullscreen: &FullscreenShader, format: TextureFormat, multisampled: bool, physical_hdr: bool) -> CachedRenderPipelineId {
+    pub(crate) fn pipeline(&mut self, cache: &PipelineCache, assets: &AssetServer, fullscreen: &FullscreenShader, format: TextureFormat, samples: u32, physical_hdr: bool) -> CachedRenderPipelineId {
+        let multisampled = samples > 1;
         let layouts = self.layouts.get_or_insert_with(|| [compose_layout(false), compose_layout(true)]);
         let layout = layouts[multisampled as usize].clone();
         let local_layout = physical_hdr.then(|| self.local_layout.get_or_insert_with(crate::medium_air_local::compose_local_layout).clone());
-        *self.pipelines.entry((format, multisampled, physical_hdr)).or_insert_with(|| {
+        *self.pipelines.entry((format, samples, physical_hdr)).or_insert_with(|| {
             let mut shader_defs = Vec::new();
             if multisampled {
                 shader_defs.push("MULTISAMPLED".into());
+                shader_defs.push(bevy::shader::ShaderDefVal::UInt("NVF_DEPTH_SAMPLES".into(), samples));
             }
             let mut bind_layouts = vec![layout];
             if physical_hdr {
@@ -606,7 +608,7 @@ mod tests {
 
     fn prelude() -> String {
         // As bevy_core_pipeline declares the fullscreen vertex output.
-        format!("struct FullscreenVertexOutput {{\n    @builtin(position) position: vec4<f32>,\n    @location(0) uv: vec2<f32>,\n}};\n{}\n", FIRST_PERSON.replace("\r\n", "\n"))
+        format!("const NVF_DEPTH_SAMPLES = 4;\nstruct FullscreenVertexOutput {{\n    @builtin(position) position: vec4<f32>,\n    @location(0) uv: vec2<f32>,\n}};\n{}\n", FIRST_PERSON.replace("\r\n", "\n"))
     }
 
     /// The kept bind groups: the ping-pong pair is found again frame after frame; never more than

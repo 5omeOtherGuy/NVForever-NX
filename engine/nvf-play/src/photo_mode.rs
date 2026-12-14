@@ -1245,6 +1245,9 @@ fn parse_aid(v: &str) -> Result<Vec<(f32, String)>, String> {
         .collect()
 }
 
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+struct PhotoActiveSet;
+
 pub struct PhotoModePlugin;
 
 impl Plugin for PhotoModePlugin {
@@ -1262,26 +1265,30 @@ impl Plugin for PhotoModePlugin {
             },
             Err(_) => Vec::new(),
         };
+        let photo_active = |p: Res<PhotoMode>, h: Res<HeldView>| p.on || h.on || p.is_changed() || h.is_changed();
         app.init_resource::<PhotoMode>()
             .init_resource::<PhotoRequest>()
             .init_resource::<Darkroom>()
             .init_resource::<HeldView>()
             .init_resource::<PathAid>()
-            .add_systems(First, restore_live)
+            .configure_sets(Update, PhotoActiveSet.run_if(photo_active))
+            .configure_sets(PostUpdate, PhotoActiveSet.run_if(photo_active))
+            .add_systems(First, restore_live.run_if(photo_active))
             .insert_resource(PhotoAid(aid))
             .add_systems(Update, toggle.after(PlaySet::Scripts).before(PlaySet::Ui))
-            .add_systems(Update, stop_path.after(PlaySet::Scripts).before(toggle))
-            .add_systems(Update, hold_world.in_set(PlaySet::Sync))
-            .add_systems(Update, place.in_set(PlaySet::Physics).after(crate::control::place_camera).after(crate::free_cam::fly))
-            .add_systems(Update, (adjust, count_notice, developed, draw).chain().in_set(PlaySet::Ui))
-            .add_systems(Update, lift.in_set(PlaySet::Sync).before(crate::aim_zoom::zoom).before(crate::dialogue_zoom::apply))
-            .add_systems(Update, zoom.in_set(PlaySet::Sync).after(crate::aim_zoom::zoom).after(crate::dialogue_zoom::apply))
+            .add_systems(Update, stop_path.in_set(PhotoActiveSet).after(PlaySet::Scripts).before(toggle))
+            .add_systems(Update, hold_world.in_set(PhotoActiveSet).in_set(PlaySet::Sync))
+            .add_systems(Update, place.in_set(PhotoActiveSet).in_set(PlaySet::Physics).after(crate::control::place_camera).after(crate::free_cam::fly))
+            .add_systems(Update, (adjust, count_notice, developed, draw).chain().in_set(PhotoActiveSet).in_set(PlaySet::Ui))
+            .add_systems(Update, lift.in_set(PhotoActiveSet).in_set(PlaySet::Sync).before(crate::aim_zoom::zoom).before(crate::dialogue_zoom::apply))
+            .add_systems(Update, zoom.in_set(PhotoActiveSet).in_set(PlaySet::Sync).after(crate::aim_zoom::zoom).after(crate::dialogue_zoom::apply))
             .add_systems(
                 PostUpdate,
                 (
                     hide_interface.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
                     (keep_start, hold_view).chain().in_set(HeldViewSet).after(bevy::transform::TransformSystems::Propagate).before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
-                ),
+                )
+                    .in_set(PhotoActiveSet),
             )
             .add_systems(Startup, make_soft);
     }

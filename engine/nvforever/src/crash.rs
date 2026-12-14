@@ -421,7 +421,7 @@ unsafe impl std::alloc::GlobalAlloc for SaysWhenEmpty {
         // SAFETY: the caller's contract is `BACKING_ALLOCATOR`'s.
         let p = unsafe { BACKING_ALLOCATOR.alloc(layout) };
         if p.is_null() {
-            alloc_failed(layout.size());
+            alloc_failed(layout.size(), layout.align(), "alloc");
         }
         p
     }
@@ -435,7 +435,7 @@ unsafe impl std::alloc::GlobalAlloc for SaysWhenEmpty {
         // SAFETY: the caller's contract is `BACKING_ALLOCATOR`'s.
         let p = unsafe { BACKING_ALLOCATOR.alloc_zeroed(layout) };
         if p.is_null() {
-            alloc_failed(layout.size());
+            alloc_failed(layout.size(), layout.align(), "alloc_zeroed");
         }
         p
     }
@@ -444,20 +444,25 @@ unsafe impl std::alloc::GlobalAlloc for SaysWhenEmpty {
         // SAFETY: the caller's contract is `BACKING_ALLOCATOR`'s.
         let p = unsafe { BACKING_ALLOCATOR.realloc(ptr, layout, new_size) };
         if p.is_null() {
-            alloc_failed(new_size);
+            alloc_failed(new_size, layout.align(), "realloc");
         }
         p
     }
 }
 
 /// An allocation of `size` bytes failed: a line in the run log, written straight to the
-/// file. Nothing here allocates (there is no memory), and the log's lock is never waited on
-/// (the failing allocation can be the log's own). Lines still queued for the writer thread
+/// file. Nothing here allocates (there is no memory), and the game's run-log lock is never
+/// waited on (the failing allocation can be the log's own). Horizon captures native memory
+/// figures before writing directly to its separate, already-open log. Lines queued for the writer thread
 /// (log_queue.rs) are left to it: writing them would allocate, so they may follow this one.
-fn alloc_failed(size: usize) {
+fn alloc_failed(size: usize, align: usize, op: &str) {
     if ALLOC_FAILS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= ALLOC_FAIL_LINES {
         return;
     }
+    #[cfg(target_os = "horizon")]
+    bevy_horizon::logging::report_allocation_failure(size, align, op);
+    #[cfg(not(target_os = "horizon"))]
+    let _ = (align, op);
     let Some(log) = RUN_LOG.get() else { return };
     let _ = log.lines.try_out_only(|f| {
         let t = now_secs();

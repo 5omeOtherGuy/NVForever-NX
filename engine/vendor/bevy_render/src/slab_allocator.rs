@@ -182,6 +182,18 @@ pub struct SlabAllocatorSettings {
 
 impl Default for SlabAllocatorSettings {
     fn default() -> Self {
+        #[cfg(target_os = "horizon")]
+        {
+            Self {
+                // Keep GPU mesh slabs <= 16 MiB on Horizon's shared 4 GB heap so growing a
+                // slab never requires an 86+ MiB contiguous block alongside the old slab.
+                min_slab_size: 1024 * 1024,
+                max_slab_size: 1024 * 1024 * 16,
+                large_threshold: 1024 * 1024 * 8,
+                growth_factor: 1.5,
+            }
+        }
+        #[cfg(not(target_os = "horizon"))]
         Self {
             // 1 MiB
             min_slab_size: 1024 * 1024,

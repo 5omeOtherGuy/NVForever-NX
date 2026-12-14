@@ -1334,7 +1334,7 @@ fn prepare_air(
         let physical_hdr = nvf_assets::authored::physical_pbr() && !crate::lights::display_clip();
         let wanted_compose = crate::medium_air_compose::draws(cam.tune.view);
         let compose_id = wanted_compose.then(|| ComposeId {
-            id: compose.pipeline(&cache, &assets, &fullscreen, view.target_format, multisampled, physical_hdr),
+            id: compose.pipeline(&cache, &assets, &fullscreen, view.target_format, msaa.samples(), physical_hdr),
             format: view.target_format,
             multisampled,
             physical_hdr,

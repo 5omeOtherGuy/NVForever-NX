@@ -2792,6 +2792,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         if benchmarking {
             app.insert_resource(nvf_play::BenchmarkRun);
         }
+        if let Some(r) = residents.as_ref() {
+            app.insert_resource(nvf_play::sim::SharedRefs(r.refs()));
+        }
         app.add_plugins(nvf_play::PlayPlugin(data))
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
             // Seamless doors' render side: the staged place, its swap (#5771).
@@ -3295,7 +3298,7 @@ impl ScheduleExecutorMode {
 }
 
 /// Puts every schedule of `world` on the single-threaded executor, except `keep_default`.
-fn set_all_schedules_single_threaded(world: &mut World, keep_default: Option<bevy::ecs::schedule::InternedScheduleLabel>) {
+fn set_all_schedules_single_threaded(world: &mut World, keep_default: Option<bevy::ecs::schedule::InternedScheduleLabel>, parallel_waves: bool) {
     use bevy::ecs::schedule::ScheduleLabel;
     let extract_label = bevy::render::ExtractSchedule.intern();
     if let Some(mut schedules) = world.get_resource_mut::<bevy::ecs::schedule::Schedules>() {
@@ -3303,7 +3306,18 @@ fn set_all_schedules_single_threaded(world: &mut World, keep_default: Option<bev
             if Some(schedule.label()) == keep_default {
                 continue;
             }
-            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+            #[cfg(target_os = "horizon")]
+            let exec = if parallel_waves {
+                bevy::ecs::schedule::SingleThreadedExecutor::new_parallel_waves()
+            } else {
+                bevy::ecs::schedule::SingleThreadedExecutor::new()
+            };
+            #[cfg(not(target_os = "horizon"))]
+            let exec = {
+                let _ = parallel_waves;
+                bevy::ecs::schedule::SingleThreadedExecutor::new()
+            };
+            schedule.set_executor(exec);
             if schedule.label() == extract_label {
                 // `ExtractPlugin::build` sets `apply_final_deferred(false)` on the executor
                 // so extract commands apply on the render thread (`RenderSystems::ExtractCommands`)
@@ -3325,7 +3339,7 @@ impl Plugin for SingleThreadedSchedulesPlugin {
     fn finish(&self, app: &mut App) {
         match self.0 {
             ScheduleExecutorMode::All => {
-                set_all_schedules_single_threaded(app.world_mut(), None);
+                set_all_schedules_single_threaded(app.world_mut(), None, false);
                 if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
                     // The single-threaded executor runs every system on the thread that runs
                     // the schedule: the render thread, for the render sub-app. On macOS and iOS
@@ -3335,7 +3349,7 @@ impl Plugin for SingleThreadedSchedulesPlugin {
                     // only system pinned to the main thread in the render sub-app's schedules.
                     use bevy::ecs::schedule::ScheduleLabel;
                     let keep_default = cfg!(any(target_os = "macos", target_os = "ios")).then(|| bevy::render::Render.intern());
-                    set_all_schedules_single_threaded(render.world_mut(), keep_default);
+                    set_all_schedules_single_threaded(render.world_mut(), keep_default, false);
                 }
             }
             ScheduleExecutorMode::UpdateOnly => {

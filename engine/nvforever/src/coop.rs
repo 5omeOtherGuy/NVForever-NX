@@ -542,6 +542,21 @@ impl Coop {
     }
 }
 
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+struct CoopActiveSet;
+
+fn coop_active(coop: Res<Coop>) -> bool {
+    coop.link.is_some()
+        || !coop.peers.is_empty()
+        || coop.reaching.is_some()
+        || coop.online_pending
+        || coop.awaiting_host
+        || coop.ended
+        || coop.parting
+        || coop.handed_off
+        || coop.is_changed()
+}
+
 impl Plugin for CoopPlugin {
     fn build(&self, app: &mut App) {
         net_settings::register(app);
@@ -585,6 +600,9 @@ impl Plugin for CoopPlugin {
                 })
                 .after(nvf_play::lobby::load_switch),
             )
+            .configure_sets(Update, CoopActiveSet.run_if(coop_active))
+            .configure_sets(Last, CoopActiveSet.run_if(coop_active))
+            .add_systems(Update, lobby.after(nvf_play::PlaySet::Physics))
             .add_systems(
                 Update,
                 (
@@ -592,7 +610,6 @@ impl Plugin for CoopPlugin {
                     host_forms,
                     replication::frame_clock,
                     connect::poll,
-                    lobby,
                     send,
                     take_events,
                     (social::pump, matches::near, matches::mirror_extra).chain(),
@@ -610,23 +627,24 @@ impl Plugin for CoopPlugin {
                     replication::hud,
                 )
                     .chain()
-                    .after(nvf_play::PlaySet::Physics),
+                    .in_set(CoopActiveSet)
+                    .after(lobby),
             )
-            .add_systems(Update, hold_joining_world.before(nvf_play::PlaySet::Scripts))
-            .add_systems(Update, hold_from_peers.before(nvf_play::PlaySet::Input))
-            .add_systems(Update, (track_place, hand_over_on_load))
-            .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate)))
-            .add_systems(Update, (replication::blasts_out.before(replication::replicate), replication::blasts_in.after(replication::replicate)))
-            .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)))
-            .add_systems(Update, far_combat::far_fights.after(areas::coop_areas).before(replication::replicate))
+            .add_systems(Update, hold_joining_world.in_set(CoopActiveSet).before(nvf_play::PlaySet::Scripts))
+            .add_systems(Update, hold_from_peers.in_set(CoopActiveSet).before(nvf_play::PlaySet::Input))
+            .add_systems(Update, (track_place, hand_over_on_load).in_set(CoopActiveSet))
+            .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate)).in_set(CoopActiveSet))
+            .add_systems(Update, (replication::blasts_out.before(replication::replicate), replication::blasts_in.after(replication::replicate)).in_set(CoopActiveSet))
+            .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)).in_set(CoopActiveSet))
+            .add_systems(Update, far_combat::far_fights.in_set(CoopActiveSet).after(areas::coop_areas).before(replication::replicate))
             // On the slide marker before the camera is placed, so the frame shows its view.
-            .add_systems(Update, scene::slide_spot.in_set(nvf_play::PlaySet::Physics).before(nvf_play::control::place_camera))
-            .add_systems(Update, scene::end_own_held_idle)
-            .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
-            .add_systems(Last, leave::host_ends)
+            .add_systems(Update, scene::slide_spot.in_set(CoopActiveSet).in_set(nvf_play::PlaySet::Physics).before(nvf_play::control::place_camera))
+            .add_systems(Update, scene::end_own_held_idle.in_set(CoopActiveSet))
+            .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended).in_set(CoopActiveSet))
+            .add_systems(Last, leave::host_ends.in_set(CoopActiveSet))
             .init_resource::<LitPuppets>()
-            .add_systems(Update, (stand_ins, second_listener, draw, scene::hide_players_in_scene, peer_lights, swimmers, peer_pipboys, peer_emotes).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test))
-            .add_systems(Update, (progress::progress, story::share_story).chain().after(take_events));
+            .add_systems(Update, (stand_ins, second_listener, draw, scene::hide_players_in_scene, peer_lights, swimmers, peer_pipboys, peer_emotes).chain().in_set(CoopActiveSet).after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test))
+            .add_systems(Update, (progress::progress, story::share_story).chain().in_set(CoopActiveSet).after(take_events));
     }
 }
 

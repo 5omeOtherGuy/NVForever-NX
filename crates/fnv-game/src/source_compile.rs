@@ -174,6 +174,18 @@ impl Recompiled {
     }
 }
 
+/// Whether `c` will be selected by [`compile_picked`] under the current mode.
+pub(crate) fn needs_compile(c: &Compiled, table: &FunctionTable) -> bool {
+    let m = mode();
+    m != Mode::Never
+        && c.unit.has_scda
+        && c.unit.source.is_some()
+        && (m == Mode::Always
+            || calls_unknown(&c.program, table)
+            || c.raw > 0
+            || declares_extender_vars(c.unit.source.as_deref().unwrap_or("")))
+}
+
 /// Compile from source the units the mode picks, changing nothing yet, so the rest of the
 /// build can run meanwhile ([`apply`] puts the results in). The build's other steps read
 /// only what this leaves alone (see [`crate::data::Compiled::new`]).

@@ -40,6 +40,7 @@
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import nvf_assets::first_person_depth::unsqueeze;
+@if(MULTISAMPLED) import constants::NVF_DEPTH_SAMPLES;
 
 struct AirUniform {
     // The camera's world-from-view transform (unjittered).
@@ -142,7 +143,7 @@ struct AirPixel {
 }
 
 // The depth's sample count.
-@if(MULTISAMPLED) fn air_samples() -> u32 { return textureNumSamples(depth); }
+@if(MULTISAMPLED) fn air_samples() -> u32 { return u32(NVF_DEPTH_SAMPLES); }
 @if(!MULTISAMPLED) fn air_samples() -> u32 { return 1u; }
 
 // Depth sample `s` of pixel `px`: the first-person shapes' squeezed depth undone, then

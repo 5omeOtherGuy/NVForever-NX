@@ -202,7 +202,7 @@ pub(crate) struct ShaftsPipelines {
     composite_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     base: RenderPipelineDescriptor,
-    source: HashMap<bool, CachedRenderPipelineId>,
+    source: HashMap<u32, CachedRenderPipelineId>,
     /// radial_fine, radial_coarse (into RAYS_FORMAT).
     radial: [CachedRenderPipelineId; 2],
     composite: HashMap<TextureFormat, CachedRenderPipelineId>,
@@ -290,7 +290,7 @@ fn prepare(
     for (entity, view, msaa, shafts) in &views {
         let multi = msaa.samples() > 1;
         let format = view.target_format;
-        let source = match pipelines.source.get(&multi) {
+        let source = match pipelines.source.get(&msaa.samples()) {
             Some(id) => *id,
             None => {
                 let mut d = pipelines.base.clone();
@@ -301,10 +301,11 @@ fn prepare(
                     f.shader_defs.push("SOURCE".into());
                     if multi {
                         f.shader_defs.push("MULTISAMPLED".into());
+                        f.shader_defs.push(bevy::shader::ShaderDefVal::UInt("NVF_DEPTH_SAMPLES".into(), msaa.samples()));
                     }
                 }
                 let id = cache.queue_render_pipeline(d);
-                pipelines.source.insert(multi, id);
+                pipelines.source.insert(msaa.samples(), id);
                 id
             }
         };
@@ -557,10 +558,10 @@ mod tests {
         let src_msaa = crate::mesh_blend_shader_tests::compose(
             &modules,
             "embedded://nvforever/shafts.wesl",
-            &[ShaderDefVal::Bool("SOURCE".into(), true), ShaderDefVal::Bool("MULTISAMPLED".into(), true)],
+            &[ShaderDefVal::Bool("SOURCE".into(), true), ShaderDefVal::Bool("MULTISAMPLED".into(), true), ShaderDefVal::UInt("NVF_DEPTH_SAMPLES".into(), 4)],
         );
         let composite = crate::mesh_blend_shader_tests::compose(&modules, "embedded://nvforever/shafts.wesl", &[]);
-        assert!(src_single.contains("fn source(") && src_msaa.contains("textureNumSamples"));
+        assert!(src_single.contains("fn source(") && src_msaa.contains("fn sky_depth_at"));
         assert!(composite.contains("fn radial_fine(") && composite.contains("fn radial_coarse(") && composite.contains("fn composite("));
     }
 }

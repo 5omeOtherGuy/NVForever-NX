@@ -383,9 +383,17 @@ fn read_ram() -> Option<(u64, u64)> {
     (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some((m.ullTotalPhys / MB, m.ullAvailPhys / MB))
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "horizon")))]
 fn read_ram() -> Option<(u64, u64)> {
     meminfo_ram(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
+/// Horizon (Nintendo Switch): total usable heap and currently free live bytes (excluding
+/// both malloc's live bytes and live top-down region blocks) from `bevy_horizon::ram_mb`.
+#[cfg(target_os = "horizon")]
+fn read_ram() -> Option<(u64, u64)> {
+    let (total, free) = bevy_horizon::ram_mb();
+    (total > 0).then_some((total, free))
 }
 
 /// macOS: the total is `hw.memsize` (bytes) [documented: sysctl(3), `HW_MEMSIZE`]; free now
@@ -416,7 +424,7 @@ fn sysctl_number<T: Default + Copy>(name: &std::ffi::CStr) -> Option<T> {
 
 /// `MemTotal` and `MemAvailable` from `/proc/meminfo`, kB, as MB: (total, free now).
 #[cfg(not(windows))]
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(any(target_os = "macos", target_os = "horizon"), allow(dead_code))]
 fn meminfo_ram(text: &str) -> Option<(u64, u64)> {
     fn kb(text: &str, key: &str) -> Option<u64> {
         let line = text.lines().find(|l| l.starts_with(key))?;

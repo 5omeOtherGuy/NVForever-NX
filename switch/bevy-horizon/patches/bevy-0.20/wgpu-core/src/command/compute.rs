@@ -701,6 +701,8 @@ pub(super) fn encode_compute_pass(
             pending_discard_init_fixups: SurfacesInDiscardState::new(),
             scope: device.new_usage_scope(),
             string_offset: 0,
+            seen_bind_groups: crate::FastHashSet::default(),
+            flushed_bind_groups: crate::FastHashSet::default(),
         },
         active_query: None,
 

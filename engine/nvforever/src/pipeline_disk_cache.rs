@@ -108,6 +108,7 @@ use bevy::render::renderer::{RenderAdapterInfo, RenderDevice};
 use bevy::render::RenderApp;
 use bevy::shader::nvf_composed::ComposedStore;
 use bevy::tasks::IoTaskPool;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
@@ -529,6 +530,7 @@ fn trailed_body(file: &[u8]) -> Result<&[u8], &'static str> {
 }
 
 /// A driver cache file (or the composed shaders'): the body, then its trailer.
+#[cfg(test)]
 fn driver_file(body: &[u8], hash: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len() + TRAILER_LEN);
     out.extend_from_slice(body);
@@ -619,13 +621,16 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
         }
         if let Some((store, file)) = composed {
             let began = Instant::now();
-            let body = store.to_bytes();
-            let bytes = driver_file(&body, bevy::shader::nvf_composed::source_hash(&body));
-            match write_replacing(&file, &bytes) {
-                Ok(()) => info!(
+            let written = store.to_bytes().map_err(std::io::Error::other).and_then(|body| {
+                let hash = bevy::shader::nvf_composed::source_hash(&body);
+                write_replacing(&file, &[&body, TRAILER_MAGIC, &hash.to_le_bytes()])
+                    .map(|()| body.len() + TRAILER_LEN)
+            });
+            match written {
+                Ok(bytes) => info!(
                     "composed shaders: saved {} ({} bytes; {} used again and {} composed this run) in {:.0} ms to {}",
                     store.len(),
-                    bytes.len(),
+                    bytes,
                     store.hits.load(Relaxed),
                     store.misses.load(Relaxed),
                     began.elapsed().as_secs_f64() * 1000.0,
@@ -675,7 +680,7 @@ fn save_driver(data: &[u8], file: &Path, saved: &AtomicU64, asked: u32) {
         return;
     }
     let began = Instant::now();
-    match write_replacing(file, &driver_file(data, hash)) {
+    match write_replacing(file, &[data, TRAILER_MAGIC, &hash.to_le_bytes()]) {
         Ok(()) => {
             saved.store(hash, Relaxed);
             info!("pipeline cache: saved {} bytes ({asked} pipelines asked) in {:.0} ms to {}", data.len(), began.elapsed().as_secs_f64() * 1000.0, file.display());
@@ -701,7 +706,7 @@ fn save_list(
             now.served.saturating_sub(s.served)
         )
     });
-    match write_replacing(file, &bytes) {
+    match write_replacing(file, &[&bytes]) {
         Ok(()) => info!(
             "pipeline list: saved {pipelines} ({} bytes) in {:.0} ms to {}{after}",
             bytes.len(),
@@ -715,13 +720,18 @@ fn save_list(
 /// Write `data` to a temporary file beside `file`, then rename it over `file`. The temporary
 /// name carries this process's id and a count, so two instances (or two saves) on one home
 /// never write the same temporary file.
-fn write_replacing(file: &Path, data: &[u8]) -> std::io::Result<()> {
+fn write_replacing(file: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = file.with_extension(format!("bin.{}-{}.tmp", std::process::id(), COUNT.fetch_add(1, Relaxed)));
-    let written = std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, file));
+    let written = std::fs::File::create(&tmp).and_then(|mut out| {
+        for part in parts {
+            out.write_all(part)?;
+        }
+        Ok(())
+    }).and_then(|()| std::fs::rename(&tmp, file));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -815,8 +825,8 @@ mod tests {
     fn a_save_replaces_the_file_whole() {
         let dir = std::env::temp_dir().join(format!("nvf-pipeline-cache-test-{}", std::process::id()));
         let file = dir.join("pipelines").join("key.bin");
-        write_replacing(&file, b"first").unwrap();
-        write_replacing(&file, b"second").unwrap();
+        write_replacing(&file, &[b"first"]).unwrap();
+        write_replacing(&file, &[b"sec", b"", b"ond"]).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"second");
         let left: Vec<_> = std::fs::read_dir(file.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, ["key.bin"], "no temporary file left");
@@ -865,7 +875,7 @@ mod tests {
     fn a_damaged_composed_file_gives_an_empty_store() {
         let store = ComposedStore::from_bytes(&[]);
         store.put("k".into(), "fn main() {}".into(), vec![("m".into(), Some(1))]);
-        let body = store.to_bytes();
+        let body = store.to_bytes().unwrap();
         let file = driver_file(&body, bevy::shader::nvf_composed::source_hash(&body));
         assert_eq!(ComposedStore::from_bytes(trailed_body(&file).unwrap()).len(), 1);
         let mut damaged = file.clone();
@@ -930,7 +940,7 @@ mod tests {
         assert_eq!(store.pending_new(), 1);
         assert!(store.changed());
 
-        let bytes = store.to_bytes();
+        let bytes = store.to_bytes().unwrap();
         assert_eq!(store.pending_new(), 0);
         assert!(!store.changed());
 

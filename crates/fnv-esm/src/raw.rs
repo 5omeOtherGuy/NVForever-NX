@@ -4,9 +4,11 @@
 //! structure losslessly and can write it back byte-for-byte; see
 //! `docs/spec-notes/esm.md` for the format description and confidence tags.
 
+use crate::paged::PagedFile;
 use bytes::Bytes;
 use fnv_util::{tag_str, Cursor};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 pub const RECORD_HEADER_SIZE: usize = 24;
 pub const GROUP_HEADER_SIZE: usize = 24;
@@ -119,11 +121,30 @@ pub mod group_type {
 }
 
 #[derive(Debug, Clone)]
+pub enum RecordData {
+    Bytes(Bytes),
+    Paged { file: Arc<PagedFile>, offset: u64, len: u32 },
+}
+
+impl RecordData {
+    pub fn len(&self) -> usize {
+        match self {
+            RecordData::Bytes(b) => b.len(),
+            RecordData::Paged { len, .. } => *len as usize,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Record {
     pub header: RecordHeader,
-    /// Payload exactly as stored on disk (still compressed if flagged). A zero-copy
-    /// slice of the plugin's buffer when parsed from a file.
-    pub raw: Bytes,
+    /// Payload exactly as stored on disk (still compressed if flagged). Either a zero-copy
+    /// slice of an in-memory buffer or a paged file range.
+    pub raw: RecordData,
     /// File offset of the record header (diagnostics only).
     pub offset: u64,
 }
@@ -185,30 +206,66 @@ impl Record {
     /// Uncompressed payload plus the zlib trailer status (`Verified` for
     /// uncompressed records).
     pub fn payload_checked(&self) -> Result<(Cow<'_, [u8]>, fnv_inflate::Trailer), EsmError> {
-        if !self.is_compressed() {
-            return Ok((Cow::Borrowed(&self.raw), fnv_inflate::Trailer::Verified));
+        match &self.raw {
+            RecordData::Bytes(raw) => {
+                if !self.is_compressed() {
+                    return Ok((Cow::Borrowed(raw), fnv_inflate::Trailer::Verified));
+                }
+                if raw.len() < 4 {
+                    return Err(EsmError::Decompress {
+                        offset: self.offset,
+                        form_id: self.header.form_id,
+                        msg: "compressed payload shorter than 4 bytes".into(),
+                    });
+                }
+                let size = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+                if size > MAX_DECOMPRESSED_RECORD {
+                    return Err(EsmError::Decompress {
+                        offset: self.offset,
+                        form_id: self.header.form_id,
+                        msg: format!("declared decompressed size {size} is over the {MAX_DECOMPRESSED_RECORD}-byte limit"),
+                    });
+                }
+                fnv_inflate::zlib_decompress_ex(&raw[4..], Some(size))
+                    .map(|(d, t)| (Cow::Owned(d), t))
+                    .map_err(|e| EsmError::Decompress { offset: self.offset, form_id: self.header.form_id, msg: e.to_string() })
+            }
+            RecordData::Paged { file, offset, len } => {
+                let raw = file.read_range(*offset, *len as usize)?;
+                if !self.is_compressed() {
+                    return Ok((Cow::Owned(raw), fnv_inflate::Trailer::Verified));
+                }
+                if raw.len() < 4 {
+                    return Err(EsmError::Decompress {
+                        offset: self.offset,
+                        form_id: self.header.form_id,
+                        msg: "compressed payload shorter than 4 bytes".into(),
+                    });
+                }
+                let size = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+                if size > MAX_DECOMPRESSED_RECORD {
+                    return Err(EsmError::Decompress {
+                        offset: self.offset,
+                        form_id: self.header.form_id,
+                        msg: format!("declared decompressed size {size} is over the {MAX_DECOMPRESSED_RECORD}-byte limit"),
+                    });
+                }
+                fnv_inflate::zlib_decompress_ex(&raw[4..], Some(size))
+                    .map(|(d, t)| (Cow::Owned(d), t))
+                    .map_err(|e| EsmError::Decompress { offset: self.offset, form_id: self.header.form_id, msg: e.to_string() })
+            }
         }
-        if self.raw.len() < 4 {
-            return Err(EsmError::Decompress {
-                offset: self.offset,
-                form_id: self.header.form_id,
-                msg: "compressed payload shorter than 4 bytes".into(),
-            });
-        }
-        let size = u32::from_le_bytes([self.raw[0], self.raw[1], self.raw[2], self.raw[3]]) as usize;
-        if size > MAX_DECOMPRESSED_RECORD {
-            return Err(EsmError::Decompress {
-                offset: self.offset,
-                form_id: self.header.form_id,
-                msg: format!("declared decompressed size {size} is over the {MAX_DECOMPRESSED_RECORD}-byte limit"),
-            });
-        }
-        fnv_inflate::zlib_decompress_ex(&self.raw[4..], Some(size))
-            .map(|(d, t)| (Cow::Owned(d), t))
-            .map_err(|e| EsmError::Decompress { offset: self.offset, form_id: self.header.form_id, msg: e.to_string() })
     }
 
     pub fn subrecords(&self) -> Result<Vec<Subrecord>, EsmError> {
+        if let RecordData::Paged { file, offset, len } = &self.raw {
+            if !self.is_compressed() && (*len as usize) <= 4096 {
+                let mut stack = [0u8; 4096];
+                let slice = &mut stack[..*len as usize];
+                file.read_into(*offset, slice)?;
+                return parse_subrecords(slice).map_err(|(pos, msg)| self.structure_error(pos, msg));
+            }
+        }
         let p = self.payload()?;
         parse_subrecords(&p).map_err(|(pos, msg)| self.structure_error(pos, msg))
     }
@@ -217,6 +274,14 @@ impl Record {
     /// in record order, and the result is `Err` exactly when [`Record::subrecords`]'s is (`f`
     /// has then seen the ones before the bad one).
     pub fn visit_subrecords(&self, f: impl FnMut(&[u8; 4], &[u8])) -> Result<(), EsmError> {
+        if let RecordData::Paged { file, offset, len } = &self.raw {
+            if !self.is_compressed() && (*len as usize) <= 4096 {
+                let mut stack = [0u8; 4096];
+                let slice = &mut stack[..*len as usize];
+                file.read_into(*offset, slice)?;
+                return visit_subrecords(slice, f).map_err(|(pos, msg)| self.structure_error(pos, msg));
+            }
+        }
         let p = self.payload()?;
         visit_subrecords(&p, f).map_err(|(pos, msg)| self.structure_error(pos, msg))
     }
@@ -346,7 +411,78 @@ pub fn parse_nodes(data: &Bytes, start: usize, end: usize, depth: usize) -> Resu
                 .ok_or_else(|| {
                     structure(pos, format!("record {} data size {} overruns its container", tag_str(&sig), h.data_size))
                 })?;
-            out.push(Node::Record(Record { header: h, raw: data.slice(dstart..dend), offset: pos as u64 }));
+            out.push(Node::Record(Record { header: h, raw: RecordData::Bytes(data.slice(dstart..dend)), offset: pos as u64 }));
+            pos = dend;
+        }
+    }
+    Ok(out)
+}
+
+/// Parse `file[start..end]` without loading the whole file into memory.
+pub fn parse_nodes_paged(file: &Arc<PagedFile>, start: u64, end: u64, depth: usize) -> Result<Vec<Node>, EsmError> {
+    if depth > 16 {
+        return Err(EsmError::Structure { offset: start, msg: "groups nested deeper than 16 levels".into() });
+    }
+    let mut out = Vec::new();
+    let mut pos = start;
+    let mut hdr = [0u8; 24];
+    while pos < end {
+        if end - pos < 24 {
+            return Err(EsmError::Structure {
+                offset: pos,
+                msg: format!("{} trailing bytes, too short for a header", end - pos),
+            });
+        }
+        file.read_into(pos, &mut hdr)?;
+        let mut c = Cursor::new(&hdr);
+        let sig = c.tag().unwrap();
+        if sig == GRUP {
+            let h = GroupHeader {
+                size: c.u32().unwrap(),
+                label: c.tag().unwrap(),
+                group_type: c.i32().unwrap(),
+                stamp: c.u16().unwrap(),
+                unknown1: c.u16().unwrap(),
+                version: c.u16().unwrap(),
+                unknown2: c.u16().unwrap(),
+            };
+            let gend = pos
+                .checked_add(h.size as u64)
+                .filter(|&e| e <= end && h.size as usize >= GROUP_HEADER_SIZE)
+                .ok_or_else(|| EsmError::Structure {
+                    offset: pos,
+                    msg: format!("group size {} overruns its container", h.size),
+                })?;
+            let children = parse_nodes_paged(file, pos + GROUP_HEADER_SIZE as u64, gend, depth + 1)?;
+            out.push(Node::Group(Group { header: h, children, offset: pos }));
+            pos = gend;
+        } else {
+            let h = RecordHeader {
+                sig,
+                data_size: c.u32().unwrap(),
+                flags: c.u32().unwrap(),
+                form_id: c.u32().unwrap(),
+                vc_info: c.u32().unwrap(),
+                form_version: c.u16().unwrap(),
+                vc_info2: c.u16().unwrap(),
+            };
+            let dstart = pos + RECORD_HEADER_SIZE as u64;
+            let dend = dstart
+                .checked_add(h.data_size as u64)
+                .filter(|&e| e <= end)
+                .ok_or_else(|| EsmError::Structure {
+                    offset: pos,
+                    msg: format!("record {} data size {} overruns its container", tag_str(&sig), h.data_size),
+                })?;
+            out.push(Node::Record(Record {
+                header: h,
+                raw: RecordData::Paged {
+                    file: Arc::clone(file),
+                    offset: dstart,
+                    len: (dend - dstart) as u32,
+                },
+                offset: pos,
+            }));
             pos = dend;
         }
     }
@@ -365,7 +501,14 @@ pub fn write_nodes(nodes: &[Node], out: &mut Vec<u8>) {
                 out.extend_from_slice(&h.vc_info.to_le_bytes());
                 out.extend_from_slice(&h.form_version.to_le_bytes());
                 out.extend_from_slice(&h.vc_info2.to_le_bytes());
-                out.extend_from_slice(&r.raw);
+                match &r.raw {
+                    RecordData::Bytes(b) => out.extend_from_slice(b),
+                    RecordData::Paged { file, offset, len } => {
+                        let start = out.len();
+                        out.resize(start + *len as usize, 0);
+                        file.read_into(*offset, &mut out[start..]).expect("paged record read in write_nodes");
+                    }
+                }
             }
             Node::Group(g) => {
                 let start = out.len();

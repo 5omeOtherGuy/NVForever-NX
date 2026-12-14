@@ -551,6 +551,13 @@ pub struct FlatScreen;
 #[derive(Component)]
 pub struct ScreenShade;
 
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+struct PipBoyActiveSet;
+
+fn pipboy_active(pip: Res<PipBoy>) -> bool {
+    pip.phase != Phase::Down || pip.warming.is_some() || pip.is_changed()
+}
+
 pub struct PipBoyPlugin;
 
 /// [design] Input claimed by the Pip-Boy's lists or a covering message lasts through the frame.
@@ -624,38 +631,43 @@ impl Plugin for PipBoyPlugin {
             .add_systems(Update, script_toggle::scripts_toggle.after(crate::script::run_scripts).before(crate::menu::MenuSystems))
             .add_systems(Update, sync_pipboy_lowering_before_scripts.before(crate::script::run_scripts).in_set(PlaySet::Scripts))
             .add_systems(Update, hotkey_panel::controller.before(crate::tiles::inventory_menu::feed).before(PlaySet::Activation))
+            .configure_sets(Update, PipBoyActiveSet.run_if(pipboy_active))
             .add_systems(
                 Update,
                 (
                     (apply_use, follow_menu.after(crate::menu::MenuSystems), gesture::drive, follow_frame).chain(),
-                    reset_manager,
-                    close_keys.run_if(|pip: Res<PipBoy>| pip.opening()).run_if(takes_keys),
-                    (keys, apply_input).chain().run_if(pipboy_open).run_if(takes_keys),
-                    repair::keys.run_if(takes_keys).run_if(|hold: Res<hotkey_panel::HotkeyHold>| hold.controller.is_none()),
-                    item_mod::keys.run_if(takes_keys).run_if(|hold: Res<hotkey_panel::HotkeyHold>| hold.controller.is_none()),
-                    hotkey_panel::track,
-                    items::keys.run_if(takes_keys),
-                    (report_menu, advance, sync_pipboy_mode).chain(),
-                    script_toggle::drop_unshown,
-                    camera_on,
-                    (image_scale, flat_screen),
-                    // With `MapMenu` on, the DATA page's preparation too, before the tile pages'
-                    // decisions and the frame (`data::prepare`); off, it does nothing.
-                    (stats::prepare, data::prepare).chain(),
-                    frame::draw,
-                    (device_screen::draw, device_screen::sweep, transition::run).chain(),
-                    (stats::draw, items::draw, data::draw),
-                    (hotkey_panel::draw_over_tiles, data::trace_over_tiles, data::popup_over_tiles, data::wave_moves).chain(),
-                    stats::use_hints,
+                    (
+                        reset_manager,
+                        close_keys.run_if(|pip: Res<PipBoy>| pip.opening()).run_if(takes_keys),
+                        (keys, apply_input).chain().run_if(pipboy_open).run_if(takes_keys),
+                        repair::keys.run_if(takes_keys).run_if(|hold: Res<hotkey_panel::HotkeyHold>| hold.controller.is_none()),
+                        item_mod::keys.run_if(takes_keys).run_if(|hold: Res<hotkey_panel::HotkeyHold>| hold.controller.is_none()),
+                        hotkey_panel::track,
+                        items::keys.run_if(takes_keys),
+                        (report_menu, advance, sync_pipboy_mode).chain(),
+                        script_toggle::drop_unshown,
+                        camera_on,
+                        (image_scale, flat_screen),
+                        // With `MapMenu` on, the DATA page's preparation too, before the tile pages'
+                        // decisions and the frame (`data::prepare`); off, it does nothing.
+                        (stats::prepare, data::prepare).chain(),
+                        frame::draw,
+                        (device_screen::draw, device_screen::sweep, transition::run).chain(),
+                        (stats::draw, items::draw, data::draw),
+                        (hotkey_panel::draw_over_tiles, data::trace_over_tiles, data::popup_over_tiles, data::wave_moves).chain(),
+                        stats::use_hints,
+                    )
+                        .chain()
+                        .in_set(PipBoyActiveSet),
                     data::travel::systems(),
-                    (frame::hover_boxes, sounds::play),
+                    (frame::hover_boxes, sounds::play).in_set(PipBoyActiveSet),
                 )
                     .chain()
                     .in_set(PlaySet::Ui),
             )
             .configure_sets(Update, WarmSet.after(follow_frame).before(reset_manager))
             .configure_sets(Update, PointerSet.after(crate::player::BodySet).before(PlaySet::Activation))
-            .add_systems(Update, flat_pointer.in_set(PointerSet))
+            .add_systems(Update, flat_pointer.in_set(PointerSet).in_set(PipBoyActiveSet))
             // The glance (`glance`): it gives way before the full Pip-Boy follows the
             // menus; what it holds back is known before the frame's input is read.
             .add_systems(Update, glance::hold_controls.before(PlaySet::Input))

@@ -52,6 +52,11 @@ pub(crate) struct TextureInitTracker {
 }
 
 impl TextureInitTracker {
+    #[inline]
+    pub(crate) fn is_fully_initialized(&self) -> bool {
+        self.mips.iter().all(|m| m.check(0..u32::MAX).is_none())
+    }
+
     pub(crate) fn new(mip_level_count: u32, depth_or_array_layers: u32) -> Self {
         TextureInitTracker {
             mips: core::iter::repeat_n(

@@ -1,5 +1,9 @@
 # nvforever switch (experimental)
 
+> **Native Switch Rendering Pipeline (`5omeOtherGuy/NVForever-NX`, branch `native-switch-pipeline`):**
+> The direct `deko3d` renderer (`nvf_switch_render` + `engine/nvforever/src/switch_native/`) built on top of Laurence's Block 1–2 `nvforever-switch` base (`8ac63bb5b`) is now implemented and verified in Eden (0 runtime shader compiles, 19 PC-precompiled UAM `.dksh` shaders, full 3D world + terrain + actors + UI/Pip-Boy, never yet tested on real Switch hardware).
+> **For AI agents and contributors:** start with [`HANDOFF.md`](HANDOFF.md) for the consolidated branch map, strict Switch-vs-Eden separation, measured results, traps & dead ends, build recipes, and prioritized next steps.
+
 An experimental build of the NVForever Switch port, kept apart from the main port so the two can
 be tested side by side. It lives in the **`nvforever-switch`** branch of
 [Lau5555/NVForever-NX](https://github.com/Lau5555/NVForever-NX) and installs to its own SD folder,

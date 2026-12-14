@@ -25,18 +25,19 @@ use bevy::ui::{
 use bevy::window::{PrimaryWindow, Window, WindowResolution};
 
 use nvf_assets::nif_material::NifMaterial;
+use nvf_assets::nif_surface_blend::NifBlendMaterial;
 use nvf_switch_render::{FramePacket, NativeRenderer};
 
 use crate::distant_lights::GlowMaterial;
 use crate::grass::GrassMaterial;
 use crate::imagespace::ImageSpaceGrade;
-use crate::sky::SkyMaterial;
+use crate::sky::{SkyMaterial, SkyState};
 use crate::terrain::TerrainMaterial;
 use crate::tree::{BarkMaterial, BillboardMaterial, LeafMaterial};
 use crate::water::WaterMaterial;
 
 use assets::GpuAssets;
-use scene::StaticBatchCache;
+use scene::{SceneScratch, StaticBatchCache};
 
 #[derive(Resource)]
 struct SchedClock {
@@ -91,6 +92,7 @@ struct NativeState {
     failed: bool,
     gpu_assets: GpuAssets,
     batch_cache: StaticBatchCache,
+    scratch: SceneScratch,
     start: Instant,
     frames: u64,
     last_log: Instant,
@@ -106,6 +108,7 @@ impl Default for NativeState {
             failed: false,
             gpu_assets: GpuAssets::default(),
             batch_cache: StaticBatchCache::default(),
+            scratch: SceneScratch::default(),
             start: now,
             frames: 0,
             last_log: now,
@@ -120,6 +123,7 @@ impl Default for NativeState {
 struct SceneCamLights<'w, 's> {
     clear_color: Option<Res<'w, ClearColor>>,
     ambient: Option<Res<'w, GlobalAmbientLight>>,
+    sky_state: Option<Res<'w, SkyState>>,
     cameras_3d: Query<
         'w,
         's,
@@ -169,6 +173,31 @@ struct SceneMeshes<'w, 's> {
             &'static InheritedVisibility,
             Option<&'static RenderLayers>,
             Option<&'static SkinnedMesh>,
+        ),
+    >,
+    changed_nifs: Query<
+        'w,
+        's,
+        Entity,
+        (
+            With<MeshMaterial3d<NifMaterial>>,
+            Or<(
+                Changed<GlobalTransform>,
+                Changed<Mesh3d>,
+                Changed<MeshMaterial3d<NifMaterial>>,
+                Changed<InheritedVisibility>,
+            )>,
+        ),
+    >,
+    nif_blend_q: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<NifBlendMaterial>,
+            &'static GlobalTransform,
+            &'static InheritedVisibility,
+            Option<&'static RenderLayers>,
         ),
     >,
     std_q: Query<
@@ -277,6 +306,7 @@ struct SceneMeshes<'w, 's> {
 struct MaterialAssets<'w> {
     inv_binds: Res<'w, Assets<SkinnedMeshInverseBindposes>>,
     nif_mats: Res<'w, Assets<NifMaterial>>,
+    nif_blend_mats: Res<'w, Assets<NifBlendMaterial>>,
     std_mats: Res<'w, Assets<StandardMaterial>>,
     terrain_mats: Res<'w, Assets<TerrainMaterial>>,
     bark_mats: Res<'w, Assets<BarkMaterial>>,
@@ -388,11 +418,12 @@ fn render_frame(
     let elapsed_sec = state.start.elapsed().as_secs_f32();
     let mut pkt = FramePacket::default();
 
-    // Generous upload budget during first 300 frames / loading, tighter budget steady-state.
+    // Strictly bounded single-frame upload ring budget (shared by meshes, textures, AND static batches)
+    // with > 4 MiB headroom under NVS_UPLOAD_RING_BYTES (24 MiB) so uploads can never overflow the ring.
     let mut upload_budget: usize = if state.frames < 300 {
-        16 * 1024 * 1024
+        18 * 1024 * 1024
     } else {
-        8 * 1024 * 1024
+        10 * 1024 * 1024
     };
 
     state.gpu_assets.process_events(&mut mesh_events, &mut image_events, &mut pkt);
@@ -419,11 +450,14 @@ fn render_frame(
         elapsed_sec,
         cam_lights.clear_color.as_deref(),
         cam_lights.ambient.as_deref(),
+        cam_lights.sky_state.as_deref(),
         &cam_lights.cameras_3d,
         &cam_lights.sun_q,
         &cam_lights.point_lights,
         &cam_lights.spot_lights,
         &scene_meshes.nif_q,
+        &scene_meshes.changed_nifs,
+        &scene_meshes.nif_blend_q,
         &scene_meshes.std_q,
         &scene_meshes.terrain_q,
         &scene_meshes.bark_q,
@@ -436,6 +470,7 @@ fn render_frame(
         &cam_lights.all_gt,
         &mats.inv_binds,
         &mats.nif_mats,
+        &mats.nif_blend_mats,
         &mats.std_mats,
         &mats.terrain_mats,
         &mats.bark_mats,
@@ -449,6 +484,7 @@ fn render_frame(
         &mut images,
         &mut state.gpu_assets,
         &mut state.batch_cache,
+        &mut state.scratch,
         &mut pkt,
         &mut upload_budget,
     );

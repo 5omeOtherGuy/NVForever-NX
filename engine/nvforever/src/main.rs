@@ -2680,17 +2680,13 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     app.insert_resource(pre_window)
     .add_plugins((window_icon::WindowIconPlugin, window_mode::WindowModePlugin, keep_awake::KeepAwakePlugin, hdr::HdrPlugin, photo_lights::PhotoLightsPlugin))
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
-    .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, haze::HazePlugin, aerial::AerialPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, underwater_caustics::UnderwaterCausticsPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))
+    .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, haze::HazePlugin, aerial::AerialPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))
     .add_plugins(night_sky::NightSkyPlugin)
     .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, atmo_luts::AtmoLutsPlugin, cloud_archetypes::CloudArchetypesPlugin, physical_aerial::PhysicalAerialPlugin, cloud_shadows::CloudShadowsPlugin, volumetric_clouds::VolumetricCloudsPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times), minimap_render::MinimapRenderPlugin))
     // The volumetric medium's light in the air (#3032 stage 3; off unless its row or its debug aid asks).
-    .add_plugins((medium_air_grid::MediumAirPlugin, medium_air_light::AirLightPlugin))
+    .add_plugins(medium_air_grid::MediumAirPlugin)
     // Its solid cores of blended shapes (most only while the light is drawn).
     .add_plugins(solid_cores::SolidCoresPlugin)
-    // The sun visibility factor: cloud and terrain shadows on the sun (off until a producer sets it).
-    // Physical lighting's image-based light from the sky (graphics-enhanced.md §3.25); idle
-    // without the row.
-    .add_plugins(physical_ibl::PhysicalIblPlugin)
     .add_plugins((tone_presets::TonePresetsPlugin, lut::PresetLutPlugin))
     .add_plugins(sun_visibility::SunVisibilityPlugin)
     // The ambient occlusion's shader for the lighting (imported only under its def).
@@ -2701,7 +2697,6 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(rtgi_volume::RtgiVolumePlugin)
     // Shadows of placed lights, the ALC shadows row (off by default).
     .add_plugins(light_shadows::LightShadowsPlugin(args.light_shadows.unwrap_or(light_shadows::LightShadowMode::Off)))
-    .add_plugins(light_shadow_detail::LightShadowDetailPlugin)
     .add_plugins(mesh_terrain_blend::MeshTerrainBlendPlugin)
     // Glows of placed lights beyond the loaded cells at night (the Distant lights switch).
     .add_plugins(distant_lights::DistantLightsPlugin)
@@ -2714,12 +2709,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(anti_lag::AntiLagPlugin(args.latency_reduction))
     // Defaults snapshots this command-line/default choice before apply_stored reads the INI.
     .add_plugins(frame_gen::FrameGenPlugin(args.frame_generation.unwrap_or_default()))
-    .add_plugins(blit_warm::BlitWarmPlugin)
     // Bevy's GPU occlusion culling: the Graphics row Occlusion culling, read at the start
     // (the test aid NVF_OCCLUSION_CULLING overrides it).
     .add_plugins(gpu_occlusion::GpuOcclusionPlugin { read_ini: play_settings || benchmark_reads_ini })
-    // The driver's pipeline cache kept on disk (pipeline_disk_cache.rs).
-    .add_plugins(pipeline_disk_cache::PipelineDiskCachePlugin)
     // Lights clustered on the CPU, Bevy's own fallback: its GPU clustering made about six
     // new GPU buffers a frame (10,235 in 30 s at night against 4,060 on the CPU), GPU
     // memory made and freed every frame behind the night stalls (#897; wgpu trace,
@@ -2745,9 +2737,6 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Small objects far away cast no sun shadows (shadow_thin.rs).
     .add_plugins(shadow_thin::ShadowThinPlugin(args.shadow_thin))
     .add_plugins(shadow_rate::ShadowRatePlugin { performance: performance_shadows })
-    // The sun's cascades snapped to a grid anchored near the camera, then reached toward the sun
-    // behind the player's body (sky::SUN_REACH_BACK) and held, in that order (shadow_anchor.rs).
-    .add_plugins(shadow_anchor::ShadowAnchorPlugin)
     // Interiors draw the rooms seen through portals only (rooms.rs).
     .add_plugins(rooms::RoomsPlugin { off: args.no_room_culling, planes_off: args.no_occlusion_planes, planes_outdoors: args.occlusion_planes_outdoors })
     // Seamless doors' places on their layer slots, and the cameras and lights that go with the
@@ -2888,16 +2877,26 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .init_resource::<actor_materials::PlayerRigMaterials>()
     .add_systems(Update, actor_materials::pose_player.after(nvf_play::player::BodySet))
     .add_systems(Update, timelapse.after(sky::update_sky))
-    // Only the sun's casters that can shade the view's slice of each cascade (#1378).
     // Placed models' and effect models' billboard nodes face the camera (#2549).
     .add_systems(PostUpdate, world::face_camera.before(bevy::transform::TransformSystems::Propagate))
-    .add_systems(PostUpdate, sky::sun_casters_over_slice.after(bevy::light::SimulationLightSystems::CheckLightVisibility))
-    .add_systems(PostUpdate, shadow_rate::share_mirror_casters.after(sky::sun_casters_over_slice).after(player_body::near_shade_casters))
-    // The sun's cascades' far bounds and texel sizes, logged when they change.
-    .add_systems(PostUpdate, sky::log_sun_cascades.after(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades).before(shadow_anchor::anchor_cascades))
     .add_systems(Startup, (crash::report_start, report_archives, forget_missing_mod_models))
     .add_systems(Startup, move || cpu_placed.report())
     .add_plugins(start_times::StartTimesPlugin);
+    // Desktop / wgpu-only render plugins & Bevy 4-cascade sun shadow culling (skipped in native deko3d / headless).
+    if !no_render_world {
+        app.add_plugins((
+            underwater_caustics::UnderwaterCausticsPlugin,
+            medium_air_light::AirLightPlugin,
+            physical_ibl::PhysicalIblPlugin,
+            light_shadow_detail::LightShadowDetailPlugin,
+            blit_warm::BlitWarmPlugin,
+            pipeline_disk_cache::PipelineDiskCachePlugin,
+            shadow_anchor::ShadowAnchorPlugin,
+        ))
+        .add_systems(PostUpdate, sky::sun_casters_over_slice.after(bevy::light::SimulationLightSystems::CheckLightVisibility))
+        .add_systems(PostUpdate, shadow_rate::share_mirror_casters.after(sky::sun_casters_over_slice).after(player_body::near_shade_casters))
+        .add_systems(PostUpdate, sky::log_sun_cascades.after(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades).before(shadow_anchor::anchor_cascades));
+    }
     // Android keeps local crash logs but exposes neither player-report collection nor its form.
     if !cfg!(target_os = "android") {
         app.add_plugins(reports::ReportsPlugin { plugins: args.plugins.clone(), data: args.data().to_path_buf(), mo2: fnv_install::mo2::usvfs_loaded(), mo2_folders: report_mo2_folders(&args), handoff: args.handoff.is_some(), start_kind: if args.load.is_some() { "save_load" } else { "new_game" } });

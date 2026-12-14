@@ -113,6 +113,7 @@ bool nvs_pool_alloc(NvsRenderer *r, bool is_img, uint32_t size, uint32_t align, 
     const uint32_t default_cap = is_img ? NVS_IMG_SLAB_BYTES : NVS_BUF_SLAB_BYTES;
 
     for (uint32_t i = 0; i < *count; ++i) {
+        if (!slabs[i].mem) continue;
         uint32_t off = 0;
         if (slab_try_alloc(&slabs[i], size, align, &off)) {
             out->slab_idx = i;
@@ -123,7 +124,14 @@ bool nvs_pool_alloc(NvsRenderer *r, bool is_img, uint32_t size, uint32_t align, 
         }
     }
 
-    if (*count >= max_slabs) return false;
+    uint32_t idx = *count;
+    for (uint32_t i = 0; i < *count; ++i) {
+        if (!slabs[i].mem) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx >= max_slabs) return false;
     uint32_t cap = default_cap;
     if (size + align > cap) {
         cap = (uint32_t)align_up64((uint64_t)size + align, 1024 * 1024);
@@ -143,7 +151,9 @@ bool nvs_pool_alloc(NvsRenderer *r, bool is_img, uint32_t size, uint32_t align, 
     initial->size = cap;
     initial->next = NULL;
 
-    uint32_t idx = (*count)++;
+    if (idx == *count) {
+        (*count)++;
+    }
     slabs[idx].mem = mem;
     slabs[idx].gpu_base = dkMemBlockGetGpuAddr(mem);
     slabs[idx].capacity = cap;
@@ -152,6 +162,9 @@ bool nvs_pool_alloc(NvsRenderer *r, bool is_img, uint32_t size, uint32_t align, 
 
     uint32_t off = 0;
     if (!slab_try_alloc(&slabs[idx], size, align, &off)) {
+        free(initial);
+        dkMemBlockDestroy(mem);
+        memset(&slabs[idx], 0, sizeof(slabs[idx]));
         return false;
     }
     out->slab_idx = idx;
@@ -165,7 +178,7 @@ void nvs_pool_free_now(NvsRenderer *r, bool is_img, NvsGpuAlloc alloc) {
     if (!alloc.size) return;
     NvsSlab *slabs = is_img ? r->img_slabs : r->buf_slabs;
     uint32_t count = is_img ? r->img_slab_count : r->buf_slab_count;
-    if (alloc.slab_idx >= count) return;
+    if (alloc.slab_idx >= count || !slabs[alloc.slab_idx].mem) return;
     slab_free_span(&slabs[alloc.slab_idx], alloc.offset, alloc.size);
 }
 
@@ -182,12 +195,36 @@ void nvs_defer_free(NvsRenderer *r, uint32_t slot, bool is_img, NvsGpuAlloc allo
     r->defer[slot][r->defer_len[slot]++] = (NvsDeferredFree){ .is_img = is_img, .alloc = alloc };
 }
 
+static void reclaim_empty_slabs(NvsSlab *slabs, uint32_t *count, uint32_t keep_resident) {
+    for (uint32_t i = keep_resident; i < *count; ++i) {
+        if (slabs[i].mem && slabs[i].used == 0) {
+            NvsFreeSpan *cur = slabs[i].free_list;
+            while (cur) {
+                NvsFreeSpan *n = cur->next;
+                free(cur);
+                cur = n;
+            }
+            dkMemBlockDestroy(slabs[i].mem);
+            memset(&slabs[i], 0, sizeof(slabs[i]));
+        }
+    }
+    while (*count > keep_resident && !slabs[*count - 1].mem) {
+        (*count)--;
+    }
+}
+
 void nvs_flush_deferred(NvsRenderer *r, uint32_t slot) {
     slot %= NVS_FRAMES_IN_FLIGHT;
+    bool freed_any = r->defer_len[slot] > 0;
     for (uint32_t i = 0; i < r->defer_len[slot]; ++i) {
         nvs_pool_free_now(r, r->defer[slot][i].is_img, r->defer[slot][i].alloc);
     }
     r->defer_len[slot] = 0;
+    if (freed_any) {
+        /* Every span in an empty slab (used == 0) was already freed post-fence, so GPU is idle on it. */
+        reclaim_empty_slabs(r->buf_slabs, &r->buf_slab_count, 2);
+        reclaim_empty_slabs(r->img_slabs, &r->img_slab_count, 2);
+    }
 }
 
 static void destroy_slab_array(NvsSlab *slabs, uint32_t count) {

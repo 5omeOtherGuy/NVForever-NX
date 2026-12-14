@@ -1087,16 +1087,18 @@ fn sun_shadow_quality(
     // None with the shadows off, the light faded or a shadow distance of 0% (the menu
     // overhaul): [`SunShadowKey::wanted`].
     let want = key.wanted();
-    let on = want.is_some();
+    let on = want.is_some() && !crate::switch_native_renderer();
     for (e, mut light, cascades) in &mut suns {
         if light.shadow_maps_enabled != on {
             light.shadow_maps_enabled = on;
         }
-        if let Some(want) = want.clone() {
-            match cascades {
-                Some(mut c) => *c = want,
-                None => {
-                    commands.entity(e).insert(want);
+        if on {
+            if let Some(want) = want.clone() {
+                match cascades {
+                    Some(mut c) => *c = want,
+                    None => {
+                        commands.entity(e).insert(want);
+                    }
                 }
             }
         }

@@ -17,6 +17,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::Face;
 
 use nvf_assets::nif_material::NifMaterial;
+use nvf_assets::nif_surface_blend::NifBlendMaterial;
 use nvf_switch_render::batch::{build_static_batches, BatchKey, StaticBatchInput};
 use nvf_switch_render::pack::{as_bytes, shadow_ortho_matrix, Frustum};
 use nvf_switch_render::types::{
@@ -32,7 +33,7 @@ use nvf_switch_render::{FramePacket, MeshUploadOwned};
 use crate::distant_lights::GlowMaterial;
 use crate::grass::GrassMaterial;
 use crate::imagespace::ImageSpaceGrade;
-use crate::sky::SkyMaterial;
+use crate::sky::{SkyMaterial, SkyState};
 use crate::terrain::TerrainMaterial;
 use crate::tree::{BarkMaterial, BillboardMaterial, LeafMaterial};
 use crate::water::WaterMaterial;
@@ -43,6 +44,7 @@ const MAX_ACTIVE_LIGHTS: usize = 64;
 const MAX_STATIC_BATCH_BUCKETS: usize = 384;
 const STATIC_MIN_MERGE: usize = 2;
 const MAX_BATCH_UPLOAD_BYTES_PER_FRAME: usize = 12 * 1024 * 1024;
+const SHADOW_OFFCAM_RADIUS: f32 = 3200.0;
 
 pub struct MergedBatchGpu {
     pub mesh_id: u32,
@@ -59,9 +61,45 @@ pub struct MergedBatchGpu {
 pub struct StaticBatchCache {
     pub batches: Vec<MergedBatchGpu>,
     pub batched_entities: HashSet<Entity>,
+    pub dynamic_excluded: HashSet<Entity>,
     pub signature: u64,
     pub frames_since_rebuild: u32,
     pub last_nif_count: usize,
+    pub last_rebuild_cam: Vec3,
+}
+
+#[derive(Default)]
+pub struct SceneScratch {
+    pub cmds: Vec<DrawCmd>,
+    pub gpus: Vec<DrawGpu>,
+    pub sort_keys: Vec<(u64, u32)>,
+    pub cand_lights: Vec<(f32, LightGpu)>,
+}
+
+impl SceneScratch {
+    #[inline]
+    fn clear(&mut self) {
+        self.cmds.clear();
+        self.gpus.clear();
+        self.sort_keys.clear();
+        self.cand_lights.clear();
+    }
+
+    #[inline]
+    fn push_draw(&mut self, dist: f32, cmd: DrawCmd, gpu: DrawGpu) {
+        let idx = self.cmds.len() as u32;
+        let pk = cmd.pass_kind as u64;
+        let key = if cmd.pass_kind >= PassKind::Blend as u32 {
+            // Non-negative f32 bits inverted sort strictly back-to-front (largest dist first).
+            let inv_d = (!dist.max(0.0).to_bits()) as u64;
+            (pk << 56) | (inv_d << 24)
+        } else {
+            (pk << 56) | ((cmd.tex_ids[0] as u64 & 0xFFFF) << 40) | ((cmd.mesh_id as u64 & 0xFFFF) << 24)
+        };
+        self.cmds.push(cmd);
+        self.gpus.push(gpu);
+        self.sort_keys.push((key, idx));
+    }
 }
 
 impl StaticBatchCache {
@@ -86,18 +124,31 @@ fn cull_from_option(c: Option<Face>) -> u32 {
     }
 }
 
+#[inline]
 fn linear_rgb(c: Color) -> [f32; 4] {
-    let l = c.to_linear();
-    [l.red, l.green, l.blue, l.alpha]
+    match c {
+        Color::LinearRgba(l) => [l.red, l.green, l.blue, l.alpha],
+        Color::Srgba(s) if s.red == 1.0 && s.green == 1.0 && s.blue == 1.0 => {
+            [1.0, 1.0, 1.0, s.alpha]
+        }
+        Color::Srgba(s) if s.red == 0.0 && s.green == 0.0 && s.blue == 0.0 => {
+            [0.0, 0.0, 0.0, s.alpha]
+        }
+        other => {
+            let l = other.to_linear();
+            [l.red, l.green, l.blue, l.alpha]
+        }
+    }
 }
 
+#[inline]
 fn transform_sphere(gt: &GlobalTransform, center: [f32; 3], radius: f32) -> ([f32; 3], f32) {
-    let m = gt.to_matrix();
-    let wc = m.transform_point3(Vec3::from_array(center));
-    let sx = m.x_axis.truncate().length();
-    let sy = m.y_axis.truncate().length();
-    let sz = m.z_axis.truncate().length();
-    let scale = sx.max(sy).max(sz);
+    let aff = gt.affine();
+    let wc = aff.transform_point3(Vec3::from_array(center));
+    let sx = aff.matrix3.x_axis.length_squared();
+    let sy = aff.matrix3.y_axis.length_squared();
+    let sz = aff.matrix3.z_axis.length_squared();
+    let scale = sx.max(sy).max(sz).sqrt();
     (wc.to_array(), radius * scale)
 }
 
@@ -108,6 +159,7 @@ pub fn extract_scene_3d(
     elapsed_sec: f32,
     clear_color: Option<&ClearColor>,
     ambient: Option<&GlobalAmbientLight>,
+    sky_state: Option<&SkyState>,
     cameras_3d: &Query<(
         &Camera,
         &GlobalTransform,
@@ -127,6 +179,25 @@ pub fn extract_scene_3d(
         &InheritedVisibility,
         Option<&RenderLayers>,
         Option<&SkinnedMesh>,
+    )>,
+    changed_nifs: &Query<
+        Entity,
+        (
+            With<MeshMaterial3d<NifMaterial>>,
+            Or<(
+                Changed<GlobalTransform>,
+                Changed<Mesh3d>,
+                Changed<MeshMaterial3d<NifMaterial>>,
+                Changed<InheritedVisibility>,
+            )>,
+        ),
+    >,
+    nif_blend_q: &Query<(
+        &Mesh3d,
+        &MeshMaterial3d<NifBlendMaterial>,
+        &GlobalTransform,
+        &InheritedVisibility,
+        Option<&RenderLayers>,
     )>,
     std_q: &Query<(
         &Mesh3d,
@@ -195,6 +266,7 @@ pub fn extract_scene_3d(
     all_gt: &Query<&GlobalTransform>,
     inv_binds: &Assets<SkinnedMeshInverseBindposes>,
     nif_mats: &Assets<NifMaterial>,
+    nif_blend_mats: &Assets<NifBlendMaterial>,
     std_mats: &Assets<StandardMaterial>,
     terrain_mats: &Assets<TerrainMaterial>,
     bark_mats: &Assets<BarkMaterial>,
@@ -208,9 +280,11 @@ pub fn extract_scene_3d(
     images: &mut Assets<Image>,
     gpu_assets: &mut GpuAssets,
     batch_cache: &mut StaticBatchCache,
+    scratch: &mut SceneScratch,
     pkt: &mut FramePacket,
     upload_budget: &mut usize,
 ) -> (usize, usize) {
+    scratch.clear();
     // 1. Find the active primary-window 3D camera.
     let active_cam = cameras_3d.iter().find(|(cam, _, target, _, _, _)| {
         cam.is_active && !matches!(target, Some(RenderTarget::Image(_)))
@@ -261,7 +335,9 @@ pub fn extract_scene_3d(
         let l = dl.color.to_linear();
         let inten = (dl.illuminance / (core::f32::consts::PI * light_unit)).clamp(0.0, 8.0);
         sun_dir = [dir_to_sun.x, dir_to_sun.y, dir_to_sun.z, inten];
-        cast_sun_shadows = dl.shadow_maps_enabled && inten > 0.02 && dir_to_sun.y > 0.05;
+        let sky_shadows = sky_state
+            .map_or(dl.shadow_maps_enabled, |s| s.shadows && s.interior.is_none() && s.shadow_distance > 0.0);
+        cast_sun_shadows = sky_shadows && inten > 0.02 && dir_to_sun.y > 0.05;
         sun_col = [l.red, l.green, l.blue, if cast_sun_shadows { 1.0 } else { 0.0 }];
     }
 
@@ -308,7 +384,6 @@ pub fn extract_scene_3d(
     // 4. Collect up to 64 nearest visible PointLights & SpotLights.
     // Exact inverse of NVForever's lights::lumens(brightness, unit) = 4 * PI^2 * brightness * unit.
     let lumen_div = 4.0 * core::f32::consts::PI * core::f32::consts::PI * light_unit;
-    let mut cand_lights: Vec<(f32, LightGpu)> = Vec::with_capacity(64);
     for (pl, lgt, vis) in point_lights.iter() {
         if !vis.get() || pl.intensity <= 0.0 || pl.range <= 1.0 {
             continue;
@@ -320,7 +395,7 @@ pub fn extract_scene_3d(
         }
         let l = pl.color.to_linear();
         let inten = (pl.intensity / lumen_div).clamp(0.0, 8.0);
-        cand_lights.push((
+        scratch.cand_lights.push((
             dist,
             LightGpu {
                 pos_range: [lp.x, lp.y, lp.z, pl.range],
@@ -341,7 +416,7 @@ pub fn extract_scene_3d(
         let l = sl.color.to_linear();
         let inten = (sl.intensity / lumen_div).clamp(0.0, 8.0);
         let dir = lgt.forward().as_vec3().normalize_or_zero();
-        cand_lights.push((
+        scratch.cand_lights.push((
             dist,
             LightGpu {
                 pos_range: [lp.x, lp.y, lp.z, sl.range],
@@ -350,11 +425,11 @@ pub fn extract_scene_3d(
             },
         ));
     }
-    if cand_lights.len() > MAX_ACTIVE_LIGHTS {
-        cand_lights.sort_by(|a, b| a.0.total_cmp(&b.0));
-        cand_lights.truncate(MAX_ACTIVE_LIGHTS);
+    if scratch.cand_lights.len() > MAX_ACTIVE_LIGHTS {
+        scratch.cand_lights.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        scratch.cand_lights.truncate(MAX_ACTIVE_LIGHTS);
     }
-    for (_, lg) in cand_lights {
+    for (_, lg) in scratch.cand_lights.drain(..) {
         pkt.lights.push(lg);
     }
 
@@ -402,19 +477,41 @@ pub fn extract_scene_3d(
     pkt.post_grade = grade;
 
     // 6. Gather NifMaterial entities & maintain Spatial Per-Cell Static Batches.
-    // Fast steady-state path: when batches exist and entity count hasn't changed, skip already-batched
-    // entities immediately without hashing/looking up materials or textures, re-checking every 30 frames.
+    // Detect any already-batched entity whose transform/mesh/material/visibility changed (e.g., doors,
+    // animated props, activators) in O(changed) time; exclude it permanently from static batching and
+    // rebuild immediately so dynamic objects never freeze inside a stale static batch.
+    let mut batched_mutated = false;
+    if !batch_cache.batched_entities.is_empty() {
+        for ent in changed_nifs.iter() {
+            if batch_cache.batched_entities.contains(&ent) {
+                batch_cache.dynamic_excluded.insert(ent);
+                batched_mutated = true;
+            }
+        }
+    }
+
     batch_cache.frames_since_rebuild = batch_cache.frames_since_rebuild.saturating_add(1);
     let total_nif_entities = nif_q.iter().len();
+    let count_delta = total_nif_entities.abs_diff(batch_cache.last_nif_count);
+    let cam_moved_far = batch_cache.last_rebuild_cam.distance_squared(cam_pos) > (768.0 * 768.0);
+    let cell_shifted = (total_nif_entities == 0 && !batch_cache.batches.is_empty())
+        || (batch_cache.last_nif_count > 32 && count_delta * 4 >= batch_cache.last_nif_count);
+    if cell_shifted {
+        batch_cache.dynamic_excluded.clear();
+    }
     let check_static_rebuild = batch_cache.batches.is_empty()
-        || total_nif_entities != batch_cache.last_nif_count
-        || batch_cache.frames_since_rebuild >= 30;
-    batch_cache.last_nif_count = total_nif_entities;
+        || batched_mutated
+        || cell_shifted
+        || (batch_cache.frames_since_rebuild >= 45 && (count_delta >= 32 || cam_moved_far))
+        || batch_cache.frames_since_rebuild >= 180;
+    if check_static_rebuild {
+        batch_cache.last_nif_count = total_nif_entities;
+        batch_cache.last_rebuild_cam = cam_pos;
+    }
 
     let mut sig: u64 = 0xcbf2_9ce4_8422_2325;
     let mut static_candidates: Vec<(Entity, BatchKey, AssetId<Mesh>, [f32; 16], [f32; 4], [f32; 4], [f32; 4])> =
         if check_static_rebuild { Vec::with_capacity(1024) } else { Vec::new() };
-    let mut dynamic_draws: Vec<(f32, DrawCmd, DrawGpu)> = Vec::with_capacity(512);
 
     for (ent, mesh3d, mat_h, gt, vis, layers, skinned) in nif_q.iter() {
         if !vis.get() {
@@ -423,8 +520,11 @@ pub fn extract_scene_3d(
         if !check_static_rebuild && batch_cache.batched_entities.contains(&ent) {
             continue;
         }
-        let ent_layers = layers.cloned().unwrap_or_default();
-        if !cam_layers.intersects(&ent_layers) {
+        if let Some(ent_layers) = layers {
+            if !cam_layers.intersects(ent_layers) {
+                continue;
+            }
+        } else if !cam_layers.intersects(&RenderLayers::layer(0)) {
             continue;
         }
         let Some(mat) = nif_mats.get(&mat_h.0) else { continue };
@@ -432,11 +532,43 @@ pub fn extract_scene_3d(
         let ext = &mat.extension;
 
         let is_skinned = skinned.is_some();
+
+        // Early frustum cull BEFORE mesh/texture/powf lookups on steady-state frames!
+        // Keep off-camera opaque/cutout shadow casters within SHADOW_OFFCAM_RADIUS as shadow-only (cast_shadow=2).
+        let mut precomputed_dist: Option<f32> = None;
+        let mut shadow_only = false;
+        if !check_static_rebuild && !ext.first_person {
+            if is_skinned {
+                let sk_center = skinned
+                    .and_then(|sk| sk.joints.first().and_then(|&j| all_gt.get(j).ok()))
+                    .map(|g| g.translation())
+                    .unwrap_or_else(|| gt.translation());
+                if !frustum.intersects_sphere(sk_center.to_array(), 320.0) {
+                    continue;
+                }
+                precomputed_dist = Some(sk_center.distance(cam_pos));
+            } else if let Some(rec) = gpu_assets.meshes.get(&mesh3d.0.id()) {
+                let (wc, wr) = transform_sphere(gt, rec.center, rec.radius);
+                let d = Vec3::from_array(wc).distance(cam_pos);
+                if !frustum.intersects_sphere(wc, wr) {
+                    let can_cast = cast_sun_shadows
+                        && matches!(base.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_))
+                        && d < SHADOW_OFFCAM_RADIUS + wr;
+                    if !can_cast {
+                        continue;
+                    }
+                    shadow_only = true;
+                }
+                precomputed_dist = Some(d);
+            }
+        }
+
         let desired_vkind = if is_skinned { VertexKind::Skinned } else { VertexKind::World };
         let is_static_eligible = !is_skinned
             && !ext.first_person
             && !ext.pipboy_screen
             && !ext.decal
+            && !batch_cache.dynamic_excluded.contains(&ent)
             && matches!(base.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_));
 
         let Some(mesh_id) = gpu_assets.ensure_mesh(
@@ -449,6 +581,28 @@ pub fn extract_scene_3d(
             upload_budget,
         ) else {
             continue;
+        };
+
+        // If mesh was just uploaded on a non-rebuild frame, frustum cull before fetching textures.
+        let rec = gpu_assets.mesh_info(mesh3d.0.id());
+        let dist = if let Some(d) = precomputed_dist {
+            d
+        } else if !check_static_rebuild && !ext.first_person && !is_skinned {
+            let (wc, wr) = transform_sphere(gt, rec.center, rec.radius);
+            let d = Vec3::from_array(wc).distance(cam_pos);
+            if !frustum.intersects_sphere(wc, wr) {
+                let can_cast = cast_sun_shadows
+                    && matches!(base.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_))
+                    && d < SHADOW_OFFCAM_RADIUS + wr;
+                if !can_cast {
+                    continue;
+                }
+                shadow_only = true;
+            }
+            d
+        } else {
+            let (wc, _) = transform_sphere(gt, rec.center, rec.radius);
+            Vec3::from_array(wc).distance(cam_pos)
         };
 
         let (tex0, samp0) = gpu_assets.ensure_opt_texture(
@@ -526,17 +680,42 @@ pub fn extract_scene_3d(
                 roughness_q: (base.perceptual_roughness.clamp(0.0, 1.0) * 255.0) as u8,
                 spec_q: 90,
             };
-            sig = sig.wrapping_mul(0x100_0000_01b3) ^ ent.to_bits();
-            static_candidates.push((ent, key, mesh3d.0.id(), mat4_to_array(gt.to_matrix()), bc, em, params0));
+            let m = mat4_to_array(gt.to_matrix());
+            let mut h = ent.to_bits()
+                ^ ((mesh_id as u64) << 32)
+                ^ ((tex0 as u64) << 16)
+                ^ (tex1 as u64)
+                ^ ((flags as u64) << 48);
+            h = h.wrapping_mul(0x100_0000_01b3) ^ (pos.x.to_bits() as u64);
+            h = h.wrapping_mul(0x100_0000_01b3) ^ (pos.y.to_bits() as u64);
+            h = h.wrapping_mul(0x100_0000_01b3) ^ (pos.z.to_bits() as u64);
+            sig = sig.wrapping_mul(0x100_0000_01b3) ^ h;
+            static_candidates.push((ent, key, mesh3d.0.id(), m, bc, em, params0));
             continue;
         }
 
-        // Dynamic / skinned / blended / large unbatched draw: frustum cull first!
-        let rec = gpu_assets.mesh_info(mesh3d.0.id());
-        let (wc, wr) = transform_sphere(gt, rec.center, rec.radius);
-        let dist = Vec3::from_array(wc).distance(cam_pos);
-        if !ext.first_person && !is_skinned && !frustum.intersects_sphere(wc, wr) {
-            continue;
+        // On rebuild frames, dynamic/unbatched draws still need frustum culling!
+        if check_static_rebuild && !ext.first_person {
+            if is_skinned {
+                let sk_center = skinned
+                    .and_then(|sk| sk.joints.first().and_then(|&j| all_gt.get(j).ok()))
+                    .map(|g| g.translation())
+                    .unwrap_or_else(|| gt.translation());
+                if !frustum.intersects_sphere(sk_center.to_array(), 320.0) {
+                    continue;
+                }
+            } else {
+                let (wc, wr) = transform_sphere(gt, rec.center, rec.radius);
+                if !frustum.intersects_sphere(wc, wr) {
+                    let can_cast = cast_sun_shadows
+                        && matches!(pass_kind, PassKind::Opaque | PassKind::Cutout)
+                        && dist < SHADOW_OFFCAM_RADIUS + wr;
+                    if !can_cast {
+                        continue;
+                    }
+                    shadow_only = true;
+                }
+            }
         }
 
         let mut bone_base = 0u32;
@@ -567,13 +746,20 @@ pub fn extract_scene_3d(
         tex_ids[1] = tex1;
         tex_ids[2] = tex2;
 
-        let cast_shadow = matches!(
+        let cast_shadow_mode = if shadow_only {
+            2u32
+        } else if matches!(
             pass_kind,
             PassKind::Opaque | PassKind::Cutout | PassKind::SkinnedOpaque | PassKind::SkinnedCutout
         ) && !ext.first_person
-            && dist < 6800.0;
+            && dist < 6800.0
+        {
+            1u32
+        } else {
+            0u32
+        };
 
-        dynamic_draws.push((
+        scratch.push_draw(
             dist,
             DrawCmd {
                 mesh_id,
@@ -587,16 +773,20 @@ pub fn extract_scene_3d(
                 index_count: rec.index_count,
                 vertex_offset: 0,
                 instance_count: 1,
-                cast_shadow: cast_shadow as u32,
+                cast_shadow: cast_shadow_mode,
                 depth_write: (pass_kind < PassKind::Blend || ext.depth_write) as u32,
             },
             draw_gpu,
-        ));
+        );
     }
 
     // Rebuild spatial static batches when the static entity set changes (debounced while streaming).
+    // Strictly draws from the shared `upload_budget` so total frame uploads never exceed the 24 MiB ring!
+    let batch_budget_cap = (*upload_budget).min(MAX_BATCH_UPLOAD_BYTES_PER_FRAME);
     let need_rebuild = check_static_rebuild
-        && ((sig != batch_cache.signature && batch_cache.frames_since_rebuild >= 15)
+        && batch_budget_cap >= 256 * 1024
+        && (batched_mutated
+            || (sig != batch_cache.signature && (batch_cache.frames_since_rebuild >= 15 || cell_shifted))
             || (batch_cache.batches.is_empty() && !static_candidates.is_empty()));
     if need_rebuild && !static_candidates.is_empty() {
         batch_cache.clear(gpu_assets, pkt);
@@ -608,11 +798,18 @@ pub fn extract_scene_3d(
             grouped.entry(c.1).or_default().push(i);
         }
 
+        // Prioritize largest draw-count buckets first so the VRAM budget eliminates the most draws.
+        let mut buckets: Vec<(BatchKey, Vec<usize>)> = grouped
+            .into_iter()
+            .filter(|(_, idxs)| idxs.len() >= STATIC_MIN_MERGE)
+            .collect();
+        buckets.sort_unstable_by(|a, b| b.1.len().cmp(&a.1.len()));
+
         let mut bucket_count = 0usize;
         let mut batch_upload_bytes = 0usize;
-        for (key, idxs) in grouped {
-            if idxs.len() < STATIC_MIN_MERGE || bucket_count >= MAX_STATIC_BATCH_BUCKETS {
-                continue;
+        for (key, idxs) in buckets {
+            if bucket_count >= MAX_STATIC_BATCH_BUCKETS {
+                break;
             }
             let mut inputs = Vec::with_capacity(idxs.len());
             for &i in &idxs {
@@ -631,9 +828,12 @@ pub fn extract_scene_3d(
             let built = build_static_batches(key, &inputs);
             let mut total_b_bytes = 0usize;
             for b in &built {
-                total_b_bytes += b.vertices.len() * 40 + b.indices.len() * 4;
+                total_b_bytes += b.vertices.len() * 40 + b.indices.len() * 4 + 512;
             }
-            if total_b_bytes == 0 || batch_upload_bytes + total_b_bytes > MAX_BATCH_UPLOAD_BYTES_PER_FRAME {
+            if total_b_bytes == 0
+                || batch_upload_bytes + total_b_bytes > batch_budget_cap
+                || total_b_bytes > *upload_budget
+            {
                 continue;
             }
             let mut uploaded_any = false;
@@ -642,7 +842,9 @@ pub fn extract_scene_3d(
                 let ic = b.indices.len() as u32;
                 let vbytes = as_bytes(&b.vertices).to_vec();
                 let ibytes = as_bytes(&b.indices).to_vec();
-                batch_upload_bytes += vbytes.len() + ibytes.len();
+                let cost = vbytes.len() + ibytes.len() + 512;
+                batch_upload_bytes += cost;
+                *upload_budget = upload_budget.saturating_sub(cost);
                 pkt.mesh_uploads.push(MeshUploadOwned {
                     mesh_id: mid,
                     vertex_kind: VertexKind::World,
@@ -675,21 +877,30 @@ pub fn extract_scene_3d(
         // Cell unloaded / switched to empty scene: release stale static batches immediately.
         batch_cache.clear(gpu_assets, pkt);
         batch_cache.frames_since_rebuild = 0;
+    } else if check_static_rebuild && sig == batch_cache.signature && !batched_mutated {
+        batch_cache.frames_since_rebuild = 0;
     }
 
-    // Emit merged static batches (frustum-culled per batch!).
+    // Emit merged static batches (frustum-culled per batch; off-camera batches near camera cast shadows via cast_shadow=2).
     let mut batched_draws_emitted = 0usize;
     for b in &batch_cache.batches {
         let dist = Vec3::from_array(b.center).distance(cam_pos);
-        if !frustum.intersects_sphere(b.center, b.radius) {
+        let in_view = frustum.intersects_sphere(b.center, b.radius);
+        if !in_view && (!cast_sun_shadows || dist >= SHADOW_OFFCAM_RADIUS + b.radius) {
             continue;
         }
         let mut tex_ids = [0u32; 14];
         tex_ids[0] = b.key.tex0;
         tex_ids[1] = b.key.tex1;
         tex_ids[2] = b.key.tex2;
-        let cast_shadow = dist < 6800.0 + b.radius;
-        dynamic_draws.push((
+        let cast_shadow_mode = if !in_view {
+            2u32
+        } else if dist < 6800.0 + b.radius {
+            1u32
+        } else {
+            0u32
+        };
+        scratch.push_draw(
             dist,
             DrawCmd {
                 mesh_id: b.mesh_id,
@@ -703,7 +914,7 @@ pub fn extract_scene_3d(
                 index_count: b.index_count,
                 vertex_offset: 0,
                 instance_count: 1,
-                cast_shadow: cast_shadow as u32,
+                cast_shadow: cast_shadow_mode,
                 depth_write: 1,
             },
             DrawGpu {
@@ -713,8 +924,10 @@ pub fn extract_scene_3d(
                 params0: b.params0,
                 params1: [b.key.flags, 0, 0, 0],
             },
-        ));
-        batched_draws_emitted += 1;
+        );
+        if in_view {
+            batched_draws_emitted += 1;
+        }
     }
 
     // Emit any unbatched static candidates (buckets with < STATIC_MIN_MERGE or newly streamed).
@@ -725,7 +938,7 @@ pub fn extract_scene_3d(
         let Some(rec) = gpu_assets.meshes.get(&mesh_asset) else { continue };
         let m = Mat4::from_cols_array(&model);
         let wc = m.transform_point3(Vec3::from_array(rec.center)).to_array();
-        let scale = m.x_axis.truncate().length().max(m.y_axis.truncate().length()).max(m.z_axis.truncate().length());
+        let scale = m.x_axis.truncate().length_squared().max(m.y_axis.truncate().length_squared()).max(m.z_axis.truncate().length_squared()).sqrt();
         let wr = rec.radius * scale;
         if !frustum.intersects_sphere(wc, wr) {
             continue;
@@ -735,7 +948,7 @@ pub fn extract_scene_3d(
         tex_ids[0] = key.tex0;
         tex_ids[1] = key.tex1;
         tex_ids[2] = key.tex2;
-        dynamic_draws.push((
+        scratch.push_draw(
             dist,
             DrawCmd {
                 mesh_id: rec.mesh_id,
@@ -759,7 +972,72 @@ pub fn extract_scene_3d(
                 params0,
                 params1: [key.flags, 0, 0, 0],
             },
-        ));
+        );
+    }
+
+    // 6b. Terrain-blended NIF meshes (NifBlendMaterial).
+    for (mesh3d, mat_h, gt, vis, layers) in nif_blend_q.iter() {
+        if !vis.get() { continue; }
+        if let Some(el) = layers {
+            if !cam_layers.intersects(el) { continue; }
+        } else if !cam_layers.intersects(&RenderLayers::layer(0)) {
+            continue;
+        }
+        if let Some(rec) = gpu_assets.meshes.get(&mesh3d.0.id()) {
+            let (wc, wr) = transform_sphere(gt, rec.center, rec.radius);
+            if !frustum.intersects_sphere(wc, wr) { continue; }
+        }
+        let Some(mat) = nif_blend_mats.get(&mat_h.0) else { continue };
+        let base = &mat.base;
+        let ext = &mat.extension;
+        let Some(mesh_id) = gpu_assets.ensure_mesh(mesh3d.0.id(), VertexKind::World, false, false, meshes, pkt, upload_budget) else { continue };
+        let rec = gpu_assets.mesh_info(mesh3d.0.id());
+        let (wc, wr) = transform_sphere(gt, rec.center, rec.radius);
+        if !frustum.intersects_sphere(wc, wr) { continue; }
+        let dist = Vec3::from_array(wc).distance(cam_pos);
+        let (tex0, samp0) = gpu_assets.ensure_opt_texture(base.base_color_texture.as_ref(), TEX_WHITE, images, pkt, upload_budget);
+        let (tex1, _) = gpu_assets.ensure_opt_texture(base.normal_map_texture.as_ref(), TEX_FLAT_NORMAL, images, pkt, upload_budget);
+        let (tex2, _) = gpu_assets.ensure_opt_texture(base.emissive_texture.as_ref(), TEX_BLACK, images, pkt, upload_budget);
+        let mut flags = 0u32;
+        if base.unlit { flags |= DRAW_FLAG_UNLIT; }
+        if tex1 != TEX_FLAT_NORMAL { flags |= DRAW_FLAG_HAS_NORMAL_MAP; }
+        if tex2 != TEX_BLACK { flags |= DRAW_FLAG_HAS_EMISSIVE_MAP; }
+        if !base.fog_enabled { flags |= DRAW_FLAG_NO_FOG; }
+        let (pass_kind, alpha_cut) = match base.alpha_mode {
+            AlphaMode::Opaque => (PassKind::Opaque, 0.0),
+            AlphaMode::Mask(cut) => (PassKind::Cutout, cut.max(ext.alpha_cut)),
+            AlphaMode::Add => { flags |= DRAW_FLAG_ADDITIVE; (PassKind::Additive, ext.alpha_cut) }
+            _ => (PassKind::Blend, ext.alpha_cut),
+        };
+        let mut tex_ids = [0u32; 14];
+        tex_ids[0] = tex0;
+        tex_ids[1] = tex1;
+        tex_ids[2] = tex2;
+        scratch.push_draw(
+            dist,
+            DrawCmd {
+                mesh_id,
+                draw_idx: 0,
+                pass_kind: pass_kind as u32,
+                cull_mode: cull_from_option(base.cull_mode),
+                sampler_id: samp0,
+                tex_count: 3,
+                tex_ids,
+                first_index: 0,
+                index_count: rec.index_count,
+                vertex_offset: 0,
+                instance_count: 1,
+                cast_shadow: (matches!(pass_kind, PassKind::Opaque | PassKind::Cutout) && dist < 6800.0) as u32,
+                depth_write: (pass_kind < PassKind::Blend || ext.depth_write) as u32,
+            },
+            DrawGpu {
+                model: mat4_to_array(gt.to_matrix()),
+                base_color: linear_rgb(base.base_color),
+                emissive_color: [base.emissive.red, base.emissive.green, base.emissive.blue, alpha_cut],
+                params0: [base.perceptual_roughness, 0.35, base.metallic, 0.0],
+                params1: [flags, 0, 0, 0],
+            },
+        );
     }
 
     // 7. StandardMaterial meshes (studio/helper/decals).
@@ -795,7 +1073,7 @@ pub fn extract_scene_3d(
         tex_ids[0] = tex0;
         tex_ids[1] = tex1;
         tex_ids[2] = TEX_BLACK;
-        dynamic_draws.push((
+        scratch.push_draw(
             dist,
             DrawCmd {
                 mesh_id,
@@ -819,7 +1097,7 @@ pub fn extract_scene_3d(
                 params0: [base.perceptual_roughness, 0.25, base.metallic, 0.0],
                 params1: [flags, 0, 0, 0],
             },
-        ));
+        );
     }
 
     // 8. Folded 6-layer TerrainMaterial.
@@ -856,7 +1134,7 @@ pub fn extract_scene_3d(
             tex_ids[2 + k] = gpu_assets.ensure_opt_texture(diffs[k].as_ref(), TEX_WHITE, images, pkt, upload_budget).0;
             tex_ids[8 + k] = gpu_assets.ensure_opt_texture(norms[k].as_ref(), TEX_FLAT_NORMAL, images, pkt, upload_budget).0;
         }
-        dynamic_draws.push((
+        scratch.push_draw(
             dist,
             DrawCmd {
                 mesh_id,
@@ -880,12 +1158,16 @@ pub fn extract_scene_3d(
                 params0: [tmat.base.perceptual_roughness, 0.25, 0.0, tl.tile],
                 params1: [DRAW_FLAG_HAS_NORMAL_MAP, 0, tl.count.min(6), 0],
             },
-        ));
+        );
     }
 
     // 9. SpeedTree Bark, LeafCards, TreeBillboards, and GrassSway.
     for (mesh3d, mat_h, gt, vis, layers) in bark_q.iter() {
         if !vis.get() || !cam_layers.intersects(&layers.cloned().unwrap_or_default()) { continue; }
+        if let Some(rec) = gpu_assets.meshes.get(&mesh3d.0.id()) {
+            let (wc, wr) = transform_sphere(gt, rec.center, rec.radius);
+            if !frustum.intersects_sphere(wc, wr) { continue; }
+        }
         let Some(m) = bark_mats.get(&mat_h.0) else { continue };
         let Some(mesh_id) = gpu_assets.ensure_mesh(mesh3d.0.id(), VertexKind::World, false, false, meshes, pkt, upload_budget) else { continue };
         let rec = gpu_assets.mesh_info(mesh3d.0.id());
@@ -895,7 +1177,7 @@ pub fn extract_scene_3d(
         let (tex1, _) = gpu_assets.ensure_opt_texture(m.base.normal_map_texture.as_ref(), TEX_FLAT_NORMAL, images, pkt, upload_budget);
         let mut tex_ids = [0u32; 14]; tex_ids[0] = tex0; tex_ids[1] = tex1; tex_ids[2] = TEX_BLACK;
         let dist = Vec3::from_array(wc).distance(cam_pos);
-        dynamic_draws.push((
+        scratch.push_draw(
             dist,
             DrawCmd {
                 mesh_id, draw_idx: 0, pass_kind: PassKind::Opaque as u32, cull_mode: CULL_BACK,
@@ -909,10 +1191,14 @@ pub fn extract_scene_3d(
                 params0: [0.7, 0.15, 0.0, m.extension.wind.wind.w * 12.0],
                 params1: [DRAW_FLAG_BARK_WIND | if tex1 != TEX_FLAT_NORMAL { DRAW_FLAG_HAS_NORMAL_MAP } else { 0 }, 0, 0, 0],
             },
-        ));
+        );
     }
     for (mesh3d, mat_h, gt, vis, layers) in leaf_q.iter() {
         if !vis.get() || !cam_layers.intersects(&layers.cloned().unwrap_or_default()) { continue; }
+        if let Some(rec) = gpu_assets.meshes.get(&mesh3d.0.id()) {
+            let (wc, wr) = transform_sphere(gt, rec.center, rec.radius);
+            if !frustum.intersects_sphere(wc, wr) { continue; }
+        }
         let Some(m) = leaf_mats.get(&mat_h.0) else { continue };
         let Some(mesh_id) = gpu_assets.ensure_mesh(mesh3d.0.id(), VertexKind::Foliage, false, false, meshes, pkt, upload_budget) else { continue };
         let rec = gpu_assets.mesh_info(mesh3d.0.id());
@@ -921,7 +1207,7 @@ pub fn extract_scene_3d(
         let (tex0, samp0) = gpu_assets.ensure_opt_texture(m.base.base_color_texture.as_ref(), TEX_WHITE, images, pkt, upload_budget);
         let mut tex_ids = [0u32; 14]; tex_ids[0] = tex0; tex_ids[1] = TEX_FLAT_NORMAL; tex_ids[2] = TEX_BLACK;
         let dist = Vec3::from_array(wc).distance(cam_pos);
-        dynamic_draws.push((
+        scratch.push_draw(
             dist,
             DrawCmd {
                 mesh_id, draw_idx: 0, pass_kind: PassKind::Foliage as u32, cull_mode: CULL_NONE,
@@ -935,10 +1221,14 @@ pub fn extract_scene_3d(
                 params0: [0.8, 0.05, 0.0, m.extension.wind.wind.w * 4.0],
                 params1: [DRAW_FLAG_FOLIAGE_LEAF, 0, 0, 0],
             },
-        ));
+        );
     }
     for (mesh3d, mat_h, gt, vis, layers) in billboard_q.iter() {
         if !vis.get() || !cam_layers.intersects(&layers.cloned().unwrap_or_default()) { continue; }
+        if let Some(rec) = gpu_assets.meshes.get(&mesh3d.0.id()) {
+            let (wc, wr) = transform_sphere(gt, rec.center, rec.radius);
+            if !frustum.intersects_sphere(wc, wr) { continue; }
+        }
         let Some(m) = billboard_mats.get(&mat_h.0) else { continue };
         let Some(mesh_id) = gpu_assets.ensure_mesh(mesh3d.0.id(), VertexKind::Foliage, false, false, meshes, pkt, upload_budget) else { continue };
         let rec = gpu_assets.mesh_info(mesh3d.0.id());
@@ -947,7 +1237,7 @@ pub fn extract_scene_3d(
         let (tex0, samp0) = gpu_assets.ensure_opt_texture(m.base.base_color_texture.as_ref(), TEX_WHITE, images, pkt, upload_budget);
         let mut tex_ids = [0u32; 14]; tex_ids[0] = tex0; tex_ids[1] = TEX_FLAT_NORMAL; tex_ids[2] = TEX_BLACK;
         let dist = Vec3::from_array(wc).distance(cam_pos);
-        dynamic_draws.push((
+        scratch.push_draw(
             dist,
             DrawCmd {
                 mesh_id, draw_idx: 0, pass_kind: PassKind::Foliage as u32, cull_mode: CULL_NONE,
@@ -961,10 +1251,14 @@ pub fn extract_scene_3d(
                 params0: [0.8, 0.0, 0.0, 0.0],
                 params1: [DRAW_FLAG_FOLIAGE_BILLBOARD, 0, 0, 0],
             },
-        ));
+        );
     }
     for (mesh3d, mat_h, gt, vis, layers) in grass_q.iter() {
         if !vis.get() || !cam_layers.intersects(&layers.cloned().unwrap_or_default()) { continue; }
+        if let Some(rec) = gpu_assets.meshes.get(&mesh3d.0.id()) {
+            let (wc, wr) = transform_sphere(gt, rec.center, rec.radius);
+            if !frustum.intersects_sphere(wc, wr) { continue; }
+        }
         let Some(m) = grass_mats.get(&mat_h.0) else { continue };
         let Some(mesh_id) = gpu_assets.ensure_mesh(mesh3d.0.id(), VertexKind::Foliage, false, false, meshes, pkt, upload_budget) else { continue };
         let rec = gpu_assets.mesh_info(mesh3d.0.id());
@@ -976,7 +1270,7 @@ pub fn extract_scene_3d(
         }
         let (tex0, samp0) = gpu_assets.ensure_opt_texture(m.base.base_color_texture.as_ref(), TEX_WHITE, images, pkt, upload_budget);
         let mut tex_ids = [0u32; 14]; tex_ids[0] = tex0; tex_ids[1] = TEX_FLAT_NORMAL; tex_ids[2] = TEX_BLACK;
-        dynamic_draws.push((
+        scratch.push_draw(
             dist,
             DrawCmd {
                 mesh_id, draw_idx: 0, pass_kind: PassKind::Foliage as u32, cull_mode: CULL_NONE,
@@ -990,7 +1284,7 @@ pub fn extract_scene_3d(
                 params0: [0.8, 0.0, fade_end.max(2500.0), m.extension.params.wind.w.clamp(0.0, 12.0)],
                 params1: [DRAW_FLAG_FOLIAGE_GRASS, 0, 0, 0],
             },
-        ));
+        );
     }
 
     // 10. Sky dome, clouds, stars, moon.
@@ -1003,7 +1297,7 @@ pub fn extract_scene_3d(
         let rec = gpu_assets.mesh_info(mesh3d.0.id());
         let (tex0, _) = gpu_assets.ensure_opt_texture(m.base.base_color_texture.as_ref(), TEX_WHITE, images, pkt, upload_budget);
         let mut tex_ids = [0u32; 14]; tex_ids[0] = tex0;
-        dynamic_draws.push((
+        scratch.push_draw(
             1e9,
             DrawCmd {
                 mesh_id, draw_idx: 0, pass_kind: PassKind::Sky as u32, cull_mode: CULL_NONE,
@@ -1017,7 +1311,7 @@ pub fn extract_scene_3d(
                 params0: [0.0; 4],
                 params1: [DRAW_FLAG_UNLIT | DRAW_FLAG_NO_FOG, 0, 0, 0],
             },
-        ));
+        );
     }
 
     // 11. Water surfaces (depth-aware shore absorption + Fresnel + scrolling ripples).
@@ -1031,7 +1325,7 @@ pub fn extract_scene_3d(
         let (noise_tex, _) = gpu_assets.ensure_opt_texture(m.noise.as_ref(), TEX_FLAT_NORMAL, images, pkt, upload_budget);
         let mut tex_ids = [0u32; 14]; tex_ids[0] = noise_tex;
         let dist = Vec3::from_array(wc).distance(cam_pos);
-        dynamic_draws.push((
+        scratch.push_draw(
             dist,
             DrawCmd {
                 mesh_id, draw_idx: 0, pass_kind: PassKind::Water as u32, cull_mode: CULL_NONE,
@@ -1045,7 +1339,7 @@ pub fn extract_scene_3d(
                 params0: m.params.reflection.to_array(),
                 params1: [0; 4],
             },
-        ));
+        );
     }
 
     // 12. Distant night glows.
@@ -1056,7 +1350,7 @@ pub fn extract_scene_3d(
         let rec = gpu_assets.mesh_info(mesh3d.0.id());
         let dist = gt.translation().distance(cam_pos);
         let mut tex_ids = [0u32; 14]; tex_ids[0] = TEX_WHITE;
-        dynamic_draws.push((
+        scratch.push_draw(
             dist,
             DrawCmd {
                 mesh_id, draw_idx: 0, pass_kind: PassKind::Additive as u32, cull_mode: CULL_NONE,
@@ -1070,28 +1364,20 @@ pub fn extract_scene_3d(
                 params0: [0.0; 4],
                 params1: [DRAW_FLAG_UNLIT | DRAW_FLAG_ADDITIVE | DRAW_FLAG_NO_FOG, 0, 0, 0],
             },
-        ));
+        );
     }
 
-    // 13. Sort all draws: exact Early-Z pass order, texture/mesh state-coherence for opaques,
-    // back-to-front distance sort for blended/additive passes!
-    dynamic_draws.sort_by(|a, b| {
-        a.1.pass_kind.cmp(&b.1.pass_kind).then_with(|| {
-            if a.1.pass_kind >= PassKind::Blend as u32 {
-                b.0.total_cmp(&a.0)
-            } else {
-                a.1.tex_ids[0]
-                    .cmp(&b.1.tex_ids[0])
-                    .then_with(|| a.1.mesh_id.cmp(&b.1.mesh_id))
-            }
-        })
-    });
+    // 13. Sort 16-byte (key, index) pairs instead of swapping 216-byte draw tuples!
+    scratch.sort_keys.sort_unstable_by_key(|k| k.0);
 
-    pkt.draws_gpu.reserve(dynamic_draws.len());
-    pkt.cmds.reserve(dynamic_draws.len());
-    for (_, mut cmd, gpu) in dynamic_draws {
-        let idx = pkt.draws_gpu.len() as u32;
-        cmd.draw_idx = idx;
+    let n = scratch.sort_keys.len();
+    pkt.draws_gpu.reserve(n);
+    pkt.cmds.reserve(n);
+    for &(_, src_idx) in &scratch.sort_keys {
+        let mut cmd = scratch.cmds[src_idx as usize];
+        let gpu = scratch.gpus[src_idx as usize];
+        let dst_idx = pkt.draws_gpu.len() as u32;
+        cmd.draw_idx = dst_idx;
         pkt.draws_gpu.push(gpu);
         pkt.cmds.push(cmd);
     }

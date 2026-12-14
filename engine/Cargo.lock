@@ -694,8 +694,6 @@ dependencies = [
 [[package]]
 name = "bevy_camera"
 version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf4437e702d23468c52a80b5dab68409b41aad7e4973c09e15b2388530704704"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -865,8 +863,6 @@ dependencies = [
 [[package]]
 name = "bevy_ecs"
 version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c546460b4e5dbe72a5e8fce733e9306f747d9a74fd0cd67842ee10831d09aa3"
 dependencies = [
  "arrayvec",
  "bevy_ecs_macros",
@@ -1915,8 +1911,6 @@ dependencies = [
 [[package]]
 name = "bevy_ui"
 version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "64c375f27a61de095e49bd0426a5249b91bf72e2ab749680097f4419d5a7f255"
 dependencies = [
  "accesskit",
  "bevy_a11y",
@@ -5524,6 +5518,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvf_switch_render"
+version = "0.1.0"
+
+[[package]]
 name = "nvforever"
 version = "0.9.2"
 dependencies = [
@@ -5566,6 +5564,7 @@ dependencies = [
  "nvf-rtgi",
  "nvf-signal",
  "nvf-signal-server",
+ "nvf_switch_render",
  "objc2 0.6.5",
  "objc2-metal 0.3.2",
  "objc2-metal-fx",

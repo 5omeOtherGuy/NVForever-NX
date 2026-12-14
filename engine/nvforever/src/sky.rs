@@ -2315,7 +2315,7 @@ pub fn setup_sky(
     let mut sun = commands.spawn((
         Name::new("Sun"),
         Sun,
-        DirectionalLight { illuminance: PI * light_unit(), shadow_maps_enabled: sky.shadows, ..default() },
+        DirectionalLight { illuminance: PI * light_unit(), shadow_maps_enabled: sky.shadows && !crate::switch_native_renderer(), ..default() },
         Transform::IDENTITY,
         // A light's shadow casters are the entities on its layers; it lights the views
         // whose layers meet its own, so the main and the reflection camera as before.
@@ -2323,7 +2323,7 @@ pub fn setup_sky(
         // On the current seamless doors place's slot (place_layers.rs).
         crate::place_layers::SlotAware,
     ));
-    if sky.shadows {
+    if sky.shadows && !crate::switch_native_renderer() {
         sun.insert(shadow_cascades(sky.shadow_distance, sky.shadow_reach, sky.shadow_layout, map_side(map.as_deref())));
     }
 }
@@ -2674,15 +2674,16 @@ pub fn set_shadows(world: &mut World, on: bool) {
     let map = map_side(world.get_resource::<bevy::light::DirectionalLightShadowMap>());
     // A shadow distance of 0% (the menu overhaul) casts none.
     let on = casts_sun_shadows(on, distance.0);
+    let bevy_on = on && !crate::switch_native_renderer();
     let mut suns = world.query_filtered::<(Entity, &mut DirectionalLight), With<Sun>>();
     let lit: Vec<Entity> = suns
         .iter_mut(world)
         .map(|(e, mut light)| {
-            light.shadow_maps_enabled = on;
+            light.shadow_maps_enabled = bevy_on;
             e
         })
         .collect();
-    if on {
+    if bevy_on {
         for e in lit {
             world.entity_mut(e).insert(shadow_cascades(distance.0, distance.1, distance.2, map));
         }

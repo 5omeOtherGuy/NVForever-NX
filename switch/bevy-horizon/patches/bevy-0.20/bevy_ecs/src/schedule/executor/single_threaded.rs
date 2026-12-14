@@ -41,6 +41,12 @@ std::thread_local! {
     static IN_WAVE_EXECUTOR: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
+#[cfg(feature = "std")]
+fn sys_prof_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("NVF_SWITCH_SYS_PROF").as_deref() == Ok("1"))
+}
+
 /// Runs the schedule using a single thread (or coarse lock-free parallel waves when enabled).
 ///
 /// Useful if you're dealing with a single-threaded environment, saving your threads for
@@ -72,6 +78,11 @@ pub struct SingleThreadedExecutor {
     /// Reusable scratch buffer of runnable system indices for the current parallel wave.
     #[cfg(feature = "std")]
     runnable_scratch: Vec<usize>,
+    /// Optional env-gated (`NVF_SWITCH_SYS_PROF=1`) per-system wall-time accumulator (us).
+    #[cfg(feature = "std")]
+    prof_us: Vec<u64>,
+    #[cfg(feature = "std")]
+    prof_runs: u32,
 }
 
 #[cfg(feature = "std")]
@@ -394,6 +405,12 @@ impl SystemExecutor for SingleThreadedExecutor {
             }
         }
         let mut any_evaluated_sets = false;
+        #[cfg(feature = "std")]
+        let do_prof = sys_prof_enabled() && schedule.systems.len() >= 15;
+        #[cfg(feature = "std")]
+        if do_prof && self.prof_us.len() != schedule.systems.len() {
+            self.prof_us.resize(schedule.systems.len(), 0);
+        }
 
         for system_index in 0..schedule.systems.len() {
             let (cond_start, cond_end) = self.set_cond_ranges[system_index];
@@ -488,6 +505,9 @@ impl SystemExecutor for SingleThreadedExecutor {
                 }
             };
 
+            #[cfg(feature = "std")]
+            let prof_t0 = if do_prof { Some(std::time::Instant::now()) } else { None };
+
             #[cfg(all(feature = "std", not(target_os = "horizon")))]
             {
                 handle_unwind(f, system, error_handler, "System panicked");
@@ -499,8 +519,57 @@ impl SystemExecutor for SingleThreadedExecutor {
                 (f)(system);
             }
 
+            #[cfg(feature = "std")]
+            if let Some(t0) = prof_t0 {
+                self.prof_us[system_index] += t0.elapsed().as_micros() as u64;
+            }
+
             if system.has_deferred() {
                 self.unapplied_list.push(system_index);
+            }
+        }
+
+        #[cfg(feature = "std")]
+        if do_prof {
+            self.prof_runs += 1;
+            if self.prof_runs >= 60 {
+                let mut ranked: Vec<(u64, usize)> = self
+                    .prof_us
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &us)| us > 0)
+                    .map(|(i, &us)| (us, i))
+                    .collect();
+                ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+                let total_ms: f64 = ranked.iter().map(|(u, _)| *u as f64).sum::<f64>() / (1000.0 * self.prof_runs as f64);
+                let mut line = alloc::format!(
+                    "[SysProf] n={} total_ms={:.2}",
+                    schedule.systems.len(),
+                    total_ms
+                );
+                for (us, idx) in ranked.into_iter().take(12) {
+                    let ms = us as f64 / (1000.0 * self.prof_runs as f64);
+                    let raw = schedule.systems[idx].system.name();
+                    let short = raw.rsplit("::").next().unwrap_or(&raw);
+                    let _ = core::fmt::Write::write_fmt(
+                        &mut line,
+                        format_args!(" | {}={:.2}", short, ms),
+                    );
+                }
+                #[cfg(target_os = "horizon")]
+                {
+                    use std::io::Write;
+                    if let Ok(mut f) = std::fs::OpenOptions::new()
+                        .append(true)
+                        .create(true)
+                        .open("sdmc:/switch/nvforever-dk3d/salida.txt")
+                    {
+                        let _ = writeln!(f, "{line}");
+                    }
+                }
+                std::eprintln!("{line}");
+                self.prof_us.fill(0);
+                self.prof_runs = 0;
             }
         }
 
@@ -540,6 +609,10 @@ impl SingleThreadedExecutor {
             waves: Vec::new(),
             #[cfg(feature = "std")]
             runnable_scratch: Vec::new(),
+            #[cfg(feature = "std")]
+            prof_us: Vec::new(),
+            #[cfg(feature = "std")]
+            prof_runs: 0,
         }
     }
 
@@ -560,6 +633,8 @@ impl SingleThreadedExecutor {
             parallel_waves: true,
             waves: Vec::new(),
             runnable_scratch: Vec::new(),
+            prof_us: Vec::new(),
+            prof_runs: 0,
         }
     }
 

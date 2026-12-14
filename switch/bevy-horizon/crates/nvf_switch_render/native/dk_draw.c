@@ -1,4 +1,5 @@
 #include "dk_render.h"
+#include <stdio.h>
 #include <string.h>
 
 static inline void mark_ts(NvsRenderer *r, DkCmdBuf cmd, uint32_t fslot, uint32_t idx) {
@@ -98,12 +99,20 @@ static void process_frees_and_uploads(NvsRenderer *r, DkCmdBuf cmd, uint32_t fsl
             continue;
         uint8_t *v_cpu = NULL, *i_cpu = NULL;
         DkGpuAddr v_gpu = 0, i_gpu = 0;
-        if (!nvs_ring_alloc(&r->upload_ring[fslot], u->vertex_bytes, 64, &v_cpu, &v_gpu)) continue;
-        if (!nvs_ring_alloc(&r->upload_ring[fslot], u->index_bytes, 64, &i_cpu, &i_gpu)) continue;
+        if (!nvs_ring_alloc(&r->upload_ring[fslot], u->vertex_bytes, 64, &v_cpu, &v_gpu)
+            || !nvs_ring_alloc(&r->upload_ring[fslot], u->index_bytes, 64, &i_cpu, &i_gpu)) {
+            fprintf(stderr, "[nvs] WARN upload ring full for mesh %u (%u+%u B)\n",
+                u->mesh_id, u->vertex_bytes, u->index_bytes);
+            continue;
+        }
 
         NvsGpuAlloc v_alloc = {0}, i_alloc = {0};
-        if (!nvs_pool_alloc(r, false, u->vertex_bytes, 256, &v_alloc)) continue;
+        if (!nvs_pool_alloc(r, false, u->vertex_bytes, 256, &v_alloc)) {
+            fprintf(stderr, "[nvs] WARN buf pool full for mesh %u vtx (%u B)\n", u->mesh_id, u->vertex_bytes);
+            continue;
+        }
         if (!nvs_pool_alloc(r, false, u->index_bytes, 256, &i_alloc)) {
+            fprintf(stderr, "[nvs] WARN buf pool full for mesh %u idx (%u B)\n", u->mesh_id, u->index_bytes);
             nvs_pool_free_now(r, false, v_alloc);
             continue;
         }
@@ -155,12 +164,16 @@ static void process_frees_and_uploads(NvsRenderer *r, DkCmdBuf cmd, uint32_t fsl
 
         uint8_t *stg_cpu = NULL;
         DkGpuAddr stg_gpu = 0;
-        if (!nvs_ring_alloc(&r->upload_ring[fslot], u->data_bytes, 256, &stg_cpu, &stg_gpu))
+        if (!nvs_ring_alloc(&r->upload_ring[fslot], u->data_bytes, 256, &stg_cpu, &stg_gpu)) {
+            fprintf(stderr, "[nvs] WARN upload ring full for tex %u (%u B)\n", u->tex_id, u->data_bytes);
             continue;
+        }
 
         NvsGpuAlloc img_alloc = {0};
-        if (!nvs_pool_alloc(r, true, img_sz, img_align, &img_alloc))
+        if (!nvs_pool_alloc(r, true, img_sz, img_align, &img_alloc)) {
+            fprintf(stderr, "[nvs] WARN img pool full for tex %u (%u B)\n", u->tex_id, img_sz);
             continue;
+        }
 
         if (r->textures[u->tex_id].live) {
             nvs_defer_free(r, fslot, true, r->textures[u->tex_id].alloc);
@@ -532,7 +545,8 @@ int nvs_renderer_submit(void *ptr, const NvsFrameDesc *desc, NvsGpuStats *stats_
 
         for (uint32_t i = 0; i < desc->cmd_count; ++i) {
             const NvsDrawCmd *dc = &desc->cmds[i];
-            if (dc->mesh_id >= NVS_MAX_MESHES || !r->meshes[dc->mesh_id].live) continue;
+            /* cast_shadow == 2 marks off-camera shadow-only casters (already drawn in shadow pass). */
+            if (dc->cast_shadow == 2 || dc->mesh_id >= NVS_MAX_MESHES || !r->meshes[dc->mesh_id].live) continue;
             const NvsMeshEntry *me = &r->meshes[dc->mesh_id];
 
             if (dc->pass_kind != cur_pass) {

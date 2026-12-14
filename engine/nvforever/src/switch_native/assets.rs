@@ -19,14 +19,14 @@ use nvf_switch_render::pack::{
 };
 use nvf_switch_render::types::{
     TexFormat, VertexKind, WorldVertex, MAX_IMAGES, MAX_MESHES, SAMP_REPEAT_NOMIP,
-    SAMP_UI_LINEAR, SAMP_UI_NEAREST, SAMP_WORLD_CLAMP, SAMP_WORLD_REPEAT, TEX_FLAT_NORMAL,
-    TEX_RTT_BASE, TEX_USER_BASE, TEX_WHITE,
+    SAMP_UI_LINEAR, SAMP_UI_NEAREST, SAMP_WORLD_CLAMP, SAMP_WORLD_REPEAT, TEX_RTT_BASE,
+    TEX_USER_BASE,
 };
 use nvf_switch_render::{FramePacket, MeshUploadOwned, TexUploadOwned};
 
 /// Maximum CPU bytes retained for small static meshes eligible for spatial per-cell batching.
-const MAX_BATCH_CPU_BYTES: usize = 32 * 1024 * 1024;
-const MAX_BATCH_MESH_VERTS: usize = 4096;
+const MAX_BATCH_CPU_BYTES: usize = 20 * 1024 * 1024;
+const MAX_BATCH_MESH_VERTS: usize = 2048;
 
 #[derive(Copy, Clone)]
 pub struct GpuMeshInfo {
@@ -204,10 +204,11 @@ impl GpuAssets {
         upload_budget: &mut usize,
     ) -> Option<u32> {
         let needs_reupload = self.dirty_meshes.remove(&id);
-        let existing_matches = self
-            .meshes
-            .get(&id)
-            .is_some_and(|r| r.vertex_kind == desired_kind && !needs_reupload);
+        let existing_matches = self.meshes.get(&id).is_some_and(|r| {
+            !needs_reupload
+                && (r.vertex_kind == desired_kind
+                    || (desired_kind == VertexKind::Skinned && r.vertex_kind == VertexKind::World))
+        });
         if existing_matches {
             return self.meshes.get(&id).map(|r| r.mesh_id);
         }
@@ -241,14 +242,19 @@ impl GpuAssets {
             _ => None,
         });
 
+        let keep_batch_cpu = want_batch_cpu
+            && desired_kind == VertexKind::World
+            && pos.len() <= MAX_BATCH_MESH_VERTS
+            && self.batch_cpu_bytes < MAX_BATCH_CPU_BYTES;
+
         let (indices_u32, indices_bytes, index_count, index_is_u16): (Option<Vec<u32>>, Vec<u8>, u32, bool) =
             match mesh.indices() {
                 Some(Indices::U32(v)) => {
-                    let keep = if want_batch_cpu { Some(v.clone()) } else { None };
+                    let keep = if keep_batch_cpu { Some(v.clone()) } else { None };
                     (keep, as_bytes(v).to_vec(), v.len() as u32, false)
                 }
                 Some(Indices::U16(v)) => {
-                    let keep = if want_batch_cpu {
+                    let keep = if keep_batch_cpu {
                         Some(v.iter().map(|&x| x as u32).collect())
                     } else {
                         None
@@ -259,7 +265,7 @@ impl GpuAssets {
                     let v: Vec<u32> = (0..pos.len() as u32).collect();
                     let bytes = as_bytes(&v).to_vec();
                     let len = v.len() as u32;
-                    let keep = if want_batch_cpu { Some(v) } else { None };
+                    let keep = if keep_batch_cpu { Some(v) } else { None };
                     (keep, bytes, len, false)
                 }
             };
@@ -312,8 +318,12 @@ impl GpuAssets {
             }
         };
 
-        let total_bytes = vert_bytes.len() + indices_bytes.len();
-        if total_bytes > *upload_budget && !self.meshes.contains_key(&id) {
+        let total_bytes = vert_bytes.len() + indices_bytes.len() + 512;
+        if total_bytes > *upload_budget {
+            if needs_reupload {
+                self.dirty_meshes.insert(id);
+                return self.meshes.get(&id).map(|r| r.mesh_id);
+            }
             return None;
         }
         *upload_budget = upload_budget.saturating_sub(total_bytes);
@@ -400,10 +410,17 @@ impl GpuAssets {
             return (fallback, sampler_id);
         }
 
-        if single_layer_bytes > *upload_budget && !self.textures.contains_key(&id) {
+        let ring_cost = single_layer_bytes + 512;
+        if ring_cost > *upload_budget {
+            if needs_reupload {
+                self.dirty_textures.insert(id);
+                if let Some(rec) = self.textures.get(&id) {
+                    return (rec.tex_id, rec.sampler_id);
+                }
+            }
             return (fallback, sampler_id);
         }
-        *upload_budget = upload_budget.saturating_sub(single_layer_bytes);
+        *upload_budget = upload_budget.saturating_sub(ring_cost);
 
         let tex_id = if let Some(rec) = self.textures.get(&id) {
             rec.tex_id
